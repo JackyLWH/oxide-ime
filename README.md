@@ -25,8 +25,8 @@ Copy-Item .\work\target\release\rust_ime.dll .\outputs\rust_ime.dll
 ## 註冊及人工測試
 
 1. 從專案根目錄完成上述建置；DLL 註冊後請不要移動或直接覆蓋它。
-2. 以**系統管理員身分**開啟 x64 PowerShell，切換到專案根目錄，執行 `powershell -ExecutionPolicy Bypass -File .\scripts\register.ps1`。註冊會建立此專案的機器層級 COM 與 TSF 設定；失敗時請記錄 regsvr32 顯示的錯誤。
-3. 開啟「設定 → 時間與語言 → 語言與地區」。如未安裝「中文（繁體，台灣）」，先新增該語言；在其「語言選項 → 鍵盤」新增 **Rust IME（測試版）**。如清單尚未更新，登出再登入後重試。
+2. 以**系統管理員身分**開啟 x64 PowerShell，切換到專案根目錄，執行 `pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\register.ps1`。註冊會建立此專案的機器層級 COM 與 TSF 設定；請關閉 regsvr32 結果視窗，失敗時記錄顯示的錯誤。
+3. 在 Windows 輸入法選單確認 **Rust IME（測試版）** 是否已可選用。如尚未出現，開啟「設定 → 時間與語言 → 語言與地區」，在繁體中文的「語言選項 → 鍵盤」新增此輸入法；必要時可新增「中文（繁體，台灣）」語言，再新增輸入法。如清單尚未更新，登出再登入後重試。本次開發機已將原型加入現有「繁體中文（香港）」的清單，並保留原有輸入法。
 4. 開啟一個 x64 桌面文字編輯程式，例如記事本，點進可編輯文字區；用 Windows 輸入法選單選擇 **Rust IME（測試版）**。
 5. 單獨按 F9，應出現一次 `測試：倉頡三代`；再按一般字母，應正常輸入。檢查輸入法切回原本的項目後，一般輸入是否正常。
 
@@ -35,7 +35,7 @@ Copy-Item .\work\target\release\rust_ime.dll .\outputs\rust_ime.dll
 
 ## 解除註冊及重新建置
 
-先將輸入法切回原本的項目，並關閉測試過的應用程式。以系統管理員 PowerShell 在專案目錄執行 `powershell -ExecutionPolicy Bypass -File .\scripts\unregister.ps1`；若 DLL 仍被其他程式使用，需關閉那些程式或登出後才能替換 DLL。
+先將輸入法切回原本的項目，在 Windows 語言選項中移除 **Rust IME（測試版）**，並關閉測試過的應用程式。以系統管理員 PowerShell 在專案目錄執行 `pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\unregister.ps1`；請關閉 regsvr32 的結果視窗。若 DLL 仍被其他程式使用，需關閉那些程式或登出後才能替換 DLL。
 再次安裝時先解除註冊，再重新建置、複製 DLL 並註冊；不可覆寫仍被載入的 DLL。
 
 程式只經 TSF 編輯介面一次提交文字，不模擬逐字按鍵，也不操作剪貼簿。原始 RIME 目錄在本階段只讀取設定，未修改或複製字庫。
