@@ -54,7 +54,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\gen
 
 ## 建置與自動驗證
 
-開發環境已確認：Windows x64、Rust 1.100.0 的 `x86_64-pc-windows-msvc` 目標、MSVC 14.52.37025、Windows SDK 10.0.26100.0；未發現缺少的建置工具，也不需下載 Rust 套件。建置及驗證的原始輸出放在 `work/`。
+開發環境已確認：Windows x64、rustup 1.29.3、rustc 1.100.0、Cargo 1.100.0、`x86_64-pc-windows-msvc` 目標、MSVC 14.52.37025 的 x64 建置工具及 Windows SDK 10.0.26100.0。缺少項目：**無**；也不需下載 Rust 套件。建置及驗證的原始輸出放在 `work/`。
 
 ```powershell
 cargo fmt --check
