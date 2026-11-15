@@ -4,6 +4,7 @@
 compile_error!("此原型只支援 x64 Windows。");
 
 mod com;
+mod engine;
 mod ffi;
 mod registration;
 mod service;
