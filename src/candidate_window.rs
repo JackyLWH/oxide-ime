@@ -464,6 +464,16 @@ mod tests {
                 String::from_utf16_lossy(&text[..len as usize]),
                 "【1】日    2. 曰     1 ›"
             );
+            let original = format!("{}\n第二行", "長".repeat(30));
+            let long = [CandidateView {
+                text: crate::engine::preview(&original),
+                selected: true,
+            }];
+            window.update(&long, 0, false, None);
+            let len = GetWindowTextW(window.window, text.as_mut_ptr(), text.len() as i32);
+            let displayed = String::from_utf16_lossy(&text[..len as usize]);
+            assert!(displayed.contains('…'));
+            assert!(!displayed.contains('\n') && !displayed.contains(&original));
             window.reset();
             assert_eq!(IsWindowVisible(window.window), 0);
         }
