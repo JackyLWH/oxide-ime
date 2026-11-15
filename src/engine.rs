@@ -1,6 +1,4 @@
 //! 倉頡碼表及輸入狀態；不依賴 Windows UI，方便驗證查字與長詞條。
-#![allow(dead_code)] // 接上 TSF 前保留純引擎測試。
-
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -245,6 +243,10 @@ impl Session {
     }
     pub(crate) fn raw(&self) -> &str {
         &self.raw
+    }
+
+    pub(crate) fn reset_composition(&mut self) {
+        self.clear();
     }
     pub(crate) fn page(&self) -> usize {
         self.selected / PAGE_SIZE

@@ -69,7 +69,7 @@ unsafe fn set_string(key: Raw, name: Option<&str>, value: &str) -> Result<(), HR
     }
 }
 
-unsafe fn module_path() -> Result<String, HResult> {
+pub(crate) unsafe fn module_path() -> Result<String, HResult> {
     let module = MODULE.load(Ordering::Relaxed);
     if module.is_null() {
         return Err(ffi::E_UNEXPECTED);

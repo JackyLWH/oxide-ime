@@ -17,6 +17,7 @@ pub const RPC_E_CHANGED_MODE: HResult = 0x80010106u32 as i32;
 pub const TF_ES_SYNC: u32 = 0x1;
 pub const TF_ES_READWRITE: u32 = 0x6;
 pub const TF_IAS_NOQUERY: u32 = 0x1;
+pub const TF_IAS_QUERYONLY: u32 = 0x2;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +86,77 @@ pub struct ContextVtbl {
 }
 
 #[repr(C)]
+pub struct Selection {
+    pub range: Raw,
+    pub active_end: i32,
+    pub interim: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+#[repr(C)]
+pub struct ContextFullVtbl {
+    pub base: UnknownVtbl,
+    pub request_edit_session:
+        unsafe extern "system" fn(Raw, u32, Raw, u32, *mut HResult) -> HResult,
+    pub in_write_session: usize,
+    pub get_selection:
+        unsafe extern "system" fn(Raw, u32, u32, u32, *mut Selection, *mut u32) -> HResult,
+    pub set_selection: unsafe extern "system" fn(Raw, u32, u32, *const Selection) -> HResult,
+    pub get_start: usize,
+    pub get_end: usize,
+    pub get_active_view: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
+}
+
+#[repr(C)]
+pub struct ContextViewVtbl {
+    pub base: UnknownVtbl,
+    pub get_range_from_point: usize,
+    pub get_text_ext: unsafe extern "system" fn(Raw, u32, Raw, *mut Rect, *mut i32) -> HResult,
+    pub get_screen_ext: usize,
+    pub get_window: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
+}
+
+#[repr(C)]
+pub struct ContextCompositionVtbl {
+    pub base: UnknownVtbl,
+    pub start: unsafe extern "system" fn(Raw, u32, Raw, Raw, *mut Raw) -> HResult,
+}
+
+#[repr(C)]
+pub struct CompositionVtbl {
+    pub base: UnknownVtbl,
+    pub get_range: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
+    pub shift_start: usize,
+    pub shift_end: usize,
+    pub end: unsafe extern "system" fn(Raw, u32) -> HResult,
+}
+
+#[repr(C)]
+pub struct CompositionSinkVtbl {
+    pub base: UnknownVtbl,
+    pub terminated: unsafe extern "system" fn(Raw, u32, Raw) -> HResult,
+}
+
+#[repr(C)]
+pub struct RangeVtbl {
+    pub base: UnknownVtbl,
+    pub get_text: unsafe extern "system" fn(Raw, u32, u32, *mut u16, u32, *mut u32) -> HResult,
+    pub set_text: unsafe extern "system" fn(Raw, u32, u32, *const u16, i32) -> HResult,
+    pub before_collapse: [usize; 10],
+    pub collapse: unsafe extern "system" fn(Raw, u32, i32) -> HResult,
+    pub before_clone: [usize; 7],
+    pub clone_range: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
+}
+
+#[repr(C)]
 pub struct EditSessionVtbl {
     pub base: UnknownVtbl,
     pub do_edit_session: unsafe extern "system" fn(Raw, u32) -> HResult,
@@ -141,6 +213,8 @@ extern "system" {
     pub static IID_ITfKeystrokeMgr: Guid;
     pub static IID_ITfEditSession: Guid;
     pub static IID_ITfInsertAtSelection: Guid;
+    pub static IID_ITfContextComposition: Guid;
+    pub static IID_ITfCompositionSink: Guid;
     pub static IID_ITfInputProcessorProfileMgr: Guid;
     pub static IID_ITfCategoryMgr: Guid;
     pub static CLSID_TF_InputProcessorProfiles: Guid;

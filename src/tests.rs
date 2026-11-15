@@ -238,6 +238,11 @@ fn text_service_lifecycle_and_native_tsf_manager() {
         let identity = ffi::query(sink, &ffi::IID_IUnknown).unwrap();
         assert_eq!(identity, processor);
         ffi::release(identity);
+        let composition_sink = ffi::query(processor, &ffi::IID_ITfCompositionSink).unwrap();
+        let identity = ffi::query(composition_sink, &ffi::IID_IUnknown).unwrap();
+        assert_eq!(identity, processor);
+        ffi::release(identity);
+        ffi::release(composition_sink);
         let proc_vtbl = ffi::vtable::<TextInputProcessorVtbl>(processor);
         let sink_vtbl = ffi::vtable::<KeyEventSinkVtbl>(sink);
 
@@ -259,7 +264,7 @@ fn text_service_lifecycle_and_native_tsf_manager() {
             context_vtbl: &CONTEXT_VTBL,
             insert_vtbl: &INSERT_VTBL,
             refs: AtomicU32::new(1),
-            request_fails: false,
+            request_fails: true,
             insertion_fails: false,
             writes: Vec::new(),
         };
@@ -270,46 +275,67 @@ fn text_service_lifecycle_and_native_tsf_manager() {
             ffi::S_OK
         );
         assert_eq!(eaten, 0);
+        // Shift down 交給應用程式；單獨釋放時切換中文，release 仍須交還。
         assert_eq!(
-            (sink_vtbl.on_test_key_down)(sink, context_ptr, 0x78, 0, &mut eaten),
-            ffi::S_OK
-        );
-        assert_eq!(eaten, 1);
-        assert_eq!(
-            (sink_vtbl.on_key_down)(sink, context_ptr, 0x78, 0, &mut eaten),
-            ffi::S_OK
-        );
-        assert_eq!(eaten, 1);
-        assert_eq!(context.writes.len(), 1);
-        assert_eq!(
-            String::from_utf16(&context.writes[0]).unwrap(),
-            "測試：倉頡三代"
-        );
-        assert_eq!(
-            (sink_vtbl.on_test_key_up)(sink, context_ptr, 0x78, 0, &mut eaten),
-            ffi::S_OK
-        );
-        assert_eq!(eaten, 1);
-        assert_eq!(
-            (sink_vtbl.on_key_up)(sink, context_ptr, 0x78, 0, &mut eaten),
-            ffi::S_OK
-        );
-        assert_eq!(eaten, 1);
-        context.request_fails = true;
-        assert_eq!(
-            (sink_vtbl.on_key_down)(sink, context_ptr, 0x78, 0, &mut eaten),
+            (sink_vtbl.on_test_key_down)(sink, context_ptr, 0x10, 0, &mut eaten),
             ffi::S_OK
         );
         assert_eq!(eaten, 0);
-        context.request_fails = false;
-        context.insertion_fails = true;
         assert_eq!(
-            (sink_vtbl.on_key_down)(sink, context_ptr, 0x78, 0, &mut eaten),
+            (sink_vtbl.on_test_key_up)(sink, context_ptr, 0x10, 0, &mut eaten),
+            ffi::S_OK
+        );
+        assert_eq!(eaten, 1);
+        assert_eq!(
+            (sink_vtbl.on_key_up)(sink, context_ptr, 0x10, 0, &mut eaten),
             ffi::S_OK
         );
         assert_eq!(eaten, 0);
-        assert_eq!(context.writes.len(), 1);
+        assert_eq!(
+            (sink_vtbl.on_test_key_down)(sink, context_ptr, 0x41, 0, &mut eaten),
+            ffi::S_OK
+        );
+        assert_eq!(eaten, 1);
+        // 拿不到編輯鎖時不吞字，也不留下 context 的參考。
+        assert_eq!(
+            (sink_vtbl.on_key_down)(sink, context_ptr, 0x41, 0, &mut eaten),
+            ffi::S_OK
+        );
+        assert_eq!(eaten, 0);
+        assert!(context.writes.is_empty());
         assert_eq!(context.refs.load(Ordering::SeqCst), 1);
+        // 有些宿主只送 OnKeyDown / OnKeyUp；組合鍵不應誤切換中英。
+        assert_eq!(
+            (sink_vtbl.on_key_down)(sink, context_ptr, 0x10, 0, &mut eaten),
+            ffi::S_OK
+        );
+        assert_eq!(
+            (sink_vtbl.on_key_down)(sink, context_ptr, 0x41, 0, &mut eaten),
+            ffi::S_OK
+        );
+        assert_eq!(
+            (sink_vtbl.on_key_up)(sink, context_ptr, 0x10, 0, &mut eaten),
+            ffi::S_OK
+        );
+        assert_eq!(
+            (sink_vtbl.on_test_key_down)(sink, context_ptr, 0x41, 0, &mut eaten),
+            ffi::S_OK
+        );
+        assert_eq!(eaten, 1);
+        // 單獨 Shift 仍須在沒有試探事件時切換。
+        assert_eq!(
+            (sink_vtbl.on_key_down)(sink, context_ptr, 0x10, 0, &mut eaten),
+            ffi::S_OK
+        );
+        assert_eq!(
+            (sink_vtbl.on_key_up)(sink, context_ptr, 0x10, 0, &mut eaten),
+            ffi::S_OK
+        );
+        assert_eq!(
+            (sink_vtbl.on_test_key_down)(sink, context_ptr, 0x41, 0, &mut eaten),
+            ffi::S_OK
+        );
+        assert_eq!(eaten, 0);
         assert_eq!((proc_vtbl.deactivate)(processor), ffi::S_OK);
         assert!(manager.sink.is_null());
         assert_eq!(manager.refs.load(Ordering::SeqCst), 1);

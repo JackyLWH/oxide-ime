@@ -3,7 +3,9 @@
 #[cfg(not(all(windows, target_arch = "x86_64")))]
 compile_error!("此原型只支援 x64 Windows。");
 
+mod candidate_window;
 mod com;
+mod composition;
 mod engine;
 mod ffi;
 mod registration;

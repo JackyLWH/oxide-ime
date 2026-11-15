@@ -1,6 +1,7 @@
 """在獨立程序中，以 Windows 真正的 TSF 管理員與記憶體文字儲存驗證正式 DLL。"""
 import ctypes as c
 from pathlib import Path
+import sys
 import uuid
 
 HR = c.c_long
@@ -319,7 +320,7 @@ def main():
     ole.CoRegisterClassObject.argtypes = [c.POINTER(Guid), PTR, DWORD, DWORD, c.POINTER(DWORD)]
     ole.CoRegisterClassObject.restype = HR
     checked("CoInitializeEx", ole.CoInitializeEx(None, 2))
-    dll_path = Path("outputs/rust_ime_current.dll").resolve()
+    dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/rust_ime_stage2.dll").resolve()
     dll = c.WinDLL(str(dll_path))
     dll.DllGetClassObject.argtypes = [c.POINTER(Guid), c.POINTER(Guid), PPTR]
     dll.DllGetClassObject.restype = HR
@@ -346,17 +347,122 @@ def main():
         raise RuntimeError("TSF 未建立正式版文字服務物件")
     hr, sink = query(proxy.processor, IKEYEVENTSINK)
     checked("Query key sink", hr)
-    expected = "測試：倉頡三代"
-    for index in range(2):
+    def key_event(slot, key):
         eaten = LONG()
-        checked("OnTestKeyDown", call(sink, 4, [PTR, c.c_size_t, c.c_ssize_t, c.POINTER(LONG)], context, 0x78, 0, c.byref(eaten)))
-        if eaten.value != 1:
-            raise RuntimeError("F9 未被服務辨識")
-        checked("OnKeyDown", call(sink, 6, [PTR, c.c_size_t, c.c_ssize_t, c.POINTER(LONG)], context, 0x78, 0, c.byref(eaten)))
-        print(f"F9 {index + 1}: eaten={eaten.value}; text={store.content()!r}; writes={store.write_count}", flush=True)
-        if eaten.value != 1 or store.content() != expected * (index + 1) or store.write_count != index + 1:
-            raise RuntimeError("實際文字儲存結果與預期不符")
-        checked("OnKeyUp", call(sink, 7, [PTR, c.c_size_t, c.c_ssize_t, c.POINTER(LONG)], context, 0x78, 0, c.byref(eaten)))
+        hr = call(sink, slot, [PTR, c.c_size_t, c.c_ssize_t, c.POINTER(LONG)], context, key, 0, c.byref(eaten))
+        checked(f"key event {slot}", hr)
+        return eaten.value
+
+    def press(key):
+        wants = key_event(4, key)
+        if wants != 1:
+            raise RuntimeError(f"按鍵 {key:#x} 未被測試為可處理")
+        handled = key_event(6, key)
+        if handled != 1:
+            raise RuntimeError(f"按鍵 {key:#x} 實際未被處理")
+        if key_event(5, key):
+            key_event(7, key)
+
+    def toggle():
+        if key_event(4, 0x10) != 0 or key_event(5, 0x10) != 1 or key_event(7, 0x10) != 0:
+            raise RuntimeError("Shift 切換或按鍵釋放不符合預期")
+
+    toggle()
+    press(0x41)
+    if store.content() != "日":
+        raise RuntimeError("組字預編輯文字不正確")
+    press(0x32)
+    if store.content() != "曰":
+        raise RuntimeError("第二候選提交不正確")
+    press(0x41)
+    press(0x42)
+    if store.content() != "曰日月":
+        raise RuntimeError("多碼預編輯不正確")
+    press(0x1b)
+    if store.content() != "曰":
+        raise RuntimeError("Escape 未取消組字")
+
+    press(0x41)
+    press(0x22)  # PageDown
+    press(0x31)
+    if store.content() != "曰昌":
+        raise RuntimeError("翻頁後的候選提交不正確")
+
+    press(0x41)
+    press(0x42)
+    press(0x08)
+    if store.content() != "曰昌日":
+        raise RuntimeError("退格未正確更新組字")
+    press(0x08)
+    if store.content() != "曰昌":
+        raise RuntimeError("刪除最後一碼未取消組字")
+
+    store.start, store.end = 0, 1
+    checked("OnSelectionChange", call(store.sink, 4, []))
+    press(0x41)
+    if store.content() != "日昌":
+        raise RuntimeError("覆蓋選取文字的組字不正確")
+    press(0x1b)
+    if store.content() != "曰昌":
+        raise RuntimeError("取消組字未還原選取文字")
+    store.start = store.end = len(store.text)
+    checked("OnSelectionChange", call(store.sink, 4, []))
+
+    press(0x41)
+    toggle()
+    if store.content() != "曰昌a" or key_event(4, 0x41) != 0:
+        raise RuntimeError("切換英文時未提交原碼或未放行英文字母")
+    toggle()
+
+    def dictionary_rows(path):
+        source = path.read_text(encoding="utf-8-sig").split("\n...\n", 1)[1]
+        return [tuple(line.split("\t")[:2]) for line in source.splitlines()
+                if line and not line.startswith("#") and "\t" in line]
+
+    def decode(value):
+        if "\\n" not in value:
+            return value
+        result, i = [], 0
+        while i < len(value):
+            if value[i] == "\\" and i + 1 < len(value) and value[i + 1] in "n\\":
+                result.append("\n" if value[i + 1] == "n" else "\\")
+                i += 2
+            else:
+                result.append(value[i])
+                i += 1
+        return "".join(result)
+
+    data_dir = dll_path.parent.parent / "data"
+    base = dictionary_rows(data_dir / "cangjie3.dict.yaml")
+    custom = dictionary_rows(data_dir / "cangjie3_custom.dict.yaml")
+    long_text, long_code = next((text, code) for text, code in custom if "\\n" in text and len(text) > 20)
+    rows = [(text, code, position) for position, (text, code) in enumerate(base + custom)
+            if code.startswith(long_code) and all(ord(ch) <= 0xFFFF or 0x1F000 <= ord(ch) <= 0x1FFFF for ch in text)]
+    rows.sort(key=lambda row: (len(row[1]), row[1], row[2]))
+    candidates, seen = [], set()
+    for text, code, _ in rows:
+        if text not in seen:
+            candidates.append(text)
+            seen.add(text)
+    index = candidates.index(long_text)
+    before = store.content()
+    for letter in long_code:
+        press(ord(letter.upper()))
+    for _ in range(index // 2):
+        press(0x22)
+    before_write = store.write_count
+    press(0x31 + index % 2)
+    expected = decode(long_text)
+    if store.content() != before + expected or "\n" not in expected:
+        raise RuntimeError("自訂長文或換行的完整提交不正確")
+    if store.write_count - before_write != 1:
+        raise RuntimeError("提交長文未使用單次文字寫入")
+    print(f"長文檢查：{len(expected)} 字元、{expected.count(chr(10))} 個換行，已完整以一次寫入提交。")
+
+    press(0x41)
+    checked("key sink loses focus", call(sink, 3, [LONG], 0))
+    if not store.content().endswith(expected + "a"):
+        raise RuntimeError("失去輸入焦點時未提交未完成的原碼")
 
     release(sink)
     checked("SetFocus(NULL)", call(manager, 8, [PTR], None))
@@ -370,7 +476,7 @@ def main():
     checked("CoRevokeClassObject", ole.CoRevokeClassObject(registration.value))
     release(factory)
     ole.CoUninitialize()
-    print("PASS: 正式 DLL 經由 Windows TSF 一次提交完整文字，連續兩次成功。", flush=True)
+    print("PASS: 真正的 Windows TSF 已驗證查字、翻頁、選字、退格、取消、中英切換、長文換行及焦點清理。", flush=True)
 
 
 if __name__ == "__main__":
