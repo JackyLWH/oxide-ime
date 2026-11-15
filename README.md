@@ -69,7 +69,7 @@ cargo build --release --offline
 cargo test --offline candidate_window_shows_and_hides_without_activation -- --ignored --test-threads=1
 ```
 
-註冊過此輸入法且已備妥第二階段 DLL 後，可執行 `python .\tests\tsf_real_store_test.py`。此測試在獨立程序載入第二階段 DLL，使用 Windows TSF 管理員與記憶體文字儲存，直接呼叫文字服務按鍵處理；它驗證實際碼表、選字、取消、切換及現有多行詞條的一次完整寫入，不操作使用者文件或剪貼簿。測試會使用現有自訂字庫中含 `\n` 的長詞條；若自行刪除該詞條，須改回有此類詞條才可執行整項測試。
+註冊過此輸入法且已備妥第二階段 DLL 後，可執行 `python .\tests\tsf_real_store_test.py`。此測試在獨立程序載入第二階段 DLL，使用 Windows TSF 管理員與記憶體文字儲存，直接呼叫文字服務按鍵處理；它驗證實際碼表、選字、取消、切換、多行詞條的一次完整寫入、編輯失敗後的文字保留，以及宿主終止組字後重新輸入，不操作使用者文件或剪貼簿。若自訂字庫沒有多行長詞，測試會在 `work/` 建立隔離副本加入測試詞條，完成後移除副本。
 
 自動測試不能取代上面的實機鍵盤與候選窗測試。發行版連結時目前會出現 MSVC 的 LNK4104 匯出符號警告，但 DLL 建置與自動測試均成功。
 

@@ -1,7 +1,10 @@
 """在獨立程序中，以 Windows 真正的 TSF 管理員與記憶體文字儲存驗證正式 DLL。"""
 import ctypes as c
 from pathlib import Path
+import shutil
+import subprocess
 import sys
+import tempfile
 import uuid
 
 HR = c.c_long
@@ -97,6 +100,8 @@ class MemoryTextStore:
         self.start = 0
         self.end = 0
         self.write_count = 0
+        self.fail_lock_once = False
+        self.fail_write_once = False
         self.callbacks = []
         methods = [
             (HR, [c.POINTER(Guid), PPTR], self.query),
@@ -170,6 +175,10 @@ class MemoryTextStore:
     def request_lock(self, this, flags, session):
         if not self.sink or self.locked:
             return E_FAIL
+        if self.fail_lock_once:
+            self.fail_lock_once = False
+            session[0] = E_FAIL
+            return S_OK
         self.locked = flags
         session[0] = call(self.sink, 8, [DWORD], flags)
         self.locked = 0
@@ -223,11 +232,17 @@ class MemoryTextStore:
             change[0] = Change(start, end, start + len(chars))
 
     def set_text(self, this, flags, start, end, text, count, change):
+        if self.fail_write_once:
+            self.fail_write_once = False
+            return E_FAIL
         self.replace(start, end, text, count, change)
         return S_OK
 
     def insert_text(self, this, flags, text, count, start_out, end_out, change):
         start, end = self.start, self.end
+        if not flags & 0x2 and self.fail_write_once:
+            self.fail_write_once = False
+            return E_FAIL
         if start_out:
             start_out[0] = start
         if end_out:
@@ -311,7 +326,41 @@ def create_com(ole, class_text, interface_text):
     return out
 
 
+def run_with_multiline_fixture_if_needed(dll_path):
+    """若使用者移除了長文，在 work 的隔離副本加入測試詞條。"""
+    data_dir = dll_path.parent.parent / "data"
+    custom_path = data_dir / "cangjie3_custom.dict.yaml"
+    body = custom_path.read_text(encoding="utf-8-sig").split("\n...\n", 1)[1]
+    if any("\t" in line and "\\n" in line.split("\t", 1)[0]
+           and len(line.split("\t", 1)[0]) > 20 for line in body.splitlines()):
+        return False
+    workspace = (Path(__file__).resolve().parent.parent / "work").resolve()
+    workspace.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="tsf-fixture-", dir=workspace) as directory:
+        fixture = Path(directory).resolve()
+        if fixture.parent != workspace:
+            raise RuntimeError("測試副本不在 work 目錄內")
+        (fixture / "data").mkdir()
+        (fixture / "outputs").mkdir()
+        shutil.copy2(data_dir / "cangjie3.dict.yaml", fixture / "data")
+        copied_custom = fixture / "data" / "cangjie3_custom.dict.yaml"
+        shutil.copy2(custom_path, copied_custom)
+        original = copied_custom.read_bytes()
+        with copied_custom.open("ab") as file:
+            if original and not original.endswith(b"\n"):
+                file.write(b"\n")
+            file.write(("測" * 40 + "\\n" + "試" * 40 + "\t" + "z" * 20 + "\n").encode("utf-8"))
+        copied_dll = fixture / "outputs" / dll_path.name
+        shutil.copy2(dll_path, copied_dll)
+        print("未找到自訂長文，改用 work 內隔離的測試詞條。", flush=True)
+        subprocess.run([sys.executable, str(Path(__file__).resolve()), str(copied_dll)], check=True)
+    return True
+
+
 def main():
+    dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/rust_ime_stage2.dll").resolve()
+    if run_with_multiline_fixture_if_needed(dll_path):
+        return
     ole = c.WinDLL("ole32")
     ole.CoInitializeEx.argtypes = [PTR, DWORD]
     ole.CoInitializeEx.restype = HR
@@ -320,7 +369,6 @@ def main():
     ole.CoRegisterClassObject.argtypes = [c.POINTER(Guid), PTR, DWORD, DWORD, c.POINTER(DWORD)]
     ole.CoRegisterClassObject.restype = HR
     checked("CoInitializeEx", ole.CoInitializeEx(None, 2))
-    dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/rust_ime_stage2.dll").resolve()
     dll = c.WinDLL(str(dll_path))
     dll.DllGetClassObject.argtypes = [c.POINTER(Guid), c.POINTER(Guid), PPTR]
     dll.DllGetClassObject.restype = HR
@@ -368,12 +416,40 @@ def main():
             raise RuntimeError("Shift 切換或按鍵釋放不符合預期")
 
     toggle()
+    # 拿不到編輯鎖時不得吞掉按鍵，也不能留下半成品組字。
+    store.fail_lock_once = True
+    if key_event(4, 0x41) != 1 or key_event(6, 0x41) != 0 or store.content():
+        raise RuntimeError("編輯鎖失敗後的狀態或按鍵處理不正確")
+    if store.fail_lock_once:
+        raise RuntimeError("未觸發預期的編輯鎖失敗")
+    # 第一筆寫入失敗亦須維持原文，並容許下一次組字。
+    store.fail_write_once = True
+    if key_event(4, 0x41) != 1 or key_event(6, 0x41) != 0 or store.content():
+        raise RuntimeError("首次文字寫入失敗後的狀態不正確")
+    if store.fail_write_once:
+        raise RuntimeError("未觸發預期的文字寫入失敗")
     press(0x41)
     if store.content() != "日":
         raise RuntimeError("組字預編輯文字不正確")
+    # 既有組字的候選上屏失敗後，可再次選字；原組字不應被清除。
+    store.fail_write_once = True
+    if key_event(4, 0x32) != 1 or key_event(6, 0x32) != 0 or store.content() != "日":
+        raise RuntimeError("候選寫入失敗時未保留原組字")
+    if store.fail_write_once:
+        raise RuntimeError("未觸發預期的候選寫入失敗")
     press(0x32)
     if store.content() != "曰":
         raise RuntimeError("第二候選提交不正確")
+    print("編輯鎖及寫入失敗：原文字與組字狀態均正確保留。", flush=True)
+    store.start, store.end = 0, 1
+    checked("OnSelectionChange", call(store.sink, 4, []))
+    store.fail_write_once = True
+    if key_event(4, 0x41) != 1 or key_event(6, 0x41) != 0 or store.content() != "曰":
+        raise RuntimeError("取代選取文字失敗時，原文字未保留")
+    if store.fail_write_once:
+        raise RuntimeError("未觸發預期的選取文字寫入失敗")
+    store.start = store.end = len(store.text)
+    checked("OnSelectionChange", call(store.sink, 4, []))
     press(0x41)
     press(0x42)
     if store.content() != "曰日月":
@@ -459,9 +535,24 @@ def main():
         raise RuntimeError("提交長文未使用單次文字寫入")
     print(f"長文檢查：{len(expected)} 字元、{expected.count(chr(10))} 個換行，已完整以一次寫入提交。")
 
+    # 應用程式可終止目前 composition；之後的輸入必須重新開始。
+    prefix = store.content()
+    press(0x41)
+    hr, owner = query(context, guid("86462810-593b-4916-9764-19c08e9ce110"))
+    checked("Query owner composition services", hr)
+    checked("Host terminates composition", call(owner, 7, [PTR], None))
+    release(owner)
+    if store.content() != prefix + "日":
+        raise RuntimeError("宿主終止組字後的文字不正確")
+    press(0x42)
+    press(0x32)
+    if store.content() != prefix + "日㸓":
+        raise RuntimeError("宿主終止組字後未能重新組字")
+    print("宿主終止組字：狀態已清理，之後可重新輸入。", flush=True)
+
     press(0x41)
     checked("key sink loses focus", call(sink, 3, [LONG], 0))
-    if not store.content().endswith(expected + "a"):
+    if not store.content().endswith(expected + "日㸓a"):
         raise RuntimeError("失去輸入焦點時未提交未完成的原碼")
 
     release(sink)
