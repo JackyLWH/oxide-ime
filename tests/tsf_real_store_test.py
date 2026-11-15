@@ -349,7 +349,7 @@ def run_with_multiline_fixture_if_needed(dll_path):
         with copied_custom.open("ab") as file:
             if original and not original.endswith(b"\n"):
                 file.write(b"\n")
-            file.write(("測" * 40 + "\\n" + "試" * 40 + "\t" + "z" * 20 + "\n").encode("utf-8"))
+            file.write(("測" * 40 + "😀\\n" + "試" * 40 + "\t" + "z" * 20 + "\n").encode("utf-8"))
         copied_dll = fixture / "outputs" / dll_path.name
         shutil.copy2(dll_path, copied_dll)
         print("未找到自訂長文，改用 work 內隔離的測試詞條。", flush=True)
@@ -534,6 +534,18 @@ def main():
     if store.write_count - before_write != 1:
         raise RuntimeError("提交長文未使用單次文字寫入")
     print(f"長文檢查：{len(expected)} 字元、{expected.count(chr(10))} 個換行，已完整以一次寫入提交。")
+    surrogate = next((i for i, unit in enumerate(store.text) if 0xD800 <= unit <= 0xDBFF), None)
+    if surrogate is not None:
+        full_text = store.content()
+        store.start, store.end = surrogate, surrogate + 2
+        checked("OnSelectionChange", call(store.sink, 4, []))
+        press(0x41)
+        press(0x1b)
+        if store.content() != full_text:
+            raise RuntimeError("取消組字時未完整還原非 BMP 字元")
+        store.start = store.end = len(store.text)
+        checked("OnSelectionChange", call(store.sink, 4, []))
+        print("非 BMP 字元：取消組字後完整還原。", flush=True)
 
     # 應用程式可終止目前 composition；之後的輸入必須重新開始。
     prefix = store.content()
