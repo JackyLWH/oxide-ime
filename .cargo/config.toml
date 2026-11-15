@@ -1,0 +1,5 @@
+[build]
+target-dir = "work/target"
+
+[alias]
+check-all = "check --all-targets --offline"
