@@ -339,7 +339,7 @@ fn text_service_lifecycle_and_native_tsf_manager() {
         // 尚未安裝此 CLSID 時，Windows 可能拒絕 advise；成功與失敗都必須可乾淨解除。
         let service_activation = (proc_vtbl.activate)(processor, real_manager.0, service_id);
         println!(
-            "unregistered service activation HRESULT: {:#010x}",
+            "direct activation outside TSF-managed lifetime HRESULT: {:#010x}",
             service_activation as u32
         );
         assert_eq!((proc_vtbl.deactivate)(processor), ffi::S_OK);

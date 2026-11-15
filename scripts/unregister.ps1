@@ -12,4 +12,15 @@ if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) {
 }
 $process = Start-Process -FilePath "$env:WINDIR\System32\regsvr32.exe" -ArgumentList @('/u', ('"{0}"' -f $dll)) -Wait -PassThru
 if ($process.ExitCode -ne 0) { throw "解除註冊失敗；regsvr32 結束碼：$($process.ExitCode)。" }
+$userClass = 'HKCU:\Software\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}'
+$userServer = Join-Path $userClass 'InprocServer32'
+if (Test-Path -LiteralPath $userServer) {
+    $userDll = (Get-Item -LiteralPath $userServer).GetValue('')
+    $projectRelease = Join-Path $outputs 'rust_ime_current.dll'
+    if ($userDll -eq $dll -or $userDll -eq $projectRelease) {
+        Remove-Item -LiteralPath $userClass -Recurse -Force
+    } else {
+        Write-Warning '使用者層級另有不同的 COM 設定，未自動移除。'
+    }
+}
 Write-Host '解除註冊成功；關閉使用過輸入法的應用程式後，Windows 才會釋放 DLL。'
