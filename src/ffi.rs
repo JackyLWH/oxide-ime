@@ -1,0 +1,242 @@
+//! 僅宣告原型所需的 Windows SDK COM ABI；介面順序依 msctf.h。
+#![allow(dead_code)]
+
+use std::ffi::c_void;
+
+pub type HResult = i32;
+pub type Raw = *mut c_void;
+pub const S_OK: HResult = 0;
+pub const S_FALSE: HResult = 1;
+pub const E_FAIL: HResult = 0x80004005u32 as i32;
+pub const E_NOINTERFACE: HResult = 0x80004002u32 as i32;
+pub const E_POINTER: HResult = 0x80004003u32 as i32;
+pub const E_UNEXPECTED: HResult = 0x8000ffffu32 as i32;
+pub const CLASS_E_NOAGGREGATION: HResult = 0x80040110u32 as i32;
+pub const CLASS_E_CLASSNOTAVAILABLE: HResult = 0x80040111u32 as i32;
+pub const RPC_E_CHANGED_MODE: HResult = 0x80010106u32 as i32;
+pub const TF_ES_SYNC: u32 = 0x1;
+pub const TF_ES_READWRITE: u32 = 0x6;
+pub const TF_IAS_NOQUERY: u32 = 0x1;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Guid {
+    pub data1: u32,
+    pub data2: u16,
+    pub data3: u16,
+    pub data4: [u8; 8],
+}
+
+impl Guid {
+    pub const fn new(data1: u32, data2: u16, data3: u16, data4: [u8; 8]) -> Self {
+        Self {
+            data1,
+            data2,
+            data3,
+            data4,
+        }
+    }
+}
+
+#[repr(C)]
+pub struct UnknownVtbl {
+    pub query: unsafe extern "system" fn(Raw, *const Guid, *mut Raw) -> HResult,
+    pub add_ref: unsafe extern "system" fn(Raw) -> u32,
+    pub release: unsafe extern "system" fn(Raw) -> u32,
+}
+
+#[repr(C)]
+pub struct ClassFactoryVtbl {
+    pub base: UnknownVtbl,
+    pub create_instance: unsafe extern "system" fn(Raw, Raw, *const Guid, *mut Raw) -> HResult,
+    pub lock_server: unsafe extern "system" fn(Raw, i32) -> HResult,
+}
+
+#[repr(C)]
+pub struct TextInputProcessorVtbl {
+    pub base: UnknownVtbl,
+    pub activate: unsafe extern "system" fn(Raw, Raw, u32) -> HResult,
+    pub deactivate: unsafe extern "system" fn(Raw) -> HResult,
+}
+
+#[repr(C)]
+pub struct KeyEventSinkVtbl {
+    pub base: UnknownVtbl,
+    pub on_set_focus: unsafe extern "system" fn(Raw, i32) -> HResult,
+    pub on_test_key_down: unsafe extern "system" fn(Raw, Raw, usize, isize, *mut i32) -> HResult,
+    pub on_test_key_up: unsafe extern "system" fn(Raw, Raw, usize, isize, *mut i32) -> HResult,
+    pub on_key_down: unsafe extern "system" fn(Raw, Raw, usize, isize, *mut i32) -> HResult,
+    pub on_key_up: unsafe extern "system" fn(Raw, Raw, usize, isize, *mut i32) -> HResult,
+    pub on_preserved_key: unsafe extern "system" fn(Raw, Raw, *const Guid, *mut i32) -> HResult,
+}
+
+#[repr(C)]
+pub struct KeyStrokeMgrVtbl {
+    pub base: UnknownVtbl,
+    pub advise: unsafe extern "system" fn(Raw, u32, Raw, i32) -> HResult,
+    pub unadvise: unsafe extern "system" fn(Raw, u32) -> HResult,
+}
+
+#[repr(C)]
+pub struct ContextVtbl {
+    pub base: UnknownVtbl,
+    pub request_edit_session:
+        unsafe extern "system" fn(Raw, u32, Raw, u32, *mut HResult) -> HResult,
+}
+
+#[repr(C)]
+pub struct EditSessionVtbl {
+    pub base: UnknownVtbl,
+    pub do_edit_session: unsafe extern "system" fn(Raw, u32) -> HResult,
+}
+
+#[repr(C)]
+pub struct InsertAtSelectionVtbl {
+    pub base: UnknownVtbl,
+    pub insert_text: unsafe extern "system" fn(Raw, u32, u32, *const u16, i32, *mut Raw) -> HResult,
+}
+
+#[repr(C)]
+pub struct ProfileMgrVtbl {
+    pub base: UnknownVtbl,
+    pub activate_profile: usize,
+    pub deactivate_profile: usize,
+    pub get_profile: usize,
+    pub enum_profiles: usize,
+    pub release_processor: usize,
+    pub register_profile: unsafe extern "system" fn(
+        Raw,
+        *const Guid,
+        u16,
+        *const Guid,
+        *const u16,
+        u32,
+        *const u16,
+        u32,
+        u32,
+        Raw,
+        u32,
+        i32,
+        u32,
+    ) -> HResult,
+    pub unregister_profile:
+        unsafe extern "system" fn(Raw, *const Guid, u16, *const Guid, u32) -> HResult,
+}
+
+#[repr(C)]
+pub struct CategoryMgrVtbl {
+    pub base: UnknownVtbl,
+    pub register_category:
+        unsafe extern "system" fn(Raw, *const Guid, *const Guid, *const Guid) -> HResult,
+    pub unregister_category:
+        unsafe extern "system" fn(Raw, *const Guid, *const Guid, *const Guid) -> HResult,
+}
+
+#[link(name = "uuid", kind = "static", modifiers = "-bundle")]
+extern "system" {
+    pub static IID_IUnknown: Guid;
+    pub static IID_IClassFactory: Guid;
+    pub static IID_ITfTextInputProcessor: Guid;
+    pub static IID_ITfKeyEventSink: Guid;
+    pub static IID_ITfKeystrokeMgr: Guid;
+    pub static IID_ITfEditSession: Guid;
+    pub static IID_ITfInsertAtSelection: Guid;
+    pub static IID_ITfInputProcessorProfileMgr: Guid;
+    pub static IID_ITfCategoryMgr: Guid;
+    pub static CLSID_TF_InputProcessorProfiles: Guid;
+    pub static CLSID_TF_CategoryMgr: Guid;
+    pub static GUID_TFCAT_TIP_KEYBOARD: Guid;
+}
+
+#[link(name = "ole32")]
+extern "system" {
+    pub fn CoInitializeEx(reserved: Raw, coinit: u32) -> HResult;
+    pub fn CoUninitialize();
+    pub fn CoCreateInstance(
+        clsid: *const Guid,
+        outer: Raw,
+        context: u32,
+        iid: *const Guid,
+        out: *mut Raw,
+    ) -> HResult;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    pub fn GetModuleFileNameW(module: Raw, filename: *mut u16, size: u32) -> u32;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    pub fn GetKeyState(key: i32) -> i16;
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    pub fn RegCreateKeyExW(
+        key: Raw,
+        subkey: *const u16,
+        reserved: u32,
+        class: *mut u16,
+        options: u32,
+        access: u32,
+        security: Raw,
+        result: *mut Raw,
+        disposition: *mut u32,
+    ) -> i32;
+    pub fn RegSetValueExW(
+        key: Raw,
+        name: *const u16,
+        reserved: u32,
+        kind: u32,
+        data: *const u8,
+        size: u32,
+    ) -> i32;
+    pub fn RegCloseKey(key: Raw) -> i32;
+    pub fn RegDeleteTreeW(key: Raw, subkey: *const u16) -> i32;
+}
+
+pub unsafe fn vtable<T>(object: Raw) -> &'static T {
+    &**(object as *const *const T)
+}
+
+pub unsafe fn query(object: Raw, iid: *const Guid) -> Result<Raw, HResult> {
+    let mut result = std::ptr::null_mut();
+    let hr = (vtable::<UnknownVtbl>(object).query)(object, iid, &mut result);
+    if hr < 0 {
+        Err(hr)
+    } else if result.is_null() {
+        Err(E_UNEXPECTED)
+    } else {
+        Ok(result)
+    }
+}
+
+pub unsafe fn add_ref(object: Raw) -> u32 {
+    (vtable::<UnknownVtbl>(object).add_ref)(object)
+}
+
+pub unsafe fn release(object: Raw) -> u32 {
+    (vtable::<UnknownVtbl>(object).release)(object)
+}
+
+pub struct ComPtr(pub Raw);
+impl Drop for ComPtr {
+    fn drop(&mut self) {
+        unsafe {
+            release(self.0);
+        }
+    }
+}
+
+pub unsafe fn create_instance(clsid: *const Guid, iid: *const Guid) -> Result<ComPtr, HResult> {
+    let mut result = std::ptr::null_mut();
+    let hr = CoCreateInstance(clsid, std::ptr::null_mut(), 1, iid, &mut result);
+    if hr < 0 {
+        Err(hr)
+    } else if result.is_null() {
+        Err(E_UNEXPECTED)
+    } else {
+        Ok(ComPtr(result))
+    }
+}

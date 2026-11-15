@@ -1,0 +1,351 @@
+//! 不修改系統設定：模擬文字服務宿主，並驗證真正的 Windows TSF 管理員可啟用。
+use std::mem::offset_of;
+use std::ptr;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use crate::ffi::{
+    self, ClassFactoryVtbl, ContextVtbl, EditSessionVtbl, Guid, HResult, InsertAtSelectionVtbl,
+    KeyEventSinkVtbl, KeyStrokeMgrVtbl, Raw, TextInputProcessorVtbl, UnknownVtbl,
+};
+use crate::{DllCanUnloadNow, DllGetClassObject, CLSID};
+
+#[repr(C)]
+struct FakeManager {
+    vtbl: *const KeyStrokeMgrVtbl,
+    refs: AtomicU32,
+    sink: Raw,
+    id: u32,
+}
+
+static MANAGER_VTBL: KeyStrokeMgrVtbl = KeyStrokeMgrVtbl {
+    base: UnknownVtbl {
+        query: manager_query,
+        add_ref: manager_add_ref,
+        release: manager_release,
+    },
+    advise: manager_advise,
+    unadvise: manager_unadvise,
+};
+
+unsafe extern "system" fn manager_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
+    *out = ptr::null_mut();
+    if *iid != ffi::IID_IUnknown && *iid != ffi::IID_ITfKeystrokeMgr {
+        return ffi::E_NOINTERFACE;
+    }
+    *out = this;
+    manager_add_ref(this);
+    ffi::S_OK
+}
+unsafe extern "system" fn manager_add_ref(this: Raw) -> u32 {
+    (*(this as *mut FakeManager))
+        .refs
+        .fetch_add(1, Ordering::SeqCst)
+        + 1
+}
+unsafe extern "system" fn manager_release(this: Raw) -> u32 {
+    (*(this as *mut FakeManager))
+        .refs
+        .fetch_sub(1, Ordering::SeqCst)
+        - 1
+}
+unsafe extern "system" fn manager_advise(
+    this: Raw,
+    id: u32,
+    sink: Raw,
+    foreground: i32,
+) -> HResult {
+    let manager = &mut *(this as *mut FakeManager);
+    assert_eq!(foreground, 1);
+    assert!(manager.sink.is_null());
+    manager.id = id;
+    manager.sink = sink;
+    ffi::add_ref(sink);
+    ffi::S_OK
+}
+unsafe extern "system" fn manager_unadvise(this: Raw, id: u32) -> HResult {
+    let manager = &mut *(this as *mut FakeManager);
+    assert_eq!(manager.id, id);
+    assert!(!manager.sink.is_null());
+    ffi::release(manager.sink);
+    manager.sink = ptr::null_mut();
+    ffi::S_OK
+}
+
+#[repr(C)]
+struct FakeContext {
+    context_vtbl: *const ContextVtbl,
+    insert_vtbl: *const InsertAtSelectionVtbl,
+    refs: AtomicU32,
+    request_fails: bool,
+    insertion_fails: bool,
+    writes: Vec<Vec<u16>>,
+}
+
+static CONTEXT_VTBL: ContextVtbl = ContextVtbl {
+    base: UnknownVtbl {
+        query: context_query,
+        add_ref: context_add_ref,
+        release: context_release,
+    },
+    request_edit_session: request_edit,
+};
+static INSERT_VTBL: InsertAtSelectionVtbl = InsertAtSelectionVtbl {
+    base: UnknownVtbl {
+        query: insert_query,
+        add_ref: insert_add_ref,
+        release: insert_release,
+    },
+    insert_text,
+};
+
+unsafe fn insert_owner(this: Raw) -> Raw {
+    (this as *mut u8)
+        .sub(offset_of!(FakeContext, insert_vtbl))
+        .cast()
+}
+unsafe extern "system" fn context_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
+    *out = ptr::null_mut();
+    if *iid == ffi::IID_IUnknown {
+        *out = this;
+    } else if *iid == ffi::IID_ITfInsertAtSelection {
+        *out = ptr::addr_of_mut!((*(this as *mut FakeContext)).insert_vtbl).cast();
+    } else {
+        return ffi::E_NOINTERFACE;
+    }
+    context_add_ref(this);
+    ffi::S_OK
+}
+unsafe extern "system" fn context_add_ref(this: Raw) -> u32 {
+    (*(this as *mut FakeContext))
+        .refs
+        .fetch_add(1, Ordering::SeqCst)
+        + 1
+}
+unsafe extern "system" fn context_release(this: Raw) -> u32 {
+    (*(this as *mut FakeContext))
+        .refs
+        .fetch_sub(1, Ordering::SeqCst)
+        - 1
+}
+unsafe extern "system" fn insert_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
+    context_query(insert_owner(this), iid, out)
+}
+unsafe extern "system" fn insert_add_ref(this: Raw) -> u32 {
+    context_add_ref(insert_owner(this))
+}
+unsafe extern "system" fn insert_release(this: Raw) -> u32 {
+    context_release(insert_owner(this))
+}
+unsafe extern "system" fn request_edit(
+    this: Raw,
+    id: u32,
+    edit: Raw,
+    flags: u32,
+    result: *mut HResult,
+) -> HResult {
+    assert_eq!(id, 73);
+    assert_eq!(flags, ffi::TF_ES_SYNC | ffi::TF_ES_READWRITE);
+    if (*(this as *mut FakeContext)).request_fails {
+        return ffi::E_FAIL;
+    }
+    *result = (ffi::vtable::<EditSessionVtbl>(edit).do_edit_session)(edit, 42);
+    ffi::S_OK
+}
+unsafe extern "system" fn insert_text(
+    this: Raw,
+    cookie: u32,
+    flags: u32,
+    text: *const u16,
+    len: i32,
+    range: *mut Raw,
+) -> HResult {
+    assert_eq!(cookie, 42);
+    assert_eq!(flags, ffi::TF_IAS_NOQUERY);
+    assert!(range.is_null());
+    let context = &mut *(insert_owner(this) as *mut FakeContext);
+    if context.insertion_fails {
+        return ffi::E_FAIL;
+    }
+    context
+        .writes
+        .push(std::slice::from_raw_parts(text, len as usize).to_vec());
+    ffi::S_OK
+}
+
+#[repr(C)]
+struct ThreadMgrVtbl {
+    base: UnknownVtbl,
+    activate: unsafe extern "system" fn(Raw, *mut u32) -> HResult,
+    deactivate: unsafe extern "system" fn(Raw) -> HResult,
+}
+
+#[repr(C)]
+struct ClientIdVtbl {
+    base: UnknownVtbl,
+    get_client_id: unsafe extern "system" fn(Raw, *const Guid, *mut u32) -> HResult,
+}
+
+#[link(name = "uuid", kind = "static", modifiers = "-bundle")]
+extern "system" {
+    static CLSID_TF_ThreadMgr: Guid;
+    static IID_ITfThreadMgr: Guid;
+    static IID_ITfClientId: Guid;
+}
+
+#[test]
+fn text_service_lifecycle_and_native_tsf_manager() {
+    unsafe {
+        assert_eq!(DllCanUnloadNow(), ffi::S_OK);
+        let mut factory = ptr::null_mut();
+        let wrong_clsid = Guid::new(0, 0, 0, [0; 8]);
+        assert_eq!(
+            DllGetClassObject(&wrong_clsid, &ffi::IID_IClassFactory, &mut factory),
+            ffi::CLASS_E_CLASSNOTAVAILABLE
+        );
+        assert!(factory.is_null());
+        assert_eq!(
+            DllGetClassObject(&CLSID, &ffi::IID_IClassFactory, &mut factory),
+            ffi::S_OK
+        );
+        assert_eq!(DllCanUnloadNow(), ffi::S_FALSE);
+
+        let factory_vtbl = ffi::vtable::<ClassFactoryVtbl>(factory);
+        let mut processor = ptr::null_mut();
+        assert_eq!(
+            (factory_vtbl.create_instance)(
+                factory,
+                factory,
+                &ffi::IID_ITfTextInputProcessor,
+                &mut processor
+            ),
+            ffi::CLASS_E_NOAGGREGATION
+        );
+        assert!(processor.is_null());
+        assert_eq!(
+            (factory_vtbl.create_instance)(
+                factory,
+                ptr::null_mut(),
+                &ffi::IID_ITfTextInputProcessor,
+                &mut processor
+            ),
+            ffi::S_OK
+        );
+        let sink = ffi::query(processor, &ffi::IID_ITfKeyEventSink).unwrap();
+        let identity = ffi::query(sink, &ffi::IID_IUnknown).unwrap();
+        assert_eq!(identity, processor);
+        ffi::release(identity);
+        let proc_vtbl = ffi::vtable::<TextInputProcessorVtbl>(processor);
+        let sink_vtbl = ffi::vtable::<KeyEventSinkVtbl>(sink);
+
+        let mut manager = FakeManager {
+            vtbl: &MANAGER_VTBL,
+            refs: AtomicU32::new(1),
+            sink: ptr::null_mut(),
+            id: 0,
+        };
+        let manager_ptr: Raw = (&mut manager as *mut FakeManager).cast();
+        assert_eq!((proc_vtbl.activate)(processor, manager_ptr, 73), ffi::S_OK);
+        assert_eq!(manager.sink, sink);
+        assert_eq!(
+            (proc_vtbl.activate)(processor, manager_ptr, 73),
+            ffi::E_UNEXPECTED
+        );
+
+        let mut context = FakeContext {
+            context_vtbl: &CONTEXT_VTBL,
+            insert_vtbl: &INSERT_VTBL,
+            refs: AtomicU32::new(1),
+            request_fails: false,
+            insertion_fails: false,
+            writes: Vec::new(),
+        };
+        let context_ptr: Raw = (&mut context as *mut FakeContext).cast();
+        let mut eaten = -1;
+        assert_eq!(
+            (sink_vtbl.on_test_key_down)(sink, context_ptr, 0x41, 0, &mut eaten),
+            ffi::S_OK
+        );
+        assert_eq!(eaten, 0);
+        assert_eq!(
+            (sink_vtbl.on_test_key_down)(sink, context_ptr, 0x78, 0, &mut eaten),
+            ffi::S_OK
+        );
+        assert_eq!(eaten, 1);
+        assert_eq!(
+            (sink_vtbl.on_key_down)(sink, context_ptr, 0x78, 0, &mut eaten),
+            ffi::S_OK
+        );
+        assert_eq!(eaten, 1);
+        assert_eq!(context.writes.len(), 1);
+        assert_eq!(
+            String::from_utf16(&context.writes[0]).unwrap(),
+            "測試：倉頡三代"
+        );
+        assert_eq!(
+            (sink_vtbl.on_test_key_up)(sink, context_ptr, 0x78, 0, &mut eaten),
+            ffi::S_OK
+        );
+        assert_eq!(eaten, 1);
+        assert_eq!(
+            (sink_vtbl.on_key_up)(sink, context_ptr, 0x78, 0, &mut eaten),
+            ffi::S_OK
+        );
+        assert_eq!(eaten, 1);
+        context.request_fails = true;
+        assert_eq!(
+            (sink_vtbl.on_key_down)(sink, context_ptr, 0x78, 0, &mut eaten),
+            ffi::S_OK
+        );
+        assert_eq!(eaten, 0);
+        context.request_fails = false;
+        context.insertion_fails = true;
+        assert_eq!(
+            (sink_vtbl.on_key_down)(sink, context_ptr, 0x78, 0, &mut eaten),
+            ffi::S_OK
+        );
+        assert_eq!(eaten, 0);
+        assert_eq!(context.writes.len(), 1);
+        assert_eq!(context.refs.load(Ordering::SeqCst), 1);
+        assert_eq!((proc_vtbl.deactivate)(processor), ffi::S_OK);
+        assert!(manager.sink.is_null());
+        assert_eq!(manager.refs.load(Ordering::SeqCst), 1);
+
+        // 另以 Windows 真實 TSF 管理員測試 advise / unadvise，不需註冊輸入法。
+        assert!(ffi::CoInitializeEx(ptr::null_mut(), 2) >= 0);
+        let real_manager = ffi::create_instance(&CLSID_TF_ThreadMgr, &IID_ITfThreadMgr).unwrap();
+        let thread_vtbl = ffi::vtable::<ThreadMgrVtbl>(real_manager.0);
+        let mut client_id = 0;
+        assert_eq!(
+            (thread_vtbl.activate)(real_manager.0, &mut client_id),
+            ffi::S_OK
+        );
+        assert_ne!(client_id, 0);
+        let client_id_mgr = ffi::query(real_manager.0, &IID_ITfClientId).unwrap();
+        let mut service_id = 0;
+        assert_eq!(
+            (ffi::vtable::<ClientIdVtbl>(client_id_mgr).get_client_id)(
+                client_id_mgr,
+                &CLSID,
+                &mut service_id
+            ),
+            ffi::S_OK
+        );
+        assert_ne!(service_id, 0);
+        ffi::release(client_id_mgr);
+        // 尚未安裝此 CLSID 時，Windows 可能拒絕 advise；成功與失敗都必須可乾淨解除。
+        let service_activation = (proc_vtbl.activate)(processor, real_manager.0, service_id);
+        println!(
+            "unregistered service activation HRESULT: {:#010x}",
+            service_activation as u32
+        );
+        assert_eq!((proc_vtbl.deactivate)(processor), ffi::S_OK);
+        assert_eq!((thread_vtbl.deactivate)(real_manager.0), ffi::S_OK);
+        drop(real_manager);
+        ffi::CoUninitialize();
+
+        ffi::release(sink);
+        ffi::release(processor);
+        ffi::release(factory);
+        assert_eq!(DllCanUnloadNow(), ffi::S_OK);
+    }
+}
