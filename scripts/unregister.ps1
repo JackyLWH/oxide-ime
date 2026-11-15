@@ -1,6 +1,12 @@
 #requires -RunAsAdministrator
 $ErrorActionPreference = 'Stop'
-$dll = Join-Path (Split-Path $PSScriptRoot -Parent) 'outputs\rust_ime.dll'
+$server = 'HKLM:\SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\InprocServer32'
+if (-not (Test-Path -LiteralPath $server)) { throw '找不到 rust-ime 的 COM 註冊。' }
+$dll = (Get-Item -LiteralPath $server).GetValue('')
+$outputs = [IO.Path]::GetFullPath((Join-Path (Split-Path $PSScriptRoot -Parent) 'outputs')) + [IO.Path]::DirectorySeparatorChar
+if (-not $dll -or -not [IO.Path]::GetFullPath($dll).StartsWith($outputs, [StringComparison]::OrdinalIgnoreCase)) {
+    throw '已註冊的 DLL 不在此專案的 outputs 目錄，停止解除註冊。'
+}
 if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) {
     throw "找不到註冊時使用的 DLL：$dll。"
 }

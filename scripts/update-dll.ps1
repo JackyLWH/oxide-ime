@@ -1,0 +1,25 @@
+#requires -RunAsAdministrator
+$ErrorActionPreference = 'Stop'
+$project = Split-Path $PSScriptRoot -Parent
+$outputs = [IO.Path]::GetFullPath((Join-Path $project 'outputs')) + [IO.Path]::DirectorySeparatorChar
+$newDll = (Resolve-Path -LiteralPath (Join-Path $outputs 'rust_ime_current.dll')).Path
+$server = 'HKLM:\SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\InprocServer32'
+$profile = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\LanguageProfile\0x00000404\{21A75529-20A1-4CF2-B7D8-1BB94267E1C9}'
+if (-not (Test-Path -LiteralPath $server) -or -not (Test-Path -LiteralPath $profile)) {
+    throw '找不到 rust-ime 原本的 COM 或 TSF 註冊。'
+}
+$oldDll = (Get-Item -LiteralPath $server).GetValue('')
+if (-not $oldDll -or -not [IO.Path]::GetFullPath($oldDll).StartsWith($outputs, [StringComparison]::OrdinalIgnoreCase)) {
+    throw '目前註冊的 DLL 不在此專案的 outputs 目錄，停止更新。'
+}
+$oldIcon = (Get-ItemProperty -LiteralPath $profile -Name IconFile).IconFile
+try {
+    Set-Item -LiteralPath $server -Value $newDll
+    Set-ItemProperty -LiteralPath $profile -Name IconFile -Value $newDll
+} catch {
+    Set-Item -LiteralPath $server -Value $oldDll
+    Set-ItemProperty -LiteralPath $profile -Name IconFile -Value $oldIcon
+    throw
+}
+Write-Host "已更新 rust-ime DLL：$newDll"
+Write-Host '請重新開啟要測試的程式；已開啟的程式可能仍載入舊版。'

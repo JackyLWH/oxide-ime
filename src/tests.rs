@@ -160,8 +160,10 @@ unsafe extern "system" fn insert_text(
     range: *mut Raw,
 ) -> HResult {
     assert_eq!(cookie, 42);
-    assert_eq!(flags, ffi::TF_IAS_NOQUERY);
-    assert!(range.is_null());
+    assert_eq!(flags, 0);
+    if range.is_null() {
+        return 0x80070057u32 as i32;
+    }
     let context = &mut *(insert_owner(this) as *mut FakeContext);
     if context.insertion_fails {
         return ffi::E_FAIL;
@@ -169,6 +171,8 @@ unsafe extern "system" fn insert_text(
     context
         .writes
         .push(std::slice::from_raw_parts(text, len as usize).to_vec());
+    ffi::add_ref(this);
+    *range = this;
     ffi::S_OK
 }
 

@@ -328,12 +328,17 @@ unsafe extern "system" fn do_edit_session(this: Raw, cookie: u32) -> HResult {
         Err(hr) => return hr,
     };
     let text: Vec<u16> = TEST_TEXT.encode_utf16().collect();
-    (ffi::vtable::<InsertAtSelectionVtbl>(insert.0).insert_text)(
+    let mut inserted_range = ptr::null_mut();
+    let hr = (ffi::vtable::<InsertAtSelectionVtbl>(insert.0).insert_text)(
         insert.0,
         cookie,
-        ffi::TF_IAS_NOQUERY,
+        0,
         text.as_ptr(),
         text.len() as i32,
-        ptr::null_mut(),
-    )
+        &mut inserted_range,
+    );
+    if !inserted_range.is_null() {
+        ffi::release(inserted_range);
+    }
+    hr
 }

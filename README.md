@@ -16,7 +16,7 @@
 ```powershell
 cargo test --offline -- --test-threads=1
 cargo build --release --offline
-Copy-Item .\work\target\release\rust_ime.dll .\outputs\rust_ime.dll
+Copy-Item .\work\target\release\rust_ime.dll .\outputs\rust_ime_current.dll
 ```
 
 測試包含 COM 類別工廠、文字服務生命週期、模擬 TSF 編輯成功及失敗，以及 Windows TSF 管理員初始化。
@@ -36,6 +36,6 @@ Copy-Item .\work\target\release\rust_ime.dll .\outputs\rust_ime.dll
 ## 解除註冊及重新建置
 
 先將輸入法切回原本的項目，在 Windows 語言選項中移除 **Rust IME（測試版）**，並關閉測試過的應用程式。以系統管理員 PowerShell 在專案目錄執行 `pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\unregister.ps1`；請關閉 regsvr32 的結果視窗。若 DLL 仍被其他程式使用，需關閉那些程式或登出後才能替換 DLL。
-再次安裝時先解除註冊，再重新建置、複製 DLL 並註冊；不可覆寫仍被載入的 DLL。
+再次安裝時先解除註冊，再重新建置、複製 DLL 並註冊；不可覆寫仍被載入的 DLL。若要將已註冊的舊版切換到新建置的 `outputs\rust_ime_current.dll`，以系統管理員執行 `pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\update-dll.ps1`，然後重新開啟測試程式。若目前註冊的已是 `rust_ime_current.dll` 且檔案仍被使用，需先關閉使用它的程式或登出，才能複製新版。
 
 程式只經 TSF 編輯介面一次提交文字，不模擬逐字按鍵，也不操作剪貼簿。原始 RIME 目錄在本階段只讀取設定，未修改或複製字庫。
