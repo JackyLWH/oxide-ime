@@ -43,6 +43,15 @@ class Point(c.Structure):
     _fields_ = [("x", t.LONG), ("y", t.LONG)]
 
 
+class Rect(c.Structure):
+    _fields_ = [("left", t.LONG), ("top", t.LONG), ("right", t.LONG), ("bottom", t.LONG)]
+
+
+u.GetWindowRect.argtypes = [t.PTR, c.POINTER(Rect)]
+u.WindowFromPoint.argtypes = [Point]
+u.WindowFromPoint.restype = t.PTR
+
+
 class Message(c.Structure):
     _fields_ = [("window", t.PTR), ("message", t.DWORD), ("wparam", c.c_size_t),
                 ("lparam", c.c_ssize_t), ("time", t.DWORD), ("point", Point), ("private", t.DWORD)]
@@ -164,7 +173,8 @@ def worker(dll_path, ui_less=False):
     t.checked("Context", t.call(document, 3, [t.DWORD, t.DWORD, t.PTR, t.PPTR, c.POINTER(t.DWORD)],
                                 client.value, 0, store.ptr, c.byref(context), c.byref(cookie)))
     t.checked("Push", t.call(document, 4, [t.PTR], context))
-    hwnd = u.CreateWindowExW(0x08000000, "STATIC", "隔離測試", 0x90000000,
+    # 測試宿主也必須能接收真正的滑鼠命中；STATIC 預設會穿透滑鼠。
+    hwnd = u.CreateWindowExW(0x08000000, "STATIC", "隔離測試", 0x90000100,
                              100, 100, 300, 100, None, None, None, None)
     if not hwnd:
         raise OSError(c.get_last_error(), "無法建立隔離測試視窗")
@@ -211,6 +221,12 @@ def worker(dll_path, ui_less=False):
             event(7, key)
 
     def click(window, x, y):
+        rect = Rect()
+        if not u.GetWindowRect(window, c.byref(rect)):
+            raise OSError(c.get_last_error(), "無法取得隔離視窗座標")
+        target = u.WindowFromPoint(Point(rect.left + x, rect.top + y))
+        if target != window:
+            raise RuntimeError("Windows 滑鼠命中測試未指向要點擊的視窗")
         if not u.PostMessageW(window, 0x201, 0, (y << 16) | x):
             raise OSError(c.get_last_error(), "無法傳送隔離滑鼠測試")
         message = Message()

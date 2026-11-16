@@ -8,6 +8,7 @@ use crate::font;
 const WS_POPUP: u32 = 0x80000000;
 const SS_CENTERIMAGE: u32 = 0x00000200;
 const SS_NOPREFIX: u32 = 0x00000080;
+const SS_NOTIFY: u32 = 0x00000100;
 const WS_EX_TOOLWINDOW: u32 = 0x00000080;
 const WS_EX_TOPMOST: u32 = 0x00000008;
 const WS_EX_NOACTIVATE: u32 = 0x08000000;
@@ -21,8 +22,10 @@ const GWLP_HWNDPARENT: i32 = -8;
 const GWLP_USERDATA: i32 = -21;
 const WM_PAINT: u32 = 0x000f;
 const WM_ERASEBKGND: u32 = 0x0014;
+const WM_MOUSEACTIVATE: u32 = 0x0021;
 const WM_TIMER: u32 = 0x0113;
 const WM_LBUTTONDOWN: u32 = 0x0201;
+const MA_NOACTIVATE: isize = 3;
 const COLOR_BACKGROUND: u32 = 0x00ff_ffff;
 const COLOR_BORDER: u32 = 0x00c4_c4c4;
 const COLOR_HIGHLIGHT: u32 = 0x00ce_7539; // Weasel 的 BGR 色碼。
@@ -414,6 +417,10 @@ unsafe extern "system" fn window_proc(
 ) -> isize {
     let model = GetWindowLongPtrW(window, GWLP_USERDATA) as *const PaintModel;
     if !model.is_null() {
+        if message == WM_MOUSEACTIVATE {
+            // STATIC 的預設程序可能回覆 MA_ACTIVATE，令宿主在點擊前終止組字。
+            return MA_NOACTIVATE;
+        }
         #[cfg(test)]
         if message == 0x0018 {
             let events = if wparam == 0 {
@@ -914,7 +921,8 @@ impl CandidateWindow {
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
             wide("STATIC").as_ptr(),
             wide("").as_ptr(),
-            WS_POPUP | SS_CENTERIMAGE | SS_NOPREFIX,
+            // STATIC 預設將滑鼠命中視為透明，必須開啟 SS_NOTIFY 才會收到實際點擊。
+            WS_POPUP | SS_CENTERIMAGE | SS_NOPREFIX | SS_NOTIFY,
             0,
             0,
             0,
@@ -1338,6 +1346,25 @@ mod tests {
             DeleteObject(region);
             let mut initial_rect = Rect::default();
             assert_ne!(GetWindowRect(window.window, &mut initial_rect), 0);
+            let item = window.model.items[0].rect;
+            let screen_x = initial_rect.left + (item.left + item.right) / 2;
+            let screen_y = initial_rect.top + (item.top + item.bottom) / 2;
+            let position = ((screen_y as u16 as usize) << 16) | screen_x as u16 as usize;
+            assert_eq!(
+                SendMessageW(window.window, 0x0084, 0, position as isize),
+                1,
+                "候選必須能通過 Windows 的滑鼠點擊位置測試"
+            );
+            assert_eq!(
+                SendMessageW(
+                    window.window,
+                    0x0021,
+                    0,
+                    (WM_LBUTTONDOWN as isize) << 16 | 1
+                ),
+                3,
+                "點擊候選時不可搶走文字區焦點"
+            );
             let changed = [CandidateView {
                 text: "較長的候選文字".into(),
                 selected: true,
