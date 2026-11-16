@@ -382,7 +382,7 @@ def main():
         (root / "outputs").mkdir()
         (root / "data" / "cangjie3.dict.yaml").write_text("---\n...\n日\ta\n曰\ta\n", encoding="utf-8")
         (root / "data" / "cangjie3_custom.dict.yaml").write_text("---\n...\n" + "長" * 30 + "\\n第二行\tzzz\n", encoding="utf-8")
-        dll = root / "outputs" / "rust_ime_stage10.dll"
+        dll = root / "outputs" / "rust_ime_stage11.dll"
         shutil.copy2(source, dll)
         failures = []
 
