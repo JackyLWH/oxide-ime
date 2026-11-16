@@ -31,7 +31,6 @@ const COLOR_BACKGROUND: u32 = 0x00ff_ffff;
 const COLOR_BORDER: u32 = 0x00e2_e2e2;
 const COLOR_SWITCH_BORDER: u32 = 0x00c4_c4c4;
 const COLOR_HIGHLIGHT: u32 = 0x00ce_7539; // Weasel 的 BGR 色碼。
-const COLOR_HIGHLIGHT_EDGE: u32 = 0x00e6_ba9c; // RGB #9CBAE6，Windows COLORREF 使用 BGR。
 const COLOR_TEXT: u32 = 0;
 const COLOR_PAGE: u32 = 0x0090_9090;
 const SRCCOPY: u32 = 0x00cc_0020;
@@ -89,7 +88,6 @@ struct PaintModel {
     border_width: i32,
     corner_diameter: i32,
     selection_corner_diameter: i32,
-    selection_edge: bool,
     clickable_count: usize,
     click_owner: Raw,
     click_handler: Option<unsafe fn(Raw, usize)>,
@@ -335,22 +333,8 @@ unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
     } else {
         FrameRect(dc, &bounds, border);
     }
-    // 先畫選取底色與單像素外緣，避免後一項的底色蓋住前一項的文字。
+    // 先畫選取底色，避免後一項的底色蓋住前一項的文字。
     for item in model.items.iter().filter(|item| item.selected) {
-        if model.selection_edge {
-            let rect = Rect {
-                left: item.rect.left - 1,
-                top: item.rect.top - 1,
-                right: item.rect.right + 1,
-                bottom: item.rect.bottom + 1,
-            };
-            fill_round_rect(
-                dc,
-                &rect,
-                model.selection_corner_diameter + 2,
-                COLOR_HIGHLIGHT_EDGE,
-            );
-        }
         fill_round_rect(
             dc,
             &item.rect,
@@ -577,7 +561,6 @@ impl CandidateWindow {
                 border_width: 1,
                 corner_diameter: 0,
                 selection_corner_diameter: 4,
-                selection_edge: false,
                 clickable_count: 0,
                 click_owner: ptr::null_mut(),
                 click_handler: None,
@@ -855,7 +838,6 @@ impl CandidateWindow {
             } else {
                 scale(4).max(2)
             };
-            self.model.selection_edge = rounded;
             if self.anchor.is_none() {
                 self.anchor = fallback_rect();
             }
@@ -1420,7 +1402,7 @@ mod tests {
                 COLOR_HIGHLIGHT
             );
             let center = (selected.left + selected.right) / 2;
-            assert_eq!(GetPixel(dc, center, selected.top - 1), 0x00e6_ba9c);
+            assert_eq!(GetPixel(dc, center, selected.top - 1), COLOR_BACKGROUND);
             assert_eq!(GetPixel(dc, center, selected.top - 2), COLOR_BACKGROUND);
             assert_eq!(
                 window.model.selection_corner_diameter,
@@ -1486,7 +1468,7 @@ mod tests {
                 (moved_rect.left, moved_rect.top)
             );
             window.update(&candidates, 0, None);
-            capture_if_requested(&window, "stage12-candidates.bmp");
+            capture_if_requested(&window, "stage13-candidates.bmp");
             let initial_show_events = window.model.show_events.get();
             let initial_hide_events = window.model.hide_events.get();
             for index in 0..20 {
@@ -1586,7 +1568,7 @@ mod tests {
             let position = ((second.top + 2) as isize) << 16 | (second.left + 2) as isize;
             SendMessageW(window.window, WM_LBUTTONDOWN, 0, position);
             assert_eq!(clicked.load(std::sync::atomic::Ordering::SeqCst), 2);
-            capture_if_requested(&window, "stage12-options.bmp");
+            capture_if_requested(&window, "stage13-options.bmp");
             window.show_mode(
                 false,
                 Some(Rect {
@@ -1598,9 +1580,9 @@ mod tests {
             );
             let len = GetWindowTextW(window.window, text.as_mut_ptr(), text.len() as i32);
             assert_eq!(String::from_utf16_lossy(&text[..len as usize]), "中");
-            assert!(window.model.corner_diameter > 0 && window.model.selection_edge);
+            assert!(window.model.corner_diameter > 0);
             assert_eq!(window.model.items[0].runs[0].font, window.cjk_font);
-            capture_if_requested(&window, "stage12-toast.bmp");
+            capture_if_requested(&window, "stage13-toast.bmp");
             let mut toast_rect = Rect::default();
             assert_ne!(GetWindowRect(window.window, &mut toast_rect), 0);
             assert!(toast_rect.left >= 101 && toast_rect.bottom <= 100);
