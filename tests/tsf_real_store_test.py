@@ -353,12 +353,13 @@ def run_with_multiline_fixture_if_needed(dll_path):
         copied_dll = fixture / "outputs" / dll_path.name
         shutil.copy2(dll_path, copied_dll)
         print("未找到自訂長文，改用 work 內隔離的測試詞條。", flush=True)
-        subprocess.run([sys.executable, str(Path(__file__).resolve()), str(copied_dll)], check=True)
+        subprocess.run([sys.executable, str(Path(__file__).resolve()), str(copied_dll), *sys.argv[2:]], check=True)
     return True
 
 
 def main():
-    dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/rust_ime_stage2.dll").resolve()
+    dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/rust_ime_stage3.dll").resolve()
+    stage3 = "--stage3" in sys.argv or dll_path.name.lower() == "rust_ime_stage3.dll"
     if run_with_multiline_fixture_if_needed(dll_path):
         return
     ole = c.WinDLL("ole32")
@@ -395,6 +396,37 @@ def main():
         raise RuntimeError("TSF 未建立正式版文字服務物件")
     hr, sink = query(proxy.processor, IKEYEVENTSINK)
     checked("Query key sink", hr)
+    mode_button = None
+    if stage3:
+        hr, bar = query(manager, guid("ba468c55-9956-4fb1-a59d-52a7dd7cc6aa"))
+        checked("Query language bar manager", hr)
+        item = PTR()
+        mode_guid = guid("2c77a81e-41cc-4178-a3a7-5f8a987568e6")
+        checked("Find input-mode item", call(bar, 4, [c.POINTER(Guid), PPTR], c.byref(mode_guid), c.byref(item)))
+        hr, mode_button = query(item, guid("28c7f1d0-de25-11d2-afdd-00105a2799b5"))
+        checked("Query input-mode button", hr)
+        release(item)
+        release(bar)
+        oleauto = c.WinDLL("oleaut32")
+        oleauto.SysStringLen.argtypes = [PTR]
+        oleauto.SysStringLen.restype = ULONG
+        oleauto.SysFreeString.argtypes = [PTR]
+        user32 = c.WinDLL("user32")
+        user32.DestroyIcon.argtypes = [PTR]
+
+        def mode_text():
+            value = PTR()
+            checked("Get mode text", call(mode_button, 11, [PPTR], c.byref(value)))
+            text = c.wstring_at(value, oleauto.SysStringLen(value))
+            oleauto.SysFreeString(value)
+            icon = PTR()
+            checked("Get mode icon", call(mode_button, 10, [PPTR], c.byref(icon)))
+            if not icon:
+                raise RuntimeError("輸入模式圖示為空")
+            user32.DestroyIcon(icon)
+            return text
+        if mode_text() != "英":
+            raise RuntimeError("輸入模式初始圖示不正確")
     def key_event(slot, key):
         eaten = LONG()
         hr = call(sink, slot, [PTR, c.c_size_t, c.c_ssize_t, c.POINTER(LONG)], context, key, 0, c.byref(eaten))
@@ -416,6 +448,8 @@ def main():
             raise RuntimeError("Shift 切換或按鍵釋放不符合預期")
 
     toggle()
+    if mode_button and mode_text() != "中":
+        raise RuntimeError("Shift 後輸入模式未同步更新")
     # 拿不到編輯鎖時不得吞掉按鍵，也不能留下半成品組字。
     store.fail_lock_once = True
     if key_event(4, 0x41) != 1 or key_event(6, 0x41) != 0 or store.content():
@@ -567,7 +601,75 @@ def main():
     if not store.content().endswith(expected + "日㸓a"):
         raise RuntimeError("失去輸入焦點時未提交未完成的原碼")
 
+    if mode_button:
+        prefix = store.content()
+        press(0x73)  # F4
+        press(0x36)  # 中式標點
+        press(0x73)
+        press(0xbe)  # .
+        if store.content() != prefix + "。":
+            raise RuntimeError("F4 切換中式標點後未正確寫入")
+        press(0xdb)  # [：標點候選
+        if not store.content().endswith("。「"):
+            raise RuntimeError("中式標點候選未正確組字")
+        press(0x32)
+        if store.content() != prefix + "。【":
+            raise RuntimeError("中式標點選字不正確")
+        press(0x73)
+        press(0x35)  # 全角
+        press(0x73)
+        press(0x31)
+        if not store.content().endswith("。【１"):
+            raise RuntimeError("全角數字未正確寫入")
+        toggle()
+        if mode_text() != "英":
+            raise RuntimeError("英文模式圖示未同步更新")
+        press(0x41)
+        if not store.content().endswith("。【１ａ"):
+            raise RuntimeError("英文模式全角字母未正確寫入")
+        toggle()
+        if mode_text() != "中":
+            raise RuntimeError("切回中文時模式圖示未更新")
+        press(0x73)
+        press(0x35)  # 半角
+        press(0x32)  # 全字
+        press(0x33)  # 簡體輸出
+        press(0x31)  # 同音選項只切換狀態
+        press(0x73)
+        for letter in "mls":
+            press(ord(letter.upper()))
+        press(0x20)
+        if not store.content().endswith("。【１ａ𠀀"):
+            raise RuntimeError("切換全字後，補充平面漢字未完整上屏")
+        for letter in "shike":
+            press(ord(letter.upper()))
+        press(0x20)
+        if not store.content().endswith("𠀀发"):
+            raise RuntimeError("簡體模式未將繁體候選轉為簡體")
+        press(0x73)
+        press(0x33)  # 繁體：原文直出
+        press(0x73)
+        for letter in "shike":
+            press(ord(letter.upper()))
+        press(0x20)
+        if not store.content().endswith("𠀀发髮"):
+            raise RuntimeError("繁體模式未保留原文")
+        press(0x73)
+        press(0x34)
+        if mode_text() != "英":
+            raise RuntimeError("F4 選擇英文時，輸入模式圖示未同步")
+        press(0x34)
+        if mode_text() != "中":
+            raise RuntimeError("F4 選擇中文時，輸入模式圖示未同步")
+        press(0x73)
+        press(0x41)
+        checked("Click input-mode icon", call(mode_button, 7, [LONG, c.c_int64, PTR], 2, 0, None))
+        if mode_text() != "英" or not store.content().endswith("𠀀发髮a"):
+            raise RuntimeError("點擊模式圖示未提交原碼並切換英文")
+        print("PASS: F4、中英文狀態及全半角／標點切換。", flush=True)
+
     release(sink)
+    release(mode_button)
     checked("SetFocus(NULL)", call(manager, 8, [PTR], None))
     checked("Pop", call(document, 5, [DWORD], 1))
     release(context)

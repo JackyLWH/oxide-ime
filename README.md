@@ -2,13 +2,13 @@
 
 以 Rust 和 Windows 原生 Text Services Framework（TSF）製作的 x64 個人倉頡三代輸入法。倉頡碼表、自訂詞條、按鍵與候選顯示參考本機原有 RIME 設定；原 RIME 目錄只作唯讀參考。
 
-目前已完成倉頡查字、基本候選窗、選字與翻頁、退格、取消、中英切換及自訂長文／多行詞條。候選只顯示縮略文字，上屏時透過 TSF 一次寫入完整內容，不模擬逐字按鍵，也不使用剪貼簿。
+目前已完成倉頡查字、Google 配色候選窗、選字與翻頁、退格、取消、中英切換、F4 設定選單及自訂長文／多行詞條。候選只顯示縮略文字，上屏時透過 TSF 一次寫入完整內容，不模擬逐字按鍵，也不使用剪貼簿。
 
-已編譯的第二階段 DLL 為 `outputs\rust_ime_stage2.dll`；本機已切換到此版本，並由使用者確認可正常打字。已實機驗證 F9 的第一階段 `outputs\rust_ime_current.dll` 保留作回退之用；第二階段使用實際倉頡功能，不再使用 F9 固定文字測試。
+目前電腦已安裝、並由使用者確認可正常打字的版本為 `outputs\rust_ime_stage2.dll`。新版 `outputs\rust_ime_stage3.dll` 加入中英狀態、Shift 提示、Google 配色與 F4 設定；須依下列步驟切換及實機測試。兩個舊版 DLL 留作回退之用。
 
 ## 更新及測試
 
-本機已完成更新；以下命令及測試步驟保留作重新安裝或日後驗證之用。
+以下命令會將本機註冊切換至新版，並加入 Windows 輸入指示器所需的 TSF 類別。
 
 1. 在系統管理員 PowerShell 執行以下命令。此命令切換註冊指向，不覆蓋正在使用的舊 DLL。
 
@@ -17,24 +17,29 @@
    ```
 
 2. 完全關閉並重新開啟 Notepad++ 或 Windows 記事本，開新空白文件，點進文字區，用 **Win+Space** 選擇 **Rust IME（測試版）**。建議先關閉 Caps Lock。
-3. 預設為英文模式：先單獨按一次 **Shift** 切換中文。按 `a`，預編輯應顯示「日」，候選窗首兩個應為「日」「曰」；按 `2` 應上屏「曰」。再按 `a`、**Page Down**、`1`，應上屏「昌」。
+3. 預設為英文模式：先單獨按一次 **Shift** 切換中文。檢查 Windows 輸入法旁的「中／英」圖示有否更新，以及文字游標右上方有否短暫顯示「中」或「英」。按 `a`，預編輯應顯示「日」，白底藍色選中項的候選窗首兩個應為「日」「曰」；按 `2` 應上屏「曰」。再按 `a`、**Page Down**、`1`，應上屏「昌」。
 4. 按 `a`、`b`，按 **Backspace** 應退回一碼；按 **Esc** 應取消未完成組字。若先選取文件已有文字，再輸入 `a` 並按 Esc，原選取文字應還原。
 5. 按 `a` 後單獨按 **Shift**，應上屏原始碼 `a` 並切回英文；接著輸入英文字母應直接上屏。再次單獨按 Shift 可切回中文。
 6. 參照 `data\cangjie3_custom.dict.yaml` 中一筆含 `\n` 的自訂詞條，輸入其編碼並選字。候選窗只應顯示縮略文字，上屏後應是完整長文且有換行。可在記事本與 Notepad++ 各測一次。
+7. 按 **F4** 開啟六項設定，可按 `1`–`6` 或滑鼠點選，也可用方向鍵及空白鍵／Enter 切換；再按 F4 或 Esc 關閉。選「全字」後輸入 `mls`，首個候選應可選到「𠀀」；選「簡」後輸入 `shike` 並按空白鍵，應輸出「发」，切回「繁」後同碼選字應保留「髮」。
+8. F4 將「標點」切到「。，」後，按句號應輸出「。」；將「字形」切到「全角」後，未組字時按 `1` 應輸出「１」。同音搜尋的選項可以切換，但目前不會啟動同音搜尋。
 
-如需暫時回到第一階段，關閉測試程式，以系統管理員 PowerShell 執行以下命令，再重新開啟程式：
+測試後可按需要把選項切回「香港字」「繁」「半角」「．，」。
+
+如需暫時回到原本已驗證可打字的第二階段，關閉測試程式，以系統管理員 PowerShell 執行以下命令，再重新開啟程式：
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\general\rust-ime-20261116-055114\scripts\update-dll.ps1" -Version current
+pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\general\rust-ime-20261116-055114\scripts\update-dll.ps1" -Version stage2
 ```
 
-全新安裝時，可先建置並將 DLL 放到 `outputs\rust_ime_stage2.dll`，再以系統管理員執行 `scripts\register.ps1`。如 Windows 選單尚未出現此輸入法，至「設定 → 時間與語言 → 語言與地區」的繁體中文語言選項新增鍵盤，必要時登出再登入。
+全新安裝時，可先建置並將 DLL 放到 `outputs\rust_ime_stage3.dll`，再以系統管理員執行 `scripts\register.ps1`。如 Windows 選單尚未出現此輸入法，至「設定 → 時間與語言 → 語言與地區」的繁體中文語言選項新增鍵盤，必要時登出再登入。
 
 ## 按鍵
 
 | 按鍵 | 行為 |
 | --- | --- |
 | 單獨 Shift；或 Ctrl+Shift+2 | 切換中英。中文組字中切到英文時，先提交原始編碼。 |
+| F4 | 開啟或關閉六項設定；選單內可用 1–6、方向鍵及空白鍵／Enter 操作。 |
 | a–z | 中文模式下輸入倉頡碼；支援現有碼表的編碼補全。 |
 | 1、2 或空白鍵 | 選取本頁第一、第二個候選，或以空白鍵選目前候選。 |
 | 左／上、右／下 | 移動目前候選。 |
@@ -42,7 +47,9 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\gen
 | Backspace、Esc | 刪除最後一碼、取消組字。 |
 | Enter | 提交原始編碼，保留輸入時的英文字母大小寫。 |
 
-中英模式依參考設定預設為英文；目前沒有獨立的中英狀態圖示。一般候選窗位於文字插入點附近；若應用程式沒有提供文字位置，會嘗試使用系統插入點或該控制項的角落。32 位元程式、應用程式容器、特殊保護欄位，以及尚未列出的 RIME 擴充功能不在此原型的保證範圍。
+中英模式依參考設定預設為英文。右下角由 Windows 原生輸入指示器顯示「中／英」；按 Shift 時，插入點右上方另有短暫提示。一般候選窗位於文字插入點附近；若應用程式沒有提供文字位置，會嘗試使用系統插入點或該控制項的角落。32 位元程式、應用程式容器、特殊保護欄位，以及尚未列出的 RIME 擴充功能不在此原型的保證範圍。
+
+「香港字」依原 RIME 規則保留基本多文種平面及 U+1F000–U+1FFFF 的字元；「全字」解除此過濾。「簡」只將原文繁轉簡；「繁」直接輸出原文，不進行簡轉繁。全角及標點依原有設定轉換，部分中文標點會提供候選。
 
 ## 自訂詞條
 
@@ -58,6 +65,8 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\gen
 
 開發環境已確認：Windows x64、rustup 1.29.3、rustc 1.100.0、Cargo 1.100.0、`x86_64-pc-windows-msvc` 目標、MSVC 14.52.37025 的 x64 建置工具及 Windows SDK 10.0.26100.0。缺少項目：**無**；也不需下載 Rust 套件。建置及驗證的原始輸出放在 `work/`。
 
+開發時曾以 Scoop 安裝 OpenCC 1.4.2，將原 RIME 繁簡字典唯讀轉出供 Rust 內建；輸入法執行時不依賴 OpenCC 程式或 DLL。
+
 ```powershell
 cargo fmt --check
 cargo test --offline -- --test-threads=1
@@ -71,10 +80,10 @@ cargo build --release --offline
 cargo test --offline candidate_window_shows_and_hides_without_activation -- --ignored --test-threads=1
 ```
 
-註冊過此輸入法且已備妥第二階段 DLL 後，可執行 `python .\tests\tsf_real_store_test.py`。此測試在獨立程序載入第二階段 DLL，使用 Windows TSF 管理員與記憶體文字儲存，直接呼叫文字服務按鍵處理；它驗證實際碼表、選字、取消、切換、多行詞條的一次完整寫入、編輯失敗後的文字保留，以及宿主終止組字後重新輸入，不操作使用者文件或剪貼簿。若自訂字庫沒有多行長詞，測試會在 `work/` 建立隔離副本加入測試詞條，完成後移除副本。
+註冊過此輸入法且已備妥新版 DLL 後，可執行 `python .\tests\tsf_real_store_test.py`。此測試在獨立程序載入新版 DLL，使用 Windows TSF 管理員與記憶體文字儲存，直接呼叫文字服務按鍵處理；它驗證實際碼表、F4 設定、中英模式圖示、選字、取消、切換、多行詞條的一次完整寫入、編輯失敗後的文字保留，以及宿主終止組字後重新輸入，不操作使用者文件或剪貼簿。若自訂字庫沒有多行長詞，測試會在 `work/` 建立隔離副本加入測試詞條，完成後移除副本。
 
 自動測試不能取代上面的實機鍵盤與候選窗測試。發行版連結時目前會出現 MSVC 的 LNK4104 匯出符號警告，但 DLL 建置與自動測試均成功。
 
-兩個版本的 DLL 都已放在 `outputs/` 時，也可執行 `pwsh -NoProfile -File .\tests\update_dll_test.ps1`，以模擬登錄值驗證更新及失敗回復；測試不修改真正的登錄。
+可執行 `pwsh -NoProfile -File .\tests\update_dll_test.ps1`，以模擬登錄值驗證更新及失敗回復；測試不修改真正的登錄。
 
 重新產生 DLL 後，不要直接覆蓋正在使用或已註冊的檔案；先確認 DLL 未被載入，或使用新檔名並相應更新註冊腳本。解除註冊時先切回原輸入法、關閉使用過的程式，並以系統管理員執行 `scripts\unregister.ps1`。

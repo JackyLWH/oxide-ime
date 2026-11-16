@@ -1,15 +1,21 @@
 #requires -RunAsAdministrator
 param(
-    [ValidateSet('stage2', 'current')]
-    [string]$Version = 'stage2'
+    [ValidateSet('stage3', 'stage2', 'current')]
+    [string]$Version = 'stage3'
 )
 $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
 $outputs = [IO.Path]::GetFullPath((Join-Path $project 'outputs')) + [IO.Path]::DirectorySeparatorChar
-$filename = if ($Version -eq 'current') { 'rust_ime_current.dll' } else { 'rust_ime_stage2.dll' }
+$filename = switch ($Version) {
+    'current' { 'rust_ime_current.dll' }
+    'stage2' { 'rust_ime_stage2.dll' }
+    'stage3' { 'rust_ime_stage3.dll' }
+}
 $newDll = (Resolve-Path -LiteralPath (Join-Path $outputs $filename)).Path
+$stage3Dll = (Resolve-Path -LiteralPath (Join-Path $outputs 'rust_ime_stage3.dll')).Path
 $server = 'HKLM:\SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\InprocServer32'
 $profile = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\LanguageProfile\0x00000404\{21A75529-20A1-4CF2-B7D8-1BB94267E1C9}'
+$trayCategory = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\Category\Category\{25504FB4-7BAB-4BC1-9C69-CF81890F0EF5}\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}'
 if (-not (Test-Path -LiteralPath $server) -or -not (Test-Path -LiteralPath $profile)) {
     throw '找不到 rust-ime 原本的 COM 或 TSF 註冊。'
 }
@@ -18,12 +24,28 @@ if (-not $oldDll -or -not [IO.Path]::GetFullPath($oldDll).StartsWith($outputs, [
     throw '目前註冊的 DLL 不在此專案的 outputs 目錄，停止更新。'
 }
 $oldIcon = (Get-ItemProperty -LiteralPath $profile -Name IconFile).IconFile
+$oldTray = Test-Path -LiteralPath $trayCategory
+$newTray = $Version -eq 'stage3'
+$trayChanged = $false
+function Set-TraySupport([bool]$Enabled) {
+    $argsList = @('/s', '/n')
+    if (-not $Enabled) { $argsList += '/u' }
+    $argsList += '/i'
+    $argsList += ('"{0}"' -f $stage3Dll)
+    $process = Start-Process -FilePath "$env:WINDIR\System32\regsvr32.exe" -ArgumentList $argsList -Wait -PassThru
+    if ($process.ExitCode -ne 0) { throw "更新輸入指示器類別失敗；regsvr32 結束碼：$($process.ExitCode)。" }
+}
 try {
+    if ($oldTray -ne $newTray) {
+        Set-TraySupport $newTray
+        $trayChanged = $true
+    }
     Set-Item -LiteralPath $server -Value $newDll
     Set-ItemProperty -LiteralPath $profile -Name IconFile -Value $newDll
 } catch {
     Set-Item -LiteralPath $server -Value $oldDll
     Set-ItemProperty -LiteralPath $profile -Name IconFile -Value $oldIcon
+    if ($trayChanged) { Set-TraySupport $oldTray }
     throw
 }
 $userClass = 'HKCU:\Software\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}'
