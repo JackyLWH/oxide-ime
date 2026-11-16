@@ -19,6 +19,8 @@
 | `work/` | 建置快取和診斷結果；舊階段文字紀錄放在 `work/history/`。 |
 | `backups/` | 安裝前的系統設定及其他備份。 |
 
+`work/rime-oracle/` 是本機 RIME 的隔離比對副本，包含個人字典及設定；`work/` 不納入 Git。
+
 ## 更新及測試
 
 以下命令會將本機註冊切換至新版，並加入 Windows 輸入指示器、UIElement 及沉浸式模式所需的 TSF 類別。
