@@ -14,7 +14,6 @@ const WM_SETFONT: u32 = 0x0030;
 const SW_HIDE: i32 = 0;
 const SW_SHOWNOACTIVATE: i32 = 4;
 const SWP_NOACTIVATE: u32 = 0x0010;
-const SWP_SHOWWINDOW: u32 = 0x0040;
 const LOGPIXELSY: i32 = 90;
 const GWLP_WNDPROC: i32 = -4;
 const GWLP_USERDATA: i32 = -21;
@@ -26,6 +25,8 @@ const COLOR_BACKGROUND: u32 = 0x00ff_ffff;
 const COLOR_BORDER: u32 = 0x00e2_e2e2;
 const COLOR_HIGHLIGHT: u32 = 0x00ce_7539; // Weasel 的 BGR 色碼。
 const COLOR_TEXT: u32 = 0;
+const COLOR_PAGE: u32 = 0x0090_9090;
+const SRCCOPY: u32 = 0x00cc_0020;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -57,16 +58,27 @@ struct PaintItem {
     selected: bool,
 }
 
+struct PaintPage {
+    text: Vec<u16>,
+    rect: Rect,
+}
+
 struct PaintModel {
     original_proc: isize,
     font: Raw,
+    page_font: Raw,
     items: Vec<PaintItem>,
+    page: Option<PaintPage>,
     width: i32,
     height: i32,
     padding: i32,
     clickable_count: usize,
     click_owner: Raw,
     click_handler: Option<unsafe fn(Raw, usize)>,
+    #[cfg(test)]
+    show_events: std::cell::Cell<usize>,
+    #[cfg(test)]
+    hide_events: std::cell::Cell<usize>,
 }
 
 #[repr(C)]
@@ -108,6 +120,8 @@ extern "system" {
     ) -> Raw;
     fn DestroyWindow(window: Raw) -> i32;
     fn ShowWindow(window: Raw, command: i32) -> i32;
+    fn IsWindowVisible(window: Raw) -> i32;
+    fn GetWindowRect(window: Raw, rect: *mut Rect) -> i32;
     fn SetWindowTextW(window: Raw, text: *const u16) -> i32;
     fn SendMessageW(window: Raw, message: u32, wparam: usize, lparam: isize) -> isize;
     fn SetWindowPos(window: Raw, after: Raw, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
@@ -161,6 +175,20 @@ extern "system" {
     fn GetTextExtentPoint32W(dc: Raw, text: *const u16, count: i32, size: *mut Size) -> i32;
     fn CreateSolidBrush(color: u32) -> Raw;
     fn CreatePen(style: i32, width: i32, color: u32) -> Raw;
+    fn CreateCompatibleDC(dc: Raw) -> Raw;
+    fn DeleteDC(dc: Raw) -> i32;
+    fn CreateCompatibleBitmap(dc: Raw, width: i32, height: i32) -> Raw;
+    fn BitBlt(
+        dest: Raw,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        source: Raw,
+        source_x: i32,
+        source_y: i32,
+        rop: u32,
+    ) -> i32;
     fn SetTextColor(dc: Raw, color: u32) -> u32;
     fn SetBkMode(dc: Raw, mode: i32) -> i32;
     fn RoundRect(
@@ -183,19 +211,122 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
 }
 
-fn label(candidates: &[CandidateView], page: usize, has_next: bool) -> String {
+fn label(candidates: &[CandidateView], page: usize) -> String {
     let mut parts = Vec::new();
     for (index, candidate) in candidates.iter().enumerate() {
         parts.push(format!("{}. {}", index + 1, candidate.text));
     }
-    if page > 0 || has_next {
-        parts.push(format!(
-            "  {}{}",
-            page + 1,
-            if has_next { " ›" } else { "" }
-        ));
-    }
+    parts.push(format!("第 {} 頁", page + 1));
     parts.join("   ")
+}
+
+unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
+    let bounds = Rect {
+        left: 0,
+        top: 0,
+        right: model.width,
+        bottom: model.height,
+    };
+    let background = CreateSolidBrush(COLOR_BACKGROUND);
+    let border = CreateSolidBrush(COLOR_BORDER);
+    let highlighted = CreateSolidBrush(COLOR_HIGHLIGHT);
+    let pen = CreatePen(0, 1, COLOR_HIGHLIGHT);
+    FillRect(dc, &bounds, background);
+    FrameRect(dc, &bounds, border);
+    let mut old_font = if model.font.is_null() {
+        ptr::null_mut()
+    } else {
+        SelectObject(dc, model.font)
+    };
+    SetBkMode(dc, 1); // TRANSPARENT
+    for item in &model.items {
+        if item.selected {
+            let old_brush = SelectObject(dc, highlighted);
+            let old_pen = SelectObject(dc, pen);
+            RoundRect(
+                dc,
+                item.rect.left,
+                item.rect.top,
+                item.rect.right,
+                item.rect.bottom,
+                4,
+                4,
+            );
+            SelectObject(dc, old_pen);
+            SelectObject(dc, old_brush);
+        }
+        SetTextColor(
+            dc,
+            if item.selected {
+                COLOR_BACKGROUND
+            } else {
+                COLOR_TEXT
+            },
+        );
+        let mut text_rect = item.rect;
+        text_rect.left += model.padding;
+        text_rect.right -= model.padding;
+        DrawTextW(
+            dc,
+            item.text.as_ptr(),
+            (item.text.len() - 1) as i32,
+            &mut text_rect,
+            0x0000_0020 | 0x0000_0004 | 0x0000_0800,
+        );
+    }
+    if let Some(page) = &model.page {
+        if !model.page_font.is_null() {
+            let previous = SelectObject(dc, model.page_font);
+            if old_font.is_null() {
+                old_font = previous;
+            }
+        }
+        SetTextColor(dc, COLOR_PAGE);
+        let mut rect = page.rect;
+        DrawTextW(
+            dc,
+            page.text.as_ptr(),
+            (page.text.len() - 1) as i32,
+            &mut rect,
+            0x0000_0020 | 0x0000_0002 | 0x0000_0008 | 0x0000_0800,
+        );
+    }
+    if !old_font.is_null() {
+        SelectObject(dc, old_font);
+    }
+    DeleteObject(pen);
+    DeleteObject(highlighted);
+    DeleteObject(border);
+    DeleteObject(background);
+}
+
+unsafe fn paint_buffered(dc: Raw, model: &PaintModel) {
+    let memory = CreateCompatibleDC(dc);
+    if memory.is_null() {
+        paint_contents(dc, model);
+        return;
+    }
+    let bitmap = CreateCompatibleBitmap(dc, model.width, model.height);
+    if bitmap.is_null() {
+        DeleteDC(memory);
+        paint_contents(dc, model);
+        return;
+    }
+    let previous = SelectObject(memory, bitmap);
+    if previous.is_null() || previous as isize == -1 {
+        DeleteObject(bitmap);
+        DeleteDC(memory);
+        paint_contents(dc, model);
+        return;
+    }
+    paint_contents(memory, model);
+    let copied = BitBlt(dc, 0, 0, model.width, model.height, memory, 0, 0, SRCCOPY);
+    SelectObject(memory, previous);
+    DeleteObject(bitmap);
+    DeleteDC(memory);
+    if copied == 0 {
+        paint_contents(dc, model);
+    }
 }
 
 unsafe extern "system" fn window_proc(
@@ -206,6 +337,15 @@ unsafe extern "system" fn window_proc(
 ) -> isize {
     let model = GetWindowLongPtrW(window, GWLP_USERDATA) as *const PaintModel;
     if !model.is_null() {
+        #[cfg(test)]
+        if message == 0x0018 {
+            let events = if wparam == 0 {
+                &(*model).hide_events
+            } else {
+                &(*model).show_events
+            };
+            events.set(events.get() + 1);
+        }
         if message == WM_LBUTTONDOWN {
             let x = (lparam as u16 as i16) as i32;
             let y = ((lparam >> 16) as u16 as i16) as i32;
@@ -239,67 +379,7 @@ unsafe extern "system" fn window_proc(
             let mut paint: PaintStruct = std::mem::zeroed();
             let dc = BeginPaint(window, &mut paint);
             if !dc.is_null() {
-                let model = &*model;
-                let bounds = Rect {
-                    left: 0,
-                    top: 0,
-                    right: model.width,
-                    bottom: model.height,
-                };
-                let background = CreateSolidBrush(COLOR_BACKGROUND);
-                let border = CreateSolidBrush(COLOR_BORDER);
-                let highlighted = CreateSolidBrush(COLOR_HIGHLIGHT);
-                let pen = CreatePen(0, 1, COLOR_HIGHLIGHT);
-                FillRect(dc, &bounds, background);
-                FrameRect(dc, &bounds, border);
-                let old_font = if model.font.is_null() {
-                    ptr::null_mut()
-                } else {
-                    SelectObject(dc, model.font)
-                };
-                SetBkMode(dc, 1); // TRANSPARENT
-                for item in &model.items {
-                    if item.selected {
-                        let old_brush = SelectObject(dc, highlighted);
-                        let old_pen = SelectObject(dc, pen);
-                        RoundRect(
-                            dc,
-                            item.rect.left,
-                            item.rect.top,
-                            item.rect.right,
-                            item.rect.bottom,
-                            4,
-                            4,
-                        );
-                        SelectObject(dc, old_pen);
-                        SelectObject(dc, old_brush);
-                    }
-                    SetTextColor(
-                        dc,
-                        if item.selected {
-                            COLOR_BACKGROUND
-                        } else {
-                            COLOR_TEXT
-                        },
-                    );
-                    let mut text_rect = item.rect;
-                    text_rect.left += model.padding;
-                    text_rect.right -= model.padding;
-                    DrawTextW(
-                        dc,
-                        item.text.as_ptr(),
-                        (item.text.len() - 1) as i32,
-                        &mut text_rect,
-                        0x0000_0020 | 0x0000_0004 | 0x0000_0800,
-                    );
-                }
-                if !old_font.is_null() {
-                    SelectObject(dc, old_font);
-                }
-                DeleteObject(pen);
-                DeleteObject(highlighted);
-                DeleteObject(border);
-                DeleteObject(background);
+                paint_buffered(dc, &*model);
             }
             EndPaint(window, &paint);
             return 0;
@@ -312,8 +392,15 @@ unsafe extern "system" fn window_proc(
 pub(crate) struct CandidateWindow {
     window: Raw,
     font: Raw,
+    page_font: Raw,
     anchor: Option<Rect>,
     model: Box<PaintModel>,
+}
+
+enum WindowContent {
+    Candidates(usize),
+    Switches,
+    Mode,
 }
 
 impl CandidateWindow {
@@ -321,17 +408,24 @@ impl CandidateWindow {
         Self {
             window: ptr::null_mut(),
             font: ptr::null_mut(),
+            page_font: ptr::null_mut(),
             anchor: None,
             model: Box::new(PaintModel {
                 original_proc: 0,
                 font: ptr::null_mut(),
+                page_font: ptr::null_mut(),
                 items: Vec::new(),
+                page: None,
                 width: 0,
                 height: 0,
                 padding: 2,
                 clickable_count: 0,
                 click_owner: ptr::null_mut(),
                 click_handler: None,
+                #[cfg(test)]
+                show_events: std::cell::Cell::new(0),
+                #[cfg(test)]
+                hide_events: std::cell::Cell::new(0),
             }),
         }
     }
@@ -359,26 +453,17 @@ impl CandidateWindow {
         &mut self,
         candidates: &[CandidateView],
         page: usize,
-        has_next: bool,
         anchor: Option<Rect>,
     ) {
-        let mut items: Vec<(String, bool)> = candidates
+        let items: Vec<(String, bool)> = candidates
             .iter()
             .enumerate()
             .map(|(i, candidate)| (format!("{}. {}", i + 1, candidate.text), candidate.selected))
             .collect();
-        if page > 0 || has_next {
-            items.push((
-                format!("{}{}", page + 1, if has_next { " ›" } else { "" }),
-                false,
-            ));
-        }
         self.update_items(
             &items,
-            candidates.len(),
-            false,
-            false,
-            &label(candidates, page, has_next),
+            WindowContent::Candidates(page),
+            &label(candidates, page),
             anchor,
         );
     }
@@ -399,28 +484,20 @@ impl CandidateWindow {
             .map(|(s, _)| s.as_str())
             .collect::<Vec<_>>()
             .join("  ");
-        self.update_items(&items, switches.len(), true, false, &accessible, anchor);
+        self.update_items(&items, WindowContent::Switches, &accessible, anchor);
     }
 
     pub(crate) fn show_mode(&mut self, ascii: bool, anchor: Option<Rect>) {
         let label = if ascii { "英" } else { "中" };
         self.anchor = None;
-        self.update_items(&[(label.to_owned(), true)], 0, false, true, label, anchor);
+        self.update_items(
+            &[(label.to_owned(), true)],
+            WindowContent::Mode,
+            label,
+            anchor,
+        );
         unsafe {
-            if self.window.is_null() {
-                return;
-            }
-            if let Some(rect) = self.anchor.or_else(|| fallback_rect()) {
-                let (x, y) = fit_above_right(rect, self.model.width, self.model.height);
-                SetWindowPos(
-                    self.window,
-                    (-1isize) as Raw,
-                    x,
-                    y,
-                    self.model.width,
-                    self.model.height,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
+            if !self.window.is_null() && IsWindowVisible(self.window) != 0 {
                 KillTimer(self.window, 1);
                 SetTimer(self.window, 1, 1200, ptr::null_mut());
             }
@@ -430,9 +507,7 @@ impl CandidateWindow {
     fn update_items(
         &mut self,
         items: &[(String, bool)],
-        clickable_count: usize,
-        vertical: bool,
-        compact: bool,
+        content: WindowContent,
         accessible: &str,
         anchor: Option<Rect>,
     ) {
@@ -449,8 +524,8 @@ impl CandidateWindow {
             if !self.ensure_window() {
                 return;
             }
-            let text = wide(accessible);
-            let _ = SetWindowTextW(self.window, text.as_ptr());
+            let vertical = matches!(content, WindowContent::Switches);
+            let compact = matches!(content, WindowContent::Mode);
             let dc = GetDC(self.window);
             if dc.is_null() {
                 return;
@@ -495,16 +570,33 @@ impl CandidateWindow {
                     x += item_width + gap;
                 }
             }
+            let page = if let WindowContent::Candidates(page) = content {
+                let text = wide(&(page + 1).to_string());
+                let previous = if self.page_font.is_null() {
+                    ptr::null_mut()
+                } else {
+                    SelectObject(dc, self.page_font)
+                };
+                let mut size = Size::default();
+                GetTextExtentPoint32W(dc, text.as_ptr(), (text.len() - 1) as i32, &mut size);
+                if !previous.is_null() {
+                    SelectObject(dc, previous);
+                }
+                Some((text, size))
+            } else {
+                None
+            };
             if !old.is_null() {
                 SelectObject(dc, old);
             }
             ReleaseDC(self.window, dc);
             let width = if vertical {
-                max_width + margin_x * 2
+                (max_width + margin_x * 2).max(scale(160))
             } else {
-                x - gap + margin_x
-            }
-            .max(scale(if compact { 0 } else { 160 }));
+                let right = x - gap;
+                let page_width = page.as_ref().map_or(0, |(_, size)| size.cx + scale(7));
+                right + margin_x.max(page_width)
+            };
             let height = if vertical {
                 y - gap + margin_y
             } else {
@@ -516,7 +608,20 @@ impl CandidateWindow {
                 }
             }
             self.model.items = paint_items;
-            self.model.clickable_count = clickable_count.min(items.len());
+            self.model.page = page.map(|(text, size)| {
+                let right = width - scale(4).max(1);
+                let bottom = height - scale(3).max(1);
+                PaintPage {
+                    text,
+                    rect: Rect {
+                        left: right - size.cx,
+                        top: bottom - size.cy,
+                        right,
+                        bottom,
+                    },
+                }
+            });
+            self.model.clickable_count = if compact { 0 } else { items.len() };
             self.model.width = width;
             self.model.height = height;
             self.model.padding = padding;
@@ -524,18 +629,34 @@ impl CandidateWindow {
                 self.hide();
                 return;
             };
-            let (x, y) = fit_to_monitor(rect, width, height);
-            SetWindowPos(
-                self.window,
-                (-1isize) as Raw,
-                x,
-                y,
-                width,
-                height,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
+            let (x, y) = if compact {
+                fit_above_right(rect, width, height)
+            } else {
+                fit_to_monitor(rect, width, height)
+            };
+            let mut current = Rect::default();
+            if GetWindowRect(self.window, &mut current) == 0
+                || current.left != x
+                || current.top != y
+                || current.right - current.left != width
+                || current.bottom - current.top != height
+            {
+                SetWindowPos(
+                    self.window,
+                    (-1isize) as Raw,
+                    x,
+                    y,
+                    width,
+                    height,
+                    SWP_NOACTIVATE,
+                );
+            }
+            let text = wide(accessible);
+            let _ = SetWindowTextW(self.window, text.as_ptr());
             InvalidateRect(self.window, ptr::null(), 0);
-            ShowWindow(self.window, SW_SHOWNOACTIVATE);
+            if IsWindowVisible(self.window) == 0 {
+                ShowWindow(self.window, SW_SHOWNOACTIVATE);
+            }
         }
     }
 
@@ -597,6 +718,24 @@ impl CandidateWindow {
             self.model.font = self.font;
             SendMessageW(self.window, WM_SETFONT, self.font as usize, 1);
         }
+        let page_height = -((9 * dpi.max(1) + 36) / 72);
+        self.page_font = CreateFontW(
+            page_height,
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            wide("Segoe UI").as_ptr(),
+        );
+        self.model.page_font = self.page_font;
         true
     }
 }
@@ -609,6 +748,9 @@ impl Drop for CandidateWindow {
             }
             if !self.font.is_null() {
                 DeleteObject(self.font);
+            }
+            if !self.page_font.is_null() {
+                DeleteObject(self.page_font);
             }
         }
     }
@@ -751,6 +893,7 @@ mod tests {
         fn GetWindowLongPtrW(window: Raw, index: i32) -> isize;
         fn UpdateWindow(window: Raw) -> i32;
         fn GetWindowRect(window: Raw, rect: *mut Rect) -> i32;
+        fn GetGuiResources(process: Raw, flags: u32) -> u32;
         fn PeekMessageW(message: *mut Message, window: Raw, min: u32, max: u32, remove: u32)
             -> i32;
         fn DispatchMessageW(message: *const Message) -> isize;
@@ -758,6 +901,10 @@ mod tests {
     #[link(name = "gdi32")]
     extern "system" {
         fn GetPixel(dc: Raw, x: i32, y: i32) -> u32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> Raw;
     }
 
     unsafe fn capture_if_requested(window: &CandidateWindow, name: &str) {
@@ -793,7 +940,7 @@ mod tests {
         std::fs::write(root.join(name), bytes).unwrap();
     }
     #[test]
-    fn labels_mark_the_selected_item_without_changing_its_text() {
+    fn accessible_label_contains_the_page_without_an_arrow() {
         let views = vec![
             CandidateView {
                 text: "日".into(),
@@ -804,7 +951,8 @@ mod tests {
                 selected: false,
             },
         ];
-        assert_eq!(label(&views, 0, true), "1. 日   2. 長詞…     1 ›");
+        assert_eq!(label(&views, 0), "1. 日   2. 長詞…   第 1 頁");
+        assert_eq!(label(&views, 12), "1. 日   2. 長詞…   第 13 頁");
     }
 
     #[test]
@@ -861,7 +1009,6 @@ mod tests {
             window.update(
                 &candidates,
                 0,
-                true,
                 Some(Rect {
                     left: 100,
                     top: 100,
@@ -879,8 +1026,18 @@ mod tests {
             let len = GetWindowTextW(window.window, text.as_mut_ptr(), text.len() as i32);
             assert_eq!(
                 String::from_utf16_lossy(&text[..len as usize]),
-                "1. 日   2. 曰     1 ›"
+                "1. 日   2. 曰   第 1 頁"
             );
+            let page = window.model.page.as_ref().unwrap();
+            assert_eq!(
+                String::from_utf16_lossy(&page.text[..page.text.len() - 1]),
+                "1"
+            );
+            assert!(page.rect.left >= window.model.items[1].rect.right);
+            assert!(page.rect.bottom < window.model.height);
+            assert!(page.rect.top > window.model.items[1].rect.top);
+            let candidate_rect = window.model.items[1].rect;
+            assert!(page.rect.bottom - page.rect.top < candidate_rect.bottom - candidate_rect.top);
             UpdateWindow(window.window);
             let dc = GetDC(window.window);
             assert!(!dc.is_null());
@@ -891,13 +1048,37 @@ mod tests {
                 COLOR_HIGHLIGHT
             );
             ReleaseDC(window.window, dc);
-            capture_if_requested(&window, "stage3-candidates.bmp");
+            capture_if_requested(&window, "stage4-candidates.bmp");
+            let initial_show_events = window.model.show_events.get();
+            let initial_hide_events = window.model.hide_events.get();
+            for page_number in [1, 2, 130, 1, 2, 1] {
+                window.update(&candidates, page_number - 1, None);
+                assert_ne!(IsWindowVisible(window.window), 0);
+                assert_eq!(window.model.show_events.get(), initial_show_events);
+                assert_eq!(window.model.hide_events.get(), initial_hide_events);
+                let page = window.model.page.as_ref().unwrap();
+                assert_eq!(
+                    String::from_utf16_lossy(&page.text[..page.text.len() - 1]),
+                    page_number.to_string()
+                );
+                assert!(page.rect.left >= window.model.items[1].rect.right);
+            }
+            UpdateWindow(window.window);
+            let gdi_before = GetGuiResources(GetCurrentProcess(), 0);
+            for page in 0..200 {
+                window.update(&candidates, page % 3, None);
+                UpdateWindow(window.window);
+            }
+            let gdi_after = GetGuiResources(GetCurrentProcess(), 0);
+            assert!(gdi_before > 0 && gdi_after <= gdi_before + 1);
+            assert_eq!(window.model.show_events.get(), initial_show_events);
+            assert_eq!(window.model.hide_events.get(), initial_hide_events);
             let original = format!("{}\n第二行", "長".repeat(30));
             let long = [CandidateView {
                 text: crate::engine::preview(&original),
                 selected: true,
             }];
-            window.update(&long, 0, false, None);
+            window.update(&long, 0, None);
             let len = GetWindowTextW(window.window, text.as_mut_ptr(), text.len() as i32);
             let displayed = String::from_utf16_lossy(&text[..len as usize]);
             assert!(displayed.contains('…'));
@@ -942,7 +1123,7 @@ mod tests {
             let position = ((second.top + 2) as isize) << 16 | (second.left + 2) as isize;
             SendMessageW(window.window, WM_LBUTTONDOWN, 0, position);
             assert_eq!(clicked.load(std::sync::atomic::Ordering::SeqCst), 2);
-            capture_if_requested(&window, "stage3-options.bmp");
+            capture_if_requested(&window, "stage4-options.bmp");
             window.show_mode(
                 false,
                 Some(Rect {
@@ -954,7 +1135,7 @@ mod tests {
             );
             let len = GetWindowTextW(window.window, text.as_mut_ptr(), text.len() as i32);
             assert_eq!(String::from_utf16_lossy(&text[..len as usize]), "中");
-            capture_if_requested(&window, "stage3-toast.bmp");
+            capture_if_requested(&window, "stage4-toast.bmp");
             let mut toast_rect = Rect::default();
             assert_ne!(GetWindowRect(window.window, &mut toast_rect), 0);
             assert!(toast_rect.left >= 101 && toast_rect.bottom <= 100);

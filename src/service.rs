@@ -395,15 +395,12 @@ unsafe fn update_window(service: *mut TextService, anchor: Option<Rect>) {
     };
     let candidates = session.candidates();
     let page = session.page();
-    let has_next = session.has_next_page();
     if session.menu_open {
         (*service)
             .window
             .update_switches(&session.switch_items(), anchor);
     } else {
-        (*service)
-            .window
-            .update(&candidates, page, has_next, anchor);
+        (*service).window.update(&candidates, page, anchor);
     }
 }
 
