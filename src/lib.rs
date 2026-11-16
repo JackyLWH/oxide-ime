@@ -10,6 +10,7 @@ mod engine;
 mod ffi;
 mod registration;
 mod service;
+mod simplify;
 
 #[cfg(test)]
 mod tests;
