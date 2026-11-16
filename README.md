@@ -4,7 +4,7 @@
 
 目前已完成倉頡查字、Google 配色候選窗、選字與翻頁、退格、取消、中英切換、F4 設定選單及自訂長文／多行詞條。候選只顯示縮略文字，上屏時透過 TSF 一次寫入完整內容，不模擬逐字按鍵，也不使用剪貼簿。
 
-目前電腦已安裝 `outputs\rust_ime_stage4.dll`。新版 `outputs\rust_ime_stage5.dll` 加入固定位置、圓角灰框、指定字型、字典重新載入，以及較完整的 TSF UIElement 相容性；需依下列步驟更新及實機驗證。舊版 DLL 留作回退之用。
+目前電腦已安裝 `outputs\rust_ime_stage5.dll`。此版加入固定位置、圓角灰框、指定字型、字典重新載入，以及 TSF UIElement 相容性；實機驗證進行中。舊版 DLL 留作回退之用。
 
 ## 更新及測試
 
@@ -85,6 +85,8 @@ cargo test --offline candidate_window_shows_and_hides_without_activation -- --ig
 ```
 
 註冊過此輸入法且已備妥新版 DLL 後，可執行 `python .\tests\tsf_real_store_test.py`。此測試在獨立程序載入新版 DLL，以 Windows TSF 管理員、記憶體文字儲存及 `work/` 內的字典副本驗證輸入與重新載入，不修改使用者文件或剪貼簿。另可執行 `python .\tests\tsf_mouse_test.py .\outputs\rust_ime_stage5.dll`，在不可見的獨立桌面驗證滑鼠選字、焦點取消，以及宿主自行繪製 UIElement 的情況。
+
+新版已註冊後，可執行 `python .\tests\tsf_uiless_activation_test.py`，驗證 Windows 在只接受 UIElement 的 TSF 執行緒啟用輸入法並處理中文組字。
 
 自動測試不能取代上面的實機鍵盤與候選窗測試。發行版連結時目前會出現 MSVC 的 LNK4104 匯出符號警告，但 DLL 建置與自動測試均成功。
 
