@@ -2,11 +2,11 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $fixture = Join-Path $root 'work\update-fixture'
 New-Item -ItemType Directory -Force -Path (Join-Path $fixture 'outputs'), (Join-Path $fixture 'scripts') | Out-Null
-foreach ($name in @('rust_ime_current.dll', 'rust_ime_stage2.dll', 'rust_ime_stage3.dll', 'rust_ime_stage4.dll', 'rust_ime_stage5.dll', 'rust_ime_stage6.dll', 'rust_ime_stage7.dll', 'rust_ime_stage8.dll')) {
+foreach ($name in @('rust_ime_current.dll', 'rust_ime_stage2.dll', 'rust_ime_stage3.dll', 'rust_ime_stage4.dll', 'rust_ime_stage5.dll', 'rust_ime_stage6.dll', 'rust_ime_stage7.dll', 'rust_ime_stage8.dll', 'rust_ime_stage9.dll')) {
     Set-Content -LiteralPath (Join-Path $fixture "outputs\$name") -Value 'test' -Encoding utf8
 }
 $global:fakeOld = Join-Path $fixture 'outputs\rust_ime_stage2.dll'
-$global:fakeNew = Join-Path $fixture 'outputs\rust_ime_stage8.dll'
+$global:fakeNew = Join-Path $fixture 'outputs\rust_ime_stage9.dll'
 $global:fakeStage7 = Join-Path $fixture 'outputs\rust_ime_stage7.dll'
 $global:fakePrevious = Join-Path $fixture 'outputs\rust_ime_stage6.dll'
 $global:fakeServer = $global:fakeOld
@@ -21,6 +21,7 @@ $global:fakeImmersiveExists = $false
 $global:fakeUserExists = $true
 $global:fakeUserDll = $global:fakeOld
 $global:trayChanges = 0
+$global:rejectLegacyHelpers = $false
 
 function Test-Path {
     param($LiteralPath, $PathType)
@@ -41,6 +42,13 @@ function Get-Item {
     }
     Microsoft.PowerShell.Management\Get-Item -LiteralPath $LiteralPath
 }
+function Resolve-Path {
+    param($LiteralPath)
+    if ($global:rejectLegacyHelpers -and (Split-Path -Leaf $LiteralPath) -in @('rust_ime_stage6.dll', 'rust_ime_stage7.dll')) {
+        throw '全新安裝不應依賴舊 DLL。'
+    }
+    Microsoft.PowerShell.Management\Resolve-Path -LiteralPath $LiteralPath
+}
 function Get-ItemProperty {
     param($LiteralPath, $Name)
     [pscustomobject]@{ IconFile = $global:fakeIcon }
@@ -56,6 +64,7 @@ function Set-ItemProperty {
 }
 function Start-Process {
     param($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru)
+    if ($ArgumentList[-1] -ne ('"{0}"' -f $global:fakeNew)) { throw '更新類別時未使用目前版本的 DLL。' }
     if ($ArgumentList -contains '/i:uielement') {
         if ($global:failUiOnce) { $global:failUiOnce = $false; return [pscustomobject]@{ ExitCode = 1 } }
         $global:fakeUiExists = $ArgumentList -notcontains '/u'
@@ -105,6 +114,18 @@ if (-not $global:fakeTrayExists -or -not $global:fakeUiExists -or $global:fakeIm
 if ($global:fakeServer -ne $global:fakeNew -or -not $global:fakeTrayExists -or -not $global:fakeUiExists -or -not $global:fakeImmersiveExists -or $global:trayChanges -ne 1) {
     throw '從前一版更新時應保留輸入指示器類別。'
 }
+& $copy -Version stage5
+if (-not $global:fakeTrayExists -or -not $global:fakeUiExists -or $global:fakeImmersiveExists) {
+    throw 'stage5 的輸入指示器及 UIElement 類別不正確。'
+}
+& $copy -Version stage4
+if (-not $global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists) {
+    throw 'stage4 的輸入指示器及 UIElement 類別不正確。'
+}
+& $copy -Version stage3
+if (-not $global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists) {
+    throw 'stage3 的輸入指示器及 UIElement 類別不正確。'
+}
 & $copy -Version stage2
 if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld) {
     throw '回退選項未還原兩個指向。'
@@ -137,6 +158,12 @@ catch { if ($_.Exception.Message -notmatch 'tray 類別失敗') { throw } }
 if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld -or $global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists) {
     throw '類別更新失敗時不應改變原有設定。'
 }
+$global:rejectLegacyHelpers = $true
+& $copy
+if ($global:fakeServer -ne $global:fakeNew -or -not $global:fakeTrayExists -or -not $global:fakeUiExists -or -not $global:fakeImmersiveExists) {
+    throw '缺少舊版 DLL 時應仍能更新至目前版本。'
+}
+$global:rejectLegacyHelpers = $false
 $global:fakeServer = 'C:\Windows\unrelated.dll'
 $global:fakeIcon = $global:fakeOld
 try { & $copy; throw '不屬於專案的舊 DLL 未被拒絕。' }

@@ -1,6 +1,7 @@
 """在獨立程序中，以 Windows 真正的 TSF 管理員與記憶體文字儲存驗證正式 DLL。"""
 import ctypes as c
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -361,9 +362,11 @@ def run_with_multiline_fixture_if_needed(dll_path, force=False):
 
 
 def main():
-    dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/rust_ime_stage8.dll").resolve()
-    stage5 = "--stage5" in sys.argv or dll_path.name.lower() in {"rust_ime_stage5.dll", "rust_ime_stage6.dll", "rust_ime_stage7.dll", "rust_ime_stage8.dll"}
-    stage3 = stage5 or "--stage3" in sys.argv or dll_path.name.lower() in {"rust_ime_stage3.dll", "rust_ime_stage4.dll"}
+    dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/rust_ime_stage9.dll").resolve()
+    version = re.fullmatch(r"rust_ime_stage(\d+)\.dll", dll_path.name.lower())
+    stage = int(version.group(1)) if version else 0
+    stage5 = "--stage5" in sys.argv or stage >= 5
+    stage3 = stage5 or "--stage3" in sys.argv or stage >= 3
     if "--reload-fixture" not in sys.argv and run_with_multiline_fixture_if_needed(dll_path, force=stage5):
         return
     ole = c.WinDLL("ole32")

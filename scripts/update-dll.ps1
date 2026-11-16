@@ -1,21 +1,13 @@
 #requires -RunAsAdministrator
 param(
-    [ValidateSet('stage8', 'stage7', 'stage6', 'stage5', 'stage4', 'stage3', 'stage2', 'current')]
-    [string]$Version = 'stage8'
+    [ValidateSet('stage9', 'stage8', 'stage7', 'stage6', 'stage5', 'stage4', 'stage3', 'stage2', 'current')]
+    [string]$Version = 'stage9'
 )
 $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
 $outputs = [IO.Path]::GetFullPath((Join-Path $project 'outputs')) + [IO.Path]::DirectorySeparatorChar
-$filename = switch ($Version) {
-    'current' { 'rust_ime_current.dll' }
-    'stage2' { 'rust_ime_stage2.dll' }
-    'stage3' { 'rust_ime_stage3.dll' }
-    'stage4' { 'rust_ime_stage4.dll' }
-    'stage5' { 'rust_ime_stage5.dll' }
-    'stage6' { 'rust_ime_stage6.dll' }
-    'stage7' { 'rust_ime_stage7.dll' }
-    'stage8' { 'rust_ime_stage8.dll' }
-}
+$filename = "rust_ime_$Version.dll"
+$stage = if ($Version -eq 'current') { 0 } else { [int]$Version.Substring(5) }
 $newDll = (Resolve-Path -LiteralPath (Join-Path $outputs $filename)).Path
 $server = 'HKLM:\SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\InprocServer32'
 $profile = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\LanguageProfile\0x00000404\{21A75529-20A1-4CF2-B7D8-1BB94267E1C9}'
@@ -31,14 +23,15 @@ if (-not $oldDll -or -not [IO.Path]::GetFullPath($oldDll).StartsWith($outputs, [
 }
 $oldIcon = (Get-ItemProperty -LiteralPath $profile -Name IconFile).IconFile
 $oldTray = Test-Path -LiteralPath $trayCategory
-$newTray = $Version -in @('stage3', 'stage4', 'stage5', 'stage6', 'stage7', 'stage8')
+$newTray = $stage -ge 3
 $oldUi = Test-Path -LiteralPath $uiCategory
-$newUi = $Version -in @('stage5', 'stage6', 'stage7', 'stage8')
+$newUi = $stage -ge 5
 $oldImmersive = Test-Path -LiteralPath $immersiveCategory
-$newImmersive = $Version -in @('stage7', 'stage8')
-$trayDll = if ($newTray) { $newDll } else { $oldDll }
-$uiDll = if ($oldUi -ne $newUi) { (Resolve-Path -LiteralPath (Join-Path $outputs 'rust_ime_stage6.dll')).Path } else { $null }
-$immersiveDll = if ($oldImmersive -ne $newImmersive) { (Resolve-Path -LiteralPath (Join-Path $outputs 'rust_ime_stage7.dll')).Path } else { $null }
+$newImmersive = $stage -ge 7
+# 目前版本支援全部類別，更新或回退時不必依賴其他歷史 DLL。
+$capabilityDll = if ($oldTray -ne $newTray -or $oldUi -ne $newUi -or $oldImmersive -ne $newImmersive) {
+    (Resolve-Path -LiteralPath (Join-Path $outputs 'rust_ime_stage9.dll')).Path
+} else { $null }
 $trayChanged = $false
 $uiChanged = $false
 $immersiveChanged = $false
@@ -52,15 +45,15 @@ function Set-Capability([bool]$Enabled, [string]$Name, [string]$Dll) {
 }
 try {
     if ($oldTray -ne $newTray) {
-        Set-Capability $newTray 'tray' $trayDll
+        Set-Capability $newTray 'tray' $capabilityDll
         $trayChanged = $true
     }
     if ($oldUi -ne $newUi) {
-        Set-Capability $newUi 'uielement' $uiDll
+        Set-Capability $newUi 'uielement' $capabilityDll
         $uiChanged = $true
     }
     if ($oldImmersive -ne $newImmersive) {
-        Set-Capability $newImmersive 'immersive' $immersiveDll
+        Set-Capability $newImmersive 'immersive' $capabilityDll
         $immersiveChanged = $true
     }
     Set-Item -LiteralPath $server -Value $newDll
@@ -68,9 +61,9 @@ try {
 } catch {
     Set-Item -LiteralPath $server -Value $oldDll
     Set-ItemProperty -LiteralPath $profile -Name IconFile -Value $oldIcon
-    if ($immersiveChanged) { Set-Capability $oldImmersive 'immersive' $immersiveDll }
-    if ($uiChanged) { Set-Capability $oldUi 'uielement' $uiDll }
-    if ($trayChanged) { Set-Capability $oldTray 'tray' $trayDll }
+    if ($immersiveChanged) { Set-Capability $oldImmersive 'immersive' $capabilityDll }
+    if ($uiChanged) { Set-Capability $oldUi 'uielement' $capabilityDll }
+    if ($trayChanged) { Set-Capability $oldTray 'tray' $capabilityDll }
     throw
 }
 $userClass = 'HKCU:\Software\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}'
