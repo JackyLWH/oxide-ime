@@ -1,7 +1,7 @@
 #requires -RunAsAdministrator
 param(
-    [ValidateSet('stage7', 'stage6', 'stage5', 'stage4', 'stage3', 'stage2', 'current')]
-    [string]$Version = 'stage7'
+    [ValidateSet('stage8', 'stage7', 'stage6', 'stage5', 'stage4', 'stage3', 'stage2', 'current')]
+    [string]$Version = 'stage8'
 )
 $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
@@ -14,6 +14,7 @@ $filename = switch ($Version) {
     'stage5' { 'rust_ime_stage5.dll' }
     'stage6' { 'rust_ime_stage6.dll' }
     'stage7' { 'rust_ime_stage7.dll' }
+    'stage8' { 'rust_ime_stage8.dll' }
 }
 $newDll = (Resolve-Path -LiteralPath (Join-Path $outputs $filename)).Path
 $server = 'HKLM:\SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\InprocServer32'
@@ -30,11 +31,11 @@ if (-not $oldDll -or -not [IO.Path]::GetFullPath($oldDll).StartsWith($outputs, [
 }
 $oldIcon = (Get-ItemProperty -LiteralPath $profile -Name IconFile).IconFile
 $oldTray = Test-Path -LiteralPath $trayCategory
-$newTray = $Version -in @('stage3', 'stage4', 'stage5', 'stage6', 'stage7')
+$newTray = $Version -in @('stage3', 'stage4', 'stage5', 'stage6', 'stage7', 'stage8')
 $oldUi = Test-Path -LiteralPath $uiCategory
-$newUi = $Version -in @('stage5', 'stage6', 'stage7')
+$newUi = $Version -in @('stage5', 'stage6', 'stage7', 'stage8')
 $oldImmersive = Test-Path -LiteralPath $immersiveCategory
-$newImmersive = $Version -eq 'stage7'
+$newImmersive = $Version -in @('stage7', 'stage8')
 $trayDll = if ($newTray) { $newDll } else { $oldDll }
 $uiDll = if ($oldUi -ne $newUi) { (Resolve-Path -LiteralPath (Join-Path $outputs 'rust_ime_stage6.dll')).Path } else { $null }
 $immersiveDll = if ($oldImmersive -ne $newImmersive) { (Resolve-Path -LiteralPath (Join-Path $outputs 'rust_ime_stage7.dll')).Path } else { $null }

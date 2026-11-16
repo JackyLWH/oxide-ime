@@ -2,11 +2,12 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $fixture = Join-Path $root 'work\update-fixture'
 New-Item -ItemType Directory -Force -Path (Join-Path $fixture 'outputs'), (Join-Path $fixture 'scripts') | Out-Null
-foreach ($name in @('rust_ime_current.dll', 'rust_ime_stage2.dll', 'rust_ime_stage3.dll', 'rust_ime_stage4.dll', 'rust_ime_stage5.dll', 'rust_ime_stage6.dll', 'rust_ime_stage7.dll')) {
+foreach ($name in @('rust_ime_current.dll', 'rust_ime_stage2.dll', 'rust_ime_stage3.dll', 'rust_ime_stage4.dll', 'rust_ime_stage5.dll', 'rust_ime_stage6.dll', 'rust_ime_stage7.dll', 'rust_ime_stage8.dll')) {
     Set-Content -LiteralPath (Join-Path $fixture "outputs\$name") -Value 'test' -Encoding utf8
 }
 $global:fakeOld = Join-Path $fixture 'outputs\rust_ime_stage2.dll'
-$global:fakeNew = Join-Path $fixture 'outputs\rust_ime_stage7.dll'
+$global:fakeNew = Join-Path $fixture 'outputs\rust_ime_stage8.dll'
+$global:fakeStage7 = Join-Path $fixture 'outputs\rust_ime_stage7.dll'
 $global:fakePrevious = Join-Path $fixture 'outputs\rust_ime_stage6.dll'
 $global:fakeServer = $global:fakeOld
 $global:fakeIcon = $global:fakeOld
@@ -88,6 +89,11 @@ if ($global:fakeUserExists) { throw '成功路徑未清理舊版使用者覆寫�
 if (-not $global:fakeTrayExists) { throw '更新後未啟用輸入指示器類別。' }
 if (-not $global:fakeUiExists) { throw '更新後未啟用 UIElement 類別。' }
 if (-not $global:fakeImmersiveExists) { throw '更新後未啟用沉浸式類別。' }
+& $copy -Version stage7
+if ($global:fakeServer -ne $global:fakeStage7 -or $global:fakeIcon -ne $global:fakeStage7 -or
+    -not $global:fakeTrayExists -or -not $global:fakeUiExists -or -not $global:fakeImmersiveExists) {
+    throw '回退 stage7 時應保留輸入指示器、UIElement 及沉浸式類別。'
+}
 & $copy -Version stage6
 if ($global:fakeServer -ne $global:fakePrevious -or $global:fakeIcon -ne $global:fakePrevious) {
     throw '回退到前一版時未還原兩個指向。'

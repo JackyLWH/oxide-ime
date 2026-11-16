@@ -1,6 +1,6 @@
 #requires -RunAsAdministrator
 $ErrorActionPreference = 'Stop'
-$dll = Join-Path (Split-Path $PSScriptRoot -Parent) 'outputs\rust_ime_stage7.dll'
+$dll = Join-Path (Split-Path $PSScriptRoot -Parent) 'outputs\rust_ime_stage8.dll'
 if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) {
     throw "找不到 $dll；請先依 README 建置並複製 DLL。"
 }

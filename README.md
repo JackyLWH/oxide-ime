@@ -4,9 +4,9 @@
 
 目前已完成倉頡查字、Google 配色候選窗、選字與翻頁、退格、取消、中英切換、F4 設定選單及自訂長文／多行詞條。候選只顯示縮略文字，上屏時透過 TSF 一次寫入完整內容，不模擬逐字按鍵，也不使用剪貼簿。
 
-目前電腦已安裝 `outputs\rust_ime_stage7.dll`。此版修正候選視窗的滑鼠命中及搶焦點問題、放大系統匣圖標，並登記工作管理員使用的沉浸式 TSF 能力。已在 Windows 記事本以滑鼠實測選字與點擊其他位置取消；工作管理員搜尋框仍待實際操作確認。舊版 DLL 留作回退之用。
+目前電腦已安裝 `outputs\rust_ime_stage8.dll`。此版進一步減少系統匣圖標的透明留白，令原圖在固定大小的圖標位置中顯示得更大。先前版本已修正候選視窗的滑鼠命中及搶焦點問題，並登記工作管理員使用的沉浸式 TSF 能力。已在 Windows 記事本以滑鼠實測選字與點擊其他位置取消，亦已由使用者確認工作管理員搜尋框能輸入中文；新版圖標的實際外觀仍待確認。舊版 DLL 留作回退之用。
 
-工作管理員搜尋框使用沉浸式 TSF，但舊版沒有登記該能力，Windows 因而沒有載入文字服務。新版本已在獨立的原生 XAML 文字框驗證：登記後 Windows 能啟用輸入法，並能透過該文字框的 TSF 介面切換中文、組字及提交；此測試不等同於實際操作工作管理員。
+工作管理員搜尋框使用沉浸式 TSF，但舊版沒有登記該能力，Windows 因而沒有載入文字服務。登記後，獨立原生 XAML 文字框的測試可以啟用輸入法、組字及提交；重新開機後，使用者亦確認工作管理員搜尋框可以輸入「日」，並觀察到該程序載入新版 DLL。
 
 ## 更新及測試
 
@@ -33,10 +33,10 @@
 如需暫時回到原本已安裝的版本，關閉測試程式，以系統管理員 PowerShell 執行以下命令，再重新開啟程式：
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\general\rust-ime-20261116-055114\scripts\update-dll.ps1" -Version stage6
+pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\general\rust-ime-20261116-055114\scripts\update-dll.ps1" -Version stage7
 ```
 
-全新安裝時，可先執行 `cargo build --release --offline`，將 `target\release\rust_ime.dll` 複製到 `outputs\rust_ime_stage7.dll`，再以系統管理員執行 `scripts\register.ps1`。如 Windows 選單尚未出現此輸入法，至「設定 → 時間與語言 → 語言與地區」的繁體中文語言選項新增鍵盤，必要時登出再登入。
+全新安裝時，可先執行 `cargo build --release --offline`，將 `work\target\release\rust_ime.dll` 複製到 `outputs\rust_ime_stage8.dll`，再以系統管理員執行 `scripts\register.ps1`。如 Windows 選單尚未出現此輸入法，至「設定 → 時間與語言 → 語言與地區」的繁體中文語言選項新增鍵盤，必要時登出再登入。
 
 ## 按鍵
 
@@ -88,7 +88,7 @@ cargo build --release --offline
 cargo test --offline candidate_window_shows_and_hides_without_activation -- --ignored --test-threads=1
 ```
 
-註冊過此輸入法且已備妥新版 DLL 後，可執行 `python .\tests\tsf_real_store_test.py`。此測試在獨立程序載入新版 DLL，以 Windows TSF 管理員、記憶體文字儲存及 `work/` 內的字典副本驗證輸入與重新載入，不修改使用者文件或剪貼簿。另可執行 `python .\tests\tsf_mouse_test.py .\outputs\rust_ime_stage7.dll`，在不可見的獨立桌面驗證滑鼠選字、焦點取消，以及宿主自行繪製 UIElement 的情況。
+註冊過此輸入法且已備妥新版 DLL 後，可執行 `python .\tests\tsf_real_store_test.py`。此測試在獨立程序載入新版 DLL，以 Windows TSF 管理員、記憶體文字儲存及 `work/` 內的字典副本驗證輸入與重新載入，不修改使用者文件或剪貼簿。另可執行 `python .\tests\tsf_mouse_test.py .\outputs\rust_ime_stage8.dll`，在不可見的獨立桌面驗證滑鼠選字、焦點取消，以及宿主自行繪製 UIElement 的情況。
 
 新版已註冊後，可執行 `python .\tests\tsf_uiless_activation_test.py`，驗證 Windows 在只接受 UIElement 的 TSF 執行緒啟用輸入法並處理中文組字。
 

@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 # 原圖的透明留白佔了近三分之一，縮成工作列小圖時會令標誌過細。
-# 依可見像素計算裁切範圍，保留少量邊距；原始 PNG 不會改動。
+# 依可見像素計算裁切範圍，讓完整圖案盡量填滿 Windows 圖標位置；原始 PNG 不會改動。
 if (-not ('RustImeIconBounds' -as [type])) {
     $references = @(
         [System.Drawing.Bitmap].Assembly.Location,
@@ -24,9 +24,7 @@ public static class RustImeIconBounds {
             }
         }
         if (right < left) throw new InvalidOperationException("圖標沒有可見內容。");
-        int padding = (int)Math.Ceiling(Math.Max(right - left + 1, bottom - top + 1) * 0.04);
-        return Rectangle.FromLTRB(Math.Max(0, left - padding), Math.Max(0, top - padding),
-            Math.Min(image.Width, right + 1 + padding), Math.Min(image.Height, bottom + 1 + padding));
+        return Rectangle.FromLTRB(left, top, right + 1, bottom + 1);
     }
 }
 '@
