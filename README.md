@@ -4,7 +4,9 @@
 
 目前已完成倉頡查字、Google 配色候選窗、選字與翻頁、退格、取消、中英切換、F4 設定選單及自訂長文／多行詞條。候選只顯示縮略文字，上屏時透過 TSF 一次寫入完整內容，不模擬逐字按鍵，也不使用剪貼簿。
 
-目前電腦已安裝 `outputs\rust_ime_stage9.dll`。此版減少長文繁簡轉換時的記憶體配置，並保留放大後的系統匣圖標。先前版本已修正候選視窗的滑鼠命中及搶焦點問題，並登記工作管理員使用的沉浸式 TSF 能力。已在 Windows 記事本以滑鼠實測選字與點擊其他位置取消，亦已由使用者確認工作管理員搜尋框能輸入中文；新版圖標的實際外觀仍待下次重新開機後確認。舊版 DLL 留作回退之用。
+目前電腦已安裝 `outputs\rust_ime_stage10.dll`。候選窗與 Shift 中英浮標採用一致的圓角灰框、藍色漸淡選取效果及較大的灰階平滑文字；候選窗更新時即時完成雙緩衝重繪。右下角中英狀態以微軟雅黑繪製透明背景字樣，依工作列淺色或深色主題使用黑字或白字。舊版 DLL 留作回退之用。
+
+先前版本已修正候選視窗的滑鼠命中及搶焦點問題，並登記工作管理員使用的沉浸式 TSF 能力。已在 Windows 記事本以滑鼠實測選字與點擊其他位置取消，亦已由使用者確認工作管理員搜尋框能輸入中文，以及放大後的輸入法圖標大小合適。新版的實際外觀和間歇閃爍改善情況仍待使用者於日常輸入時確認。
 
 工作管理員搜尋框使用沉浸式 TSF，但舊版沒有登記該能力，Windows 因而沒有載入文字服務。登記後，獨立原生 XAML 文字框的測試可以啟用輸入法、組字及提交；重新開機後，使用者亦確認工作管理員搜尋框可以輸入「日」，並觀察到該程序載入新版 DLL。
 
@@ -32,7 +34,7 @@
    ```
 
 2. 完全關閉並重新開啟 Notepad++ 或 Windows 記事本，開新空白文件，點進文字區，用 **Win+Space** 選擇 **Rust IME（測試版）**。建議先關閉 Caps Lock。
-3. 預設為英文模式：先單獨按一次 **Shift** 切換中文。檢查右下角自訂圖標、中／英圖示，以及文字游標旁短暫顯示的「中」或「英」。按 `a`，預編輯應顯示「日」；候選窗應為圓角灰框、白底藍色選中項，右下角有細小頁碼而沒有箭頭。再輸入 `b`、按 Backspace，候選窗左上角應保持原位；按 `2` 應上屏「曰」。重新輸入 `a`，連按兩次右方向鍵後頁碼應變成 `2`，按 `1` 應上屏「昌」。
+3. 預設為英文模式：先單獨按一次 **Shift** 切換中文。檢查右下角自訂圖標與透明背景的「中／英」字樣，以及文字游標旁短暫顯示、與候選窗風格一致的「中」或「英」。按 `a`，預編輯應顯示「日」；候選窗應為圓角灰框、白底藍色選中項及漸淡邊緣，右下角有細小頁碼而沒有箭頭。再輸入 `b`、按 Backspace，候選窗左上角應保持原位，並觀察有否閃爍或彩邊；按 `2` 應上屏「曰」。重新輸入 `a`，連按兩次右方向鍵後頁碼應變成 `2`，按 `1` 應上屏「昌」。
 4. 按 `a`、`b`，按 **Backspace** 應退回一碼；按 **Esc** 應取消未完成組字。再輸入 `a`，以滑鼠左鍵點候選應上屏；再輸入 `a` 並點編輯區其他位置或切換程式，未完成字根應清除。組字期間測試 Tab、Page Up／Page Down、小鍵盤數字及標點，均不應輸入。
 5. 按 `a` 後單獨按 **Shift**，應上屏原始碼 `a` 並切回英文；接著輸入英文字母應直接上屏。再次單獨按 Shift 可切回中文。
 6. 參照 `data\cangjie3_custom.dict.yaml` 中一筆含 `\n` 的自訂詞條，輸入其編碼並選字。候選窗只應顯示縮略文字，上屏後應是完整長文且有換行。可在記事本與 Notepad++ 各測一次。
@@ -46,10 +48,10 @@
 如需暫時回到原本已安裝的版本，關閉測試程式，以系統管理員 PowerShell 執行以下命令，再重新開啟程式：
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\general\rust-ime-20261116-055114\scripts\update-dll.ps1" -Version stage8
+pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\general\rust-ime-20261116-055114\scripts\update-dll.ps1" -Version stage9
 ```
 
-全新安裝時，可先執行 `cargo build --release --offline`，將 `work\target\release\rust_ime.dll` 複製到 `outputs\rust_ime_stage9.dll`，再以系統管理員執行 `scripts\register.ps1`。如 Windows 選單尚未出現此輸入法，至「設定 → 時間與語言 → 語言與地區」的繁體中文語言選項新增鍵盤，必要時登出再登入。
+全新安裝時，可先執行 `cargo build --release --offline`，將 `work\target\release\rust_ime.dll` 複製到 `outputs\rust_ime_stage10.dll`，再以系統管理員執行 `scripts\register.ps1`。如 Windows 選單尚未出現此輸入法，至「設定 → 時間與語言 → 語言與地區」的繁體中文語言選項新增鍵盤，必要時登出再登入。
 
 ## 按鍵
 
@@ -64,11 +66,11 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\gen
 | Backspace、Esc | 刪除最後一碼、取消組字。 |
 | Enter | 提交原始編碼，保留輸入時的英文字母大小寫。 |
 
-中英模式依參考設定預設為英文。右下角由 Windows 原生輸入指示器顯示「中／英」；按 Shift 時，插入點右上方另有短暫提示。一般候選窗位於文字插入點附近；若應用程式沒有提供文字位置，會嘗試使用系統插入點或該控制項的角落。32 位元程式、應用程式容器、特殊保護欄位，以及尚未列出的 RIME 擴充功能不在此原型的保證範圍。
+中英模式依參考設定預設為英文。右下角由 Windows 原生輸入指示器顯示「中／英」；Windows 要求模式狀態以圖標提供，因此輸入法用微軟雅黑動態繪製透明背景字樣。按 Shift 時，插入點右上方另有短暫提示。一般候選窗位於文字插入點附近；若應用程式沒有提供文字位置，會嘗試使用系統插入點或該控制項的角落。32 位元程式、應用程式容器、特殊保護欄位，以及尚未列出的 RIME 擴充功能不在此原型的保證範圍。
 
 沉浸式類別亦會令 Windows 將輸入法視為支援商店應用程式；但目前 DLL 和字典位於使用者文件夾，受 AppContainer 限制的應用程式無法讀取，因而仍未支援。為保護自訂詞條，安裝程序沒有給其他應用程式容器新增字典讀取權限。
 
-候選窗使用內建的 TeX Gyre Termes 和 TW-Kai 字型；文字區的倉頡字根字型由宿主程式決定。應用程式可透過 TSF 決定自行繪製候選介面；此時候選外觀由該程式控制。
+候選窗使用內建的 TeX Gyre Termes 和 TW-Kai 字型，並使用灰階平滑以減少彩色子像素造成的彩邊；文字區的倉頡字根字型由宿主程式決定。應用程式可透過 TSF 決定自行繪製候選介面；此時候選外觀由該程式控制。
 
 「香港字」依原 RIME 規則保留基本多文種平面及 U+1F000–U+1FFFF 的字元；「全字」解除此過濾。「簡」只將原文繁轉簡；「繁」直接輸出原文，不進行簡轉繁。全角及標點依原有設定轉換，部分中文標點會提供候選。
 
@@ -101,7 +103,7 @@ cargo build --release --offline
 cargo test --offline candidate_window_shows_and_hides_without_activation -- --ignored --test-threads=1
 ```
 
-註冊過此輸入法且已備妥新版 DLL 後，可執行 `python .\tests\tsf_real_store_test.py`。此測試在獨立程序載入新版 DLL，以 Windows TSF 管理員、記憶體文字儲存、`work/` 內的碼表副本及合成詞條驗證輸入與重新載入；不複製或修改個人自訂字典，也不使用剪貼簿。可用 `python .\tests\tsf_privacy_test.py` 檢查建立測試資料時沒有讀取或複製個人自訂字典。另可執行 `python .\tests\tsf_mouse_test.py .\outputs\rust_ime_stage9.dll`，在不可見的獨立桌面驗證滑鼠選字、焦點取消，以及宿主自行繪製 UIElement 的情況。
+註冊過此輸入法且已備妥新版 DLL 後，可執行 `python .\tests\tsf_real_store_test.py`。此測試在獨立程序載入新版 DLL，以 Windows TSF 管理員、記憶體文字儲存、`work/` 內的碼表副本及合成詞條驗證輸入與重新載入；不複製或修改個人自訂字典，也不使用剪貼簿。可用 `python .\tests\tsf_privacy_test.py` 檢查建立測試資料時沒有讀取或複製個人自訂字典。另可執行 `python .\tests\tsf_mouse_test.py .\outputs\rust_ime_stage10.dll`，在不可見的獨立桌面驗證滑鼠選字、焦點取消，以及宿主自行繪製 UIElement 的情況。
 
 新版已註冊後，可執行 `python .\tests\tsf_uiless_activation_test.py`，驗證 Windows 在只接受 UIElement 的 TSF 執行緒啟用輸入法並處理中文組字。
 

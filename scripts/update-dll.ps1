@@ -1,7 +1,7 @@
 #requires -RunAsAdministrator
 param(
-    [ValidateSet('stage9', 'stage8', 'stage7', 'stage6', 'stage5', 'stage4', 'stage3', 'stage2', 'current')]
-    [string]$Version = 'stage9'
+    [ValidateSet('stage10', 'stage9', 'stage8', 'stage7', 'stage6', 'stage5', 'stage4', 'stage3', 'stage2', 'current')]
+    [string]$Version = 'stage10'
 )
 $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
@@ -30,7 +30,7 @@ $oldImmersive = Test-Path -LiteralPath $immersiveCategory
 $newImmersive = $stage -ge 7
 # 目前版本支援全部類別，更新或回退時不必依賴其他歷史 DLL。
 $capabilityDll = if ($oldTray -ne $newTray -or $oldUi -ne $newUi -or $oldImmersive -ne $newImmersive) {
-    (Resolve-Path -LiteralPath (Join-Path $outputs 'rust_ime_stage9.dll')).Path
+    (Resolve-Path -LiteralPath (Join-Path $outputs 'rust_ime_stage10.dll')).Path
 } else { $null }
 $trayChanged = $false
 $uiChanged = $false
