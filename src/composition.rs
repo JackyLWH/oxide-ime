@@ -4,7 +4,7 @@ use std::ptr;
 use crate::engine::Edit;
 use crate::ffi::{
     self, ComPtr, CompositionVtbl, ContextCompositionVtbl, ContextFullVtbl, ContextViewVtbl,
-    HResult, RangeVtbl, Raw, Rect, Selection,
+    HResult, InsertAtSelectionVtbl, RangeVtbl, Raw, Rect, Selection,
 };
 
 const MAX_ORIGINAL_UTF16: usize = 8 * 1024 * 1024;
@@ -162,6 +162,31 @@ unsafe fn caret_and_anchor(context: Raw, composition: Raw, cookie: u32) -> Optio
     }
 }
 
+unsafe fn selection_anchor(context: Raw, cookie: u32) -> Option<Rect> {
+    let selection = selection_range(context, cookie).ok()?;
+    let caret = clone_range(selection.0).ok()?;
+    if (ffi::vtable::<RangeVtbl>(caret.0).collapse)(caret.0, cookie, 1) < 0 {
+        return None;
+    }
+    let mut view = ptr::null_mut();
+    let hr = (ffi::vtable::<ContextFullVtbl>(context).get_active_view)(context, &mut view);
+    let view = checked_ptr(hr, view).ok()?;
+    let mut rect = Rect::default();
+    let mut clipped = 0;
+    let hr = (ffi::vtable::<ContextViewVtbl>(view.0).get_text_ext)(
+        view.0,
+        cookie,
+        caret.0,
+        &mut rect,
+        &mut clipped,
+    );
+    if hr < 0 || rect == Rect::default() {
+        None
+    } else {
+        Some(rect)
+    }
+}
+
 unsafe fn start(
     state: *mut CompositionState,
     context: Raw,
@@ -223,6 +248,47 @@ pub(crate) unsafe fn apply(
     }
     match edit {
         Edit::None => Ok(None),
+        Edit::Inspect => Ok(selection_anchor(context, cookie)),
+        Edit::Insert(text) => {
+            if !(*state).active.is_null() {
+                return Err(ffi::E_UNEXPECTED);
+            }
+            let insert = ComPtr(ffi::query(context, &ffi::IID_ITfInsertAtSelection)?);
+            let encoded: Vec<u16> = text.encode_utf16().collect();
+            if encoded.len() > i32::MAX as usize {
+                return Err(ffi::E_FAIL);
+            }
+            let mut range = ptr::null_mut();
+            let hr = (ffi::vtable::<InsertAtSelectionVtbl>(insert.0).insert_text)(
+                insert.0,
+                cookie,
+                0,
+                encoded.as_ptr(),
+                encoded.len() as i32,
+                &mut range,
+            );
+            if hr < 0 {
+                return Err(hr);
+            }
+            // 寫入已成功；後續調整插入點失敗時不能把按鍵交回應用程式再輸入一次。
+            if !range.is_null() {
+                let range = ComPtr(range);
+                if let Ok(caret) = clone_range(range.0) {
+                    let hr = (ffi::vtable::<RangeVtbl>(caret.0).collapse)(caret.0, cookie, 1);
+                    if hr >= 0 {
+                        let selection = Selection {
+                            range: caret.0,
+                            active_end: 0,
+                            interim: 0,
+                        };
+                        let _ = (ffi::vtable::<ContextFullVtbl>(context).set_selection)(
+                            context, cookie, 1, &selection,
+                        );
+                    }
+                }
+            }
+            Ok(None)
+        }
         Edit::Preedit(text) => {
             let fresh = (*state).active.is_null();
             if fresh {

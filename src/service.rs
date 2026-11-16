@@ -12,6 +12,7 @@ use crate::ffi::{
     self, CompositionSinkVtbl, ContextVtbl, EditSessionVtbl, Guid, HResult, KeyEventSinkVtbl,
     KeyStrokeMgrVtbl, Raw, Rect, TextInputProcessorVtbl, UnknownVtbl,
 };
+use crate::language_bar::LanguageBar;
 use crate::{registration, MODULE, OBJECTS};
 
 static DICTIONARY: OnceLock<Result<Arc<Dictionary>, String>> = OnceLock::new();
@@ -45,6 +46,8 @@ struct TextService {
     session: Option<Session>,
     composition: CompositionState,
     window: CandidateWindow,
+    mode_toast: CandidateWindow,
+    language_bar: LanguageBar,
     shift_pending: bool,
     eaten_keys: [bool; 256],
 }
@@ -91,9 +94,14 @@ pub unsafe fn create(iid: *const Guid, out: *mut Raw) -> HResult {
         session: None,
         composition: CompositionState::new(),
         window: CandidateWindow::new(),
+        mode_toast: CandidateWindow::new(),
+        language_bar: LanguageBar::new(),
         shift_pending: false,
         eaten_keys: [false; 256],
     }));
+    (*service)
+        .window
+        .set_click_handler(service.cast(), candidate_clicked);
     OBJECTS.fetch_add(1, Ordering::SeqCst);
     let hr = processor_query(service.cast(), iid, out);
     processor_release(service.cast());
@@ -194,6 +202,10 @@ unsafe extern "system" fn activate(this: Raw, manager: Raw, client_id: u32) -> H
         (*service).key_mgr = ptr::null_mut();
         (*service).client_id = 0;
         ffi::release(key_mgr);
+    } else {
+        (*service)
+            .language_bar
+            .attach(manager, service.cast(), mode_icon_clicked, true);
     }
     hr
 }
@@ -202,6 +214,8 @@ unsafe extern "system" fn deactivate(this: Raw) -> HResult {
     let service = this as *mut TextService;
     finish_pending(service);
     (*service).window.reset();
+    (*service).mode_toast.reset();
+    (*service).language_bar.detach();
     if (*service).composition.is_active() {
         composition::abandon(ptr::addr_of_mut!((*service).composition));
     }
@@ -243,7 +257,44 @@ fn shift_key(key: usize) -> bool {
     matches!(key, 0x10 | 0xa0 | 0xa1)
 }
 
-fn translate_key(key: usize, modifiers: Modifiers, composing: bool) -> Option<Key> {
+fn symbol_for_key(key: usize, shift: bool) -> Option<char> {
+    let (plain, shifted) = match key {
+        0x30..=0x39 => {
+            let index = key - 0x30;
+            return Some(if shift {
+                b")!@#$%^&*("[index]
+            } else {
+                b'0' + index as u8
+            } as char);
+        }
+        0x60..=0x69 => return Some((b'0' + (key - 0x60) as u8) as char),
+        0xba => (';', ':'),
+        0xbb => ('=', '+'),
+        0xbc => (',', '<'),
+        0xbd => ('-', '_'),
+        0xbe => ('.', '>'),
+        0xbf => ('/', '?'),
+        0xc0 => ('`', '~'),
+        0xdb => ('[', '{'),
+        0xdc => ('\\', '|'),
+        0xdd => (']', '}'),
+        0xde => ('\'', '"'),
+        0x6a => ('*', '*'),
+        0x6b => ('+', '+'),
+        0x6d => ('-', '-'),
+        0x6e => ('.', '.'),
+        0x6f => ('/', '/'),
+        _ => return None,
+    };
+    Some(if shift { shifted } else { plain })
+}
+
+fn translate_key(
+    key: usize,
+    modifiers: Modifiers,
+    composing: bool,
+    menu_open: bool,
+) -> Option<Key> {
     let Modifiers {
         shift,
         ctrl,
@@ -254,8 +305,37 @@ fn translate_key(key: usize, modifiers: Modifiers, composing: bool) -> Option<Ke
     if ctrl && shift && !alt && !win && key == 0x32 {
         return Some(Key::ToggleMode);
     }
+    if ctrl && shift && !alt && !win && key == 0x33 {
+        return Some(Key::ToggleOption(4));
+    }
+    if ctrl && shift && !alt && !win && key == 0x34 {
+        return Some(Key::ToggleOption(2));
+    }
+    if ctrl && !shift && !alt && !win && key == 0xbf {
+        return Some(Key::ToggleOption(2));
+    }
     if win {
         return None;
+    }
+    if !ctrl && !alt && !shift && key == 0x73 {
+        return Some(Key::Menu);
+    }
+    if menu_open {
+        if ctrl || alt || shift {
+            return None;
+        }
+        return Some(match key {
+            0x31..=0x36 => Key::Select(key - 0x31),
+            0x61..=0x66 => Key::Select(key - 0x61),
+            0x1b => Key::Escape,
+            0x0d => Key::Enter,
+            0x20 => Key::Space,
+            0x25 | 0x26 => Key::Previous,
+            0x27 | 0x28 => Key::Next,
+            0x21 => Key::PreviousPage,
+            0x22 => Key::NextPage,
+            _ => Key::Block,
+        });
     }
     if composing && ctrl && !alt && !shift {
         return match key {
@@ -283,7 +363,11 @@ fn translate_key(key: usize, modifiers: Modifiers, composing: bool) -> Option<Ke
         }));
     }
     if !composing {
-        return None;
+        return if key == 0x20 {
+            Some(Key::Space)
+        } else {
+            symbol_for_key(key, shift).map(Key::Symbol)
+        };
     }
     if shift {
         return Some(Key::Block);
@@ -312,9 +396,15 @@ unsafe fn update_window(service: *mut TextService, anchor: Option<Rect>) {
     let candidates = session.candidates();
     let page = session.page();
     let has_next = session.has_next_page();
-    (*service)
-        .window
-        .update(&candidates, page, has_next, anchor);
+    if session.menu_open {
+        (*service)
+            .window
+            .update_switches(&session.switch_items(), anchor);
+    } else {
+        (*service)
+            .window
+            .update(&candidates, page, has_next, anchor);
+    }
 }
 
 unsafe fn finish_pending(service: *mut TextService) -> bool {
@@ -324,7 +414,7 @@ unsafe fn finish_pending(service: *mut TextService) -> bool {
     let Some(session) = (*service).session.as_ref() else {
         return false;
     };
-    let raw = session.raw().to_owned();
+    let raw = session.raw_text();
     let context = (*service).composition.context();
     let result = request_edit(service, context, Edit::Commit(raw));
     if result.is_some() {
@@ -349,13 +439,19 @@ unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool
     let Some(mut next) = (*service).session.clone() else {
         return false;
     };
+    let old_ascii = next.ascii_mode;
+    let old_menu = next.menu_open;
     let outcome = next.handle(key);
     if !outcome.handled {
         return false;
     }
     let was_composing = (*service).composition.is_active();
-    let anchor = if outcome.edit == Edit::None {
-        None
+    let mut anchor = if outcome.edit == Edit::None {
+        if next.menu_open && !context.is_null() {
+            request_edit(service, context, Edit::Inspect).flatten()
+        } else {
+            None
+        }
     } else {
         if context.is_null() {
             return false;
@@ -368,9 +464,34 @@ unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool
     if !was_composing && next.is_composing() {
         (*service).window.reset();
     }
+    if !old_menu && next.menu_open {
+        (*service).window.reset();
+    }
+    let new_ascii = next.ascii_mode;
     (*service).session = Some(next);
+    if old_ascii != new_ascii {
+        (*service).language_bar.set_ascii(new_ascii);
+        if key == Key::ToggleMode {
+            if anchor.is_none() && !context.is_null() {
+                anchor = request_edit(service, context, Edit::Inspect).flatten();
+            }
+            (*service).mode_toast.show_mode(new_ascii, anchor);
+        }
+    }
     update_window(service, anchor);
     true
+}
+
+unsafe fn mode_icon_clicked(owner: Raw) {
+    let service = owner as *mut TextService;
+    let context = (*service).composition.context();
+    let _ = perform_key(service, context, Key::ToggleMode);
+}
+
+unsafe fn candidate_clicked(owner: Raw, index: usize) {
+    let service = owner as *mut TextService;
+    let context = (*service).composition.context();
+    let _ = perform_key(service, context, Key::Select(index));
 }
 
 unsafe extern "system" fn on_set_focus(this: Raw, foreground: i32) -> HResult {
@@ -378,6 +499,10 @@ unsafe extern "system" fn on_set_focus(this: Raw, foreground: i32) -> HResult {
         let service = key_owner(this);
         finish_pending(service);
         (*service).window.reset();
+        (*service).mode_toast.reset();
+        if let Some(session) = (*service).session.as_mut() {
+            session.close_menu();
+        }
         (*service).shift_pending = false;
         (*service).eaten_keys.fill(false);
     }
@@ -406,7 +531,7 @@ unsafe extern "system" fn on_test_key_down(
         return ffi::S_OK;
     }
     if let Some(session) = (*service).session.as_ref() {
-        if let Some(action) = translate_key(key, mods, session.is_composing()) {
+        if let Some(action) = translate_key(key, mods, session.is_composing(), session.menu_open) {
             *eaten = session.accepts(action) as i32;
         }
     }
@@ -455,7 +580,7 @@ unsafe extern "system" fn on_key_down(
     let Some(session) = (*service).session.as_ref() else {
         return ffi::S_OK;
     };
-    let Some(action) = translate_key(key, mods, session.is_composing()) else {
+    let Some(action) = translate_key(key, mods, session.is_composing(), session.menu_open) else {
         return ffi::S_OK;
     };
     if perform_key(service, context, action) {
@@ -563,7 +688,12 @@ unsafe fn request_edit(
         context,
         (*service).client_id,
         session.cast(),
-        ffi::TF_ES_SYNC | ffi::TF_ES_READWRITE,
+        ffi::TF_ES_SYNC
+            | if (*session).edit == Edit::Inspect {
+                0x2
+            } else {
+                ffi::TF_ES_READWRITE
+            },
         &mut result,
     );
     let anchor = (*session).anchor;
@@ -633,7 +763,7 @@ mod tests {
     #[test]
     fn shortcuts_and_case_match_rime_settings() {
         assert_eq!(
-            translate_key(0x41, Modifiers::default(), false),
+            translate_key(0x41, Modifiers::default(), false, false),
             Some(Key::Letter('a'))
         );
         assert_eq!(
@@ -643,6 +773,7 @@ mod tests {
                     shift: true,
                     ..Modifiers::default()
                 },
+                false,
                 false
             ),
             Some(Key::Letter('A'))
@@ -655,6 +786,7 @@ mod tests {
                     ctrl: true,
                     ..Modifiers::default()
                 },
+                false,
                 false
             ),
             Some(Key::ToggleMode)
@@ -666,18 +798,34 @@ mod tests {
                     ctrl: true,
                     ..Modifiers::default()
                 },
-                true
+                true,
+                false
             ),
             Some(Key::NextPage)
         );
         assert_eq!(
-            translate_key(0x1b, Modifiers::default(), true),
+            translate_key(0x1b, Modifiers::default(), true, false),
             Some(Key::Escape)
         );
         assert_eq!(
-            translate_key(0x31, Modifiers::default(), true),
+            translate_key(0x31, Modifiers::default(), true, false),
             Some(Key::Select(0))
         );
-        assert_eq!(translate_key(0x70, Modifiers::default(), false), None);
+        assert_eq!(
+            translate_key(0x70, Modifiers::default(), false, false),
+            None
+        );
+        assert_eq!(
+            translate_key(0x73, Modifiers::default(), false, false),
+            Some(Key::Menu)
+        );
+        assert_eq!(
+            translate_key(0x36, Modifiers::default(), false, true),
+            Some(Key::Select(5))
+        );
+        assert_eq!(
+            translate_key(0xbf, Modifiers::default(), false, false),
+            Some(Key::Symbol('/'))
+        );
     }
 }

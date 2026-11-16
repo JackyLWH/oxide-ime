@@ -8,6 +8,7 @@ pub type Raw = *mut c_void;
 pub const S_OK: HResult = 0;
 pub const S_FALSE: HResult = 1;
 pub const E_FAIL: HResult = 0x80004005u32 as i32;
+pub const E_NOTIMPL: HResult = 0x80004001u32 as i32;
 pub const E_NOINTERFACE: HResult = 0x80004002u32 as i32;
 pub const E_POINTER: HResult = 0x80004003u32 as i32;
 pub const E_UNEXPECTED: HResult = 0x8000ffffu32 as i32;
@@ -169,6 +170,51 @@ pub struct InsertAtSelectionVtbl {
 }
 
 #[repr(C)]
+pub struct LangBarInfo {
+    pub service: Guid,
+    pub item: Guid,
+    pub style: u32,
+    pub sort: u32,
+    pub description: [u16; 32],
+}
+
+#[repr(C)]
+pub struct LangBarMgrVtbl {
+    pub base: UnknownVtbl,
+    pub enum_items: usize,
+    pub get_item: usize,
+    pub add_item: unsafe extern "system" fn(Raw, Raw) -> HResult,
+    pub remove_item: unsafe extern "system" fn(Raw, Raw) -> HResult,
+}
+
+#[repr(C)]
+pub struct LangBarButtonVtbl {
+    pub base: UnknownVtbl,
+    pub get_info: unsafe extern "system" fn(Raw, *mut LangBarInfo) -> HResult,
+    pub get_status: unsafe extern "system" fn(Raw, *mut u32) -> HResult,
+    pub show: unsafe extern "system" fn(Raw, i32) -> HResult,
+    pub get_tooltip: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
+    pub on_click: unsafe extern "system" fn(Raw, i32, i64, *const Rect) -> HResult,
+    pub init_menu: unsafe extern "system" fn(Raw, Raw) -> HResult,
+    pub menu_select: unsafe extern "system" fn(Raw, u32) -> HResult,
+    pub get_icon: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
+    pub get_text: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
+}
+
+#[repr(C)]
+pub struct SourceVtbl {
+    pub base: UnknownVtbl,
+    pub advise: unsafe extern "system" fn(Raw, *const Guid, Raw, *mut u32) -> HResult,
+    pub unadvise: unsafe extern "system" fn(Raw, u32) -> HResult,
+}
+
+#[repr(C)]
+pub struct LangBarSinkVtbl {
+    pub base: UnknownVtbl,
+    pub on_update: unsafe extern "system" fn(Raw, u32) -> HResult,
+}
+
+#[repr(C)]
 pub struct ProfileMgrVtbl {
     pub base: UnknownVtbl,
     pub activate_profile: usize,
@@ -220,6 +266,13 @@ extern "system" {
     pub static CLSID_TF_InputProcessorProfiles: Guid;
     pub static CLSID_TF_CategoryMgr: Guid;
     pub static GUID_TFCAT_TIP_KEYBOARD: Guid;
+    pub static GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT: Guid;
+    pub static IID_ITfLangBarItemMgr: Guid;
+    pub static IID_ITfLangBarItem: Guid;
+    pub static IID_ITfLangBarItemButton: Guid;
+    pub static IID_ITfLangBarItemSink: Guid;
+    pub static IID_ITfSource: Guid;
+    pub static GUID_LBI_INPUTMODE: Guid;
 }
 
 #[link(name = "ole32")]

@@ -126,6 +126,7 @@ unsafe fn register_inner(path: &str) -> Result<(), HResult> {
         return Err(win32_error(183));
     }
     let mut profile_registered = false;
+    let mut keyboard_registered = false;
     let result = (|| {
         set_string(class.0, None, DESCRIPTION)?;
         let (server, _) = create_key(class.0, "InprocServer32")?;
@@ -163,10 +164,28 @@ unsafe fn register_inner(path: &str) -> Result<(), HResult> {
         if hr < 0 {
             return Err(hr);
         }
+        keyboard_registered = true;
+        let hr = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.0).register_category)(
+            category_mgr.0,
+            &CLSID,
+            &ffi::GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+            &CLSID,
+        );
+        if hr < 0 {
+            return Err(hr);
+        }
         Ok(())
     })();
 
     if result.is_err() {
+        if keyboard_registered {
+            let _ = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.0).unregister_category)(
+                category_mgr.0,
+                &CLSID,
+                &ffi::GUID_TFCAT_TIP_KEYBOARD,
+                &CLSID,
+            );
+        }
         if profile_registered {
             let _ = (ffi::vtable::<ProfileMgrVtbl>(profile_mgr.0).unregister_profile)(
                 profile_mgr.0,
@@ -196,6 +215,39 @@ pub unsafe fn unregister() -> HResult {
     }
 }
 
+/// 已安裝舊版時，只更新系統匣支援類別，不重建既有設定檔。
+pub unsafe fn install_tray_support(install: bool) -> HResult {
+    let result = (|| {
+        let _apartment = ComApartment::enter()?;
+        let category_mgr = categories()?;
+        let table = ffi::vtable::<CategoryMgrVtbl>(category_mgr.0);
+        let hr = if install {
+            (table.register_category)(
+                category_mgr.0,
+                &CLSID,
+                &ffi::GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+                &CLSID,
+            )
+        } else {
+            (table.unregister_category)(
+                category_mgr.0,
+                &CLSID,
+                &ffi::GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+                &CLSID,
+            )
+        };
+        if hr < 0 {
+            Err(hr)
+        } else {
+            Ok(())
+        }
+    })();
+    match result {
+        Ok(()) => ffi::S_OK,
+        Err(hr) => hr,
+    }
+}
+
 unsafe fn unregister_inner() -> Result<(), HResult> {
     let _apartment = ComApartment::enter()?;
     let profile_mgr = profiles()?;
@@ -206,6 +258,15 @@ unsafe fn unregister_inner() -> Result<(), HResult> {
         LANGUAGE,
         &PROFILE,
         0,
+    );
+    if hr < 0 {
+        return Err(hr);
+    }
+    let hr = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.0).unregister_category)(
+        category_mgr.0,
+        &CLSID,
+        &ffi::GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+        &CLSID,
     );
     if hr < 0 {
         return Err(hr);

@@ -8,6 +8,8 @@ mod com;
 mod composition;
 mod engine;
 mod ffi;
+mod language_bar;
+mod punctuation;
 mod registration;
 mod service;
 mod simplify;
@@ -85,4 +87,10 @@ pub extern "system" fn DllRegisterServer() -> HResult {
 #[no_mangle]
 pub extern "system" fn DllUnregisterServer() -> HResult {
     unsafe { registration::unregister() }
+}
+
+#[no_mangle]
+/// 更新已註冊文字服務的系統匣支援類別。
+pub extern "system" fn DllInstall(install: i32, _command: *const u16) -> HResult {
+    unsafe { registration::install_tray_support(install != 0) }
 }

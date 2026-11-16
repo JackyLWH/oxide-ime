@@ -1,11 +1,10 @@
 //! 不搶焦點的原生橫向候選窗。
 use std::ptr;
 
-use crate::engine::CandidateView;
+use crate::engine::{CandidateView, SwitchView};
 use crate::ffi::{Raw, Rect};
 
 const WS_POPUP: u32 = 0x80000000;
-const WS_BORDER: u32 = 0x00800000;
 const SS_CENTERIMAGE: u32 = 0x00000200;
 const SS_NOPREFIX: u32 = 0x00000080;
 const WS_EX_TOOLWINDOW: u32 = 0x00000080;
@@ -17,6 +16,16 @@ const SW_SHOWNOACTIVATE: i32 = 4;
 const SWP_NOACTIVATE: u32 = 0x0010;
 const SWP_SHOWWINDOW: u32 = 0x0040;
 const LOGPIXELSY: i32 = 90;
+const GWLP_WNDPROC: i32 = -4;
+const GWLP_USERDATA: i32 = -21;
+const WM_PAINT: u32 = 0x000f;
+const WM_ERASEBKGND: u32 = 0x0014;
+const WM_TIMER: u32 = 0x0113;
+const WM_LBUTTONDOWN: u32 = 0x0201;
+const COLOR_BACKGROUND: u32 = 0x00ff_ffff;
+const COLOR_BORDER: u32 = 0x00e2_e2e2;
+const COLOR_HIGHLIGHT: u32 = 0x00ce_7539; // Weasel 的 BGR 色碼。
+const COLOR_TEXT: u32 = 0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -30,6 +39,34 @@ struct Point {
 struct Size {
     cx: i32,
     cy: i32,
+}
+
+#[repr(C)]
+struct PaintStruct {
+    dc: Raw,
+    erase: i32,
+    paint: Rect,
+    restore: i32,
+    incremental: i32,
+    reserved: [u8; 32],
+}
+
+struct PaintItem {
+    text: Vec<u16>,
+    rect: Rect,
+    selected: bool,
+}
+
+struct PaintModel {
+    original_proc: isize,
+    font: Raw,
+    items: Vec<PaintItem>,
+    width: i32,
+    height: i32,
+    padding: i32,
+    clickable_count: usize,
+    click_owner: Raw,
+    click_handler: Option<unsafe fn(Raw, usize)>,
 }
 
 #[repr(C)]
@@ -80,6 +117,24 @@ extern "system" {
     fn ClientToScreen(window: Raw, point: *mut Point) -> i32;
     fn MonitorFromPoint(point: Point, flags: u32) -> Raw;
     fn GetMonitorInfoW(monitor: Raw, info: *mut MonitorInfo) -> i32;
+    fn GetWindowLongPtrW(window: Raw, index: i32) -> isize;
+    fn SetWindowLongPtrW(window: Raw, index: i32, value: isize) -> isize;
+    fn CallWindowProcW(
+        proc: isize,
+        window: Raw,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize;
+    fn DefWindowProcW(window: Raw, message: u32, wparam: usize, lparam: isize) -> isize;
+    fn BeginPaint(window: Raw, paint: *mut PaintStruct) -> Raw;
+    fn EndPaint(window: Raw, paint: *const PaintStruct) -> i32;
+    fn FillRect(dc: Raw, rect: *const Rect, brush: Raw) -> i32;
+    fn FrameRect(dc: Raw, rect: *const Rect, brush: Raw) -> i32;
+    fn DrawTextW(dc: Raw, text: *const u16, len: i32, rect: *mut Rect, format: u32) -> i32;
+    fn InvalidateRect(window: Raw, rect: *const Rect, erase: i32) -> i32;
+    fn SetTimer(window: Raw, id: usize, interval: u32, callback: Raw) -> usize;
+    fn KillTimer(window: Raw, id: usize) -> i32;
 }
 
 #[link(name = "gdi32")]
@@ -104,6 +159,19 @@ extern "system" {
     fn SelectObject(dc: Raw, object: Raw) -> Raw;
     fn GetDeviceCaps(dc: Raw, index: i32) -> i32;
     fn GetTextExtentPoint32W(dc: Raw, text: *const u16, count: i32, size: *mut Size) -> i32;
+    fn CreateSolidBrush(color: u32) -> Raw;
+    fn CreatePen(style: i32, width: i32, color: u32) -> Raw;
+    fn SetTextColor(dc: Raw, color: u32) -> u32;
+    fn SetBkMode(dc: Raw, mode: i32) -> i32;
+    fn RoundRect(
+        dc: Raw,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        width: i32,
+        height: i32,
+    ) -> i32;
 }
 
 #[link(name = "kernel32")]
@@ -118,11 +186,7 @@ fn wide(text: &str) -> Vec<u16> {
 fn label(candidates: &[CandidateView], page: usize, has_next: bool) -> String {
     let mut parts = Vec::new();
     for (index, candidate) in candidates.iter().enumerate() {
-        if candidate.selected {
-            parts.push(format!("【{}】{}", index + 1, candidate.text));
-        } else {
-            parts.push(format!(" {}. {}", index + 1, candidate.text));
-        }
+        parts.push(format!("{}. {}", index + 1, candidate.text));
     }
     if page > 0 || has_next {
         parts.push(format!(
@@ -134,10 +198,122 @@ fn label(candidates: &[CandidateView], page: usize, has_next: bool) -> String {
     parts.join("   ")
 }
 
+unsafe extern "system" fn window_proc(
+    window: Raw,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    let model = GetWindowLongPtrW(window, GWLP_USERDATA) as *const PaintModel;
+    if !model.is_null() {
+        if message == WM_LBUTTONDOWN {
+            let x = (lparam as u16 as i16) as i32;
+            let y = ((lparam >> 16) as u16 as i16) as i32;
+            let index = (*model)
+                .items
+                .iter()
+                .take((*model).clickable_count)
+                .position(|item| {
+                    x >= item.rect.left
+                        && x < item.rect.right
+                        && y >= item.rect.top
+                        && y < item.rect.bottom
+                });
+            if let (Some(index), Some(handler)) = (index, (*model).click_handler) {
+                let owner = (*model).click_owner;
+                if !owner.is_null() {
+                    handler(owner, index);
+                }
+            }
+            return 0;
+        }
+        if message == WM_TIMER && wparam == 1 {
+            KillTimer(window, 1);
+            ShowWindow(window, SW_HIDE);
+            return 0;
+        }
+        if message == WM_ERASEBKGND {
+            return 1;
+        }
+        if message == WM_PAINT {
+            let mut paint: PaintStruct = std::mem::zeroed();
+            let dc = BeginPaint(window, &mut paint);
+            if !dc.is_null() {
+                let model = &*model;
+                let bounds = Rect {
+                    left: 0,
+                    top: 0,
+                    right: model.width,
+                    bottom: model.height,
+                };
+                let background = CreateSolidBrush(COLOR_BACKGROUND);
+                let border = CreateSolidBrush(COLOR_BORDER);
+                let highlighted = CreateSolidBrush(COLOR_HIGHLIGHT);
+                let pen = CreatePen(0, 1, COLOR_HIGHLIGHT);
+                FillRect(dc, &bounds, background);
+                FrameRect(dc, &bounds, border);
+                let old_font = if model.font.is_null() {
+                    ptr::null_mut()
+                } else {
+                    SelectObject(dc, model.font)
+                };
+                SetBkMode(dc, 1); // TRANSPARENT
+                for item in &model.items {
+                    if item.selected {
+                        let old_brush = SelectObject(dc, highlighted);
+                        let old_pen = SelectObject(dc, pen);
+                        RoundRect(
+                            dc,
+                            item.rect.left,
+                            item.rect.top,
+                            item.rect.right,
+                            item.rect.bottom,
+                            4,
+                            4,
+                        );
+                        SelectObject(dc, old_pen);
+                        SelectObject(dc, old_brush);
+                    }
+                    SetTextColor(
+                        dc,
+                        if item.selected {
+                            COLOR_BACKGROUND
+                        } else {
+                            COLOR_TEXT
+                        },
+                    );
+                    let mut text_rect = item.rect;
+                    text_rect.left += model.padding;
+                    text_rect.right -= model.padding;
+                    DrawTextW(
+                        dc,
+                        item.text.as_ptr(),
+                        (item.text.len() - 1) as i32,
+                        &mut text_rect,
+                        0x0000_0020 | 0x0000_0004 | 0x0000_0800,
+                    );
+                }
+                if !old_font.is_null() {
+                    SelectObject(dc, old_font);
+                }
+                DeleteObject(pen);
+                DeleteObject(highlighted);
+                DeleteObject(border);
+                DeleteObject(background);
+            }
+            EndPaint(window, &paint);
+            return 0;
+        }
+        return CallWindowProcW((*model).original_proc, window, message, wparam, lparam);
+    }
+    DefWindowProcW(window, message, wparam, lparam)
+}
+
 pub(crate) struct CandidateWindow {
     window: Raw,
     font: Raw,
     anchor: Option<Rect>,
+    model: Box<PaintModel>,
 }
 
 impl CandidateWindow {
@@ -146,15 +322,32 @@ impl CandidateWindow {
             window: ptr::null_mut(),
             font: ptr::null_mut(),
             anchor: None,
+            model: Box::new(PaintModel {
+                original_proc: 0,
+                font: ptr::null_mut(),
+                items: Vec::new(),
+                width: 0,
+                height: 0,
+                padding: 2,
+                clickable_count: 0,
+                click_owner: ptr::null_mut(),
+                click_handler: None,
+            }),
         }
     }
 
     pub(crate) fn hide(&mut self) {
         if !self.window.is_null() {
             unsafe {
+                KillTimer(self.window, 1);
                 ShowWindow(self.window, SW_HIDE);
             }
         }
+    }
+
+    pub(crate) fn set_click_handler(&mut self, owner: Raw, handler: unsafe fn(Raw, usize)) {
+        self.model.click_owner = owner;
+        self.model.click_handler = Some(handler);
     }
 
     pub(crate) fn reset(&mut self) {
@@ -169,12 +362,86 @@ impl CandidateWindow {
         has_next: bool,
         anchor: Option<Rect>,
     ) {
+        let mut items: Vec<(String, bool)> = candidates
+            .iter()
+            .enumerate()
+            .map(|(i, candidate)| (format!("{}. {}", i + 1, candidate.text), candidate.selected))
+            .collect();
+        if page > 0 || has_next {
+            items.push((
+                format!("{}{}", page + 1, if has_next { " ›" } else { "" }),
+                false,
+            ));
+        }
+        self.update_items(
+            &items,
+            candidates.len(),
+            false,
+            false,
+            &label(candidates, page, has_next),
+            anchor,
+        );
+    }
+
+    pub(crate) fn update_switches(&mut self, switches: &[SwitchView], anchor: Option<Rect>) {
+        let items: Vec<(String, bool)> = switches
+            .iter()
+            .enumerate()
+            .map(|(i, option)| {
+                (
+                    format!("{}. {}　{}", i + 1, option.name, option.state),
+                    option.selected,
+                )
+            })
+            .collect();
+        let accessible = items
+            .iter()
+            .map(|(s, _)| s.as_str())
+            .collect::<Vec<_>>()
+            .join("  ");
+        self.update_items(&items, switches.len(), true, false, &accessible, anchor);
+    }
+
+    pub(crate) fn show_mode(&mut self, ascii: bool, anchor: Option<Rect>) {
+        let label = if ascii { "英" } else { "中" };
+        self.anchor = None;
+        self.update_items(&[(label.to_owned(), true)], 0, false, true, label, anchor);
+        unsafe {
+            if self.window.is_null() {
+                return;
+            }
+            if let Some(rect) = self.anchor.or_else(|| fallback_rect()) {
+                let (x, y) = fit_above_right(rect, self.model.width, self.model.height);
+                SetWindowPos(
+                    self.window,
+                    (-1isize) as Raw,
+                    x,
+                    y,
+                    self.model.width,
+                    self.model.height,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                KillTimer(self.window, 1);
+                SetTimer(self.window, 1, 1200, ptr::null_mut());
+            }
+        }
+    }
+
+    fn update_items(
+        &mut self,
+        items: &[(String, bool)],
+        clickable_count: usize,
+        vertical: bool,
+        compact: bool,
+        accessible: &str,
+        anchor: Option<Rect>,
+    ) {
         if let Some(rect) =
             anchor.filter(|r| r.left != 0 || r.top != 0 || r.right != 0 || r.bottom != 0)
         {
             self.anchor = Some(rect);
         }
-        if candidates.is_empty() {
+        if items.is_empty() {
             self.hide();
             return;
         }
@@ -182,27 +449,77 @@ impl CandidateWindow {
             if !self.ensure_window() {
                 return;
             }
-            let text = wide(&label(candidates, page, has_next));
-            if SetWindowTextW(self.window, text.as_ptr()) == 0 {
+            let text = wide(accessible);
+            let _ = SetWindowTextW(self.window, text.as_ptr());
+            let dc = GetDC(self.window);
+            if dc.is_null() {
                 return;
             }
-            let dc = GetDC(self.window);
-            let mut size = Size::default();
-            if !dc.is_null() {
-                let old = if self.font.is_null() {
-                    ptr::null_mut()
+            let old = if self.font.is_null() {
+                ptr::null_mut()
+            } else {
+                SelectObject(dc, self.font)
+            };
+            let dpi = GetDeviceCaps(dc, LOGPIXELSY).max(1);
+            let scale = |n: i32| (n * dpi + 48) / 96;
+            let margin_x = scale(if compact { 6 } else { 12 }).max(1);
+            let margin_y = scale(if compact { 6 } else { 12 }).max(1);
+            let gap = scale(5).max(1);
+            let padding = scale(2).max(1);
+            let mut paint_items = Vec::with_capacity(items.len());
+            let mut x = margin_x;
+            let mut y = margin_y;
+            let mut max_width = 0;
+            let mut max_height = 0;
+            for (value, selected) in items {
+                let text = wide(value);
+                let mut size = Size::default();
+                GetTextExtentPoint32W(dc, text.as_ptr(), (text.len() - 1) as i32, &mut size);
+                let item_width = (size.cx + padding * 2).max(1);
+                let item_height = (size.cy + padding * 2).max(scale(24));
+                paint_items.push(PaintItem {
+                    text,
+                    selected: *selected,
+                    rect: Rect {
+                        left: x,
+                        top: y,
+                        right: x + item_width,
+                        bottom: y + item_height,
+                    },
+                });
+                max_width = max_width.max(item_width);
+                max_height = max_height.max(item_height);
+                if vertical {
+                    y += item_height + gap;
                 } else {
-                    SelectObject(dc, self.font)
-                };
-                let _ =
-                    GetTextExtentPoint32W(dc, text.as_ptr(), (text.len() - 1) as i32, &mut size);
-                if !old.is_null() {
-                    SelectObject(dc, old);
+                    x += item_width + gap;
                 }
-                ReleaseDC(self.window, dc);
             }
-            let width = (size.cx + 18).max(100);
-            let height = (size.cy + 12).max(30);
+            if !old.is_null() {
+                SelectObject(dc, old);
+            }
+            ReleaseDC(self.window, dc);
+            let width = if vertical {
+                max_width + margin_x * 2
+            } else {
+                x - gap + margin_x
+            }
+            .max(scale(if compact { 0 } else { 160 }));
+            let height = if vertical {
+                y - gap + margin_y
+            } else {
+                max_height + margin_y * 2
+            };
+            if vertical {
+                for item in &mut paint_items {
+                    item.rect.right = width - margin_x;
+                }
+            }
+            self.model.items = paint_items;
+            self.model.clickable_count = clickable_count.min(items.len());
+            self.model.width = width;
+            self.model.height = height;
+            self.model.padding = padding;
             let Some(rect) = self.anchor.or_else(|| fallback_rect()) else {
                 self.hide();
                 return;
@@ -217,6 +534,7 @@ impl CandidateWindow {
                 height,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
+            InvalidateRect(self.window, ptr::null(), 0);
             ShowWindow(self.window, SW_SHOWNOACTIVATE);
         }
     }
@@ -229,7 +547,7 @@ impl CandidateWindow {
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
             wide("STATIC").as_ptr(),
             wide("").as_ptr(),
-            WS_POPUP | WS_BORDER | SS_CENTERIMAGE | SS_NOPREFIX,
+            WS_POPUP | SS_CENTERIMAGE | SS_NOPREFIX,
             0,
             0,
             0,
@@ -242,6 +560,13 @@ impl CandidateWindow {
         if self.window.is_null() {
             return false;
         }
+        SetWindowLongPtrW(
+            self.window,
+            GWLP_USERDATA,
+            (&mut *self.model as *mut PaintModel) as isize,
+        );
+        self.model.original_proc =
+            SetWindowLongPtrW(self.window, GWLP_WNDPROC, window_proc as *const () as isize);
         let dc = GetDC(self.window);
         let dpi = if dc.is_null() {
             96
@@ -269,6 +594,7 @@ impl CandidateWindow {
             wide("DFKai-SB").as_ptr(),
         );
         if !self.font.is_null() {
+            self.model.font = self.font;
             SendMessageW(self.window, WM_SETFONT, self.font as usize, 1);
         }
         true
@@ -366,9 +692,47 @@ unsafe fn fit_to_monitor(anchor: Rect, width: i32, height: i32) -> (i32, i32) {
     (x, y)
 }
 
+unsafe fn fit_above_right(anchor: Rect, width: i32, height: i32) -> (i32, i32) {
+    let point = Point {
+        x: anchor.right + 4,
+        y: anchor.top,
+    };
+    let monitor = MonitorFromPoint(point, 2);
+    let mut info = MonitorInfo {
+        size: std::mem::size_of::<MonitorInfo>() as u32,
+        monitor: Rect::default(),
+        work: Rect::default(),
+        flags: 0,
+    };
+    if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
+        return (point.x, point.y - height - 4);
+    }
+    let x = point.x.clamp(
+        info.work.left,
+        (info.work.right - width).max(info.work.left),
+    );
+    let above = point.y - height - 4;
+    let y = if above >= info.work.top {
+        above
+    } else {
+        (anchor.bottom + 4).min((info.work.bottom - height).max(info.work.top))
+    };
+    (x, y)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[repr(C)]
+    struct Message {
+        window: Raw,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        time: u32,
+        point: Point,
+        private: u32,
+    }
     #[link(name = "user32")]
     extern "system" {
         fn CreateDesktopW(
@@ -385,6 +749,48 @@ mod tests {
         fn IsWindowVisible(window: Raw) -> i32;
         fn GetWindowTextW(window: Raw, text: *mut u16, capacity: i32) -> i32;
         fn GetWindowLongPtrW(window: Raw, index: i32) -> isize;
+        fn UpdateWindow(window: Raw) -> i32;
+        fn GetWindowRect(window: Raw, rect: *mut Rect) -> i32;
+        fn PeekMessageW(message: *mut Message, window: Raw, min: u32, max: u32, remove: u32)
+            -> i32;
+        fn DispatchMessageW(message: *const Message) -> isize;
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn GetPixel(dc: Raw, x: i32, y: i32) -> u32;
+    }
+
+    unsafe fn capture_if_requested(window: &CandidateWindow, name: &str) {
+        if std::env::var_os("RUST_IME_CAPTURE").is_none() {
+            return;
+        }
+        UpdateWindow(window.window);
+        let width = window.model.width as u32;
+        let height = window.model.height as u32;
+        let stride = (width * 3 + 3) & !3;
+        let mut bytes = vec![0u8; (54 + stride * height) as usize];
+        bytes[0..2].copy_from_slice(b"BM");
+        let length = bytes.len() as u32;
+        bytes[2..6].copy_from_slice(&length.to_le_bytes());
+        bytes[10..14].copy_from_slice(&54u32.to_le_bytes());
+        bytes[14..18].copy_from_slice(&40u32.to_le_bytes());
+        bytes[18..22].copy_from_slice(&width.to_le_bytes());
+        bytes[22..26].copy_from_slice(&height.to_le_bytes());
+        bytes[26..28].copy_from_slice(&1u16.to_le_bytes());
+        bytes[28..30].copy_from_slice(&24u16.to_le_bytes());
+        let dc = GetDC(window.window);
+        for y in 0..height {
+            for x in 0..width {
+                let color = GetPixel(dc, x as i32, (height - 1 - y) as i32);
+                let index = (54 + y * stride + x * 3) as usize;
+                bytes[index] = (color >> 16) as u8;
+                bytes[index + 1] = (color >> 8) as u8;
+                bytes[index + 2] = color as u8;
+            }
+        }
+        ReleaseDC(window.window, dc);
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("work");
+        std::fs::write(root.join(name), bytes).unwrap();
     }
     #[test]
     fn labels_mark_the_selected_item_without_changing_its_text() {
@@ -398,12 +804,16 @@ mod tests {
                 selected: false,
             },
         ];
-        assert_eq!(label(&views, 0, true), "【1】日    2. 長詞…     1 ›");
+        assert_eq!(label(&views, 0, true), "1. 日   2. 長詞…     1 ›");
     }
 
     #[test]
     #[ignore = "需要 Windows 互動工作站；只在獨立且不可見的測試桌面建立視窗"]
     fn candidate_window_shows_and_hides_without_activation() {
+        unsafe fn record_click(owner: Raw, index: usize) {
+            (*(owner as *mut std::sync::atomic::AtomicUsize))
+                .store(index + 1, std::sync::atomic::Ordering::SeqCst);
+        }
         struct Desktop {
             old: Raw,
             test: Raw,
@@ -431,6 +841,13 @@ mod tests {
             assert_ne!(SetThreadDesktop(test), 0, "無法切換測試執行緒桌面");
             let _desktop = Desktop { old, test };
             let mut window = CandidateWindow::new();
+            let clicked = std::sync::atomic::AtomicUsize::new(0);
+            window.set_click_handler(
+                (&clicked as *const std::sync::atomic::AtomicUsize)
+                    .cast_mut()
+                    .cast(),
+                record_click,
+            );
             let candidates = [
                 CandidateView {
                     text: "日".into(),
@@ -462,8 +879,19 @@ mod tests {
             let len = GetWindowTextW(window.window, text.as_mut_ptr(), text.len() as i32);
             assert_eq!(
                 String::from_utf16_lossy(&text[..len as usize]),
-                "【1】日    2. 曰     1 ›"
+                "1. 日   2. 曰     1 ›"
             );
+            UpdateWindow(window.window);
+            let dc = GetDC(window.window);
+            assert!(!dc.is_null());
+            assert_eq!(GetPixel(dc, 0, 0), COLOR_BORDER);
+            let selected = &window.model.items[0].rect;
+            assert_eq!(
+                GetPixel(dc, selected.left + 5, selected.top + 1),
+                COLOR_HIGHLIGHT
+            );
+            ReleaseDC(window.window, dc);
+            capture_if_requested(&window, "stage3-candidates.bmp");
             let original = format!("{}\n第二行", "長".repeat(30));
             let long = [CandidateView {
                 text: crate::engine::preview(&original),
@@ -474,6 +902,71 @@ mod tests {
             let displayed = String::from_utf16_lossy(&text[..len as usize]);
             assert!(displayed.contains('…'));
             assert!(!displayed.contains('\n') && !displayed.contains(&original));
+            let switches = [
+                SwitchView {
+                    name: "同音搜尋",
+                    state: "開啟同音",
+                    selected: false,
+                },
+                SwitchView {
+                    name: "字集",
+                    state: "香港字",
+                    selected: true,
+                },
+                SwitchView {
+                    name: "繁簡",
+                    state: "繁",
+                    selected: false,
+                },
+                SwitchView {
+                    name: "中英",
+                    state: "中文",
+                    selected: false,
+                },
+                SwitchView {
+                    name: "字形",
+                    state: "半角",
+                    selected: false,
+                },
+                SwitchView {
+                    name: "標點",
+                    state: "．，",
+                    selected: false,
+                },
+            ];
+            window.update_switches(&switches, None);
+            let len = GetWindowTextW(window.window, text.as_mut_ptr(), text.len() as i32);
+            assert!(String::from_utf16_lossy(&text[..len as usize]).contains("香港字"));
+            assert!(window.model.items[1].rect.top > window.model.items[0].rect.top);
+            let second = window.model.items[1].rect;
+            let position = ((second.top + 2) as isize) << 16 | (second.left + 2) as isize;
+            SendMessageW(window.window, WM_LBUTTONDOWN, 0, position);
+            assert_eq!(clicked.load(std::sync::atomic::Ordering::SeqCst), 2);
+            capture_if_requested(&window, "stage3-options.bmp");
+            window.show_mode(
+                false,
+                Some(Rect {
+                    left: 100,
+                    top: 100,
+                    right: 101,
+                    bottom: 120,
+                }),
+            );
+            let len = GetWindowTextW(window.window, text.as_mut_ptr(), text.len() as i32);
+            assert_eq!(String::from_utf16_lossy(&text[..len as usize]), "中");
+            capture_if_requested(&window, "stage3-toast.bmp");
+            let mut toast_rect = Rect::default();
+            assert_ne!(GetWindowRect(window.window, &mut toast_rect), 0);
+            assert!(toast_rect.left >= 101 && toast_rect.bottom <= 100);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while IsWindowVisible(window.window) != 0 && std::time::Instant::now() < deadline {
+                let mut message: Message = std::mem::zeroed();
+                while PeekMessageW(&mut message, ptr::null_mut(), 0, 0, 1) != 0 {
+                    DispatchMessageW(&message);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(IsWindowVisible(window.window), 0);
             window.reset();
             assert_eq!(IsWindowVisible(window.window), 0);
         }

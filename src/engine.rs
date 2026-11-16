@@ -1,4 +1,5 @@
 //! 倉頡碼表及輸入狀態；不依賴 Windows UI，方便驗證查字與長詞條。
+use crate::punctuation::{self, Mapping};
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -91,7 +92,7 @@ impl Dictionary {
         })
     }
 
-    fn lookup(&self, prefix: &str) -> Vec<usize> {
+    fn lookup(&self, prefix: &str, limit_chars: bool, simplification: bool) -> Vec<usize> {
         let Some(first) = prefix.as_bytes().first().copied() else {
             return Vec::new();
         };
@@ -103,8 +104,8 @@ impl Dictionary {
         for &index in &self.by_initial[(first - b'a') as usize] {
             let entry = &self.entries[index];
             if entry.code.starts_with(prefix)
-                && allowed_text(&entry.text)
-                && seen.insert(entry.text.as_str())
+                && (!limit_chars || allowed_text(&entry.text))
+                && seen.insert(self.render(index, simplification))
             {
                 result.push(index);
             }
@@ -112,8 +113,17 @@ impl Dictionary {
         result
     }
 
-    fn text(&self, index: usize) -> String {
-        decode_dictionary_text(&self.entries[index].text)
+    fn render(&self, index: usize, simplification: bool) -> String {
+        let text = &self.entries[index].text;
+        if simplification {
+            crate::simplify::to_simplified(text)
+        } else {
+            text.clone()
+        }
+    }
+
+    fn text(&self, index: usize, simplification: bool) -> String {
+        decode_dictionary_text(&self.render(index, simplification))
     }
 }
 
@@ -169,8 +179,11 @@ pub(crate) fn preview(text: &str) -> String {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Key {
+    Menu,
     ToggleMode,
+    ToggleOption(usize),
     Letter(char),
+    Symbol(char),
     Backspace,
     Escape,
     Enter,
@@ -186,8 +199,10 @@ pub(crate) enum Key {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Edit {
     None,
+    Inspect,
     Preedit(String),
     Commit(String),
+    Insert(String),
     Cancel,
 }
 
@@ -218,10 +233,34 @@ pub(crate) struct CandidateView {
     pub selected: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SwitchView {
+    pub name: &'static str,
+    pub state: &'static str,
+    pub selected: bool,
+}
+
+#[derive(Clone)]
+struct PunctuationState {
+    raw: String,
+    choices: &'static [&'static str],
+    selected: usize,
+}
+
 #[derive(Clone)]
 pub(crate) struct Session {
     dictionary: Arc<Dictionary>,
     pub ascii_mode: bool,
+    pub homophone_lookup_enabled: bool,
+    pub limit_chars: bool,
+    pub simplification: bool,
+    pub full_shape: bool,
+    pub ascii_punct: bool,
+    pub menu_open: bool,
+    menu_selected: usize,
+    punctuation: Option<PunctuationState>,
+    single_quote_close: bool,
+    double_quote_close: bool,
     raw: String,
     matches: Vec<usize>,
     selected: usize,
@@ -232,6 +271,16 @@ impl Session {
         Self {
             dictionary,
             ascii_mode: true,
+            homophone_lookup_enabled: true,
+            limit_chars: true,
+            simplification: false,
+            full_shape: false,
+            ascii_punct: true,
+            menu_open: false,
+            menu_selected: 0,
+            punctuation: None,
+            single_quote_close: false,
+            double_quote_close: false,
             raw: String::new(),
             matches: Vec::new(),
             selected: 0,
@@ -239,25 +288,49 @@ impl Session {
     }
 
     pub(crate) fn is_composing(&self) -> bool {
-        !self.raw.is_empty()
+        !self.raw.is_empty() || self.punctuation.is_some()
     }
-    pub(crate) fn raw(&self) -> &str {
-        &self.raw
+    pub(crate) fn raw_text(&self) -> String {
+        let mut text = self
+            .punctuation
+            .as_ref()
+            .map_or_else(String::new, |p| p.raw.clone());
+        text.push_str(&self.raw);
+        text
     }
 
     pub(crate) fn reset_composition(&mut self) {
         self.clear();
     }
+    pub(crate) fn close_menu(&mut self) {
+        self.menu_open = false;
+    }
     pub(crate) fn page(&self) -> usize {
-        self.selected / PAGE_SIZE
+        self.current_selection() / PAGE_SIZE
     }
     pub(crate) fn has_next_page(&self) -> bool {
-        (self.page() + 1) * PAGE_SIZE < self.matches.len()
+        (self.page() + 1) * PAGE_SIZE < self.current_count()
     }
 
     pub(crate) fn candidates(&self) -> Vec<CandidateView> {
         if !self.is_composing() {
             return Vec::new();
+        }
+        if self.raw.is_empty() {
+            if let Some(punctuation) = &self.punctuation {
+                let first = self.page() * PAGE_SIZE;
+                return punctuation
+                    .choices
+                    .iter()
+                    .skip(first)
+                    .take(PAGE_SIZE)
+                    .enumerate()
+                    .map(|(i, text)| CandidateView {
+                        text: (*text).to_owned(),
+                        selected: first + i == punctuation.selected,
+                    })
+                    .collect();
+            }
         }
         if self.matches.is_empty() {
             return if self.raw.len() <= 6 {
@@ -276,22 +349,97 @@ impl Session {
             .take(PAGE_SIZE)
             .enumerate()
             .map(|(position, &index)| CandidateView {
-                text: preview(&self.dictionary.text(index)),
+                text: preview(&self.dictionary.text(index, self.simplification)),
                 selected: first + position == self.selected,
             })
             .collect()
     }
 
+    fn current_selection(&self) -> usize {
+        if self.raw.is_empty() {
+            if let Some(punctuation) = &self.punctuation {
+                return punctuation.selected;
+            }
+        }
+        self.selected
+    }
+
+    fn current_count(&self) -> usize {
+        if self.raw.is_empty() {
+            if let Some(punctuation) = &self.punctuation {
+                return punctuation.choices.len();
+            }
+        }
+        self.matches.len()
+    }
+
+    fn set_current_selection(&mut self, value: usize) {
+        if self.raw.is_empty() {
+            if let Some(punctuation) = &mut self.punctuation {
+                punctuation.selected = value;
+                return;
+            }
+        }
+        self.selected = value;
+    }
+
+    fn selected_punctuation(&self) -> &str {
+        self.punctuation
+            .as_ref()
+            .map_or("", |p| p.choices[p.selected])
+    }
+
+    pub(crate) fn switch_items(&self) -> Vec<SwitchView> {
+        [
+            (
+                "同音搜尋",
+                if self.homophone_lookup_enabled {
+                    "開啟同音"
+                } else {
+                    "關閉同音"
+                },
+            ),
+            (
+                "字集",
+                if self.limit_chars {
+                    "香港字"
+                } else {
+                    "全字"
+                },
+            ),
+            ("繁簡", if self.simplification { "簡" } else { "繁" }),
+            ("中英", if self.ascii_mode { "英文" } else { "中文" }),
+            ("字形", if self.full_shape { "全角" } else { "半角" }),
+            ("標點", if self.ascii_punct { "．，" } else { "。，" }),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (name, state))| SwitchView {
+            name,
+            state,
+            selected: index == self.menu_selected,
+        })
+        .collect()
+    }
+
     pub(crate) fn accepts(&self, key: Key) -> bool {
-        if key == Key::ToggleMode {
+        if matches!(key, Key::ToggleMode | Key::ToggleOption(_) | Key::Menu) || self.menu_open {
             return true;
         }
-        if self.ascii_mode {
-            return false;
+        if self.is_composing() {
+            return true;
         }
         match key {
-            Key::Letter(ch) => ch.is_ascii_alphabetic(),
-            _ => self.is_composing(),
+            Key::Letter(ch) => ch.is_ascii_alphabetic() && (!self.ascii_mode || self.full_shape),
+            Key::Symbol(ch) => {
+                punctuation::mapping(ch, self.ascii_mode, self.full_shape, self.ascii_punct)
+                    .is_some()
+            }
+            Key::Space => {
+                punctuation::mapping(' ', self.ascii_mode, self.full_shape, self.ascii_punct)
+                    .is_some()
+            }
+            _ => false,
         }
     }
 
@@ -299,27 +447,61 @@ impl Session {
         if !self.accepts(key) {
             return Outcome::pass();
         }
-        match key {
-            Key::ToggleMode => {
-                self.ascii_mode = !self.ascii_mode;
-                if self.ascii_mode && self.is_composing() {
-                    let raw = self.raw.clone();
-                    self.clear();
-                    Outcome::handled(Edit::Commit(raw))
-                } else {
+        if key == Key::Menu {
+            self.menu_open = !self.menu_open;
+            return Outcome::handled(Edit::None);
+        }
+        if let Key::ToggleOption(index) = key {
+            return self.toggle_option(index);
+        }
+        if self.menu_open {
+            return match key {
+                Key::Escape => {
+                    self.menu_open = false;
                     Outcome::handled(Edit::None)
                 }
-            }
+                Key::Previous | Key::PreviousPage => {
+                    self.menu_selected = self.menu_selected.saturating_sub(1);
+                    Outcome::handled(Edit::None)
+                }
+                Key::Next | Key::NextPage => {
+                    self.menu_selected = (self.menu_selected + 1).min(5);
+                    Outcome::handled(Edit::None)
+                }
+                Key::Select(index) if index < 6 => {
+                    self.menu_selected = index;
+                    self.toggle_option(index)
+                }
+                Key::Space | Key::Enter => self.toggle_option(self.menu_selected),
+                Key::ToggleMode => self.toggle_ascii(),
+                _ => Outcome::handled(Edit::None),
+            };
+        }
+        match key {
+            Key::ToggleMode => self.toggle_ascii(),
+            Key::ToggleOption(_) => unreachable!(),
+            Key::Menu => unreachable!(),
             Key::Letter(ch) => {
+                if self.ascii_mode {
+                    return self.insert_symbol(ch);
+                }
                 self.raw.push(ch);
                 self.refresh();
                 Outcome::handled(Edit::Preedit(self.preedit()))
             }
             Key::Backspace => {
+                if self.raw.is_empty() {
+                    self.clear();
+                    return Outcome::handled(Edit::Cancel);
+                }
                 self.raw.pop();
                 self.refresh();
                 if self.raw.is_empty() {
-                    Outcome::handled(Edit::Cancel)
+                    if self.punctuation.is_some() {
+                        Outcome::handled(Edit::Preedit(self.preedit()))
+                    } else {
+                        Outcome::handled(Edit::Cancel)
+                    }
                 } else {
                     Outcome::handled(Edit::Preedit(self.preedit()))
                 }
@@ -329,73 +511,169 @@ impl Session {
                 Outcome::handled(Edit::Cancel)
             }
             Key::Enter => {
-                let raw = self.raw.clone();
+                let raw = self.raw_text();
                 self.clear();
                 Outcome::handled(Edit::Commit(raw))
             }
             Key::Space => {
-                if self.matches.is_empty() {
+                if !self.is_composing() {
+                    self.insert_symbol(' ')
+                } else if self.current_count() == 0 {
                     self.clear();
                     Outcome::handled(Edit::Cancel)
                 } else {
-                    self.commit_index(self.selected)
+                    self.commit_index(self.current_selection())
                 }
             }
             Key::Select(position) => {
                 let index = self.page() * PAGE_SIZE + position;
-                if position < PAGE_SIZE && index < self.matches.len() {
+                if position < PAGE_SIZE && index < self.current_count() {
                     self.commit_index(index)
                 } else {
                     Outcome::handled(Edit::None)
                 }
             }
             Key::Previous => {
-                self.selected = self.selected.saturating_sub(1);
-                Outcome::handled(Edit::None)
+                self.set_current_selection(self.current_selection().saturating_sub(1));
+                self.selection_changed()
             }
             Key::Next => {
-                self.selected = (self.selected + 1).min(self.matches.len().saturating_sub(1));
-                Outcome::handled(Edit::None)
+                self.set_current_selection(
+                    (self.current_selection() + 1).min(self.current_count().saturating_sub(1)),
+                );
+                self.selection_changed()
             }
             Key::PreviousPage => {
-                self.selected = self.page().saturating_sub(1) * PAGE_SIZE;
-                Outcome::handled(Edit::None)
+                self.set_current_selection(self.page().saturating_sub(1) * PAGE_SIZE);
+                self.selection_changed()
             }
             Key::NextPage => {
                 if self.has_next_page() {
-                    self.selected = (self.page() + 1) * PAGE_SIZE;
+                    self.set_current_selection((self.page() + 1) * PAGE_SIZE);
                 }
-                Outcome::handled(Edit::None)
+                self.selection_changed()
+            }
+            Key::Symbol(ch) => {
+                if self.is_composing() {
+                    Outcome::handled(Edit::None)
+                } else {
+                    self.insert_symbol(ch)
+                }
             }
             Key::Block => Outcome::handled(Edit::None),
         }
     }
 
+    fn toggle_ascii(&mut self) -> Outcome {
+        self.ascii_mode = !self.ascii_mode;
+        if self.ascii_mode && self.is_composing() {
+            let raw = self.raw_text();
+            self.clear();
+            Outcome::handled(Edit::Commit(raw))
+        } else {
+            Outcome::handled(Edit::None)
+        }
+    }
+
+    fn insert_symbol(&mut self, ch: char) -> Outcome {
+        match punctuation::mapping(ch, self.ascii_mode, self.full_shape, self.ascii_punct) {
+            Some(Mapping::Insert(text)) => Outcome::handled(Edit::Insert(text.to_owned())),
+            Some(Mapping::FullWidth(ch)) => Outcome::handled(Edit::Insert(ch.to_string())),
+            Some(Mapping::Quote(open, close, double)) => {
+                let close_next = if double {
+                    &mut self.double_quote_close
+                } else {
+                    &mut self.single_quote_close
+                };
+                let text = if *close_next { close } else { open };
+                *close_next = !*close_next;
+                Outcome::handled(Edit::Insert(text.to_owned()))
+            }
+            Some(Mapping::Choices(choices)) => {
+                self.punctuation = Some(PunctuationState {
+                    raw: ch.to_string(),
+                    choices,
+                    selected: 0,
+                });
+                Outcome::handled(Edit::Preedit(choices[0].to_owned()))
+            }
+            None => Outcome::pass(),
+        }
+    }
+
+    fn selection_changed(&self) -> Outcome {
+        if self.raw.is_empty() && self.punctuation.is_some() {
+            Outcome::handled(Edit::Preedit(self.preedit()))
+        } else {
+            Outcome::handled(Edit::None)
+        }
+    }
+
+    fn toggle_option(&mut self, index: usize) -> Outcome {
+        match index {
+            0 => self.homophone_lookup_enabled = !self.homophone_lookup_enabled,
+            1 => self.limit_chars = !self.limit_chars,
+            2 => self.simplification = !self.simplification,
+            3 => return self.toggle_ascii(),
+            4 => self.full_shape = !self.full_shape,
+            5 => self.ascii_punct = !self.ascii_punct,
+            _ => return Outcome::handled(Edit::None),
+        }
+        if self.is_composing() && matches!(index, 1 | 2) {
+            self.refresh();
+            Outcome::handled(Edit::Preedit(self.preedit()))
+        } else {
+            Outcome::handled(Edit::None)
+        }
+    }
+
     fn commit_index(&mut self, index: usize) -> Outcome {
-        let text = self.dictionary.text(self.matches[index]);
+        let mut text = self.selected_punctuation().to_owned();
+        if self.raw.is_empty() {
+            if let Some(punctuation) = &self.punctuation {
+                text = punctuation.choices[index].to_owned();
+            }
+        } else {
+            text.push_str(
+                &self
+                    .dictionary
+                    .text(self.matches[index], self.simplification),
+            );
+        }
         self.clear();
         Outcome::handled(Edit::Commit(text))
     }
 
     fn refresh(&mut self) {
-        self.matches = self.dictionary.lookup(&self.raw.to_ascii_lowercase());
+        self.matches = self.dictionary.lookup(
+            &self.raw.to_ascii_lowercase(),
+            self.limit_chars,
+            self.simplification,
+        );
         self.selected = 0;
     }
 
     fn clear(&mut self) {
         self.raw.clear();
+        self.punctuation = None;
         self.matches.clear();
         self.selected = 0;
     }
 
     fn preedit(&self) -> String {
-        if self.matches.is_empty() && self.raw.len() > 6 {
-            return self.raw.clone();
+        let prefix = self.selected_punctuation();
+        if self.raw.is_empty() {
+            return prefix.to_owned();
         }
-        self.raw
+        if self.matches.is_empty() && self.raw.len() > 6 {
+            return format!("{prefix}{}", self.raw);
+        }
+        let radicals: String = self
+            .raw
             .bytes()
             .map(|ch| RADICALS[(ch.to_ascii_lowercase() - b'a') as usize])
-            .collect()
+            .collect();
+        format!("{prefix}{radicals}")
     }
 }
 
@@ -448,9 +726,9 @@ mod tests {
         assert!(!session.is_composing());
         assert!(!session
             .dictionary
-            .lookup("ac")
+            .lookup("ac", true, false)
             .iter()
-            .any(|&i| session.dictionary.text(i) == "𠀀"));
+            .any(|&i| session.dictionary.text(i, false) == "𠀀"));
     }
 
     #[test]
@@ -505,12 +783,114 @@ mod tests {
         ]);
         for (code, texts) in expected {
             let found = dictionary
-                .lookup(code)
+                .lookup(code, true, false)
                 .iter()
                 .take(2)
-                .map(|&i| dictionary.text(i))
+                .map(|&i| dictionary.text(i, false))
                 .collect::<Vec<_>>();
             assert_eq!(found, texts);
         }
+    }
+
+    #[test]
+    fn f4_switches_filter_and_only_converts_in_simplified_mode() {
+        let table = "---\n...\n髮\ta\n发\ta\n𠀀\ta\n";
+        let dictionary = Arc::new(Dictionary::parse([("test", table)]).unwrap());
+        let mut session = Session::new(dictionary);
+        session.handle(Key::ToggleMode);
+        session.handle(Key::Letter('a'));
+        assert_eq!(
+            session
+                .candidates()
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect::<Vec<_>>(),
+            ["髮", "发"]
+        );
+        session.handle(Key::Menu);
+        assert!(session.menu_open);
+        assert_eq!(session.switch_items().len(), 6);
+        session.handle(Key::Select(2)); // 繁 → 簡；重複的「发」合併。
+        assert_eq!(session.candidates()[0].text, "发");
+        assert!(!session.has_next_page());
+        session.handle(Key::Select(1)); // 香港字 → 全字。
+        assert_eq!(
+            session
+                .candidates()
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect::<Vec<_>>(),
+            ["发", "𠀀"]
+        );
+        session.handle(Key::Select(2)); // 回到繁體時原文直出，無簡轉繁。
+        assert_eq!(
+            session
+                .candidates()
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect::<Vec<_>>(),
+            ["髮", "发"]
+        );
+        session.handle(Key::Escape);
+        assert!(!session.menu_open);
+        assert_eq!(
+            session.handle(Key::Select(1)).edit,
+            Edit::Commit("发".into())
+        );
+    }
+
+    #[test]
+    fn punctuation_candidates_and_full_width_follow_switches() {
+        let mut session = chinese();
+        assert!(!session.handle(Key::Symbol('.')).handled);
+        session.handle(Key::ToggleOption(5));
+        assert_eq!(
+            session.handle(Key::Symbol('.')).edit,
+            Edit::Insert("。".into())
+        );
+        assert_eq!(
+            session.handle(Key::Symbol('\'')).edit,
+            Edit::Insert("‘".into())
+        );
+        assert_eq!(
+            session.handle(Key::Symbol('\'')).edit,
+            Edit::Insert("’".into())
+        );
+        assert_eq!(
+            session.handle(Key::Symbol('[')).edit,
+            Edit::Preedit("「".into())
+        );
+        assert_eq!(
+            session
+                .candidates()
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect::<Vec<_>>(),
+            ["「", "【"]
+        );
+        assert_eq!(session.handle(Key::Next).edit, Edit::Preedit("【".into()));
+        assert_eq!(
+            session.handle(Key::Letter('a')).edit,
+            Edit::Preedit("【日".into())
+        );
+        assert_eq!(
+            session.handle(Key::Backspace).edit,
+            Edit::Preedit("【".into())
+        );
+        assert_eq!(session.handle(Key::Space).edit, Edit::Commit("【".into()));
+        session.handle(Key::ToggleOption(4));
+        assert_eq!(
+            session.handle(Key::Symbol('1')).edit,
+            Edit::Insert("１".into())
+        );
+        session.handle(Key::ToggleMode);
+        assert_eq!(
+            session.handle(Key::Letter('A')).edit,
+            Edit::Insert("Ａ".into())
+        );
+        assert_eq!(
+            session.handle(Key::Symbol('.')).edit,
+            Edit::Insert("．".into())
+        );
     }
 }

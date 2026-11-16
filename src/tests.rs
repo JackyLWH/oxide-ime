@@ -144,7 +144,7 @@ unsafe extern "system" fn request_edit(
     result: *mut HResult,
 ) -> HResult {
     assert_eq!(id, 73);
-    assert_eq!(flags, ffi::TF_ES_SYNC | ffi::TF_ES_READWRITE);
+    assert!(flags == ffi::TF_ES_SYNC | ffi::TF_ES_READWRITE || flags == ffi::TF_ES_SYNC | 0x2);
     if (*(this as *mut FakeContext)).request_fails {
         return ffi::E_FAIL;
     }
