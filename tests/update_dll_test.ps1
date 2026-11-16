@@ -2,11 +2,11 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $fixture = Join-Path $root 'work\update-fixture'
 New-Item -ItemType Directory -Force -Path (Join-Path $fixture 'outputs'), (Join-Path $fixture 'scripts') | Out-Null
-foreach ($name in @('rust_ime_current.dll', 'rust_ime_stage2.dll', 'rust_ime_stage3.dll', 'rust_ime_stage4.dll', 'rust_ime_stage5.dll', 'rust_ime_stage6.dll', 'rust_ime_stage7.dll', 'rust_ime_stage8.dll', 'rust_ime_stage9.dll', 'rust_ime_stage10.dll', 'rust_ime_stage11.dll')) {
+foreach ($name in @('rust_ime_current.dll', 'rust_ime_stage2.dll', 'rust_ime_stage3.dll', 'rust_ime_stage4.dll', 'rust_ime_stage5.dll', 'rust_ime_stage6.dll', 'rust_ime_stage7.dll', 'rust_ime_stage8.dll', 'rust_ime_stage9.dll', 'rust_ime_stage10.dll', 'rust_ime_stage11.dll', 'rust_ime_stage12.dll')) {
     Set-Content -LiteralPath (Join-Path $fixture "outputs\$name") -Value 'test' -Encoding utf8
 }
 $global:fakeOld = Join-Path $fixture 'outputs\rust_ime_stage2.dll'
-$global:fakeNew = Join-Path $fixture 'outputs\rust_ime_stage11.dll'
+$global:fakeNew = Join-Path $fixture 'outputs\rust_ime_stage12.dll'
 $global:fakeStage7 = Join-Path $fixture 'outputs\rust_ime_stage7.dll'
 $global:fakePrevious = Join-Path $fixture 'outputs\rust_ime_stage6.dll'
 $global:fakeServer = $global:fakeOld
