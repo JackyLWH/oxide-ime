@@ -358,8 +358,8 @@ def run_with_multiline_fixture_if_needed(dll_path):
 
 
 def main():
-    dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/rust_ime_stage3.dll").resolve()
-    stage3 = "--stage3" in sys.argv or dll_path.name.lower() == "rust_ime_stage3.dll"
+    dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/rust_ime_stage4.dll").resolve()
+    stage3 = "--stage3" in sys.argv or dll_path.name.lower() in {"rust_ime_stage3.dll", "rust_ime_stage4.dll"}
     if run_with_multiline_fixture_if_needed(dll_path):
         return
     ole = c.WinDLL("ole32")

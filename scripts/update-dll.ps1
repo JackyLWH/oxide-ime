@@ -1,7 +1,7 @@
 #requires -RunAsAdministrator
 param(
-    [ValidateSet('stage3', 'stage2', 'current')]
-    [string]$Version = 'stage3'
+    [ValidateSet('stage4', 'stage3', 'stage2', 'current')]
+    [string]$Version = 'stage4'
 )
 $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
@@ -10,9 +10,9 @@ $filename = switch ($Version) {
     'current' { 'rust_ime_current.dll' }
     'stage2' { 'rust_ime_stage2.dll' }
     'stage3' { 'rust_ime_stage3.dll' }
+    'stage4' { 'rust_ime_stage4.dll' }
 }
 $newDll = (Resolve-Path -LiteralPath (Join-Path $outputs $filename)).Path
-$stage3Dll = (Resolve-Path -LiteralPath (Join-Path $outputs 'rust_ime_stage3.dll')).Path
 $server = 'HKLM:\SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\InprocServer32'
 $profile = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\LanguageProfile\0x00000404\{21A75529-20A1-4CF2-B7D8-1BB94267E1C9}'
 $trayCategory = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\Category\Category\{25504FB4-7BAB-4BC1-9C69-CF81890F0EF5}\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}'
@@ -25,13 +25,14 @@ if (-not $oldDll -or -not [IO.Path]::GetFullPath($oldDll).StartsWith($outputs, [
 }
 $oldIcon = (Get-ItemProperty -LiteralPath $profile -Name IconFile).IconFile
 $oldTray = Test-Path -LiteralPath $trayCategory
-$newTray = $Version -eq 'stage3'
+$newTray = $Version -in @('stage3', 'stage4')
+$trayDll = if ($newTray) { $newDll } else { $oldDll }
 $trayChanged = $false
 function Set-TraySupport([bool]$Enabled) {
     $argsList = @('/s', '/n')
     if (-not $Enabled) { $argsList += '/u' }
     $argsList += '/i'
-    $argsList += ('"{0}"' -f $stage3Dll)
+    $argsList += ('"{0}"' -f $trayDll)
     $process = Start-Process -FilePath "$env:WINDIR\System32\regsvr32.exe" -ArgumentList $argsList -Wait -PassThru
     if ($process.ExitCode -ne 0) { throw "更新輸入指示器類別失敗；regsvr32 結束碼：$($process.ExitCode)。" }
 }

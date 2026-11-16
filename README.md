@@ -4,7 +4,7 @@
 
 目前已完成倉頡查字、Google 配色候選窗、選字與翻頁、退格、取消、中英切換、F4 設定選單及自訂長文／多行詞條。候選只顯示縮略文字，上屏時透過 TSF 一次寫入完整內容，不模擬逐字按鍵，也不使用剪貼簿。
 
-目前電腦已切換至 `outputs\rust_ime_stage3.dll`；使用者已確認更新、右下角中英狀態、Shift 提示、F4 選單及新版候選框正常。舊版 DLL 留作回退之用。
+目前電腦安裝的是 `outputs\rust_ime_stage3.dll`。新版 `outputs\rust_ime_stage4.dll` 改善候選框重畫閃爍，將細小頁碼放在右下角並移除箭頭；可依下列步驟更新。舊版 DLL 留作回退之用。
 
 ## 更新及測試
 
@@ -17,7 +17,7 @@
    ```
 
 2. 完全關閉並重新開啟 Notepad++ 或 Windows 記事本，開新空白文件，點進文字區，用 **Win+Space** 選擇 **Rust IME（測試版）**。建議先關閉 Caps Lock。
-3. 預設為英文模式：先單獨按一次 **Shift** 切換中文。檢查 Windows 輸入法旁的「中／英」圖示有否更新，以及文字游標右上方有否短暫顯示「中」或「英」。按 `a`，預編輯應顯示「日」，白底藍色選中項的候選窗首兩個應為「日」「曰」；按 `2` 應上屏「曰」。再按 `a`、**Page Down**、`1`，應上屏「昌」。
+3. 預設為英文模式：先單獨按一次 **Shift** 切換中文。檢查 Windows 輸入法旁的「中／英」圖示有否更新，以及文字游標右上方有否短暫顯示「中」或「英」。按 `a`，預編輯應顯示「日」，白底藍色選中項的候選窗首兩個應為「日」「曰」；右下角應有細小頁碼，沒有右箭頭。持續輸入和刪除編碼，檢查候選框有否閃爍；最後刪回只剩 `a`，按 `2` 應上屏「曰」。再按 `a`、**Page Down**，頁碼應變成 `2`，按 `1` 應上屏「昌」。
 4. 按 `a`、`b`，按 **Backspace** 應退回一碼；按 **Esc** 應取消未完成組字。若先選取文件已有文字，再輸入 `a` 並按 Esc，原選取文字應還原。
 5. 按 `a` 後單獨按 **Shift**，應上屏原始碼 `a` 並切回英文；接著輸入英文字母應直接上屏。再次單獨按 Shift 可切回中文。
 6. 參照 `data\cangjie3_custom.dict.yaml` 中一筆含 `\n` 的自訂詞條，輸入其編碼並選字。候選窗只應顯示縮略文字，上屏後應是完整長文且有換行。可在記事本與 Notepad++ 各測一次。
@@ -26,13 +26,13 @@
 
 測試後可按需要把選項切回「香港字」「繁」「半角」「．，」。
 
-如需暫時回到原本已驗證可打字的第二階段，關閉測試程式，以系統管理員 PowerShell 執行以下命令，再重新開啟程式：
+如需暫時回到原本已安裝的版本，關閉測試程式，以系統管理員 PowerShell 執行以下命令，再重新開啟程式：
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\general\rust-ime-20261116-055114\scripts\update-dll.ps1" -Version stage2
+pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\general\rust-ime-20261116-055114\scripts\update-dll.ps1" -Version stage3
 ```
 
-全新安裝時，可先建置並將 DLL 放到 `outputs\rust_ime_stage3.dll`，再以系統管理員執行 `scripts\register.ps1`。如 Windows 選單尚未出現此輸入法，至「設定 → 時間與語言 → 語言與地區」的繁體中文語言選項新增鍵盤，必要時登出再登入。
+全新安裝時，可先建置並將 DLL 放到 `outputs\rust_ime_stage4.dll`，再以系統管理員執行 `scripts\register.ps1`。如 Windows 選單尚未出現此輸入法，至「設定 → 時間與語言 → 語言與地區」的繁體中文語言選項新增鍵盤，必要時登出再登入。
 
 ## 按鍵
 

@@ -2,11 +2,12 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $fixture = Join-Path $root 'work\update-fixture'
 New-Item -ItemType Directory -Force -Path (Join-Path $fixture 'outputs'), (Join-Path $fixture 'scripts') | Out-Null
-foreach ($name in @('rust_ime_current.dll', 'rust_ime_stage2.dll', 'rust_ime_stage3.dll')) {
+foreach ($name in @('rust_ime_current.dll', 'rust_ime_stage2.dll', 'rust_ime_stage3.dll', 'rust_ime_stage4.dll')) {
     Set-Content -LiteralPath (Join-Path $fixture "outputs\$name") -Value 'test' -Encoding utf8
 }
 $global:fakeOld = Join-Path $fixture 'outputs\rust_ime_stage2.dll'
-$global:fakeNew = Join-Path $fixture 'outputs\rust_ime_stage3.dll'
+$global:fakeNew = Join-Path $fixture 'outputs\rust_ime_stage4.dll'
+$global:fakePrevious = Join-Path $fixture 'outputs\rust_ime_stage3.dll'
 $global:fakeServer = $global:fakeOld
 $global:fakeIcon = $global:fakeOld
 $global:failIconOnce = $false
@@ -14,6 +15,7 @@ $global:failTrayOnce = $false
 $global:fakeTrayExists = $false
 $global:fakeUserExists = $true
 $global:fakeUserDll = $global:fakeOld
+$global:trayChanges = 0
 
 function Test-Path {
     param($LiteralPath, $PathType)
@@ -48,6 +50,7 @@ function Set-ItemProperty {
 function Start-Process {
     param($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru)
     if ($global:failTrayOnce) { $global:failTrayOnce = $false; return [pscustomobject]@{ ExitCode = 1 } }
+    $global:trayChanges++
     $global:fakeTrayExists = $ArgumentList -notcontains '/u'
     [pscustomobject]@{ ExitCode = 0 }
 }
@@ -69,6 +72,17 @@ if ($global:fakeServer -ne $global:fakeNew -or $global:fakeIcon -ne $global:fake
 }
 if ($global:fakeUserExists) { throw '成功路徑未清理舊版使用者覆寫。' }
 if (-not $global:fakeTrayExists) { throw '更新後未啟用輸入指示器類別。' }
+& $copy -Version stage3
+if ($global:fakeServer -ne $global:fakePrevious -or $global:fakeIcon -ne $global:fakePrevious) {
+    throw '回退到前一版時未還原兩個指向。'
+}
+if (-not $global:fakeTrayExists -or $global:trayChanges -ne 1) {
+    throw '兩個支援輸入指示器的版本切換時不應更動類別。'
+}
+& $copy
+if ($global:fakeServer -ne $global:fakeNew -or -not $global:fakeTrayExists -or $global:trayChanges -ne 1) {
+    throw '從前一版更新時應保留輸入指示器類別。'
+}
 & $copy -Version stage2
 if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld) {
     throw '回退選項未還原兩個指向。'
