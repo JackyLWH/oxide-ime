@@ -550,10 +550,7 @@ mod tests {
 
     #[test]
     fn uiless_host_can_read_and_control_candidates_without_forcing_a_window() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("work")
-            .join(format!("uielement-test-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::tests::fixture_dir("uielement-test");
         std::fs::write(
             root.join("cangjie3.dict.yaml"),
             "---\n...\n日\ta\n曰\ta\n昌\ta\n",
@@ -623,5 +620,6 @@ mod tests {
             CandidateUi::detach(&mut ui);
             assert_eq!(manager.refs.load(Ordering::SeqCst), 1);
         }
+        crate::tests::remove_fixture(&root);
     }
 }

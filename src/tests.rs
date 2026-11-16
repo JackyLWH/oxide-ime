@@ -9,6 +9,41 @@ use crate::ffi::{
 };
 use crate::{DllCanUnloadNow, DllGetClassObject, CLSID};
 
+/// 測試只建立專案 work 內的唯一目錄，避免覆寫先前的診斷資料。
+pub(crate) fn fixture_dir(prefix: &str) -> std::path::PathBuf {
+    assert!(prefix
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '-'));
+    let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .canonicalize()
+        .unwrap();
+    let work = project.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let work = work.canonicalize().unwrap();
+    assert!(work.starts_with(&project));
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = work.join(format!("{prefix}-{}-{nonce}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    dir
+}
+
+/// 只移除測試建立的兩個合成字典及其空目錄，不遞迴刪除其他資料。
+pub(crate) fn remove_fixture(dir: &std::path::Path) {
+    let work = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("work")
+        .canonicalize()
+        .unwrap();
+    let dir = dir.canonicalize().unwrap();
+    assert_eq!(dir.parent(), Some(work.as_path()));
+    for name in ["cangjie3.dict.yaml", "cangjie3_custom.dict.yaml"] {
+        std::fs::remove_file(dir.join(name)).unwrap();
+    }
+    std::fs::remove_dir(dir).unwrap();
+}
+
 #[repr(C)]
 struct FakeManager {
     vtbl: *const KeyStrokeMgrVtbl,

@@ -84,10 +84,7 @@ mod tests {
 
     #[test]
     fn saved_changes_reload_and_invalid_intermediate_files_keep_the_last_good_table() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("work")
-            .join(format!("dictionary-reload-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::tests::fixture_dir("dictionary-reload");
         let base = dir.join(FILES[0]);
         let custom = dir.join(FILES[1]);
         std::fs::write(&base, "---\n...\n日\ta\n").unwrap();
@@ -107,5 +104,6 @@ mod tests {
         std::fs::write(&custom, "---\n...\n已修復的詞條\ta\n").unwrap();
         let fixed = store.refresh().unwrap();
         assert!(!Arc::ptr_eq(&second, &fixed));
+        crate::tests::remove_fixture(&dir);
     }
 }
