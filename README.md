@@ -99,7 +99,7 @@ cargo build --release --offline
 cargo test --offline candidate_window_shows_and_hides_without_activation -- --ignored --test-threads=1
 ```
 
-註冊過此輸入法且已備妥新版 DLL 後，可執行 `python .\tests\tsf_real_store_test.py`。此測試在獨立程序載入新版 DLL，以 Windows TSF 管理員、記憶體文字儲存及 `work/` 內的字典副本驗證輸入與重新載入，不修改使用者文件或剪貼簿。另可執行 `python .\tests\tsf_mouse_test.py .\outputs\rust_ime_stage9.dll`，在不可見的獨立桌面驗證滑鼠選字、焦點取消，以及宿主自行繪製 UIElement 的情況。
+註冊過此輸入法且已備妥新版 DLL 後，可執行 `python .\tests\tsf_real_store_test.py`。此測試在獨立程序載入新版 DLL，以 Windows TSF 管理員、記憶體文字儲存、`work/` 內的碼表副本及合成詞條驗證輸入與重新載入；不複製或修改個人自訂字典，也不使用剪貼簿。可用 `python .\tests\tsf_privacy_test.py` 檢查建立測試資料時沒有讀取或複製個人自訂字典。另可執行 `python .\tests\tsf_mouse_test.py .\outputs\rust_ime_stage9.dll`，在不可見的獨立桌面驗證滑鼠選字、焦點取消，以及宿主自行繪製 UIElement 的情況。
 
 新版已註冊後，可執行 `python .\tests\tsf_uiless_activation_test.py`，驗證 Windows 在只接受 UIElement 的 TSF 執行緒啟用輸入法並處理中文組字。
 

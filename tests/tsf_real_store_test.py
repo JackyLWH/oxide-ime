@@ -327,15 +327,9 @@ def create_com(ole, class_text, interface_text):
     return out
 
 
-def run_with_multiline_fixture_if_needed(dll_path, force=False):
-    """若使用者移除了長文，在 work 的隔離副本加入測試詞條。"""
+def run_with_fixture(dll_path):
+    """使用合成詞條測試長文和重載，不複製使用者的自訂字典。"""
     data_dir = dll_path.parent.parent / "data"
-    custom_path = data_dir / "cangjie3_custom.dict.yaml"
-    body = custom_path.read_text(encoding="utf-8-sig").split("\n...\n", 1)[1]
-    has_long = any("\t" in line and "\\n" in line.split("\t", 1)[0]
-                   and len(line.split("\t", 1)[0]) > 20 for line in body.splitlines())
-    if has_long and not force:
-        return False
     workspace = (Path(__file__).resolve().parent.parent / "work").resolve()
     workspace.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="tsf-fixture-", dir=workspace) as directory:
@@ -346,19 +340,12 @@ def run_with_multiline_fixture_if_needed(dll_path, force=False):
         (fixture / "outputs").mkdir()
         shutil.copy2(data_dir / "cangjie3.dict.yaml", fixture / "data")
         copied_custom = fixture / "data" / "cangjie3_custom.dict.yaml"
-        shutil.copy2(custom_path, copied_custom)
-        if not has_long:
-            original = copied_custom.read_bytes()
-            with copied_custom.open("ab") as file:
-                if original and not original.endswith(b"\n"):
-                    file.write(b"\n")
-                file.write(("測" * 40 + "😀\\n" + "試" * 40 + "\t" + "z" * 20 + "\n").encode("utf-8"))
+        long_text = ("測" * 140 + "\\n") * 6 + "😀" + "試" * 32
+        copied_custom.write_text("---\n...\n" + long_text + "\t" + "z" * 20 + "\n", encoding="utf-8")
         copied_dll = fixture / "outputs" / dll_path.name
         shutil.copy2(dll_path, copied_dll)
-        print("使用 work 內的隔離字庫副本進行測試。", flush=True)
-        extra = ["--reload-fixture"] if force else []
-        subprocess.run([sys.executable, str(Path(__file__).resolve()), str(copied_dll), *sys.argv[2:], *extra], check=True)
-    return True
+        print("使用 work 內的隔離碼表及合成詞條進行測試。", flush=True)
+        subprocess.run([sys.executable, str(Path(__file__).resolve()), str(copied_dll), *sys.argv[2:], "--test-fixture"], check=True)
 
 
 def main():
@@ -367,7 +354,8 @@ def main():
     stage = int(version.group(1)) if version else 0
     stage5 = "--stage5" in sys.argv or stage >= 5
     stage3 = stage5 or "--stage3" in sys.argv or stage >= 3
-    if "--reload-fixture" not in sys.argv and run_with_multiline_fixture_if_needed(dll_path, force=stage5):
+    if "--test-fixture" not in sys.argv:
+        run_with_fixture(dll_path)
         return
     ole = c.WinDLL("ole32")
     ole.CoInitializeEx.argtypes = [PTR, DWORD]
@@ -731,7 +719,7 @@ def main():
 
     if stage5:
         workspace = (Path(__file__).resolve().parent.parent / "work").resolve()
-        if "--reload-fixture" not in sys.argv or not data_dir.resolve().is_relative_to(workspace):
+        if "--test-fixture" not in sys.argv or not data_dir.resolve().is_relative_to(workspace):
             raise RuntimeError("字庫重載測試只允許修改 work 內的隔離副本")
         toggle()
         custom_path = data_dir / "cangjie3_custom.dict.yaml"
