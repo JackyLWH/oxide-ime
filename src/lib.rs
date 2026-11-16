@@ -94,7 +94,7 @@ pub extern "system" fn DllUnregisterServer() -> HResult {
 }
 
 #[no_mangle]
-/// 更新已註冊文字服務的系統匣或 UIElement 支援類別。
+/// 更新已註冊文字服務的系統匣、UIElement 或沉浸式支援類別。
 ///
 /// # Safety
 /// `command` 為空指標或指向有效的 NUL 結尾 UTF-16 字串。
@@ -118,6 +118,8 @@ pub unsafe extern "system" fn DllInstall(install: i32, command: *const u16) -> H
             &ffi::GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT
         } else if argument.eq_ignore_ascii_case("uielement") {
             &ffi::GUID_TFCAT_TIPCAP_UIELEMENTENABLED
+        } else if argument.eq_ignore_ascii_case("immersive") {
+            &ffi::GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT
         } else {
             return 0x80070057u32 as i32;
         };

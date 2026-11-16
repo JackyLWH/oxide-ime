@@ -4,11 +4,13 @@
 
 目前已完成倉頡查字、Google 配色候選窗、選字與翻頁、退格、取消、中英切換、F4 設定選單及自訂長文／多行詞條。候選只顯示縮略文字，上屏時透過 TSF 一次寫入完整內容，不模擬逐字按鍵，也不使用剪貼簿。
 
-目前電腦已安裝 `outputs\rust_ime_stage5.dll`。此版加入固定位置、圓角灰框、指定字型、字典重新載入，以及 TSF UIElement 相容性；實機驗證進行中。舊版 DLL 留作回退之用。
+目前電腦已安裝 `outputs\rust_ime_stage7.dll`。此版修正候選視窗的滑鼠命中及搶焦點問題、放大系統匣圖標，並登記工作管理員使用的沉浸式 TSF 能力。已在 Windows 記事本以滑鼠實測選字與點擊其他位置取消；工作管理員搜尋框仍待實際操作確認。舊版 DLL 留作回退之用。
+
+工作管理員搜尋框使用沉浸式 TSF，但舊版沒有登記該能力，Windows 因而沒有載入文字服務。新版本已在獨立的原生 XAML 文字框驗證：登記後 Windows 能啟用輸入法，並能透過該文字框的 TSF 介面切換中文、組字及提交；此測試不等同於實際操作工作管理員。
 
 ## 更新及測試
 
-以下命令會將本機註冊切換至新版，並加入 Windows 輸入指示器及 UIElement 所需的 TSF 類別。
+以下命令會將本機註冊切換至新版，並加入 Windows 輸入指示器、UIElement 及沉浸式模式所需的 TSF 類別。
 
 1. 在系統管理員 PowerShell 執行以下命令。此命令切換註冊指向，不覆蓋正在使用的舊 DLL。
 
@@ -31,10 +33,10 @@
 如需暫時回到原本已安裝的版本，關閉測試程式，以系統管理員 PowerShell 執行以下命令，再重新開啟程式：
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\general\rust-ime-20261116-055114\scripts\update-dll.ps1" -Version stage4
+pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\general\rust-ime-20261116-055114\scripts\update-dll.ps1" -Version stage6
 ```
 
-全新安裝時，可先建置並將 DLL 放到 `outputs\rust_ime_stage5.dll`，再以系統管理員執行 `scripts\register.ps1`。如 Windows 選單尚未出現此輸入法，至「設定 → 時間與語言 → 語言與地區」的繁體中文語言選項新增鍵盤，必要時登出再登入。
+全新安裝時，可先執行 `cargo build --release --offline`，將 `target\release\rust_ime.dll` 複製到 `outputs\rust_ime_stage7.dll`，再以系統管理員執行 `scripts\register.ps1`。如 Windows 選單尚未出現此輸入法，至「設定 → 時間與語言 → 語言與地區」的繁體中文語言選項新增鍵盤，必要時登出再登入。
 
 ## 按鍵
 
@@ -50,6 +52,8 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\gen
 | Enter | 提交原始編碼，保留輸入時的英文字母大小寫。 |
 
 中英模式依參考設定預設為英文。右下角由 Windows 原生輸入指示器顯示「中／英」；按 Shift 時，插入點右上方另有短暫提示。一般候選窗位於文字插入點附近；若應用程式沒有提供文字位置，會嘗試使用系統插入點或該控制項的角落。32 位元程式、應用程式容器、特殊保護欄位，以及尚未列出的 RIME 擴充功能不在此原型的保證範圍。
+
+沉浸式類別亦會令 Windows 將輸入法視為支援商店應用程式；但目前 DLL 和字典位於使用者文件夾，受 AppContainer 限制的應用程式無法讀取，因而仍未支援。為保護自訂詞條，安裝程序沒有給其他應用程式容器新增字典讀取權限。
 
 候選窗使用內建的 TeX Gyre Termes 和 TW-Kai 字型；文字區的倉頡字根字型由宿主程式決定。應用程式可透過 TSF 決定自行繪製候選介面；此時候選外觀由該程式控制。
 
@@ -84,7 +88,7 @@ cargo build --release --offline
 cargo test --offline candidate_window_shows_and_hides_without_activation -- --ignored --test-threads=1
 ```
 
-註冊過此輸入法且已備妥新版 DLL 後，可執行 `python .\tests\tsf_real_store_test.py`。此測試在獨立程序載入新版 DLL，以 Windows TSF 管理員、記憶體文字儲存及 `work/` 內的字典副本驗證輸入與重新載入，不修改使用者文件或剪貼簿。另可執行 `python .\tests\tsf_mouse_test.py .\outputs\rust_ime_stage5.dll`，在不可見的獨立桌面驗證滑鼠選字、焦點取消，以及宿主自行繪製 UIElement 的情況。
+註冊過此輸入法且已備妥新版 DLL 後，可執行 `python .\tests\tsf_real_store_test.py`。此測試在獨立程序載入新版 DLL，以 Windows TSF 管理員、記憶體文字儲存及 `work/` 內的字典副本驗證輸入與重新載入，不修改使用者文件或剪貼簿。另可執行 `python .\tests\tsf_mouse_test.py .\outputs\rust_ime_stage7.dll`，在不可見的獨立桌面驗證滑鼠選字、焦點取消，以及宿主自行繪製 UIElement 的情況。
 
 新版已註冊後，可執行 `python .\tests\tsf_uiless_activation_test.py`，驗證 Windows 在只接受 UIElement 的 TSF 執行緒啟用輸入法並處理中文組字。
 

@@ -2,19 +2,21 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $fixture = Join-Path $root 'work\update-fixture'
 New-Item -ItemType Directory -Force -Path (Join-Path $fixture 'outputs'), (Join-Path $fixture 'scripts') | Out-Null
-foreach ($name in @('rust_ime_current.dll', 'rust_ime_stage2.dll', 'rust_ime_stage3.dll', 'rust_ime_stage4.dll', 'rust_ime_stage5.dll')) {
+foreach ($name in @('rust_ime_current.dll', 'rust_ime_stage2.dll', 'rust_ime_stage3.dll', 'rust_ime_stage4.dll', 'rust_ime_stage5.dll', 'rust_ime_stage6.dll', 'rust_ime_stage7.dll')) {
     Set-Content -LiteralPath (Join-Path $fixture "outputs\$name") -Value 'test' -Encoding utf8
 }
 $global:fakeOld = Join-Path $fixture 'outputs\rust_ime_stage2.dll'
-$global:fakeNew = Join-Path $fixture 'outputs\rust_ime_stage5.dll'
-$global:fakePrevious = Join-Path $fixture 'outputs\rust_ime_stage4.dll'
+$global:fakeNew = Join-Path $fixture 'outputs\rust_ime_stage7.dll'
+$global:fakePrevious = Join-Path $fixture 'outputs\rust_ime_stage6.dll'
 $global:fakeServer = $global:fakeOld
 $global:fakeIcon = $global:fakeOld
 $global:failIconOnce = $false
 $global:failTrayOnce = $false
 $global:failUiOnce = $false
+$global:failImmersiveOnce = $false
 $global:fakeTrayExists = $false
 $global:fakeUiExists = $false
+$global:fakeImmersiveExists = $false
 $global:fakeUserExists = $true
 $global:fakeUserDll = $global:fakeOld
 $global:trayChanges = 0
@@ -23,6 +25,7 @@ function Test-Path {
     param($LiteralPath, $PathType)
     if ($LiteralPath -like 'HKLM:*' -and $LiteralPath -like '*25504FB4-7BAB-4BC1-9C69-CF81890F0EF5*') { return $global:fakeTrayExists }
     if ($LiteralPath -like 'HKLM:*' -and $LiteralPath -like '*49D2F9CF-1F5E-11D7-A6D3-00065B84435C*') { return $global:fakeUiExists }
+    if ($LiteralPath -like 'HKLM:*' -and $LiteralPath -like '*13A016DF-560B-46CD-947A-4C3AF1E0E35D*') { return $global:fakeImmersiveExists }
     if ($LiteralPath -like 'HKLM:*') { return $true }
     if ($LiteralPath -like 'HKCU:*') { return $global:fakeUserExists }
     Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath
@@ -55,6 +58,9 @@ function Start-Process {
     if ($ArgumentList -contains '/i:uielement') {
         if ($global:failUiOnce) { $global:failUiOnce = $false; return [pscustomobject]@{ ExitCode = 1 } }
         $global:fakeUiExists = $ArgumentList -notcontains '/u'
+    } elseif ($ArgumentList -contains '/i:immersive') {
+        if ($global:failImmersiveOnce) { $global:failImmersiveOnce = $false; return [pscustomobject]@{ ExitCode = 1 } }
+        $global:fakeImmersiveExists = $ArgumentList -notcontains '/u'
     } else {
         if ($global:failTrayOnce) { $global:failTrayOnce = $false; return [pscustomobject]@{ ExitCode = 1 } }
         $global:trayChanges++
@@ -81,22 +87,23 @@ if ($global:fakeServer -ne $global:fakeNew -or $global:fakeIcon -ne $global:fake
 if ($global:fakeUserExists) { throw '成功路徑未清理舊版使用者覆寫。' }
 if (-not $global:fakeTrayExists) { throw '更新後未啟用輸入指示器類別。' }
 if (-not $global:fakeUiExists) { throw '更新後未啟用 UIElement 類別。' }
-& $copy -Version stage4
+if (-not $global:fakeImmersiveExists) { throw '更新後未啟用沉浸式類別。' }
+& $copy -Version stage6
 if ($global:fakeServer -ne $global:fakePrevious -or $global:fakeIcon -ne $global:fakePrevious) {
     throw '回退到前一版時未還原兩個指向。'
 }
-if (-not $global:fakeTrayExists -or $global:fakeUiExists -or $global:trayChanges -ne 1) {
+if (-not $global:fakeTrayExists -or -not $global:fakeUiExists -or $global:fakeImmersiveExists -or $global:trayChanges -ne 1) {
     throw '兩個支援輸入指示器的版本切換時不應更動類別。'
 }
 & $copy
-if ($global:fakeServer -ne $global:fakeNew -or -not $global:fakeTrayExists -or -not $global:fakeUiExists -or $global:trayChanges -ne 1) {
+if ($global:fakeServer -ne $global:fakeNew -or -not $global:fakeTrayExists -or -not $global:fakeUiExists -or -not $global:fakeImmersiveExists -or $global:trayChanges -ne 1) {
     throw '從前一版更新時應保留輸入指示器類別。'
 }
 & $copy -Version stage2
 if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld) {
     throw '回退選項未還原兩個指向。'
 }
-if ($global:fakeTrayExists -or $global:fakeUiExists) { throw '回退後未移除新版類別。' }
+if ($global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists) { throw '回退後未移除新版類別。' }
 $global:fakeServer = $global:fakeOld
 $global:fakeIcon = $global:fakeOld
 $global:failIconOnce = $true
@@ -105,17 +112,23 @@ catch { if ($_.Exception.Message -ne 'simulated write failure') { throw } }
 if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld) {
     throw '寫入失敗後未還原原有指向。'
 }
-if ($global:fakeTrayExists -or $global:fakeUiExists) { throw '寫入失敗後未還原原有類別。' }
+if ($global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists) { throw '寫入失敗後未還原原有類別。' }
 $global:failUiOnce = $true
 try { & $copy; throw '模擬 UIElement 更新失敗未被回報。' }
 catch { if ($_.Exception.Message -notmatch 'uielement 類別失敗') { throw } }
-if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld -or $global:fakeTrayExists -or $global:fakeUiExists) {
+if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld -or $global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists) {
     throw 'UIElement 更新失敗後未還原原有設定。'
+}
+$global:failImmersiveOnce = $true
+try { & $copy; throw '模擬沉浸式類別更新失敗未被回報。' }
+catch { if ($_.Exception.Message -notmatch 'immersive 類別失敗') { throw } }
+if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld -or $global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists) {
+    throw '沉浸式類別更新失敗後未還原原有設定。'
 }
 $global:failTrayOnce = $true
 try { & $copy; throw '模擬類別更新失敗未被回報。' }
 catch { if ($_.Exception.Message -notmatch 'tray 類別失敗') { throw } }
-if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld -or $global:fakeTrayExists -or $global:fakeUiExists) {
+if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld -or $global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists) {
     throw '類別更新失敗時不應改變原有設定。'
 }
 $global:fakeServer = 'C:\Windows\unrelated.dll'

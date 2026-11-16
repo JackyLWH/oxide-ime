@@ -316,6 +316,7 @@ extern "system" {
     pub static GUID_TFCAT_TIP_KEYBOARD: Guid;
     pub static GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT: Guid;
     pub static GUID_TFCAT_TIPCAP_UIELEMENTENABLED: Guid;
+    pub static GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT: Guid;
     pub static IID_ITfUIElementMgr: Guid;
     pub static IID_ITfUIElement: Guid;
     pub static IID_ITfCandidateListUIElement: Guid;

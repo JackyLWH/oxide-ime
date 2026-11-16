@@ -126,8 +126,7 @@ unsafe fn register_inner(path: &str) -> Result<(), HResult> {
         return Err(win32_error(183));
     }
     let mut profile_registered = false;
-    let mut keyboard_registered = false;
-    let mut tray_registered = false;
+    let mut categories_registered = Vec::new();
     let result = (|| {
         set_string(class.0, None, DESCRIPTION)?;
         let (server, _) = create_key(class.0, "InprocServer32")?;
@@ -156,52 +155,32 @@ unsafe fn register_inner(path: &str) -> Result<(), HResult> {
         }
         profile_registered = true;
 
-        let hr = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.0).register_category)(
-            category_mgr.0,
-            &CLSID,
+        for category in [
             &ffi::GUID_TFCAT_TIP_KEYBOARD,
-            &CLSID,
-        );
-        if hr < 0 {
-            return Err(hr);
-        }
-        keyboard_registered = true;
-        let hr = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.0).register_category)(
-            category_mgr.0,
-            &CLSID,
             &ffi::GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
-            &CLSID,
-        );
-        if hr < 0 {
-            return Err(hr);
-        }
-        tray_registered = true;
-        let hr = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.0).register_category)(
-            category_mgr.0,
-            &CLSID,
             &ffi::GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
-            &CLSID,
-        );
-        if hr < 0 {
-            return Err(hr);
+            &ffi::GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+        ] {
+            let hr = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.0).register_category)(
+                category_mgr.0,
+                &CLSID,
+                category,
+                &CLSID,
+            );
+            if hr < 0 {
+                return Err(hr);
+            }
+            categories_registered.push(category);
         }
         Ok(())
     })();
 
     if result.is_err() {
-        if tray_registered {
+        for category in categories_registered.into_iter().rev() {
             let _ = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.0).unregister_category)(
                 category_mgr.0,
                 &CLSID,
-                &ffi::GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
-                &CLSID,
-            );
-        }
-        if keyboard_registered {
-            let _ = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.0).unregister_category)(
-                category_mgr.0,
-                &CLSID,
-                &ffi::GUID_TFCAT_TIP_KEYBOARD,
+                category,
                 &CLSID,
             );
         }
@@ -271,32 +250,21 @@ unsafe fn unregister_inner() -> Result<(), HResult> {
     if hr < 0 {
         return Err(hr);
     }
-    let hr = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.0).unregister_category)(
-        category_mgr.0,
-        &CLSID,
+    for category in [
+        &ffi::GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
         &ffi::GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
-        &CLSID,
-    );
-    if hr < 0 {
-        return Err(hr);
-    }
-    let hr = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.0).unregister_category)(
-        category_mgr.0,
-        &CLSID,
         &ffi::GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
-        &CLSID,
-    );
-    if hr < 0 {
-        return Err(hr);
-    }
-    let hr = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.0).unregister_category)(
-        category_mgr.0,
-        &CLSID,
         &ffi::GUID_TFCAT_TIP_KEYBOARD,
-        &CLSID,
-    );
-    if hr < 0 {
-        return Err(hr);
+    ] {
+        let hr = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.0).unregister_category)(
+            category_mgr.0,
+            &CLSID,
+            category,
+            &CLSID,
+        );
+        if hr < 0 {
+            return Err(hr);
+        }
     }
     let status = ffi::RegDeleteTreeW(HKEY_LOCAL_MACHINE, wide(CLASS_KEY).as_ptr());
     if status == 0 || status == 2 {
@@ -319,5 +287,16 @@ mod tests {
             [0xa6, 0xd3, 0, 6, 0x5b, 0x84, 0x43, 0x5c],
         );
         assert_eq!(unsafe { ffi::GUID_TFCAT_TIPCAP_UIELEMENTENABLED }, expected);
+    }
+
+    #[test]
+    fn immersive_category_matches_update_script() {
+        let expected = ffi::Guid::new(
+            0x13a016df,
+            0x560b,
+            0x46cd,
+            [0x94, 0x7a, 0x4c, 0x3a, 0xf1, 0xe0, 0xe3, 0x5d],
+        );
+        assert_eq!(unsafe { ffi::GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT }, expected);
     }
 }
