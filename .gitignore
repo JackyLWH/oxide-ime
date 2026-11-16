@@ -1,3 +1,5 @@
 /work/
 /outputs/
 /backups/
+__pycache__/
+*.py[cod]
