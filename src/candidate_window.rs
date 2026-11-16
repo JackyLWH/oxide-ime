@@ -13,6 +13,7 @@ const WS_EX_TOOLWINDOW: u32 = 0x00000080;
 const WS_EX_TOPMOST: u32 = 0x00000008;
 const WS_EX_NOACTIVATE: u32 = 0x08000000;
 const WM_SETFONT: u32 = 0x0030;
+const WM_SETTEXT: u32 = 0x000c;
 const SW_HIDE: i32 = 0;
 const SW_SHOWNOACTIVATE: i32 = 4;
 const SWP_NOACTIVATE: u32 = 0x0010;
@@ -27,7 +28,8 @@ const WM_TIMER: u32 = 0x0113;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const MA_NOACTIVATE: isize = 3;
 const COLOR_BACKGROUND: u32 = 0x00ff_ffff;
-const COLOR_BORDER: u32 = 0x00c4_c4c4;
+const COLOR_BORDER: u32 = 0x00e2_e2e2;
+const COLOR_SWITCH_BORDER: u32 = 0x00c4_c4c4;
 const COLOR_HIGHLIGHT: u32 = 0x00ce_7539; // Weasel 的 BGR 色碼。
 const COLOR_TEXT: u32 = 0;
 const COLOR_PAGE: u32 = 0x0090_9090;
@@ -85,6 +87,8 @@ struct PaintModel {
     padding: i32,
     border_width: i32,
     corner_diameter: i32,
+    selection_corner_diameter: i32,
+    glow_width: i32,
     clickable_count: usize,
     click_owner: Raw,
     click_handler: Option<unsafe fn(Raw, usize)>,
@@ -94,6 +98,8 @@ struct PaintModel {
     show_events: std::cell::Cell<usize>,
     #[cfg(test)]
     hide_events: std::cell::Cell<usize>,
+    #[cfg(test)]
+    paint_events: std::cell::Cell<usize>,
 }
 
 #[repr(C)]
@@ -166,6 +172,7 @@ extern "system" {
     fn FrameRect(dc: Raw, rect: *const Rect, brush: Raw) -> i32;
     fn DrawTextW(dc: Raw, text: *const u16, len: i32, rect: *mut Rect, format: u32) -> i32;
     fn InvalidateRect(window: Raw, rect: *const Rect, erase: i32) -> i32;
+    fn UpdateWindow(window: Raw) -> i32;
     fn SetTimer(window: Raw, id: usize, interval: u32, callback: Raw) -> usize;
     fn KillTimer(window: Raw, id: usize) -> i32;
 }
@@ -268,6 +275,44 @@ fn label(candidates: &[CandidateView], page: usize) -> String {
     parts.join("   ")
 }
 
+fn glow_color(amount: u32) -> u32 {
+    let blend = |shift: u32| -> u32 {
+        let blue = (COLOR_HIGHLIGHT >> shift) & 0xffu32;
+        let white = (COLOR_BACKGROUND >> shift) & 0xffu32;
+        (blue * amount + white * (255 - amount) + 127) / 255
+    };
+    blend(0) | (blend(8) << 8) | (blend(16) << 16)
+}
+
+unsafe fn fill_round_rect(dc: Raw, rect: &Rect, radius: i32, color: u32) {
+    let brush = CreateSolidBrush(color);
+    let pen = CreatePen(0, 1, color);
+    if brush.is_null() || pen.is_null() {
+        if !brush.is_null() {
+            DeleteObject(brush);
+        }
+        if !pen.is_null() {
+            DeleteObject(pen);
+        }
+        return;
+    }
+    let old_brush = SelectObject(dc, brush);
+    let old_pen = SelectObject(dc, pen);
+    RoundRect(
+        dc,
+        rect.left,
+        rect.top,
+        rect.right,
+        rect.bottom,
+        radius,
+        radius,
+    );
+    SelectObject(dc, old_pen);
+    SelectObject(dc, old_brush);
+    DeleteObject(pen);
+    DeleteObject(brush);
+}
+
 unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
     let bounds = Rect {
         left: 0,
@@ -276,9 +321,7 @@ unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
         bottom: model.height,
     };
     let background = CreateSolidBrush(COLOR_BACKGROUND);
-    let border = CreateSolidBrush(COLOR_BORDER);
-    let highlighted = CreateSolidBrush(COLOR_HIGHLIGHT);
-    let pen = CreatePen(0, 1, COLOR_HIGHLIGHT);
+    let border = CreateSolidBrush(COLOR_SWITCH_BORDER);
     FillRect(dc, &bounds, background);
     if model.corner_diameter > 0 {
         let outline = CreatePen(0, model.border_width, COLOR_BORDER);
@@ -300,6 +343,30 @@ unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
     } else {
         FrameRect(dc, &bounds, border);
     }
+    // 先畫選取底色和向外漸淡的光暈，避免後面的候選光暈蓋住前一個候選文字。
+    for item in model.items.iter().filter(|item| item.selected) {
+        for offset in (1..=model.glow_width).rev() {
+            let rect = Rect {
+                left: item.rect.left - offset,
+                top: item.rect.top - offset,
+                right: item.rect.right + offset,
+                bottom: item.rect.bottom + offset,
+            };
+            let amount = ((model.glow_width - offset + 1) * 64 / (model.glow_width + 1)) as u32;
+            fill_round_rect(
+                dc,
+                &rect,
+                model.selection_corner_diameter + offset * 2,
+                glow_color(amount),
+            );
+        }
+        fill_round_rect(
+            dc,
+            &item.rect,
+            model.selection_corner_diameter,
+            COLOR_HIGHLIGHT,
+        );
+    }
     let mut old_font = if model.font.is_null() {
         ptr::null_mut()
     } else {
@@ -307,21 +374,6 @@ unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
     };
     SetBkMode(dc, 1); // TRANSPARENT
     for item in &model.items {
-        if item.selected {
-            let old_brush = SelectObject(dc, highlighted);
-            let old_pen = SelectObject(dc, pen);
-            RoundRect(
-                dc,
-                item.rect.left,
-                item.rect.top,
-                item.rect.right,
-                item.rect.bottom,
-                4,
-                4,
-            );
-            SelectObject(dc, old_pen);
-            SelectObject(dc, old_brush);
-        }
         SetTextColor(
             dc,
             if item.selected {
@@ -374,8 +426,6 @@ unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
     if !old_font.is_null() {
         SelectObject(dc, old_font);
     }
-    DeleteObject(pen);
-    DeleteObject(highlighted);
     DeleteObject(border);
     DeleteObject(background);
 }
@@ -468,7 +518,13 @@ unsafe extern "system" fn window_proc(
         if message == WM_ERASEBKGND {
             return 1;
         }
+        if message == WM_SETTEXT {
+            // 只更新視窗的無障礙名稱；STATIC 的預設繪字交由下方的雙緩衝重繪。
+            return DefWindowProcW(window, message, wparam, lparam);
+        }
         if message == WM_PAINT {
+            #[cfg(test)]
+            (*model).paint_events.set((*model).paint_events.get() + 1);
             let mut paint: PaintStruct = std::mem::zeroed();
             let dc = BeginPaint(window, &mut paint);
             if !dc.is_null() {
@@ -529,6 +585,8 @@ impl CandidateWindow {
                 padding: 2,
                 border_width: 1,
                 corner_diameter: 0,
+                selection_corner_diameter: 4,
+                glow_width: 0,
                 clickable_count: 0,
                 click_owner: ptr::null_mut(),
                 click_handler: None,
@@ -538,6 +596,8 @@ impl CandidateWindow {
                 show_events: std::cell::Cell::new(0),
                 #[cfg(test)]
                 hide_events: std::cell::Cell::new(0),
+                #[cfg(test)]
+                paint_events: std::cell::Cell::new(0),
             }),
         }
     }
@@ -672,12 +732,13 @@ impl CandidateWindow {
                 SelectObject(dc, self.font)
             };
             let dpi = GetDeviceCaps(dc, LOGPIXELSY).max(1);
-            if matches!(content, WindowContent::Candidates(_)) {
+            let styled = matches!(content, WindowContent::Candidates(_) | WindowContent::Mode);
+            if styled {
                 self.ensure_candidate_fonts(dpi);
             }
             let scale = |n: i32| (n * dpi + 48) / 96;
-            let margin_x = scale(if compact { 6 } else { 12 }).max(1);
-            let margin_y = scale(if compact { 6 } else { 12 }).max(1);
+            let margin_x = scale(if compact { 9 } else { 12 }).max(1);
+            let margin_y = scale(if compact { 9 } else { 12 }).max(1);
             let gap = scale(5).max(1);
             let padding = scale(2).max(1);
             let mut paint_items = Vec::with_capacity(items.len());
@@ -686,7 +747,7 @@ impl CandidateWindow {
             let mut max_width = 0;
             let mut max_height = 0;
             for (value, selected) in items {
-                let groups = if matches!(content, WindowContent::Candidates(_)) {
+                let groups = if styled {
                     candidate_runs(
                         value,
                         if self.latin_font.is_null() {
@@ -795,9 +856,15 @@ impl CandidateWindow {
             self.model.width = width;
             self.model.height = height;
             self.model.padding = padding;
-            let rounded = matches!(content, WindowContent::Candidates(_));
-            self.model.border_width = scale(2).max(1);
+            let rounded = styled;
+            self.model.border_width = scale(if rounded { 3 } else { 2 }).max(1);
             self.model.corner_diameter = if rounded { scale(10).max(2) } else { 0 };
+            self.model.selection_corner_diameter = if rounded {
+                self.model.corner_diameter
+            } else {
+                scale(4).max(2)
+            };
+            self.model.glow_width = if rounded { scale(4).max(1) } else { 0 };
             if self.anchor.is_none() {
                 self.anchor = fallback_rect();
             }
@@ -864,6 +931,8 @@ impl CandidateWindow {
                 ShowWindow(self.window, SW_SHOWNOACTIVATE);
                 NotifyWinEvent(0x8027, self.window, -4, 0);
             }
+            // 立刻一次過呈現完整的雙緩衝畫面，縮短尺寸改變後等待 WM_PAINT 的時間。
+            UpdateWindow(self.window);
         }
     }
 
@@ -886,21 +955,21 @@ impl CandidateWindow {
             ptr::null_mut(),
             &mut count,
         );
-        let height = -((17 * dpi.max(1) + 36) / 72);
+        let height = -((18 * dpi.max(1) + 36) / 72);
         let create = |face: &str| {
             CreateFontW(
                 height,
                 0,
                 0,
                 0,
-                400,
+                600,
                 0,
                 0,
                 0,
                 1,
                 0,
                 0,
-                0,
+                4, // ANTIALIASED_QUALITY：灰階平滑，避免 ClearType 彩色子像素邊緣。
                 0,
                 wide(face).as_ptr(),
             )
@@ -1158,6 +1227,7 @@ mod tests {
         fn GetWindowTextW(window: Raw, text: *mut u16, capacity: i32) -> i32;
         fn GetWindowLongPtrW(window: Raw, index: i32) -> isize;
         fn UpdateWindow(window: Raw) -> i32;
+        fn GetUpdateRect(window: Raw, rect: *mut Rect, erase: i32) -> i32;
         fn GetWindowRect(window: Raw, rect: *mut Rect) -> i32;
         fn GetWindowRgn(window: Raw, region: Raw) -> i32;
         fn GetGuiResources(process: Raw, flags: u32) -> u32;
@@ -1311,7 +1381,6 @@ mod tests {
             assert!(page.rect.top > window.model.items[1].rect.top);
             let candidate_rect = window.model.items[1].rect;
             assert!(page.rect.bottom - page.rect.top < candidate_rect.bottom - candidate_rect.top);
-            UpdateWindow(window.window);
             let dc = GetDC(window.window);
             assert!(!dc.is_null());
             assert!(!window.latin_resource.is_null() && !window.cjk_resource.is_null());
@@ -1334,9 +1403,30 @@ mod tests {
             assert_eq!(GetPixel(dc, window.model.width / 2, 1), COLOR_BORDER);
             let selected = &window.model.items[0].rect;
             assert_eq!(
-                GetPixel(dc, selected.left + 5, selected.top + 1),
+                GetPixel(dc, (selected.left + selected.right) / 2, selected.top + 1),
                 COLOR_HIGHLIGHT
             );
+            let center = (selected.left + selected.right) / 2;
+            let near_glow = GetPixel(dc, center, selected.top - 1);
+            let far_glow = GetPixel(dc, center, selected.top - window.model.glow_width);
+            assert_ne!(near_glow, COLOR_BACKGROUND);
+            assert_ne!(far_glow, COLOR_BACKGROUND);
+            assert_ne!(near_glow, far_glow, "藍色光暈須向外漸淡");
+            assert_eq!(
+                window.model.selection_corner_diameter,
+                window.model.corner_diameter
+            );
+            let unselected = &window.model.items[1].rect;
+            let mut has_smoothed_text = false;
+            for y in unselected.top..unselected.bottom {
+                for x in unselected.left..unselected.right {
+                    let pixel = GetPixel(dc, x, y);
+                    let (red, green, blue) = (pixel & 255, (pixel >> 8) & 255, (pixel >> 16) & 255);
+                    assert_eq!((red, green), (green, blue), "文字不應出現彩色子像素");
+                    has_smoothed_text |= red > 0 && red < 255;
+                }
+            }
+            assert!(has_smoothed_text, "候選文字應保留灰階平滑邊緣");
             ReleaseDC(window.window, dc);
             let region = CreateRectRgn(0, 0, 0, 0);
             assert!(!region.is_null());
@@ -1386,9 +1476,34 @@ mod tests {
                 (moved_rect.left, moved_rect.top)
             );
             window.update(&candidates, 0, None);
-            capture_if_requested(&window, "stage5-candidates.bmp");
+            capture_if_requested(&window, "stage10-candidates.bmp");
             let initial_show_events = window.model.show_events.get();
             let initial_hide_events = window.model.hide_events.get();
+            for index in 0..20 {
+                let paints_before = window.model.paint_events.get();
+                window.update(
+                    if index % 2 == 0 {
+                        &changed
+                    } else {
+                        &candidates
+                    },
+                    0,
+                    None,
+                );
+                assert!(
+                    window.model.paint_events.get() > paints_before,
+                    "更新後應立即重繪"
+                );
+                assert_eq!(GetUpdateRect(window.window, ptr::null_mut(), 0), 0);
+                let mut resized = Rect::default();
+                assert_ne!(GetWindowRect(window.window, &mut resized), 0);
+                assert_eq!(
+                    (resized.left, resized.top),
+                    (initial_rect.left, initial_rect.top)
+                );
+                assert_eq!(window.model.show_events.get(), initial_show_events);
+                assert_eq!(window.model.hide_events.get(), initial_hide_events);
+            }
             for page_number in [1, 2, 130, 1, 2, 1] {
                 window.update(&candidates, page_number - 1, None);
                 assert_ne!(IsWindowVisible(window.window), 0);
@@ -1461,7 +1576,7 @@ mod tests {
             let position = ((second.top + 2) as isize) << 16 | (second.left + 2) as isize;
             SendMessageW(window.window, WM_LBUTTONDOWN, 0, position);
             assert_eq!(clicked.load(std::sync::atomic::Ordering::SeqCst), 2);
-            capture_if_requested(&window, "stage5-options.bmp");
+            capture_if_requested(&window, "stage10-options.bmp");
             window.show_mode(
                 false,
                 Some(Rect {
@@ -1473,7 +1588,9 @@ mod tests {
             );
             let len = GetWindowTextW(window.window, text.as_mut_ptr(), text.len() as i32);
             assert_eq!(String::from_utf16_lossy(&text[..len as usize]), "中");
-            capture_if_requested(&window, "stage5-toast.bmp");
+            assert!(window.model.corner_diameter > 0 && window.model.glow_width > 0);
+            assert_eq!(window.model.items[0].runs[0].font, window.cjk_font);
+            capture_if_requested(&window, "stage10-toast.bmp");
             let mut toast_rect = Rect::default();
             assert_ne!(GetWindowRect(window.window, &mut toast_rect), 0);
             assert!(toast_rect.left >= 101 && toast_rect.bottom <= 100);
