@@ -204,6 +204,7 @@ pub(crate) enum Edit {
     Commit(String),
     Insert(String),
     Cancel,
+    CancelExternal,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -284,6 +285,16 @@ impl Session {
             raw: String::new(),
             matches: Vec::new(),
             selected: 0,
+        }
+    }
+
+    pub(crate) fn update_dictionary(&mut self, dictionary: Arc<Dictionary>) {
+        if Arc::ptr_eq(&self.dictionary, &dictionary) {
+            return;
+        }
+        self.dictionary = dictionary;
+        if !self.raw.is_empty() {
+            self.refresh();
         }
     }
 

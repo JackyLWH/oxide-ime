@@ -3,6 +3,7 @@ use std::ptr;
 
 use crate::engine::{CandidateView, SwitchView};
 use crate::ffi::{Raw, Rect};
+use crate::font;
 
 const WS_POPUP: u32 = 0x80000000;
 const SS_CENTERIMAGE: u32 = 0x00000200;
@@ -22,7 +23,7 @@ const WM_ERASEBKGND: u32 = 0x0014;
 const WM_TIMER: u32 = 0x0113;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const COLOR_BACKGROUND: u32 = 0x00ff_ffff;
-const COLOR_BORDER: u32 = 0x00e2_e2e2;
+const COLOR_BORDER: u32 = 0x00c4_c4c4;
 const COLOR_HIGHLIGHT: u32 = 0x00ce_7539; // Weasel 的 BGR 色碼。
 const COLOR_TEXT: u32 = 0;
 const COLOR_PAGE: u32 = 0x0090_9090;
@@ -53,9 +54,15 @@ struct PaintStruct {
 }
 
 struct PaintItem {
-    text: Vec<u16>,
+    runs: Vec<PaintRun>,
     rect: Rect,
     selected: bool,
+}
+
+struct PaintRun {
+    text: Vec<u16>,
+    font: Raw,
+    width: i32,
 }
 
 struct PaintPage {
@@ -72,6 +79,8 @@ struct PaintModel {
     width: i32,
     height: i32,
     padding: i32,
+    border_width: i32,
+    corner_diameter: i32,
     clickable_count: usize,
     click_owner: Raw,
     click_handler: Option<unsafe fn(Raw, usize)>,
@@ -125,6 +134,7 @@ extern "system" {
     fn SetWindowTextW(window: Raw, text: *const u16) -> i32;
     fn SendMessageW(window: Raw, message: u32, wparam: usize, lparam: isize) -> isize;
     fn SetWindowPos(window: Raw, after: Raw, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+    fn SetWindowRgn(window: Raw, region: Raw, redraw: i32) -> i32;
     fn GetDC(window: Raw) -> Raw;
     fn ReleaseDC(window: Raw, dc: Raw) -> i32;
     fn GetGUIThreadInfo(thread: u32, info: *mut GuiThreadInfo) -> i32;
@@ -174,7 +184,17 @@ extern "system" {
     fn GetDeviceCaps(dc: Raw, index: i32) -> i32;
     fn GetTextExtentPoint32W(dc: Raw, text: *const u16, count: i32, size: *mut Size) -> i32;
     fn CreateSolidBrush(color: u32) -> Raw;
+    fn AddFontMemResourceEx(data: Raw, size: u32, reserved: Raw, count: *mut u32) -> Raw;
+    fn RemoveFontMemResourceEx(handle: Raw) -> i32;
     fn CreatePen(style: i32, width: i32, color: u32) -> Raw;
+    fn CreateRoundRectRgn(
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        width: i32,
+        height: i32,
+    ) -> Raw;
     fn CreateCompatibleDC(dc: Raw) -> Raw;
     fn DeleteDC(dc: Raw) -> i32;
     fn CreateCompatibleBitmap(dc: Raw, width: i32, height: i32) -> Raw;
@@ -211,6 +231,25 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
 }
 
+fn candidate_runs(text: &str, latin: Raw, cjk: Raw) -> Vec<(String, Raw)> {
+    let mut runs: Vec<(String, Raw)> = Vec::new();
+    for ch in text.chars() {
+        let selected = if font::supports(font::PRIMARY, ch) {
+            latin
+        } else {
+            cjk
+        };
+        if let Some((value, face)) = runs.last_mut() {
+            if *face == selected {
+                value.push(ch);
+                continue;
+            }
+        }
+        runs.push((ch.to_string(), selected));
+    }
+    runs
+}
+
 fn label(candidates: &[CandidateView], page: usize) -> String {
     let mut parts = Vec::new();
     for (index, candidate) in candidates.iter().enumerate() {
@@ -232,7 +271,26 @@ unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
     let highlighted = CreateSolidBrush(COLOR_HIGHLIGHT);
     let pen = CreatePen(0, 1, COLOR_HIGHLIGHT);
     FillRect(dc, &bounds, background);
-    FrameRect(dc, &bounds, border);
+    if model.corner_diameter > 0 {
+        let outline = CreatePen(0, model.border_width, COLOR_BORDER);
+        let old_pen = SelectObject(dc, outline);
+        let old_brush = SelectObject(dc, background);
+        let inset = model.border_width / 2;
+        RoundRect(
+            dc,
+            inset,
+            inset,
+            model.width - inset,
+            model.height - inset,
+            model.corner_diameter,
+            model.corner_diameter,
+        );
+        SelectObject(dc, old_brush);
+        SelectObject(dc, old_pen);
+        DeleteObject(outline);
+    } else {
+        FrameRect(dc, &bounds, border);
+    }
     let mut old_font = if model.font.is_null() {
         ptr::null_mut()
     } else {
@@ -263,16 +321,29 @@ unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
                 COLOR_TEXT
             },
         );
-        let mut text_rect = item.rect;
-        text_rect.left += model.padding;
-        text_rect.right -= model.padding;
-        DrawTextW(
-            dc,
-            item.text.as_ptr(),
-            (item.text.len() - 1) as i32,
-            &mut text_rect,
-            0x0000_0020 | 0x0000_0004 | 0x0000_0800,
-        );
+        let mut x = item.rect.left + model.padding;
+        for run in &item.runs {
+            if !run.font.is_null() {
+                let previous = SelectObject(dc, run.font);
+                if old_font.is_null() {
+                    old_font = previous;
+                }
+            }
+            let mut text_rect = Rect {
+                left: x,
+                top: item.rect.top,
+                right: x + run.width,
+                bottom: item.rect.bottom,
+            };
+            DrawTextW(
+                dc,
+                run.text.as_ptr(),
+                (run.text.len() - 1) as i32,
+                &mut text_rect,
+                0x0000_0020 | 0x0000_0004 | 0x0000_0800,
+            );
+            x += run.width;
+        }
     }
     if let Some(page) = &model.page {
         if !model.page_font.is_null() {
@@ -393,10 +464,18 @@ pub(crate) struct CandidateWindow {
     window: Raw,
     font: Raw,
     page_font: Raw,
+    latin_font: Raw,
+    cjk_font: Raw,
+    latin_resource: Raw,
+    cjk_resource: Raw,
+    candidate_fonts_loaded: bool,
     anchor: Option<Rect>,
+    candidate_origin: Option<Point>,
+    rounded: bool,
     model: Box<PaintModel>,
 }
 
+#[derive(Clone, Copy)]
 enum WindowContent {
     Candidates(usize),
     Switches,
@@ -409,7 +488,14 @@ impl CandidateWindow {
             window: ptr::null_mut(),
             font: ptr::null_mut(),
             page_font: ptr::null_mut(),
+            latin_font: ptr::null_mut(),
+            cjk_font: ptr::null_mut(),
+            latin_resource: ptr::null_mut(),
+            cjk_resource: ptr::null_mut(),
+            candidate_fonts_loaded: false,
             anchor: None,
+            candidate_origin: None,
+            rounded: false,
             model: Box::new(PaintModel {
                 original_proc: 0,
                 font: ptr::null_mut(),
@@ -419,6 +505,8 @@ impl CandidateWindow {
                 width: 0,
                 height: 0,
                 padding: 2,
+                border_width: 1,
+                corner_diameter: 0,
                 clickable_count: 0,
                 click_owner: ptr::null_mut(),
                 click_handler: None,
@@ -444,9 +532,14 @@ impl CandidateWindow {
         self.model.click_handler = Some(handler);
     }
 
+    pub(crate) fn owns_window(&self, window: Raw) -> bool {
+        !window.is_null() && self.window == window
+    }
+
     pub(crate) fn reset(&mut self) {
         self.hide();
         self.anchor = None;
+        self.candidate_origin = None;
     }
 
     pub(crate) fn update(
@@ -511,10 +604,9 @@ impl CandidateWindow {
         accessible: &str,
         anchor: Option<Rect>,
     ) {
-        if let Some(rect) =
-            anchor.filter(|r| r.left != 0 || r.top != 0 || r.right != 0 || r.bottom != 0)
-        {
-            self.anchor = Some(rect);
+        if self.anchor.is_none() {
+            self.anchor =
+                anchor.filter(|r| r.left != 0 || r.top != 0 || r.right != 0 || r.bottom != 0);
         }
         if items.is_empty() {
             self.hide();
@@ -536,6 +628,9 @@ impl CandidateWindow {
                 SelectObject(dc, self.font)
             };
             let dpi = GetDeviceCaps(dc, LOGPIXELSY).max(1);
+            if matches!(content, WindowContent::Candidates(_)) {
+                self.ensure_candidate_fonts(dpi);
+            }
             let scale = |n: i32| (n * dpi + 48) / 96;
             let margin_x = scale(if compact { 6 } else { 12 }).max(1);
             let margin_y = scale(if compact { 6 } else { 12 }).max(1);
@@ -547,13 +642,44 @@ impl CandidateWindow {
             let mut max_width = 0;
             let mut max_height = 0;
             for (value, selected) in items {
-                let text = wide(value);
-                let mut size = Size::default();
-                GetTextExtentPoint32W(dc, text.as_ptr(), (text.len() - 1) as i32, &mut size);
-                let item_width = (size.cx + padding * 2).max(1);
-                let item_height = (size.cy + padding * 2).max(scale(24));
+                let groups = if matches!(content, WindowContent::Candidates(_)) {
+                    candidate_runs(
+                        value,
+                        if self.latin_font.is_null() {
+                            self.font
+                        } else {
+                            self.latin_font
+                        },
+                        if self.cjk_font.is_null() {
+                            self.font
+                        } else {
+                            self.cjk_font
+                        },
+                    )
+                } else {
+                    vec![(value.clone(), self.font)]
+                };
+                let mut runs = Vec::with_capacity(groups.len());
+                let (mut text_width, mut text_height) = (0, 0);
+                for (value, face) in groups {
+                    if !face.is_null() {
+                        SelectObject(dc, face);
+                    }
+                    let text = wide(&value);
+                    let mut size = Size::default();
+                    GetTextExtentPoint32W(dc, text.as_ptr(), (text.len() - 1) as i32, &mut size);
+                    text_width += size.cx;
+                    text_height = text_height.max(size.cy);
+                    runs.push(PaintRun {
+                        text,
+                        font: face,
+                        width: size.cx,
+                    });
+                }
+                let item_width = (text_width + padding * 2).max(1);
+                let item_height = (text_height + padding * 2).max(scale(24));
                 paint_items.push(PaintItem {
-                    text,
+                    runs,
                     selected: *selected,
                     rect: Rect {
                         left: x,
@@ -625,22 +751,34 @@ impl CandidateWindow {
             self.model.width = width;
             self.model.height = height;
             self.model.padding = padding;
-            let Some(rect) = self.anchor.or_else(|| fallback_rect()) else {
+            let rounded = matches!(content, WindowContent::Candidates(_));
+            self.model.border_width = scale(2).max(1);
+            self.model.corner_diameter = if rounded { scale(10).max(2) } else { 0 };
+            if self.anchor.is_none() {
+                self.anchor = fallback_rect();
+            }
+            let Some(rect) = self.anchor else {
                 self.hide();
                 return;
             };
-            let (x, y) = if compact {
+            let (x, y) = if let (WindowContent::Candidates(_), Some(origin)) =
+                (&content, self.candidate_origin)
+            {
+                (origin.x, origin.y)
+            } else if compact {
                 fit_above_right(rect, width, height)
             } else {
                 fit_to_monitor(rect, width, height)
             };
+            if matches!(content, WindowContent::Candidates(_)) && self.candidate_origin.is_none() {
+                self.candidate_origin = Some(Point { x, y });
+            }
             let mut current = Rect::default();
-            if GetWindowRect(self.window, &mut current) == 0
-                || current.left != x
-                || current.top != y
+            let exists = GetWindowRect(self.window, &mut current) != 0;
+            let resized = !exists
                 || current.right - current.left != width
-                || current.bottom - current.top != height
-            {
+                || current.bottom - current.top != height;
+            if !exists || current.left != x || current.top != y || resized {
                 SetWindowPos(
                     self.window,
                     (-1isize) as Raw,
@@ -651,12 +789,79 @@ impl CandidateWindow {
                     SWP_NOACTIVATE,
                 );
             }
+            if resized || rounded != self.rounded {
+                let region = if rounded {
+                    CreateRoundRectRgn(
+                        0,
+                        0,
+                        width + 1,
+                        height + 1,
+                        self.model.corner_diameter,
+                        self.model.corner_diameter,
+                    )
+                } else {
+                    ptr::null_mut()
+                };
+                if !rounded || !region.is_null() {
+                    if SetWindowRgn(self.window, region, 0) == 0 && !region.is_null() {
+                        DeleteObject(region);
+                    } else {
+                        self.rounded = rounded;
+                    }
+                }
+            }
             let text = wide(accessible);
             let _ = SetWindowTextW(self.window, text.as_ptr());
             InvalidateRect(self.window, ptr::null(), 0);
             if IsWindowVisible(self.window) == 0 {
                 ShowWindow(self.window, SW_SHOWNOACTIVATE);
             }
+        }
+    }
+
+    unsafe fn ensure_candidate_fonts(&mut self, dpi: i32) {
+        if self.candidate_fonts_loaded {
+            return;
+        }
+        self.candidate_fonts_loaded = true;
+        let mut count = 0;
+        self.latin_resource = AddFontMemResourceEx(
+            font::PRIMARY.as_ptr().cast_mut().cast(),
+            font::PRIMARY.len() as u32,
+            ptr::null_mut(),
+            &mut count,
+        );
+        count = 0;
+        self.cjk_resource = AddFontMemResourceEx(
+            font::FALLBACK.as_ptr().cast_mut().cast(),
+            font::FALLBACK.len() as u32,
+            ptr::null_mut(),
+            &mut count,
+        );
+        let height = -((17 * dpi.max(1) + 36) / 72);
+        let create = |face: &str| {
+            CreateFontW(
+                height,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                0,
+                0,
+                wide(face).as_ptr(),
+            )
+        };
+        if !self.latin_resource.is_null() {
+            self.latin_font = create("TeXGyreTermes");
+        }
+        if !self.cjk_resource.is_null() {
+            self.cjk_font = create("TW-Kai");
         }
     }
 
@@ -751,6 +956,18 @@ impl Drop for CandidateWindow {
             }
             if !self.page_font.is_null() {
                 DeleteObject(self.page_font);
+            }
+            if !self.latin_font.is_null() {
+                DeleteObject(self.latin_font);
+            }
+            if !self.cjk_font.is_null() {
+                DeleteObject(self.cjk_font);
+            }
+            if !self.latin_resource.is_null() {
+                RemoveFontMemResourceEx(self.latin_resource);
+            }
+            if !self.cjk_resource.is_null() {
+                RemoveFontMemResourceEx(self.cjk_resource);
             }
         }
     }
@@ -893,6 +1110,7 @@ mod tests {
         fn GetWindowLongPtrW(window: Raw, index: i32) -> isize;
         fn UpdateWindow(window: Raw) -> i32;
         fn GetWindowRect(window: Raw, rect: *mut Rect) -> i32;
+        fn GetWindowRgn(window: Raw, region: Raw) -> i32;
         fn GetGuiResources(process: Raw, flags: u32) -> u32;
         fn PeekMessageW(message: *mut Message, window: Raw, min: u32, max: u32, remove: u32)
             -> i32;
@@ -901,6 +1119,9 @@ mod tests {
     #[link(name = "gdi32")]
     extern "system" {
         fn GetPixel(dc: Raw, x: i32, y: i32) -> u32;
+        fn CreateRectRgn(left: i32, top: i32, right: i32, bottom: i32) -> Raw;
+        fn PtInRegion(region: Raw, x: i32, y: i32) -> i32;
+        fn GetTextFaceW(dc: Raw, capacity: i32, text: *mut u16) -> i32;
     }
     #[link(name = "kernel32")]
     extern "system" {
@@ -908,7 +1129,10 @@ mod tests {
     }
 
     unsafe fn capture_if_requested(window: &CandidateWindow, name: &str) {
-        if std::env::var_os("RUST_IME_CAPTURE").is_none() {
+        let Some(requested) = std::env::var_os("RUST_IME_CAPTURE") else {
+            return;
+        };
+        if requested != "1" && requested != name {
             return;
         }
         UpdateWindow(window.window);
@@ -1041,14 +1265,60 @@ mod tests {
             UpdateWindow(window.window);
             let dc = GetDC(window.window);
             assert!(!dc.is_null());
-            assert_eq!(GetPixel(dc, 0, 0), COLOR_BORDER);
+            assert!(!window.latin_resource.is_null() && !window.cjk_resource.is_null());
+            for (face, expected) in [
+                (window.latin_font, "TeXGyreTermes"),
+                (window.cjk_font, "全字庫正楷體"),
+            ] {
+                assert!(!face.is_null());
+                let old = SelectObject(dc, face);
+                let mut name = [0u16; 128];
+                let length = GetTextFaceW(dc, name.len() as i32, name.as_mut_ptr());
+                SelectObject(dc, old);
+                let actual = String::from_utf16_lossy(&name[..length.saturating_sub(1) as usize]);
+                assert_eq!(actual, expected);
+            }
+            let runs = &window.model.items[0].runs;
+            assert_eq!(runs.len(), 2);
+            assert_eq!(runs[0].font, window.latin_font);
+            assert_eq!(runs[1].font, window.cjk_font);
+            assert_eq!(GetPixel(dc, window.model.width / 2, 1), COLOR_BORDER);
             let selected = &window.model.items[0].rect;
             assert_eq!(
                 GetPixel(dc, selected.left + 5, selected.top + 1),
                 COLOR_HIGHLIGHT
             );
             ReleaseDC(window.window, dc);
-            capture_if_requested(&window, "stage4-candidates.bmp");
+            let region = CreateRectRgn(0, 0, 0, 0);
+            assert!(!region.is_null());
+            assert_ne!(GetWindowRgn(window.window, region), 0);
+            assert_eq!(PtInRegion(region, 0, 0), 0);
+            assert_ne!(PtInRegion(region, window.model.width / 2, 1), 0);
+            DeleteObject(region);
+            let mut initial_rect = Rect::default();
+            assert_ne!(GetWindowRect(window.window, &mut initial_rect), 0);
+            let changed = [CandidateView {
+                text: "較長的候選文字".into(),
+                selected: true,
+            }];
+            window.update(
+                &changed,
+                0,
+                Some(Rect {
+                    left: 300,
+                    top: 300,
+                    right: 301,
+                    bottom: 320,
+                }),
+            );
+            let mut moved_rect = Rect::default();
+            assert_ne!(GetWindowRect(window.window, &mut moved_rect), 0);
+            assert_eq!(
+                (initial_rect.left, initial_rect.top),
+                (moved_rect.left, moved_rect.top)
+            );
+            window.update(&candidates, 0, None);
+            capture_if_requested(&window, "stage5-candidates.bmp");
             let initial_show_events = window.model.show_events.get();
             let initial_hide_events = window.model.hide_events.get();
             for page_number in [1, 2, 130, 1, 2, 1] {
@@ -1123,7 +1393,7 @@ mod tests {
             let position = ((second.top + 2) as isize) << 16 | (second.left + 2) as isize;
             SendMessageW(window.window, WM_LBUTTONDOWN, 0, position);
             assert_eq!(clicked.load(std::sync::atomic::Ordering::SeqCst), 2);
-            capture_if_requested(&window, "stage4-options.bmp");
+            capture_if_requested(&window, "stage5-options.bmp");
             window.show_mode(
                 false,
                 Some(Rect {
@@ -1135,7 +1405,7 @@ mod tests {
             );
             let len = GetWindowTextW(window.window, text.as_mut_ptr(), text.len() as i32);
             assert_eq!(String::from_utf16_lossy(&text[..len as usize]), "中");
-            capture_if_requested(&window, "stage4-toast.bmp");
+            capture_if_requested(&window, "stage5-toast.bmp");
             let mut toast_rect = Rect::default();
             assert_ne!(GetWindowRect(window.window, &mut toast_rect), 0);
             assert!(toast_rect.left >= 101 && toast_rect.bottom <= 100);

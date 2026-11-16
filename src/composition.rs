@@ -327,7 +327,7 @@ pub(crate) unsafe fn apply(
             let _ = finish(state, cookie);
             Ok(anchor)
         }
-        Edit::Cancel => {
+        Edit::Cancel | Edit::CancelExternal => {
             if (*state).active.is_null() {
                 return Ok(None);
             }
@@ -337,21 +337,32 @@ pub(crate) unsafe fn apply(
             if hr < 0 {
                 return Err(hr);
             }
-            let anchor = caret_and_anchor(context, (*state).active, cookie);
+            let anchor = if *edit == Edit::Cancel {
+                caret_and_anchor(context, (*state).active, cookie)
+            } else {
+                None
+            };
             let _ = finish(state, cookie);
             Ok(anchor)
         }
     }
 }
 
-/// 應用程式終止 composition 時清除本服務的參考；回傳是否為目前的 composition。
-pub(crate) unsafe fn terminated(state: *mut CompositionState, composition: Raw) -> bool {
+/// 應用程式終止 composition 時，在其寫入鎖內還原原文並清除本服務的參考。
+pub(crate) unsafe fn terminated(
+    state: *mut CompositionState,
+    composition: Raw,
+    cookie: u32,
+) -> bool {
     if composition.is_null() || (*state).active != composition {
         return false;
     }
     let active = std::mem::replace(&mut (*state).active, ptr::null_mut());
     let context = std::mem::replace(&mut (*state).context, ptr::null_mut());
-    (*state).original.clear();
+    let original = std::mem::take(&mut (*state).original);
+    if let Ok(range) = composition_range(active) {
+        let _ = set_range_text(range.0, cookie, &original);
+    }
     ffi::release(active);
     if !context.is_null() {
         ffi::release(context);

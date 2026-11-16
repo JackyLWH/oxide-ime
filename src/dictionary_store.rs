@@ -1,0 +1,111 @@
+//! 各宿主程序按專案字典的檔案狀態重新載入，失敗時保留上一份有效字庫。
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use crate::engine::Dictionary;
+
+const FILES: [&str; 2] = ["cangjie3.dict.yaml", "cangjie3_custom.dict.yaml"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Stamp {
+    size: u64,
+    modified: SystemTime,
+}
+
+pub(crate) struct DictionaryStore {
+    directory: PathBuf,
+    attempted: Option<[Stamp; 2]>,
+    current: Option<Arc<Dictionary>>,
+}
+
+impl DictionaryStore {
+    pub(crate) fn new(directory: PathBuf) -> Self {
+        Self {
+            directory,
+            attempted: None,
+            current: None,
+        }
+    }
+
+    fn stamp(path: &Path) -> Result<Stamp, String> {
+        let metadata =
+            std::fs::metadata(path).map_err(|error| format!("無法讀取字庫狀態：{error}"))?;
+        let modified = metadata
+            .modified()
+            .map_err(|error| format!("無法讀取字庫更新時間：{error}"))?;
+        Ok(Stamp {
+            size: metadata.len(),
+            modified,
+        })
+    }
+
+    fn stamps(&self) -> Result<[Stamp; 2], String> {
+        Ok([
+            Self::stamp(&self.directory.join(FILES[0]))?,
+            Self::stamp(&self.directory.join(FILES[1]))?,
+        ])
+    }
+
+    pub(crate) fn refresh(&mut self) -> Result<Arc<Dictionary>, String> {
+        let before = match self.stamps() {
+            Ok(stamps) => stamps,
+            Err(error) => return self.current.clone().ok_or(error),
+        };
+        if self.attempted.as_ref() == Some(&before) {
+            if let Some(current) = &self.current {
+                return Ok(current.clone());
+            }
+        }
+        let loaded = Dictionary::load(&self.directory);
+        // 編輯器可能正在覆寫或替換檔案；不要發佈讀取期間改變的半成品。
+        if self.stamps().ok().as_ref() != Some(&before) {
+            return self
+                .current
+                .clone()
+                .ok_or_else(|| "字庫正在更新，請再試一次".into());
+        }
+        self.attempted = Some(before);
+        match loaded {
+            Ok(dictionary) => {
+                let dictionary = Arc::new(dictionary);
+                self.current = Some(dictionary.clone());
+                Ok(dictionary)
+            }
+            Err(error) => self.current.clone().ok_or(error),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{Key, Session};
+
+    #[test]
+    fn saved_changes_reload_and_invalid_intermediate_files_keep_the_last_good_table() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("work")
+            .join(format!("dictionary-reload-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = dir.join(FILES[0]);
+        let custom = dir.join(FILES[1]);
+        std::fs::write(&base, "---\n...\n日\ta\n").unwrap();
+        std::fs::write(&custom, "---\n...\n").unwrap();
+        let mut store = DictionaryStore::new(dir.clone());
+        let first = store.refresh().unwrap();
+        assert!(Arc::ptr_eq(&first, &store.refresh().unwrap()));
+        std::fs::write(&custom, "---\n...\n第二版\ta\n").unwrap();
+        let second = store.refresh().unwrap();
+        assert!(!Arc::ptr_eq(&first, &second));
+        let mut session = Session::new(second.clone());
+        session.handle(Key::ToggleMode);
+        session.handle(Key::Letter('a'));
+        assert_eq!(session.candidates()[1].text, "第二版");
+        std::fs::write(&custom, "---\n...\n格式無效\n").unwrap();
+        assert!(Arc::ptr_eq(&second, &store.refresh().unwrap()));
+        std::fs::write(&custom, "---\n...\n已修復的詞條\ta\n").unwrap();
+        let fixed = store.refresh().unwrap();
+        assert!(!Arc::ptr_eq(&second, &fixed));
+    }
+}

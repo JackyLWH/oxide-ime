@@ -326,13 +326,14 @@ def create_com(ole, class_text, interface_text):
     return out
 
 
-def run_with_multiline_fixture_if_needed(dll_path):
+def run_with_multiline_fixture_if_needed(dll_path, force=False):
     """若使用者移除了長文，在 work 的隔離副本加入測試詞條。"""
     data_dir = dll_path.parent.parent / "data"
     custom_path = data_dir / "cangjie3_custom.dict.yaml"
     body = custom_path.read_text(encoding="utf-8-sig").split("\n...\n", 1)[1]
-    if any("\t" in line and "\\n" in line.split("\t", 1)[0]
-           and len(line.split("\t", 1)[0]) > 20 for line in body.splitlines()):
+    has_long = any("\t" in line and "\\n" in line.split("\t", 1)[0]
+                   and len(line.split("\t", 1)[0]) > 20 for line in body.splitlines())
+    if has_long and not force:
         return False
     workspace = (Path(__file__).resolve().parent.parent / "work").resolve()
     workspace.mkdir(exist_ok=True)
@@ -345,22 +346,25 @@ def run_with_multiline_fixture_if_needed(dll_path):
         shutil.copy2(data_dir / "cangjie3.dict.yaml", fixture / "data")
         copied_custom = fixture / "data" / "cangjie3_custom.dict.yaml"
         shutil.copy2(custom_path, copied_custom)
-        original = copied_custom.read_bytes()
-        with copied_custom.open("ab") as file:
-            if original and not original.endswith(b"\n"):
-                file.write(b"\n")
-            file.write(("測" * 40 + "😀\\n" + "試" * 40 + "\t" + "z" * 20 + "\n").encode("utf-8"))
+        if not has_long:
+            original = copied_custom.read_bytes()
+            with copied_custom.open("ab") as file:
+                if original and not original.endswith(b"\n"):
+                    file.write(b"\n")
+                file.write(("測" * 40 + "😀\\n" + "試" * 40 + "\t" + "z" * 20 + "\n").encode("utf-8"))
         copied_dll = fixture / "outputs" / dll_path.name
         shutil.copy2(dll_path, copied_dll)
-        print("未找到自訂長文，改用 work 內隔離的測試詞條。", flush=True)
-        subprocess.run([sys.executable, str(Path(__file__).resolve()), str(copied_dll), *sys.argv[2:]], check=True)
+        print("使用 work 內的隔離字庫副本進行測試。", flush=True)
+        extra = ["--reload-fixture"] if force else []
+        subprocess.run([sys.executable, str(Path(__file__).resolve()), str(copied_dll), *sys.argv[2:], *extra], check=True)
     return True
 
 
 def main():
     dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/rust_ime_stage4.dll").resolve()
-    stage3 = "--stage3" in sys.argv or dll_path.name.lower() in {"rust_ime_stage3.dll", "rust_ime_stage4.dll"}
-    if run_with_multiline_fixture_if_needed(dll_path):
+    stage5 = "--stage5" in sys.argv or dll_path.name.lower() == "rust_ime_stage5.dll"
+    stage3 = stage5 or "--stage3" in sys.argv or dll_path.name.lower() in {"rust_ime_stage3.dll", "rust_ime_stage4.dll"}
+    if "--reload-fixture" not in sys.argv and run_with_multiline_fixture_if_needed(dll_path, force=stage5):
         return
     ole = c.WinDLL("ole32")
     ole.CoInitializeEx.argtypes = [PTR, DWORD]
@@ -493,7 +497,19 @@ def main():
         raise RuntimeError("Escape 未取消組字")
 
     press(0x41)
-    press(0x22)  # PageDown
+    if stage5:
+        before_blocked = store.content()
+        writes = store.write_count
+        for key in [0x09, 0x21, 0x22, 0x30, 0x33, *range(0x60, 0x70), 0x73, 0xbe, 0xbf]:
+            press(key)
+            if store.content() != before_blocked or store.write_count != writes:
+                raise RuntimeError(f"組字期間被禁止的按鍵 {key:#x} 改動了文字")
+        if key_event(4, 0x14) != 0:
+            raise RuntimeError("組字期間 Caps Lock 未交由系統處理")
+        press(0x27)
+        press(0x27)  # 方向鍵選到下一頁
+    else:
+        press(0x22)  # PageDown
     press(0x31)
     if store.content() != "曰昌":
         raise RuntimeError("翻頁後的候選提交不正確")
@@ -559,7 +575,11 @@ def main():
     for letter in long_code:
         press(ord(letter.upper()))
     for _ in range(index // 2):
-        press(0x22)
+        if stage5:
+            press(0x27)
+            press(0x27)
+        else:
+            press(0x22)
     before_write = store.write_count
     press(0x31 + index % 2)
     expected = decode(long_text)
@@ -588,18 +608,56 @@ def main():
     checked("Query owner composition services", hr)
     checked("Host terminates composition", call(owner, 7, [PTR], None))
     release(owner)
-    if store.content() != prefix + "日":
+    if store.content() != (prefix if stage5 else prefix + "日"):
         raise RuntimeError("宿主終止組字後的文字不正確")
     press(0x42)
     press(0x32)
-    if store.content() != prefix + "日㸓":
+    if store.content() != prefix + ("㸓" if stage5 else "日㸓"):
         raise RuntimeError("宿主終止組字後未能重新組字")
     print("宿主終止組字：狀態已清理，之後可重新輸入。", flush=True)
 
+    if stage5:
+        class Point(c.Structure):
+            _fields_ = [("x", LONG), ("y", LONG)]
+
+        class Message(c.Structure):
+            _fields_ = [("window", PTR), ("message", DWORD), ("wparam", c.c_size_t),
+                        ("lparam", c.c_ssize_t), ("time", DWORD), ("point", Point), ("private", DWORD)]
+
+        user32 = c.WinDLL("user32", use_last_error=True)
+        user32.CreateWindowExW.argtypes = [DWORD, c.c_wchar_p, c.c_wchar_p, DWORD, LONG, LONG,
+                                           LONG, LONG, PTR, PTR, PTR, PTR]
+        user32.CreateWindowExW.restype = PTR
+        user32.PostMessageW.argtypes = [PTR, DWORD, c.c_size_t, c.c_ssize_t]
+        user32.PeekMessageW.argtypes = [c.POINTER(Message), PTR, DWORD, DWORD, DWORD]
+        user32.DispatchMessageW.argtypes = [c.POINTER(Message)]
+        user32.DestroyWindow.argtypes = [PTR]
+        test_window = user32.CreateWindowExW(0, "STATIC", "", 0x80000000,
+                                             0, 0, 20, 20, None, None, None, None)
+        if not test_window:
+            raise OSError(c.get_last_error(), "無法建立不可見的測試視窗")
+        prefix = store.content()
+        press(0x41)
+        if not user32.PostMessageW(test_window, 0x0201, 0, 0):  # WM_LBUTTONDOWN
+            raise OSError(c.get_last_error(), "無法傳送測試滑鼠訊息")
+        message = Message()
+        if not user32.PeekMessageW(c.byref(message), test_window, 0, 0, 1):
+            raise RuntimeError("無法讀取測試滑鼠訊息")
+        user32.DispatchMessageW(c.byref(message))
+        store.start = store.end = 0
+        checked("Host moves selection", call(store.sink, 4, []))
+        if store.content() != prefix:
+            raise RuntimeError("滑鼠移動文字插入點後未取消未完成的字根")
+        if store.start != 0 or store.end != 0:
+            raise RuntimeError("取消組字時改變了使用者選擇的插入點")
+        store.start = store.end = len(store.text)
+        checked("OnSelectionChange", call(store.sink, 4, []))
+        user32.DestroyWindow(test_window)
+
     press(0x41)
     checked("key sink loses focus", call(sink, 3, [LONG], 0))
-    if not store.content().endswith(expected + "日㸓a"):
-        raise RuntimeError("失去輸入焦點時未提交未完成的原碼")
+    if not store.content().endswith(expected + ("㸓" if stage5 else "日㸓a")):
+        raise RuntimeError("失去輸入焦點時的未完成組字處理不正確")
 
     if mode_button:
         prefix = store.content()
@@ -667,6 +725,45 @@ def main():
         if mode_text() != "英" or not store.content().endswith("𠀀发髮a"):
             raise RuntimeError("點擊模式圖示未提交原碼並切換英文")
         print("PASS: F4、中英文狀態及全半角／標點切換。", flush=True)
+
+    if stage5:
+        workspace = (Path(__file__).resolve().parent.parent / "work").resolve()
+        if "--reload-fixture" not in sys.argv or not data_dir.resolve().is_relative_to(workspace):
+            raise RuntimeError("字庫重載測試只允許修改 work 內的隔離副本")
+        toggle()
+        custom_path = data_dir / "cangjie3_custom.dict.yaml"
+        original = custom_path.read_bytes()
+        separator = b"" if original.endswith(b"\n") else b"\n"
+        code = "z" * 24
+
+        def save_entry(value):
+            custom_path.write_bytes(original + separator + (value + "\t" + code + "\n").encode("utf-8"))
+
+        def enter_code():
+            for letter in code:
+                press(ord(letter.upper()))
+
+        save_entry("即時更新甲")
+        enter_code()
+        save_entry("即時更新的第二版")
+        press(0x31)
+        if not store.content().endswith("即時更新甲"):
+            raise RuntimeError("字庫更新時未保留已顯示的候選")
+        enter_code()
+        press(0x31)
+        if not store.content().endswith("即時更新的第二版"):
+            raise RuntimeError("既有程序未重新載入已儲存的字庫")
+        custom_path.write_bytes(original + separator + "格式無效\n".encode("utf-8"))
+        enter_code()
+        press(0x31)
+        if not store.content().endswith("即時更新的第二版"):
+            raise RuntimeError("字庫格式錯誤時未保留上一份有效字庫")
+        save_entry("修復之後的新詞條")
+        enter_code()
+        press(0x31)
+        if not store.content().endswith("修復之後的新詞條"):
+            raise RuntimeError("字庫修復後未重新載入")
+        print("PASS: 既有 TSF 程序重新載入、保留已顯示候選及處理無效字庫。", flush=True)
 
     release(sink)
     release(mode_button)

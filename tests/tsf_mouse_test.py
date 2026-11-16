@@ -1,0 +1,238 @@
+"""隔離桌面、真實 TSF：滑鼠取消組字及點選完整候選，不操作使用者桌面。"""
+import ctypes as c
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import threading
+import uuid
+
+sys.dont_write_bytecode = True
+import tsf_real_store_test as t
+
+u = c.WinDLL("user32", use_last_error=True)
+k = c.WinDLL("kernel32", use_last_error=True)
+k.FreeLibrary.argtypes = [t.PTR]
+ole = c.WinDLL("ole32")
+u.CreateDesktopW.argtypes = [c.c_wchar_p, t.PTR, t.PTR, t.DWORD, t.DWORD, t.PTR]
+u.CreateDesktopW.restype = t.PTR
+u.SetThreadDesktop.argtypes = [t.PTR]
+u.CloseDesktop.argtypes = [t.PTR]
+u.CreateWindowExW.argtypes = [t.DWORD, c.c_wchar_p, c.c_wchar_p, t.DWORD, t.LONG, t.LONG,
+                             t.LONG, t.LONG, t.PTR, t.PTR, t.PTR, t.PTR]
+u.CreateWindowExW.restype = t.PTR
+u.SetFocus.argtypes = [t.PTR]
+u.SetFocus.restype = t.PTR
+u.GetFocus.restype = t.PTR
+u.DestroyWindow.argtypes = [t.PTR]
+u.PostMessageW.argtypes = [t.PTR, t.DWORD, c.c_size_t, c.c_ssize_t]
+u.GetWindowTextW.argtypes = [t.PTR, c.c_wchar_p, c.c_int]
+u.IsWindowVisible.argtypes = [t.PTR]
+callback_type = c.WINFUNCTYPE(c.c_int, t.PTR, c.c_ssize_t)
+u.EnumThreadWindows.argtypes = [t.DWORD, callback_type, c.c_ssize_t]
+ole.CoInitializeEx.argtypes = [t.PTR, t.DWORD]
+ole.CoInitializeEx.restype = t.HR
+ole.CoCreateInstance.argtypes = [c.POINTER(t.Guid), t.PTR, t.DWORD, c.POINTER(t.Guid), t.PPTR]
+ole.CoCreateInstance.restype = t.HR
+ole.CoRegisterClassObject.argtypes = [c.POINTER(t.Guid), t.PTR, t.DWORD, t.DWORD, c.POINTER(t.DWORD)]
+ole.CoRegisterClassObject.restype = t.HR
+
+
+class Point(c.Structure):
+    _fields_ = [("x", t.LONG), ("y", t.LONG)]
+
+
+class Message(c.Structure):
+    _fields_ = [("window", t.PTR), ("message", t.DWORD), ("wparam", c.c_size_t),
+                ("lparam", c.c_ssize_t), ("time", t.DWORD), ("point", Point), ("private", t.DWORD)]
+
+
+u.PeekMessageW.argtypes = [c.POINTER(Message), t.PTR, t.DWORD, t.DWORD, t.DWORD]
+u.DispatchMessageW.argtypes = [c.POINTER(Message)]
+
+
+class FakeKeyManager:
+    """隔離桌面不載入目前使用者 TIP；編輯內容仍使用真正的 TSF context。"""
+
+    def __init__(self):
+        self.refs = 1
+        self.callbacks = [
+            t.WIN(t.HR, t.PTR, c.POINTER(t.Guid), t.PPTR)(self.query),
+            t.WIN(t.ULONG, t.PTR)(self.add_ref),
+            t.WIN(t.ULONG, t.PTR)(self.release),
+            t.WIN(t.HR, t.PTR, t.DWORD, t.PTR, t.LONG)(self.advise),
+            t.WIN(t.HR, t.PTR, t.DWORD)(self.unadvise),
+        ]
+        self.table = (t.PTR * len(self.callbacks))(*[c.cast(fn, t.PTR).value for fn in self.callbacks])
+        self.object = t.Obj(c.cast(self.table, c.POINTER(t.PTR)))
+        self.ptr = c.cast(c.pointer(self.object), t.PTR)
+
+    def query(self, this, iid, out):
+        if bytes(iid.contents) not in (bytes(t.IUNKNOWN), bytes(t.guid("aa80e7f0-2021-11d2-93e0-0060b067b86e"))):
+            out[0] = None
+            return t.E_NOINTERFACE
+        out[0] = this
+        self.refs += 1
+        return 0
+
+    def add_ref(self, this):
+        self.refs += 1
+        return self.refs
+
+    def release(self, this):
+        self.refs -= 1
+        return self.refs
+
+    def advise(self, this, client, sink, foreground):
+        return 0
+
+    def unadvise(self, this, client):
+        return 0
+
+
+def worker(dll_path):
+    desktop = u.CreateDesktopW(f"rust-ime-mouse-{uuid.uuid4()}", None, None, 0, 0xF01FF, None)
+    if not desktop or not u.SetThreadDesktop(desktop):
+        raise OSError(c.get_last_error(), "無法建立隔離桌面")
+    t.checked("CoInitializeEx", ole.CoInitializeEx(None, 2))
+    dll = c.WinDLL(str(dll_path))
+    dll.DllGetClassObject.argtypes = [c.POINTER(t.Guid), c.POINTER(t.Guid), t.PPTR]
+    dll.DllGetClassObject.restype = t.HR
+    factory = t.PTR()
+    t.checked("Class factory", dll.DllGetClassObject(c.byref(t.OUR_CLSID), c.byref(t.ICLASSFACTORY), c.byref(factory)))
+    manager = t.create_com(ole, "529a9e6b-6587-4f23-ab9e-9c7d683e3c50", "aa80e801-2021-11d2-93e0-0060b067b86e")
+    client = t.DWORD()
+    t.checked("Activate thread", t.call(manager, 3, [c.POINTER(t.DWORD)], c.byref(client)))
+    document = t.PTR()
+    t.checked("Document", t.call(manager, 5, [t.PPTR], c.byref(document)))
+    store = t.MemoryTextStore()
+    context, cookie = t.PTR(), t.DWORD()
+    t.checked("Context", t.call(document, 3, [t.DWORD, t.DWORD, t.PTR, t.PPTR, c.POINTER(t.DWORD)],
+                                client.value, 0, store.ptr, c.byref(context), c.byref(cookie)))
+    t.checked("Push", t.call(document, 4, [t.PTR], context))
+    hwnd = u.CreateWindowExW(0x08000000, "STATIC", "隔離測試", 0x90000000,
+                             100, 100, 300, 100, None, None, None, None)
+    if not hwnd:
+        raise OSError(c.get_last_error(), "無法建立隔離測試視窗")
+    previous = t.PTR()
+    t.checked("Associate focus", t.call(manager, 9, [t.PTR, t.PTR, t.PPTR], hwnd, document, c.byref(previous)))
+    t.release(previous)
+    u.SetFocus(hwnd)
+    if u.GetFocus() != hwnd:
+        raise RuntimeError("隔離視窗未取得執行緒焦點")
+    t.checked("Set document focus", t.call(manager, 8, [t.PTR], document))
+    processor = t.PTR()
+    t.checked("Create text service", t.call(factory, 3, [t.PTR, c.POINTER(t.Guid), t.PPTR],
+                                              None, c.byref(t.ITEXTINPUTPROCESSOR), c.byref(processor)))
+    fake_keys = FakeKeyManager()
+    t.checked("Activate text service", t.call(processor, 3, [t.PTR, t.DWORD], fake_keys.ptr, client.value))
+    hr, sink = t.query(processor, t.IKEYEVENTSINK)
+    t.checked("Key sink", hr)
+
+    def event(slot, key):
+        eaten = t.LONG()
+        t.checked("key", t.call(sink, slot, [t.PTR, c.c_size_t, c.c_ssize_t, c.POINTER(t.LONG)],
+                                  context, key, 0, c.byref(eaten)))
+        return eaten.value
+
+    def press(key):
+        if event(4, key) != 1 or event(6, key) != 1:
+            raise RuntimeError(f"按鍵未處理：{key:#x}")
+        if event(5, key):
+            event(7, key)
+
+    def click(window, x, y):
+        if not u.PostMessageW(window, 0x201, 0, (y << 16) | x):
+            raise OSError(c.get_last_error(), "無法傳送隔離滑鼠測試")
+        message = Message()
+        if not u.PeekMessageW(c.byref(message), window, 0x201, 0x201, 1):
+            raise RuntimeError("無法取得隔離滑鼠訊息")
+        u.DispatchMessageW(c.byref(message))
+
+    def candidate_window():
+        found = []
+
+        @callback_type
+        def visit(window, unused):
+            name = c.create_unicode_buffer(512)
+            u.GetWindowTextW(window, name, len(name))
+            if u.IsWindowVisible(window) and name.value.startswith("1. "):
+                found.append(window)
+            return 1
+
+        u.EnumThreadWindows(k.GetCurrentThreadId(), visit, 0)
+        if len(found) != 1:
+            raise RuntimeError(f"候選窗數量不正確：{len(found)}")
+        return found[0]
+
+    event(4, 0x10)
+    event(5, 0x10)
+    event(7, 0x10)
+    press(0x41)
+    before = store.write_count
+    click(candidate_window(), 16, 16)
+    if store.content() != "日" or store.write_count - before != 1:
+        raise RuntimeError("左鍵點擊候選時未提交一次完整文字")
+    press(0x41)
+    click(hwnd, 5, 5)
+    if store.content() != "日":
+        raise RuntimeError("點擊候選窗外時未取消未完成字根")
+    for _ in range(3):
+        press(0x5a)
+    before = store.write_count
+    click(candidate_window(), 16, 16)
+    expected = "長" * 30 + "\n第二行"
+    if store.content() != "日" + expected or store.write_count - before != 1:
+        raise RuntimeError("滑鼠選取長文時未以一次寫入完整上屏")
+    print("PASS: 滑鼠點擊候選與框外取消；長文多行一次完整寫入。", flush=True)
+
+    t.release(sink)
+    t.checked("Deactivate text service", t.call(processor, 4, []))
+    t.checked("Clear focus", t.call(manager, 8, [t.PTR], None))
+    t.checked("Pop", t.call(document, 5, [t.DWORD], 1))
+    u.DestroyWindow(hwnd)
+    t.release(context)
+    t.release(document)
+    t.checked("Deactivate", t.call(manager, 4, []))
+    t.release(processor)
+    t.release(manager)
+    t.release(factory)
+    ole.CoUninitialize()
+    dll.DllCanUnloadNow.restype = t.HR
+    if dll.DllCanUnloadNow() != 0:
+        raise RuntimeError("測試後仍有未釋放的輸入法物件")
+    if not k.FreeLibrary(dll._handle):
+        raise OSError(c.get_last_error(), "無法釋放測試 DLL")
+    u.CloseDesktop(desktop)
+
+
+def main():
+    source = Path(sys.argv[1]).resolve()
+    work = Path(__file__).resolve().parent.parent / "work"
+    with tempfile.TemporaryDirectory(prefix="tsf-mouse-", dir=work, ignore_cleanup_errors=True) as name:
+        root = Path(name)
+        (root / "data").mkdir()
+        (root / "outputs").mkdir()
+        (root / "data" / "cangjie3.dict.yaml").write_text("---\n...\n日\ta\n曰\ta\n", encoding="utf-8")
+        (root / "data" / "cangjie3_custom.dict.yaml").write_text("---\n...\n" + "長" * 30 + "\\n第二行\tzzz\n", encoding="utf-8")
+        dll = root / "outputs" / "rust_ime_stage5.dll"
+        shutil.copy2(source, dll)
+        failures = []
+
+        def run():
+            try:
+                worker(dll)
+            except BaseException as exc:
+                failures.append(exc)
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        thread.join(30)
+        if thread.is_alive():
+            raise RuntimeError("隔離桌面測試逾時")
+        if failures:
+            raise failures[0]
+
+
+if __name__ == "__main__":
+    main()

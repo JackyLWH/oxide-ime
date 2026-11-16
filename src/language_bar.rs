@@ -203,7 +203,7 @@ unsafe extern "system" fn get_info(_this: Raw, info: *mut LangBarInfo) -> HResul
     *info = LangBarInfo {
         service: CLSID,
         item: ffi::GUID_LBI_INPUTMODE,
-        style: 0x0001_0000 | 0x20,
+        style: 0x0001_0000,
         sort: 0,
         description,
     };
@@ -320,6 +320,15 @@ struct BitmapInfo {
     colors: [u32; 1],
 }
 
+#[repr(C)]
+struct IconInfo {
+    is_icon: i32,
+    hotspot_x: u32,
+    hotspot_y: u32,
+    mask: Raw,
+    color: Raw,
+}
+
 #[link(name = "oleaut32")]
 extern "system" {
     fn SysAllocStringLen(text: *const u16, length: u32) -> Raw;
@@ -354,6 +363,18 @@ extern "system" {
     ) -> Raw;
     fn SelectObject(dc: Raw, object: Raw) -> Raw;
     fn DeleteObject(object: Raw) -> i32;
+    fn CreateBitmap(width: i32, height: i32, planes: u32, bits: u32, pixels: *const u8) -> Raw;
+    fn CreateSolidBrush(color: u32) -> Raw;
+    fn CreatePen(style: i32, width: i32, color: u32) -> Raw;
+    fn RoundRect(
+        dc: Raw,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        width: i32,
+        height: i32,
+    ) -> i32;
     fn SetTextColor(dc: Raw, color: u32) -> u32;
     fn SetBkMode(dc: Raw, mode: i32) -> i32;
     fn GdiFlush() -> i32;
@@ -361,39 +382,58 @@ extern "system" {
 #[link(name = "user32")]
 extern "system" {
     fn DrawTextW(dc: Raw, text: *const u16, len: i32, rect: *mut Rect, format: u32) -> i32;
-    fn CreateIcon(
-        instance: Raw,
-        width: i32,
-        height: i32,
-        planes: u8,
-        bits: u8,
-        and_mask: *const u8,
-        xor_mask: *const u8,
-    ) -> Raw;
+    fn CreateIconIndirect(info: *const IconInfo) -> Raw;
 }
 
 unsafe fn make_icon(ascii: bool) -> Raw {
-    let Some(and_mask) = icon_mask(ascii) else {
+    let Some(pixels) = icon_pixels(ascii) else {
         return ptr::null_mut();
     };
-    let xor_mask = [0u8; 32];
-    CreateIcon(
-        ptr::null_mut(),
-        16,
-        16,
-        1,
-        1,
-        and_mask.as_ptr(),
-        xor_mask.as_ptr(),
-    )
-}
-
-unsafe fn icon_mask(ascii: bool) -> Option<[u8; 32]> {
     let dc = CreateCompatibleDC(ptr::null_mut());
     if dc.is_null() {
-        return None;
+        return ptr::null_mut();
     }
-    let info = BitmapInfo {
+    let mut bits = ptr::null_mut();
+    let info = bitmap_info();
+    let color = CreateDIBSection(dc, &info, 0, &mut bits, ptr::null_mut(), 0);
+    if color.is_null() || bits.is_null() {
+        if !color.is_null() {
+            DeleteObject(color);
+        }
+        DeleteDC(dc);
+        return ptr::null_mut();
+    }
+    ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast(), pixels.len());
+    let mut mask = [0u8; 32];
+    for y in 0..16 {
+        for x in 0..16 {
+            if pixels[y * 16 + x] >> 24 == 0 {
+                mask[y * 2 + x / 8] |= 0x80 >> (x % 8);
+            }
+        }
+    }
+    let mask = CreateBitmap(16, 16, 1, 1, mask.as_ptr());
+    let icon = if mask.is_null() {
+        ptr::null_mut()
+    } else {
+        CreateIconIndirect(&IconInfo {
+            is_icon: 1,
+            hotspot_x: 0,
+            hotspot_y: 0,
+            mask,
+            color,
+        })
+    };
+    if !mask.is_null() {
+        DeleteObject(mask);
+    }
+    DeleteObject(color);
+    DeleteDC(dc);
+    icon
+}
+
+fn bitmap_info() -> BitmapInfo {
+    BitmapInfo {
         header: BitmapInfoHeader {
             size: 40,
             width: 16,
@@ -408,7 +448,15 @@ unsafe fn icon_mask(ascii: bool) -> Option<[u8; 32]> {
             important: 0,
         },
         colors: [0],
-    };
+    }
+}
+
+unsafe fn icon_pixels(ascii: bool) -> Option<[u32; 256]> {
+    let dc = CreateCompatibleDC(ptr::null_mut());
+    if dc.is_null() {
+        return None;
+    }
+    let info = bitmap_info();
     let mut bits = ptr::null_mut();
     let bitmap = CreateDIBSection(dc, &info, 0, &mut bits, ptr::null_mut(), 0);
     if bitmap.is_null() || bits.is_null() {
@@ -420,8 +468,17 @@ unsafe fn icon_mask(ascii: bool) -> Option<[u8; 32]> {
     }
     ptr::write_bytes(bits, 0, 16 * 16 * 4);
     let old_bitmap = SelectObject(dc, bitmap);
-    let face: Vec<u16> = "Microsoft JhengHei UI\0".encode_utf16().collect();
-    let font = CreateFontW(-15, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 3, 0, face.as_ptr());
+    let blue = CreateSolidBrush(0x00ce_7539);
+    let pen = CreatePen(0, 1, 0x00ce_7539);
+    let old_brush = SelectObject(dc, blue);
+    let old_pen = SelectObject(dc, pen);
+    RoundRect(dc, 0, 0, 16, 16, 4, 4);
+    SelectObject(dc, old_pen);
+    SelectObject(dc, old_brush);
+    DeleteObject(pen);
+    DeleteObject(blue);
+    let face: Vec<u16> = "DFKai-SB\0".encode_utf16().collect();
+    let font = CreateFontW(-14, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 3, 0, face.as_ptr());
     let old_font = if font.is_null() {
         ptr::null_mut()
     } else {
@@ -445,12 +502,10 @@ unsafe fn icon_mask(ascii: bool) -> Option<[u8; 32]> {
     );
     GdiFlush();
     let pixels = std::slice::from_raw_parts(bits as *const u32, 16 * 16);
-    let mut and_mask = [0xffu8; 32];
-    for y in 0..16 {
-        for x in 0..16 {
-            if pixels[y * 16 + x] & 0x00ff_ffff != 0 {
-                and_mask[y * 2 + x / 8] &= !(0x80 >> (x % 8));
-            }
+    let mut result = [0u32; 256];
+    for (out, pixel) in result.iter_mut().zip(pixels.iter().copied()) {
+        if pixel & 0x00ff_ffff != 0 {
+            *out = pixel | 0xff00_0000;
         }
     }
     if !old_font.is_null() {
@@ -462,7 +517,7 @@ unsafe fn icon_mask(ascii: bool) -> Option<[u8; 32]> {
     SelectObject(dc, old_bitmap);
     DeleteObject(bitmap);
     DeleteDC(dc);
-    Some(and_mask)
+    Some(result)
 }
 
 #[cfg(test)]
@@ -515,15 +570,16 @@ mod tests {
     #[test]
     fn mode_icons_have_distinct_visible_glyphs() {
         unsafe {
-            let chinese = icon_mask(false).unwrap();
-            let english = icon_mask(true).unwrap();
+            let chinese = icon_pixels(false).unwrap();
+            let english = icon_pixels(true).unwrap();
             assert_ne!(chinese, english);
-            for (name, mask) in [
-                ("stage3-icon-zh.bmp", chinese),
-                ("stage3-icon-en.bmp", english),
+            for (name, image) in [
+                ("stage5-icon-zh.bmp", chinese),
+                ("stage5-icon-en.bmp", english),
             ] {
-                let pixels = mask.iter().map(|byte| (!byte).count_ones()).sum::<u32>();
-                assert!((10..240).contains(&pixels));
+                assert!(image.contains(&0xff39_75ce));
+                assert!(image.contains(&0xffff_ffff));
+                assert!(image.contains(&0));
                 if std::env::var_os("RUST_IME_CAPTURE").is_some() {
                     let width = 128u32;
                     let mut bitmap = vec![0xffu8; (54 + width * width * 3) as usize];
@@ -542,9 +598,12 @@ mod tests {
                         for x in 0..128usize {
                             let source_y = 15 - y / 8;
                             let source_x = x / 8;
-                            if mask[source_y * 2 + source_x / 8] & (0x80 >> (source_x % 8)) == 0 {
+                            let color = image[source_y * 16 + source_x];
+                            if color >> 24 != 0 {
                                 let index = 54 + (y * 128 + x) * 3;
-                                bitmap[index..index + 3].fill(0);
+                                bitmap[index] = color as u8;
+                                bitmap[index + 1] = (color >> 8) as u8;
+                                bitmap[index + 2] = (color >> 16) as u8;
                             }
                         }
                     }
