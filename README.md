@@ -92,6 +92,8 @@ cargo test --offline candidate_window_shows_and_hides_without_activation -- --ig
 
 新版已註冊後，可執行 `python .\tests\tsf_uiless_activation_test.py`，驗證 Windows 在只接受 UIElement 的 TSF 執行緒啟用輸入法並處理中文組字。
 
+可執行 `pwsh -NoProfile -File .\tests\tsf_xaml_test.ps1`，以 MSVC 和 Windows SDK 建置隔離的 XAML 測試宿主，驗證已註冊的 DLL 能在沉浸式執行緒載入；另用 `work/` 內的測試字庫，透過 TSF 介面驗證 XAML 文字框的組字、選字及取消。此測試不操作使用者視窗，也不修改個人詞條。
+
 自動測試不能取代上面的實機鍵盤與候選窗測試。發行版連結時目前會出現 MSVC 的 LNK4104 匯出符號警告，但 DLL 建置與自動測試均成功。
 
 可執行 `pwsh -NoProfile -File .\tests\update_dll_test.ps1`，以模擬登錄值驗證更新及失敗回復；測試不修改真正的登錄。

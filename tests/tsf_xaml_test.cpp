@@ -1,0 +1,200 @@
+// 測試宿主：在獨立桌面的 XAML 文字框驗證沉浸式 TSF，不操作使用者視窗。
+#include <windows.h>
+#undef GetCurrentTime
+#include <msctf.h>
+#include <windows.ui.xaml.hosting.desktopwindowxamlsource.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.UI.Xaml.Controls.h>
+#include <winrt/Windows.UI.Xaml.Hosting.h>
+#include <cstdio>
+#include <stdexcept>
+#include <string>
+
+using namespace winrt;
+using namespace Windows::UI::Xaml;
+using namespace Windows::UI::Xaml::Controls;
+using namespace Windows::UI::Xaml::Hosting;
+
+constexpr GUID service_id{0x4bd0700e, 0x5dd1, 0x4310, {0xa9, 0xd2, 0xf3, 0xd5, 0x79, 0xd5, 0x47, 0x30}};
+constexpr GUID profile_id{0x21a75529, 0x20a1, 0x4cf2, {0xb7, 0xd8, 0x1b, 0xb9, 0x42, 0x67, 0xe1, 0xc9}};
+
+void check(char const* operation, HRESULT hr) {
+    if (FAILED(hr)) {
+        std::printf("%s: 0x%08lX\n", operation, static_cast<unsigned long>(hr));
+        throw hresult_error(hr);
+    }
+}
+
+void pump(unsigned milliseconds) {
+    auto const until = GetTickCount64() + milliseconds;
+    while (GetTickCount64() < until) {
+        MSG message{};
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        Sleep(10);
+    }
+}
+
+// 測試程序中的代理保留 TSF 實際啟用的服務，以測試 XAML 的真實文字儲存。
+struct FactoryProxy final : IClassFactory {
+    LONG refs = 1;
+    com_ptr<IClassFactory> inner;
+    com_ptr<ITfTextInputProcessor> processor;
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (iid != IID_IUnknown && iid != IID_IClassFactory) return E_NOINTERFACE;
+        *out = static_cast<IClassFactory*>(this);
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&refs); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG count = InterlockedDecrement(&refs);
+        if (!count) delete this;
+        return count;
+    }
+    HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown* outer, REFIID iid, void** out) override {
+        HRESULT hr = inner->CreateInstance(outer, iid, out);
+        if (SUCCEEDED(hr) && out && *out) {
+            com_ptr<ITfTextInputProcessor> found;
+            if (SUCCEEDED(static_cast<IUnknown*>(*out)->QueryInterface(IID_PPV_ARGS(found.put())))) {
+                processor = std::move(found);
+            }
+        }
+        return hr;
+    }
+    HRESULT STDMETHODCALLTYPE LockServer(BOOL lock) override { return inner->LockServer(lock); }
+};
+
+struct ClassRegistration {
+    DWORD cookie = 0;
+    ~ClassRegistration() { if (cookie) CoRevokeClassObject(cookie); }
+};
+
+void press(ITfKeyEventSink* sink, ITfContext* context, WPARAM key) {
+    BOOL eaten = FALSE;
+    check("OnTestKeyDown", sink->OnTestKeyDown(context, key, 0, &eaten));
+    if (!eaten) throw std::runtime_error("輸入法未接受測試按鍵");
+    check("OnKeyDown", sink->OnKeyDown(context, key, 0, &eaten));
+    if (!eaten) throw std::runtime_error("輸入法未處理測試按鍵");
+    check("OnTestKeyUp", sink->OnTestKeyUp(context, key, 0, &eaten));
+    if (eaten) check("OnKeyUp", sink->OnKeyUp(context, key, 0, &eaten));
+}
+
+void run_test(bool registered, wchar_t const* dll_path) {
+    HWND window = CreateWindowExW(0, L"STATIC", L"rust-ime XAML test", WS_OVERLAPPEDWINDOW,
+                                  100, 100, 500, 250, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!window) throw hresult_error(HRESULT_FROM_WIN32(GetLastError()));
+    auto xaml = WindowsXamlManager::InitializeForCurrentThread();
+    DesktopWindowXamlSource source;
+    auto interop = source.as<IDesktopWindowXamlSourceNative>();
+    check("AttachToWindow", interop->AttachToWindow(window));
+    HWND island = nullptr;
+    check("get_WindowHandle", interop->get_WindowHandle(&island));
+    SetWindowPos(island, nullptr, 0, 0, 480, 200, SWP_SHOWWINDOW);
+    TextBox box;
+    source.Content(box);
+    ShowWindow(window, SW_SHOW);
+    SetFocus(island);
+    pump(300);
+    if (!box.Focus(FocusState::Programmatic)) throw std::runtime_error("XAML 文字框無法取得焦點");
+    pump(300);
+
+    com_ptr<ITfThreadMgrEx> thread;
+    check("ITfThreadMgrEx", CoCreateInstance(CLSID_TF_ThreadMgr, nullptr, CLSCTX_INPROC_SERVER,
+                                              IID_PPV_ARGS(thread.put())));
+    DWORD flags = 0;
+    check("GetActiveFlags", thread->GetActiveFlags(&flags));
+    if (!(flags & TF_TMF_IMMERSIVEMODE)) throw std::runtime_error("XAML 未進入沉浸式 TSF 模式");
+    com_ptr<ITfInputProcessorProfileMgr> profiles;
+    check("ITfInputProcessorProfileMgr", CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr,
+                                                             CLSCTX_INPROC_SERVER, IID_PPV_ARGS(profiles.put())));
+
+    com_ptr<IClassFactory> proxy_owner;
+    FactoryProxy* proxy = nullptr;
+    ClassRegistration registration;
+    if (!registered) {
+        // 測試用 DLL 及不含個人詞條的字典位於 work；進程結束時釋放 DLL。
+        HMODULE dll = LoadLibraryW(dll_path);
+        if (!dll) throw hresult_error(HRESULT_FROM_WIN32(GetLastError()));
+        auto factory = reinterpret_cast<HRESULT (STDAPICALLTYPE*)(REFCLSID, REFIID, void**)>(
+            GetProcAddress(dll, "DllGetClassObject"));
+        if (!factory) throw hresult_error(HRESULT_FROM_WIN32(GetLastError()));
+        proxy = new FactoryProxy;
+        proxy_owner.attach(proxy);
+        check("DllGetClassObject", factory(service_id, IID_PPV_ARGS(proxy->inner.put())));
+        check("CoRegisterClassObject", CoRegisterClassObject(service_id, proxy_owner.get(), CLSCTX_INPROC_SERVER,
+                                                              REGCLS_MULTIPLEUSE, &registration.cookie));
+    }
+    check("ActivateProfile", profiles->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR, 0x0404,
+                                                         service_id, profile_id, nullptr,
+                                                         TF_IPPMF_FORPROCESS | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE));
+    pump(300);
+    auto keys = thread.as<ITfKeystrokeMgr>();
+    GUID foreground{};
+    check("GetForeground", keys->GetForeground(&foreground));
+    if (foreground != service_id) throw std::runtime_error("沉浸式執行緒未啟用 Rust IME");
+
+    if (registered) {
+        if (!GetModuleHandleW(dll_path)) throw std::runtime_error("沉浸式執行緒未載入已註冊的 DLL");
+        std::puts("PASS: Windows 在沉浸式 XAML 執行緒載入已註冊的輸入法。");
+    } else {
+        com_ptr<ITfDocumentMgr> document;
+        check("GetFocus", thread->GetFocus(document.put()));
+        if (!document || !proxy->processor) throw std::runtime_error("找不到文件或文字服務");
+        com_ptr<ITfContext> context;
+        check("GetTop", document->GetTop(context.put()));
+        if (!context) throw std::runtime_error("找不到 XAML 文字內容");
+        auto sink = proxy->processor.as<ITfKeyEventSink>();
+        BOOL eaten = FALSE;
+        check("Shift down", sink->OnTestKeyDown(context.get(), VK_SHIFT, 0, &eaten));
+        if (eaten) throw std::runtime_error("Shift 按下不應被吞掉");
+        check("Shift up test", sink->OnTestKeyUp(context.get(), VK_SHIFT, 0, &eaten));
+        if (!eaten) throw std::runtime_error("Shift 未切換輸入模式");
+        check("Shift up", sink->OnKeyUp(context.get(), VK_SHIFT, 0, &eaten));
+        press(sink.get(), context.get(), 'A');
+        pump(100);
+        if (box.Text() != L"\u65e5") throw std::runtime_error("XAML 預編輯文字不正確");
+        press(sink.get(), context.get(), '2');
+        pump(100);
+        if (box.Text() != L"\u66f0") throw std::runtime_error("XAML 第二候選未正確上屏");
+        press(sink.get(), context.get(), 'A');
+        press(sink.get(), context.get(), VK_ESCAPE);
+        pump(100);
+        if (box.Text() != L"\u66f0") throw std::runtime_error("XAML 取消組字未保留已提交文字");
+        std::puts("PASS: XAML 文字框的中文組字、選字及取消正確。");
+    }
+    source.Close();
+    xaml.Close();
+    DestroyWindow(window);
+}
+
+int wmain(int argc, wchar_t** argv) {
+    if (argc != 3 || (wcscmp(argv[1], L"--registered") && wcscmp(argv[1], L"--fixture"))) {
+        std::fputs("Usage: tsf_xaml_test.exe --registered|--fixture DLL\n", stderr);
+        return 1;
+    }
+    auto desktop_name = std::wstring(L"rust-ime-xaml-test-") + std::to_wstring(GetCurrentProcessId());
+    HDESK desktop = CreateDesktopW(desktop_name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
+    if (!desktop || !SetThreadDesktop(desktop)) {
+        std::printf("Create isolated desktop: %lu\n", GetLastError());
+        return 1;
+    }
+    int result = 0;
+    try {
+        init_apartment(apartment_type::single_threaded);
+        run_test(wcscmp(argv[1], L"--registered") == 0, argv[2]);
+        uninit_apartment();
+    } catch (hresult_error const& error) {
+        std::printf("HRESULT: 0x%08lX\n", static_cast<unsigned long>(error.code().value));
+        result = 2;
+    } catch (std::exception const& error) {
+        std::printf("ERROR: %s\n", error.what());
+        result = 2;
+    }
+    return result;
+}
