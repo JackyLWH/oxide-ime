@@ -9,6 +9,7 @@ use crate::ffi::{
 };
 use crate::{CLSID, OBJECTS};
 
+const MODE_FACE: &str = "Microsoft YaHei";
 const CONNECT_E_ADVISELIMIT: HResult = 0x80040201u32 as i32;
 const CONNECT_E_NOCONNECTION: HResult = 0x80040200u32 as i32;
 const CONNECT_E_CANNOTCONNECT: HResult = 0x80040202u32 as i32;
@@ -364,17 +365,6 @@ extern "system" {
     fn SelectObject(dc: Raw, object: Raw) -> Raw;
     fn DeleteObject(object: Raw) -> i32;
     fn CreateBitmap(width: i32, height: i32, planes: u32, bits: u32, pixels: *const u8) -> Raw;
-    fn CreateSolidBrush(color: u32) -> Raw;
-    fn CreatePen(style: i32, width: i32, color: u32) -> Raw;
-    fn RoundRect(
-        dc: Raw,
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
-        width: i32,
-        height: i32,
-    ) -> i32;
     fn SetTextColor(dc: Raw, color: u32) -> u32;
     fn SetBkMode(dc: Raw, mode: i32) -> i32;
     fn GdiFlush() -> i32;
@@ -383,12 +373,52 @@ extern "system" {
 extern "system" {
     fn DrawTextW(dc: Raw, text: *const u16, len: i32, rect: *mut Rect, format: u32) -> i32;
     fn CreateIconIndirect(info: *const IconInfo) -> Raw;
+    fn GetSysColor(index: i32) -> u32;
+}
+#[link(name = "advapi32")]
+extern "system" {
+    fn RegGetValueW(
+        key: Raw,
+        subkey: *const u16,
+        value: *const u16,
+        flags: u32,
+        value_type: *mut u32,
+        data: Raw,
+        size: *mut u32,
+    ) -> i32;
+}
+
+fn wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(Some(0)).collect()
+}
+
+unsafe fn light_taskbar() -> bool {
+    let mut light = 1u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let status = RegGetValueW(
+        0x8000_0001u32 as i32 as isize as Raw, // HKEY_CURRENT_USER
+        wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize").as_ptr(),
+        wide("SystemUsesLightTheme").as_ptr(),
+        0x10, // RRF_RT_REG_DWORD
+        ptr::null_mut(),
+        (&mut light as *mut u32).cast(),
+        &mut size,
+    );
+    if status == 0 && size == 4 {
+        return light != 0;
+    }
+    let text = GetSysColor(8); // COLOR_WINDOWTEXT：讀取設定失敗時採用系統文字對比。
+    (text & 255) + ((text >> 8) & 255) + ((text >> 16) & 255) < 3 * 128
 }
 
 unsafe fn make_icon(ascii: bool) -> Raw {
-    let Some(pixels) = icon_pixels(ascii) else {
+    let Some(pixels) = icon_pixels(ascii, light_taskbar()) else {
         return ptr::null_mut();
     };
+    icon_from_pixels(&pixels)
+}
+
+unsafe fn icon_from_pixels(pixels: &[u32; 256]) -> Raw {
     let dc = CreateCompatibleDC(ptr::null_mut());
     if dc.is_null() {
         return ptr::null_mut();
@@ -451,7 +481,7 @@ fn bitmap_info() -> BitmapInfo {
     }
 }
 
-unsafe fn icon_pixels(ascii: bool) -> Option<[u32; 256]> {
+unsafe fn icon_pixels(ascii: bool, light: bool) -> Option<[u32; 256]> {
     let dc = CreateCompatibleDC(ptr::null_mut());
     if dc.is_null() {
         return None;
@@ -468,22 +498,29 @@ unsafe fn icon_pixels(ascii: bool) -> Option<[u32; 256]> {
     }
     ptr::write_bytes(bits, 0, 16 * 16 * 4);
     let old_bitmap = SelectObject(dc, bitmap);
-    let blue = CreateSolidBrush(0x00ce_7539);
-    let pen = CreatePen(0, 1, 0x00ce_7539);
-    let old_brush = SelectObject(dc, blue);
-    let old_pen = SelectObject(dc, pen);
-    RoundRect(dc, 0, 0, 16, 16, 4, 4);
-    SelectObject(dc, old_pen);
-    SelectObject(dc, old_brush);
-    DeleteObject(pen);
-    DeleteObject(blue);
-    let face: Vec<u16> = "DFKai-SB\0".encode_utf16().collect();
-    let font = CreateFontW(-14, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 3, 0, face.as_ptr());
-    let old_font = if font.is_null() {
-        ptr::null_mut()
-    } else {
-        SelectObject(dc, font)
-    };
+    let font = CreateFontW(
+        -14,
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        4,
+        0,
+        wide(MODE_FACE).as_ptr(),
+    );
+    if font.is_null() {
+        SelectObject(dc, old_bitmap);
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+        return None;
+    }
+    let old_font = SelectObject(dc, font);
     SetTextColor(dc, 0x00ff_ffff);
     SetBkMode(dc, 1);
     let label: Vec<u16> = if ascii { "英" } else { "中" }.encode_utf16().collect();
@@ -504,16 +541,14 @@ unsafe fn icon_pixels(ascii: bool) -> Option<[u32; 256]> {
     let pixels = std::slice::from_raw_parts(bits as *const u32, 16 * 16);
     let mut result = [0u32; 256];
     for (out, pixel) in result.iter_mut().zip(pixels.iter().copied()) {
-        if pixel & 0x00ff_ffff != 0 {
-            *out = pixel | 0xff00_0000;
-        }
+        let alpha = pixel & 0xff;
+        // HICON 的色彩須預乘 alpha；淺色工作列畫黑字，深色則畫白字。
+        *out = (alpha << 24) | if light { 0 } else { alpha * 0x0001_0101 };
     }
     if !old_font.is_null() {
         SelectObject(dc, old_font);
     }
-    if !font.is_null() {
-        DeleteObject(font);
-    }
+    DeleteObject(font);
     SelectObject(dc, old_bitmap);
     DeleteObject(bitmap);
     DeleteDC(dc);
@@ -565,55 +600,54 @@ mod tests {
     #[link(name = "user32")]
     extern "system" {
         fn DestroyIcon(icon: Raw) -> i32;
+        fn DrawIconEx(
+            dc: Raw,
+            x: i32,
+            y: i32,
+            icon: Raw,
+            width: i32,
+            height: i32,
+            step: u32,
+            brush: Raw,
+            flags: u32,
+        ) -> i32;
     }
 
     #[test]
     fn mode_icons_have_distinct_visible_glyphs() {
         unsafe {
-            let chinese = icon_pixels(false).unwrap();
-            let english = icon_pixels(true).unwrap();
+            let chinese = icon_pixels(false, true).unwrap();
+            let english = icon_pixels(true, true).unwrap();
             assert_ne!(chinese, english);
-            for (name, image) in [
-                ("stage5-icon-zh.bmp", chinese),
-                ("stage5-icon-en.bmp", english),
-            ] {
-                assert!(image.contains(&0xff39_75ce));
-                assert!(image.contains(&0xffff_ffff));
-                assert!(image.contains(&0));
-                if std::env::var_os("RUST_IME_CAPTURE").is_some() {
-                    let width = 128u32;
-                    let mut bitmap = vec![0xffu8; (54 + width * width * 3) as usize];
-                    bitmap[0..2].copy_from_slice(b"BM");
-                    let size = bitmap.len() as u32;
-                    bitmap[2..6].copy_from_slice(&size.to_le_bytes());
-                    bitmap[6..10].fill(0);
-                    bitmap[10..14].copy_from_slice(&54u32.to_le_bytes());
-                    bitmap[14..18].copy_from_slice(&40u32.to_le_bytes());
-                    bitmap[18..22].copy_from_slice(&width.to_le_bytes());
-                    bitmap[22..26].copy_from_slice(&width.to_le_bytes());
-                    bitmap[26..28].copy_from_slice(&1u16.to_le_bytes());
-                    bitmap[28..30].copy_from_slice(&24u16.to_le_bytes());
-                    bitmap[30..54].fill(0);
-                    for y in 0..128usize {
-                        for x in 0..128usize {
-                            let source_y = 15 - y / 8;
-                            let source_x = x / 8;
-                            let color = image[source_y * 16 + source_x];
-                            if color >> 24 != 0 {
-                                let index = 54 + (y * 128 + x) * 3;
-                                bitmap[index] = color as u8;
-                                bitmap[index + 1] = (color >> 8) as u8;
-                                bitmap[index + 2] = (color >> 16) as u8;
-                            }
-                        }
-                    }
-                    std::fs::write(
-                        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                            .join("work")
-                            .join(name),
-                        bitmap,
-                    )
-                    .unwrap();
+            for ascii in [false, true] {
+                let light = icon_pixels(ascii, true).unwrap();
+                let dark = icon_pixels(ascii, false).unwrap();
+                assert!(light.contains(&0));
+                assert!(light.iter().any(|pixel| *pixel >> 24 > 0));
+                for (black, white) in light.iter().zip(dark) {
+                    let alpha = black >> 24;
+                    assert_eq!(black & 0x00ff_ffff, 0, "淺色背景只顯示黑色文字");
+                    assert_eq!(white, (alpha << 24) | (alpha * 0x0001_0101));
+                }
+                for (pixels, background) in [(light, 0x00e8_e8e8), (dark, 0x0022_2222)] {
+                    let icon = icon_from_pixels(&pixels);
+                    assert!(!icon.is_null());
+                    let dc = CreateCompatibleDC(ptr::null_mut());
+                    let mut bits = ptr::null_mut();
+                    let bitmap =
+                        CreateDIBSection(dc, &bitmap_info(), 0, &mut bits, ptr::null_mut(), 0);
+                    assert!(!dc.is_null() && !bitmap.is_null() && !bits.is_null());
+                    let previous = SelectObject(dc, bitmap);
+                    let result = std::slice::from_raw_parts_mut(bits.cast::<u32>(), 256);
+                    result.fill(background);
+                    assert_ne!(DrawIconEx(dc, 0, 0, icon, 16, 16, 0, ptr::null_mut(), 3), 0);
+                    GdiFlush();
+                    assert_eq!(result[0] & 0x00ff_ffff, background, "背景應保持透明");
+                    assert!(result.iter().any(|pixel| pixel & 0x00ff_ffff != background));
+                    SelectObject(dc, previous);
+                    DeleteObject(bitmap);
+                    DeleteDC(dc);
+                    assert_ne!(DestroyIcon(icon), 0);
                 }
             }
             let icon = make_icon(false);
