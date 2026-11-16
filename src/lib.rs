@@ -15,6 +15,8 @@ mod punctuation;
 mod registration;
 mod service;
 mod simplify;
+mod toast_element;
+mod ui_element;
 
 #[cfg(test)]
 mod tests;
@@ -92,7 +94,33 @@ pub extern "system" fn DllUnregisterServer() -> HResult {
 }
 
 #[no_mangle]
-/// 更新已註冊文字服務的系統匣支援類別。
-pub extern "system" fn DllInstall(install: i32, _command: *const u16) -> HResult {
-    unsafe { registration::install_tray_support(install != 0) }
+/// 更新已註冊文字服務的系統匣或 UIElement 支援類別。
+///
+/// # Safety
+/// `command` 為空指標或指向有效的 NUL 結尾 UTF-16 字串。
+pub unsafe extern "system" fn DllInstall(install: i32, command: *const u16) -> HResult {
+    unsafe {
+        let mut length = 0usize;
+        if !command.is_null() {
+            while length < 32 && *command.add(length) != 0 {
+                length += 1;
+            }
+            if length == 32 {
+                return 0x80070057u32 as i32;
+            }
+        }
+        let argument = if command.is_null() {
+            String::new()
+        } else {
+            String::from_utf16_lossy(std::slice::from_raw_parts(command, length))
+        };
+        let category = if argument.is_empty() || argument.eq_ignore_ascii_case("tray") {
+            &ffi::GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT
+        } else if argument.eq_ignore_ascii_case("uielement") {
+            &ffi::GUID_TFCAT_TIPCAP_UIELEMENTENABLED
+        } else {
+            return 0x80070057u32 as i32;
+        };
+        registration::install_capability(install != 0, category)
+    }
 }

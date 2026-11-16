@@ -361,7 +361,7 @@ def run_with_multiline_fixture_if_needed(dll_path, force=False):
 
 
 def main():
-    dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/rust_ime_stage4.dll").resolve()
+    dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/rust_ime_stage5.dll").resolve()
     stage5 = "--stage5" in sys.argv or dll_path.name.lower() == "rust_ime_stage5.dll"
     stage3 = stage5 or "--stage3" in sys.argv or dll_path.name.lower() in {"rust_ime_stage3.dll", "rust_ime_stage4.dll"}
     if "--reload-fixture" not in sys.argv and run_with_multiline_fixture_if_needed(dll_path, force=stage5):

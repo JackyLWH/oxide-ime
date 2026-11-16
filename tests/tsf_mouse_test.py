@@ -5,6 +5,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import uuid
 
 sys.dont_write_bytecode = True
@@ -54,8 +55,9 @@ u.DispatchMessageW.argtypes = [c.POINTER(Message)]
 class FakeKeyManager:
     """隔離桌面不載入目前使用者 TIP；編輯內容仍使用真正的 TSF context。"""
 
-    def __init__(self):
+    def __init__(self, manager=None):
         self.refs = 1
+        self.manager = manager
         self.callbacks = [
             t.WIN(t.HR, t.PTR, c.POINTER(t.Guid), t.PPTR)(self.query),
             t.WIN(t.ULONG, t.PTR)(self.add_ref),
@@ -68,6 +70,10 @@ class FakeKeyManager:
         self.ptr = c.cast(c.pointer(self.object), t.PTR)
 
     def query(self, this, iid, out):
+        if self.manager and bytes(iid.contents) == bytes(t.guid("ea1ea135-19df-11d7-a6d2-00065b84435c")):
+            hr, result = t.query(self.manager, iid.contents)
+            out[0] = result.value if result else None
+            return hr
         if bytes(iid.contents) not in (bytes(t.IUNKNOWN), bytes(t.guid("aa80e7f0-2021-11d2-93e0-0060b067b86e"))):
             out[0] = None
             return t.E_NOINTERFACE
@@ -90,7 +96,55 @@ class FakeKeyManager:
         return 0
 
 
-def worker(dll_path):
+class UiSink:
+    def __init__(self):
+        self.refs = 1
+        self.opened = []
+        self.updated = []
+        self.closed = []
+        self.callbacks = [
+            t.WIN(t.HR, t.PTR, c.POINTER(t.Guid), t.PPTR)(self.query),
+            t.WIN(t.ULONG, t.PTR)(self.add_ref),
+            t.WIN(t.ULONG, t.PTR)(self.release),
+            t.WIN(t.HR, t.PTR, t.DWORD, c.POINTER(t.LONG))(self.begin),
+            t.WIN(t.HR, t.PTR, t.DWORD)(self.update),
+            t.WIN(t.HR, t.PTR, t.DWORD)(self.end),
+        ]
+        self.table = (t.PTR * len(self.callbacks))(*[c.cast(fn, t.PTR).value for fn in self.callbacks])
+        self.object = t.Obj(c.cast(self.table, c.POINTER(t.PTR)))
+        self.ptr = c.cast(c.pointer(self.object), t.PTR)
+
+    def query(self, this, iid, out):
+        if bytes(iid.contents) not in (bytes(t.IUNKNOWN), bytes(t.guid("ea1ea136-19df-11d7-a6d2-00065b84435c"))):
+            out[0] = None
+            return t.E_NOINTERFACE
+        out[0] = this
+        self.refs += 1
+        return 0
+
+    def add_ref(self, this):
+        self.refs += 1
+        return self.refs
+
+    def release(self, this):
+        self.refs -= 1
+        return self.refs
+
+    def begin(self, this, element_id, show):
+        self.opened.append(element_id)
+        show[0] = 0
+        return 0
+
+    def update(self, this, element_id):
+        self.updated.append(element_id)
+        return 0
+
+    def end(self, this, element_id):
+        self.closed.append(element_id)
+        return 0
+
+
+def worker(dll_path, ui_less=False):
     desktop = u.CreateDesktopW(f"rust-ime-mouse-{uuid.uuid4()}", None, None, 0, 0xF01FF, None)
     if not desktop or not u.SetThreadDesktop(desktop):
         raise OSError(c.get_last_error(), "無法建立隔離桌面")
@@ -124,8 +178,23 @@ def worker(dll_path):
     processor = t.PTR()
     t.checked("Create text service", t.call(factory, 3, [t.PTR, c.POINTER(t.Guid), t.PPTR],
                                               None, c.byref(t.ITEXTINPUTPROCESSOR), c.byref(processor)))
-    fake_keys = FakeKeyManager()
-    t.checked("Activate text service", t.call(processor, 3, [t.PTR, t.DWORD], fake_keys.ptr, client.value))
+    fake_keys = FakeKeyManager(manager if ui_less else None)
+    source = None
+    ui_sink = None
+    sink_cookie = t.DWORD()
+    if ui_less:
+        hr, source = t.query(manager, t.guid("4ea48a35-60ae-446f-8fd6-e6a8d82459f7"))
+        t.checked("Query source", hr)
+        ui_sink = UiSink()
+        ui_sink_id = t.guid("ea1ea136-19df-11d7-a6d2-00065b84435c")
+        t.checked("Advise UI sink", t.call(source, 3, [c.POINTER(t.Guid), t.PTR, c.POINTER(t.DWORD)],
+                                            c.byref(ui_sink_id), ui_sink.ptr, c.byref(sink_cookie)))
+        hr, processor_ex = t.query(processor, t.guid("6e4e2102-f9cd-433d-b496-303ce03a6507"))
+        t.checked("Query processor Ex", hr)
+        t.checked("Activate UI-less", t.call(processor_ex, 5, [t.PTR, t.DWORD, t.DWORD], fake_keys.ptr, client.value, 4))
+        t.release(processor_ex)
+    else:
+        t.checked("Activate text service", t.call(processor, 3, [t.PTR, t.DWORD], fake_keys.ptr, client.value))
     hr, sink = t.query(processor, t.IKEYEVENTSINK)
     t.checked("Key sink", hr)
 
@@ -168,26 +237,108 @@ def worker(dll_path):
     event(4, 0x10)
     event(5, 0x10)
     event(7, 0x10)
-    press(0x41)
-    before = store.write_count
-    click(candidate_window(), 16, 16)
-    if store.content() != "日" or store.write_count - before != 1:
-        raise RuntimeError("左鍵點擊候選時未提交一次完整文字")
-    press(0x41)
-    click(hwnd, 5, 5)
-    if store.content() != "日":
-        raise RuntimeError("點擊候選窗外時未取消未完成字根")
-    for _ in range(3):
-        press(0x5a)
-    before = store.write_count
-    click(candidate_window(), 16, 16)
-    expected = "長" * 30 + "\n第二行"
-    if store.content() != "日" + expected or store.write_count - before != 1:
-        raise RuntimeError("滑鼠選取長文時未以一次寫入完整上屏")
-    print("PASS: 滑鼠點擊候選與框外取消；長文多行一次完整寫入。", flush=True)
+    if ui_less:
+        hr, ui_manager = t.query(manager, t.guid("ea1ea135-19df-11d7-a6d2-00065b84435c"))
+        t.checked("Query UI manager", hr)
+        if not ui_sink.opened:
+            raise RuntimeError("中英提示未與宿主協商顯示")
+        toast_id = ui_sink.opened[-1]
+        toast = t.PTR()
+        t.checked("Get mode UI element", t.call(ui_manager, 6, [t.DWORD, t.PPTR], toast_id, c.byref(toast)))
+        label = t.PTR()
+        t.checked("Get mode description", t.call(toast, 3, [t.PPTR], c.byref(label)))
+        oleauto = c.WinDLL("oleaut32")
+        oleauto.SysStringLen.argtypes = [t.PTR]
+        oleauto.SysStringLen.restype = t.ULONG
+        oleauto.SysFreeString.argtypes = [t.PTR]
+        description = c.wstring_at(label, oleauto.SysStringLen(label))
+        oleauto.SysFreeString(label)
+        if description != "中":
+            raise RuntimeError("宿主收到的中英提示不正確")
+        hr, invalid = t.query(toast, t.guid("ea1ea138-19df-11d7-a6d2-00065b84435c"))
+        if hr >= 0 or invalid:
+            raise RuntimeError("中英提示被錯誤當作候選清單")
+        t.release(toast)
+        deadline = time.monotonic() + 3
+        while toast_id not in ui_sink.closed and time.monotonic() < deadline:
+            message = Message()
+            while u.PeekMessageW(c.byref(message), None, 0, 0, 1):
+                u.DispatchMessageW(c.byref(message))
+            time.sleep(0.01)
+        if toast_id not in ui_sink.closed:
+            raise RuntimeError("中英提示未在限時後結束")
+        press(0x41)
+        if not ui_sink.opened:
+            raise RuntimeError("無介面模式未通知宿主候選已開啟")
+        element = t.PTR()
+        t.checked("Get UI element", t.call(ui_manager, 6, [t.DWORD, t.PPTR], ui_sink.opened[-1], c.byref(element)))
+        hr, behavior = t.query(element, t.guid("85fad185-58ce-497a-9460-355366b64b9a"))
+        t.checked("Query candidate behavior", hr)
+        count = t.DWORD()
+        t.checked("Get candidate count", t.call(behavior, 9, [c.POINTER(t.DWORD)], c.byref(count)))
+        if count.value != 2:
+            raise RuntimeError("宿主收到的候選數量不正確")
+        document_from_element = t.PTR()
+        t.checked("Candidate document", t.call(behavior, 8, [t.PPTR], c.byref(document_from_element)))
+        t.release(document_from_element)
+        t.checked("Select second candidate", t.call(behavior, 15, [t.DWORD], 1))
+        t.checked("Finalize candidate", t.call(behavior, 16, []))
+        t.release(behavior)
+        t.release(element)
+        if store.content() != "曰" or not ui_sink.closed:
+            raise RuntimeError("無介面模式未提交或結束宿主候選")
+        press(0x41)
+        element = t.PTR()
+        t.checked("Get next UI element", t.call(ui_manager, 6, [t.DWORD, t.PPTR], ui_sink.opened[-1], c.byref(element)))
+        hr, behavior = t.query(element, t.guid("85fad185-58ce-497a-9460-355366b64b9a"))
+        t.checked("Query next behavior", hr)
+        t.checked("Abort composition", t.call(behavior, 17, []))
+        t.release(behavior)
+        t.release(element)
+        if store.content() != "曰":
+            raise RuntimeError("宿主取消候選後未清除字根")
+        press(0x73)
+        element = t.PTR()
+        t.checked("Get settings element", t.call(ui_manager, 6, [t.DWORD, t.PPTR], ui_sink.opened[-1], c.byref(element)))
+        hr, behavior = t.query(element, t.guid("85fad185-58ce-497a-9460-355366b64b9a"))
+        t.checked("Query settings behavior", hr)
+        t.checked("Get setting count", t.call(behavior, 9, [c.POINTER(t.DWORD)], c.byref(count)))
+        if count.value != 6:
+            raise RuntimeError("宿主未收到六項 F4 設定")
+        t.checked("Select setting", t.call(behavior, 15, [t.DWORD], 1))
+        t.checked("Toggle setting", t.call(behavior, 16, []))
+        document_from_element = t.PTR()
+        t.checked("Settings document after toggle", t.call(behavior, 8, [t.PPTR], c.byref(document_from_element)))
+        t.release(document_from_element)
+        t.release(behavior)
+        t.release(element)
+        press(0x73)
+        t.release(ui_manager)
+        print("PASS: 真實 TSF UIElement 管理員與無介面宿主完成選字及取消。", flush=True)
+    else:
+        press(0x41)
+        before = store.write_count
+        click(candidate_window(), 16, 16)
+        if store.content() != "日" or store.write_count - before != 1:
+            raise RuntimeError("左鍵點擊候選時未提交一次完整文字")
+        press(0x41)
+        click(hwnd, 5, 5)
+        if store.content() != "日":
+            raise RuntimeError("點擊候選窗外時未取消未完成字根")
+        for _ in range(3):
+            press(0x5a)
+        before = store.write_count
+        click(candidate_window(), 16, 16)
+        expected = "長" * 30 + "\n第二行"
+        if store.content() != "日" + expected or store.write_count - before != 1:
+            raise RuntimeError("滑鼠選取長文時未以一次寫入完整上屏")
+        print("PASS: 滑鼠點擊候選與框外取消；長文多行一次完整寫入。", flush=True)
 
     t.release(sink)
     t.checked("Deactivate text service", t.call(processor, 4, []))
+    if source:
+        t.checked("Unadvise UI sink", t.call(source, 4, [t.DWORD], sink_cookie.value))
+        t.release(source)
     t.checked("Clear focus", t.call(manager, 8, [t.PTR], None))
     t.checked("Pop", t.call(document, 5, [t.DWORD], 1))
     u.DestroyWindow(hwnd)
@@ -219,19 +370,20 @@ def main():
         shutil.copy2(source, dll)
         failures = []
 
-        def run():
+        def run(ui_less):
             try:
-                worker(dll)
+                worker(dll, ui_less)
             except BaseException as exc:
                 failures.append(exc)
 
-        thread = threading.Thread(target=run)
-        thread.start()
-        thread.join(30)
-        if thread.is_alive():
-            raise RuntimeError("隔離桌面測試逾時")
-        if failures:
-            raise failures[0]
+        for ui_less in (False, True):
+            thread = threading.Thread(target=run, args=(ui_less,))
+            thread.start()
+            thread.join(30)
+            if thread.is_alive():
+                raise RuntimeError("隔離桌面測試逾時")
+            if failures:
+                raise failures[0]
 
 
 if __name__ == "__main__":

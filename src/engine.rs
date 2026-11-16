@@ -319,6 +319,64 @@ impl Session {
     pub(crate) fn page(&self) -> usize {
         self.current_selection() / PAGE_SIZE
     }
+
+    pub(crate) fn ui_count(&self) -> usize {
+        if self.menu_open {
+            6
+        } else if self.current_count() == 0 {
+            usize::from(self.is_composing() && self.raw.len() <= 6)
+        } else {
+            self.current_count()
+        }
+    }
+
+    pub(crate) fn ui_selection(&self) -> Option<usize> {
+        if self.menu_open {
+            Some(self.menu_selected)
+        } else if self.current_count() > 0 {
+            Some(self.current_selection())
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn ui_text(&self, index: usize) -> Option<String> {
+        if self.menu_open {
+            return self
+                .switch_items()
+                .get(index)
+                .map(|item| format!("{}　{}", item.name, item.state));
+        }
+        if self.current_count() == 0 {
+            return (index == 0 && self.ui_count() == 1).then(|| "「輸入錯誤」".into());
+        }
+        if self.raw.is_empty() {
+            return self
+                .punctuation
+                .as_ref()?
+                .choices
+                .get(index)
+                .map(|text| (*text).to_owned());
+        }
+        self.matches
+            .get(index)
+            .map(|entry| preview(&self.dictionary.text(*entry, self.simplification)))
+    }
+
+    pub(crate) fn ui_set_selection(&mut self, index: usize) -> Option<Edit> {
+        if self.menu_open {
+            if index >= 6 {
+                return None;
+            }
+            self.menu_selected = index;
+            return Some(Edit::None);
+        }
+        if index >= self.current_count() {
+            return None;
+        }
+        self.set_current_selection(index);
+        Some(self.selection_changed().edit)
+    }
     pub(crate) fn has_next_page(&self) -> bool {
         (self.page() + 1) * PAGE_SIZE < self.current_count()
     }

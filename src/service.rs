@@ -12,9 +12,11 @@ use crate::dictionary_store::DictionaryStore;
 use crate::engine::{Dictionary, Edit, Key, Session};
 use crate::ffi::{
     self, CompositionSinkVtbl, ContextVtbl, EditSessionVtbl, Guid, HResult, KeyEventSinkVtbl,
-    KeyStrokeMgrVtbl, Raw, Rect, TextInputProcessorVtbl, UnknownVtbl,
+    KeyStrokeMgrVtbl, Raw, Rect, TextInputProcessorExVtbl, UnknownVtbl,
 };
 use crate::language_bar::LanguageBar;
+use crate::toast_element::ToastUi;
+use crate::ui_element::{Callbacks as UiCallbacks, CandidateUi};
 use crate::{registration, MODULE, OBJECTS};
 
 static DICTIONARY: OnceLock<Result<Mutex<DictionaryStore>, String>> = OnceLock::new();
@@ -44,7 +46,7 @@ fn dictionary() -> Result<Arc<Dictionary>, HResult> {
 
 #[repr(C)]
 struct TextService {
-    processor_vtbl: *const TextInputProcessorVtbl,
+    processor_vtbl: *const TextInputProcessorExVtbl,
     key_sink_vtbl: *const KeyEventSinkVtbl,
     composition_sink_vtbl: *const CompositionSinkVtbl,
     refs: AtomicU32,
@@ -55,6 +57,11 @@ struct TextService {
     window: CandidateWindow,
     mode_toast: CandidateWindow,
     language_bar: LanguageBar,
+    candidate_ui: CandidateUi,
+    toast_ui: ToastUi,
+    ui_less: bool,
+    toast_ascii: bool,
+    toast_anchor: Option<Rect>,
     mouse_hook: Raw,
     shift_pending: bool,
     eaten_keys: [bool; 256],
@@ -161,7 +168,7 @@ unsafe extern "system" fn mouse_message_hook(code: i32, wparam: usize, lparam: i
     CallNextHookEx(ptr::null_mut(), code, wparam, lparam)
 }
 
-static PROCESSOR_VTBL: TextInputProcessorVtbl = TextInputProcessorVtbl {
+static PROCESSOR_VTBL: TextInputProcessorExVtbl = TextInputProcessorExVtbl {
     base: UnknownVtbl {
         query: processor_query,
         add_ref: processor_add_ref,
@@ -169,6 +176,7 @@ static PROCESSOR_VTBL: TextInputProcessorVtbl = TextInputProcessorVtbl {
     },
     activate,
     deactivate,
+    activate_ex,
 };
 static KEY_SINK_VTBL: KeyEventSinkVtbl = KeyEventSinkVtbl {
     base: UnknownVtbl {
@@ -205,6 +213,11 @@ pub unsafe fn create(iid: *const Guid, out: *mut Raw) -> HResult {
         window: CandidateWindow::new(),
         mode_toast: CandidateWindow::new(),
         language_bar: LanguageBar::new(),
+        candidate_ui: CandidateUi::new(),
+        toast_ui: ToastUi::new(),
+        ui_less: false,
+        toast_ascii: true,
+        toast_anchor: None,
         mouse_hook: ptr::null_mut(),
         shift_pending: false,
         eaten_keys: [false; 256],
@@ -212,6 +225,9 @@ pub unsafe fn create(iid: *const Guid, out: *mut Raw) -> HResult {
     (*service)
         .window
         .set_click_handler(service.cast(), candidate_clicked);
+    (*service)
+        .mode_toast
+        .set_timer_handler(service.cast(), toast_expired);
     OBJECTS.fetch_add(1, Ordering::SeqCst);
     let hr = processor_query(service.cast(), iid, out);
     processor_release(service.cast());
@@ -238,7 +254,10 @@ unsafe extern "system" fn processor_query(this: Raw, iid: *const Guid, out: *mut
         return ffi::E_POINTER;
     }
     let object = this as *mut TextService;
-    if *iid == ffi::IID_IUnknown || *iid == ffi::IID_ITfTextInputProcessor {
+    if *iid == ffi::IID_IUnknown
+        || *iid == ffi::IID_ITfTextInputProcessor
+        || *iid == ffi::IID_ITfTextInputProcessorEx
+    {
         *out = this;
     } else if *iid == ffi::IID_ITfKeyEventSink {
         *out = ptr::addr_of_mut!((*object).key_sink_vtbl).cast();
@@ -288,6 +307,19 @@ unsafe extern "system" fn composition_release(this: Raw) -> u32 {
 }
 
 unsafe extern "system" fn activate(this: Raw, manager: Raw, client_id: u32) -> HResult {
+    activate_with_flags(this, manager, client_id, 0)
+}
+
+unsafe extern "system" fn activate_ex(
+    this: Raw,
+    manager: Raw,
+    client_id: u32,
+    flags: u32,
+) -> HResult {
+    activate_with_flags(this, manager, client_id, flags)
+}
+
+unsafe fn activate_with_flags(this: Raw, manager: Raw, client_id: u32, flags: u32) -> HResult {
     if manager.is_null() {
         return ffi::E_POINTER;
     }
@@ -314,6 +346,30 @@ unsafe extern "system" fn activate(this: Raw, manager: Raw, client_id: u32) -> H
         (*service).client_id = 0;
         ffi::release(key_mgr);
     } else {
+        (*service).ui_less = flags & 0x4 != 0;
+        (*service).candidate_ui.attach(
+            manager,
+            UiCallbacks {
+                owner: service.cast(),
+                set_selection: ui_set_selection,
+                finalize: ui_finalize,
+                abort: ui_abort,
+                show: ui_show,
+            },
+            (*service).ui_less,
+        );
+        if (*service).ui_less && !(*service).candidate_ui.has_manager() {
+            CandidateUi::detach(ptr::addr_of_mut!((*service).candidate_ui));
+            let _ = (ffi::vtable::<KeyStrokeMgrVtbl>(key_mgr).unadvise)(key_mgr, client_id);
+            (*service).session = None;
+            (*service).key_mgr = ptr::null_mut();
+            (*service).client_id = 0;
+            ffi::release(key_mgr);
+            return ffi::E_NOINTERFACE;
+        }
+        (*service)
+            .toast_ui
+            .attach(manager, service.cast(), toast_show, (*service).ui_less);
         (*service)
             .language_bar
             .attach(manager, service.cast(), mode_icon_clicked, true);
@@ -325,6 +381,9 @@ unsafe extern "system" fn deactivate(this: Raw) -> HResult {
     let service = this as *mut TextService;
     cancel_pending(service);
     remove_mouse_hook(service);
+    CandidateUi::detach(ptr::addr_of_mut!((*service).candidate_ui));
+    ToastUi::detach(ptr::addr_of_mut!((*service).toast_ui));
+    (*service).ui_less = false;
     (*service).window.reset();
     (*service).mode_toast.reset();
     (*service).language_bar.detach();
@@ -498,7 +557,7 @@ fn translate_key(
     }
 }
 
-unsafe fn update_window(service: *mut TextService, anchor: Option<Rect>) {
+unsafe fn render_window(service: *mut TextService, anchor: Option<Rect>) {
     let Some(session) = (*service).session.as_ref() else {
         (*service).window.reset();
         return;
@@ -514,6 +573,24 @@ unsafe fn update_window(service: *mut TextService, anchor: Option<Rect>) {
     }
 }
 
+unsafe fn update_window(service: *mut TextService, anchor: Option<Rect>, context: Raw) {
+    let Some(snapshot) = (*service).session.clone() else {
+        CandidateUi::end(ptr::addr_of_mut!((*service).candidate_ui));
+        (*service).window.reset();
+        return;
+    };
+    let show = CandidateUi::update(
+        ptr::addr_of_mut!((*service).candidate_ui),
+        snapshot,
+        context,
+    );
+    if show {
+        render_window(service, anchor);
+    } else {
+        (*service).window.hide();
+    }
+}
+
 unsafe fn cancel_pending(service: *mut TextService) -> bool {
     if !(*service).composition.is_active() {
         return true;
@@ -525,6 +602,7 @@ unsafe fn cancel_pending(service: *mut TextService) -> bool {
             session.reset_composition();
         }
         remove_mouse_hook(service);
+        CandidateUi::end(ptr::addr_of_mut!((*service).candidate_ui));
         (*service).window.reset();
         true
     } else {
@@ -591,29 +669,116 @@ unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool
             if anchor.is_none() && !context.is_null() {
                 anchor = request_edit(service, context, Edit::Inspect).flatten();
             }
-            (*service).mode_toast.show_mode(new_ascii, anchor);
+            (*service).mode_toast.hide();
+            (*service).toast_ascii = new_ascii;
+            (*service).toast_anchor = anchor;
+            if ToastUi::begin(ptr::addr_of_mut!((*service).toast_ui), new_ascii) {
+                (*service).mode_toast.show_mode(new_ascii, anchor);
+            } else {
+                (*service).mode_toast.start_mode_timer();
+            }
         }
     }
-    update_window(service, anchor);
+    update_window(service, anchor, context);
     true
 }
 
 unsafe fn mode_icon_clicked(owner: Raw) {
     let service = owner as *mut TextService;
-    let context = (*service).composition.context();
+    let context = current_context(service);
     let _ = perform_key(service, context, Key::ToggleMode);
 }
 
 unsafe fn candidate_clicked(owner: Raw, index: usize) {
     let service = owner as *mut TextService;
-    let context = (*service).composition.context();
+    let context = current_context(service);
     let _ = perform_key(service, context, Key::Select(index));
+}
+
+unsafe fn current_context(service: *mut TextService) -> Raw {
+    let context = (*service).composition.context();
+    if context.is_null() {
+        CandidateUi::context(ptr::addr_of!((*service).candidate_ui))
+    } else {
+        context
+    }
+}
+
+unsafe fn ui_set_selection(owner: Raw, index: usize) -> bool {
+    let service = owner as *mut TextService;
+    let Some(mut next) = (*service).session.clone() else {
+        return false;
+    };
+    let Some(edit) = next.ui_set_selection(index) else {
+        return false;
+    };
+    let mut anchor = None;
+    if edit != Edit::None {
+        let context = (*service).composition.context();
+        let Some(result) = request_edit(service, context, edit) else {
+            return false;
+        };
+        anchor = result;
+    }
+    (*service).session = Some(next.clone());
+    CandidateUi::replace_snapshot(ptr::addr_of_mut!((*service).candidate_ui), next);
+    if CandidateUi::show_allowed(ptr::addr_of!((*service).candidate_ui)) {
+        render_window(service, anchor);
+    }
+    true
+}
+
+unsafe fn ui_finalize(owner: Raw) -> bool {
+    let service = owner as *mut TextService;
+    let Some(session) = (*service).session.as_ref() else {
+        return false;
+    };
+    let Some(index) = session.ui_selection() else {
+        return false;
+    };
+    let position = if session.menu_open { index } else { index % 2 };
+    let context = current_context(service);
+    perform_key(service, context, Key::Select(position))
+}
+
+unsafe fn ui_abort(owner: Raw) -> bool {
+    let service = owner as *mut TextService;
+    let context = current_context(service);
+    perform_key(service, context, Key::Escape)
+}
+
+unsafe fn ui_show(owner: Raw, show: bool) {
+    let service = owner as *mut TextService;
+    if show {
+        render_window(service, None);
+    } else {
+        (*service).window.hide();
+    }
+}
+
+unsafe fn toast_show(owner: Raw, show: bool) {
+    let service = owner as *mut TextService;
+    if show {
+        (*service)
+            .mode_toast
+            .show_mode((*service).toast_ascii, (*service).toast_anchor);
+    } else {
+        (*service).mode_toast.hide();
+        (*service).mode_toast.start_mode_timer();
+    }
+}
+
+unsafe fn toast_expired(owner: Raw) {
+    let service = owner as *mut TextService;
+    ToastUi::end(ptr::addr_of_mut!((*service).toast_ui));
 }
 
 unsafe extern "system" fn on_set_focus(this: Raw, foreground: i32) -> HResult {
     if foreground == 0 {
         let service = key_owner(this);
         cancel_pending(service);
+        CandidateUi::end(ptr::addr_of_mut!((*service).candidate_ui));
+        ToastUi::end(ptr::addr_of_mut!((*service).toast_ui));
         (*service).window.reset();
         (*service).mode_toast.reset();
         if let Some(session) = (*service).session.as_mut() {
@@ -762,6 +927,7 @@ unsafe extern "system" fn on_composition_terminated(
         }
         (*service).window.reset();
         remove_mouse_hook(service);
+        CandidateUi::end(ptr::addr_of_mut!((*service).candidate_ui));
     }
     ffi::S_OK
 }

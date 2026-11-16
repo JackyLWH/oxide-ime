@@ -1,7 +1,7 @@
 #requires -RunAsAdministrator
 param(
-    [ValidateSet('stage4', 'stage3', 'stage2', 'current')]
-    [string]$Version = 'stage4'
+    [ValidateSet('stage5', 'stage4', 'stage3', 'stage2', 'current')]
+    [string]$Version = 'stage5'
 )
 $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
@@ -11,11 +11,13 @@ $filename = switch ($Version) {
     'stage2' { 'rust_ime_stage2.dll' }
     'stage3' { 'rust_ime_stage3.dll' }
     'stage4' { 'rust_ime_stage4.dll' }
+    'stage5' { 'rust_ime_stage5.dll' }
 }
 $newDll = (Resolve-Path -LiteralPath (Join-Path $outputs $filename)).Path
 $server = 'HKLM:\SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\InprocServer32'
 $profile = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\LanguageProfile\0x00000404\{21A75529-20A1-4CF2-B7D8-1BB94267E1C9}'
 $trayCategory = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\Category\Category\{25504FB4-7BAB-4BC1-9C69-CF81890F0EF5}\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}'
+$uiCategory = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\Category\Category\{49D2F9CF-1F5E-11D7-A6D3-00065B84435C}\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}'
 if (-not (Test-Path -LiteralPath $server) -or -not (Test-Path -LiteralPath $profile)) {
     throw '找不到 rust-ime 原本的 COM 或 TSF 註冊。'
 }
@@ -25,28 +27,37 @@ if (-not $oldDll -or -not [IO.Path]::GetFullPath($oldDll).StartsWith($outputs, [
 }
 $oldIcon = (Get-ItemProperty -LiteralPath $profile -Name IconFile).IconFile
 $oldTray = Test-Path -LiteralPath $trayCategory
-$newTray = $Version -in @('stage3', 'stage4')
+$newTray = $Version -in @('stage3', 'stage4', 'stage5')
+$oldUi = Test-Path -LiteralPath $uiCategory
+$newUi = $Version -eq 'stage5'
 $trayDll = if ($newTray) { $newDll } else { $oldDll }
+$uiDll = if ($oldUi -ne $newUi) { (Resolve-Path -LiteralPath (Join-Path $outputs 'rust_ime_stage5.dll')).Path } else { $null }
 $trayChanged = $false
-function Set-TraySupport([bool]$Enabled) {
+$uiChanged = $false
+function Set-Capability([bool]$Enabled, [string]$Name, [string]$Dll) {
     $argsList = @('/s', '/n')
     if (-not $Enabled) { $argsList += '/u' }
-    $argsList += '/i'
-    $argsList += ('"{0}"' -f $trayDll)
+    $argsList += "/i:$Name"
+    $argsList += ('"{0}"' -f $Dll)
     $process = Start-Process -FilePath "$env:WINDIR\System32\regsvr32.exe" -ArgumentList $argsList -Wait -PassThru
-    if ($process.ExitCode -ne 0) { throw "更新輸入指示器類別失敗；regsvr32 結束碼：$($process.ExitCode)。" }
+    if ($process.ExitCode -ne 0) { throw "更新 $Name 類別失敗；regsvr32 結束碼：$($process.ExitCode)。" }
 }
 try {
     if ($oldTray -ne $newTray) {
-        Set-TraySupport $newTray
+        Set-Capability $newTray 'tray' $trayDll
         $trayChanged = $true
+    }
+    if ($oldUi -ne $newUi) {
+        Set-Capability $newUi 'uielement' $uiDll
+        $uiChanged = $true
     }
     Set-Item -LiteralPath $server -Value $newDll
     Set-ItemProperty -LiteralPath $profile -Name IconFile -Value $newDll
 } catch {
     Set-Item -LiteralPath $server -Value $oldDll
     Set-ItemProperty -LiteralPath $profile -Name IconFile -Value $oldIcon
-    if ($trayChanged) { Set-TraySupport $oldTray }
+    if ($uiChanged) { Set-Capability $oldUi 'uielement' $uiDll }
+    if ($trayChanged) { Set-Capability $oldTray 'tray' $trayDll }
     throw
 }
 $userClass = 'HKCU:\Software\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}'

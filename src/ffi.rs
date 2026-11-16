@@ -62,6 +62,51 @@ pub struct TextInputProcessorVtbl {
 }
 
 #[repr(C)]
+pub struct TextInputProcessorExVtbl {
+    pub base: UnknownVtbl,
+    pub activate: unsafe extern "system" fn(Raw, Raw, u32) -> HResult,
+    pub deactivate: unsafe extern "system" fn(Raw) -> HResult,
+    pub activate_ex: unsafe extern "system" fn(Raw, Raw, u32, u32) -> HResult,
+}
+
+#[repr(C)]
+pub struct UiElementMgrVtbl {
+    pub base: UnknownVtbl,
+    pub begin: unsafe extern "system" fn(Raw, Raw, *mut i32, *mut u32) -> HResult,
+    pub update: unsafe extern "system" fn(Raw, u32) -> HResult,
+    pub end: unsafe extern "system" fn(Raw, u32) -> HResult,
+}
+
+#[repr(C)]
+pub struct UiElementVtbl {
+    pub base: UnknownVtbl,
+    pub description: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
+    pub guid: unsafe extern "system" fn(Raw, *mut Guid) -> HResult,
+    pub show: unsafe extern "system" fn(Raw, i32) -> HResult,
+    pub is_shown: unsafe extern "system" fn(Raw, *mut i32) -> HResult,
+}
+
+#[repr(C)]
+pub struct CandidateUiVtbl {
+    pub base: UnknownVtbl,
+    pub description: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
+    pub guid: unsafe extern "system" fn(Raw, *mut Guid) -> HResult,
+    pub show: unsafe extern "system" fn(Raw, i32) -> HResult,
+    pub is_shown: unsafe extern "system" fn(Raw, *mut i32) -> HResult,
+    pub flags: unsafe extern "system" fn(Raw, *mut u32) -> HResult,
+    pub document: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
+    pub count: unsafe extern "system" fn(Raw, *mut u32) -> HResult,
+    pub selection: unsafe extern "system" fn(Raw, *mut u32) -> HResult,
+    pub string: unsafe extern "system" fn(Raw, u32, *mut Raw) -> HResult,
+    pub page_index: unsafe extern "system" fn(Raw, *mut u32, u32, *mut u32) -> HResult,
+    pub set_page_index: unsafe extern "system" fn(Raw, *const u32, u32) -> HResult,
+    pub current_page: unsafe extern "system" fn(Raw, *mut u32) -> HResult,
+    pub set_selection: unsafe extern "system" fn(Raw, u32) -> HResult,
+    pub finalize: unsafe extern "system" fn(Raw) -> HResult,
+    pub abort: unsafe extern "system" fn(Raw) -> HResult,
+}
+
+#[repr(C)]
 pub struct KeyEventSinkVtbl {
     pub base: UnknownVtbl,
     pub on_set_focus: unsafe extern "system" fn(Raw, i32) -> HResult,
@@ -114,6 +159,8 @@ pub struct ContextFullVtbl {
     pub get_start: usize,
     pub get_end: usize,
     pub get_active_view: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
+    pub before_document_mgr: [usize; 6],
+    pub get_document_mgr: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
 }
 
 #[repr(C)]
@@ -255,6 +302,7 @@ extern "system" {
     pub static IID_IUnknown: Guid;
     pub static IID_IClassFactory: Guid;
     pub static IID_ITfTextInputProcessor: Guid;
+    pub static IID_ITfTextInputProcessorEx: Guid;
     pub static IID_ITfKeyEventSink: Guid;
     pub static IID_ITfKeystrokeMgr: Guid;
     pub static IID_ITfEditSession: Guid;
@@ -267,6 +315,11 @@ extern "system" {
     pub static CLSID_TF_CategoryMgr: Guid;
     pub static GUID_TFCAT_TIP_KEYBOARD: Guid;
     pub static GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT: Guid;
+    pub static GUID_TFCAT_TIPCAP_UIELEMENTENABLED: Guid;
+    pub static IID_ITfUIElementMgr: Guid;
+    pub static IID_ITfUIElement: Guid;
+    pub static IID_ITfCandidateListUIElement: Guid;
+    pub static IID_ITfCandidateListUIElementBehavior: Guid;
     pub static IID_ITfLangBarItemMgr: Guid;
     pub static IID_ITfLangBarItem: Guid;
     pub static IID_ITfLangBarItemButton: Guid;

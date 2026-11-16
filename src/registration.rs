@@ -127,6 +127,7 @@ unsafe fn register_inner(path: &str) -> Result<(), HResult> {
     }
     let mut profile_registered = false;
     let mut keyboard_registered = false;
+    let mut tray_registered = false;
     let result = (|| {
         set_string(class.0, None, DESCRIPTION)?;
         let (server, _) = create_key(class.0, "InprocServer32")?;
@@ -174,10 +175,28 @@ unsafe fn register_inner(path: &str) -> Result<(), HResult> {
         if hr < 0 {
             return Err(hr);
         }
+        tray_registered = true;
+        let hr = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.0).register_category)(
+            category_mgr.0,
+            &CLSID,
+            &ffi::GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
+            &CLSID,
+        );
+        if hr < 0 {
+            return Err(hr);
+        }
         Ok(())
     })();
 
     if result.is_err() {
+        if tray_registered {
+            let _ = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.0).unregister_category)(
+                category_mgr.0,
+                &CLSID,
+                &ffi::GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+                &CLSID,
+            );
+        }
         if keyboard_registered {
             let _ = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.0).unregister_category)(
                 category_mgr.0,
@@ -215,26 +234,16 @@ pub unsafe fn unregister() -> HResult {
     }
 }
 
-/// 已安裝舊版時，只更新系統匣支援類別，不重建既有設定檔。
-pub unsafe fn install_tray_support(install: bool) -> HResult {
+/// 已安裝舊版時，只更新指定支援類別，不重建既有設定檔。
+pub unsafe fn install_capability(install: bool, category: *const ffi::Guid) -> HResult {
     let result = (|| {
         let _apartment = ComApartment::enter()?;
         let category_mgr = categories()?;
         let table = ffi::vtable::<CategoryMgrVtbl>(category_mgr.0);
         let hr = if install {
-            (table.register_category)(
-                category_mgr.0,
-                &CLSID,
-                &ffi::GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
-                &CLSID,
-            )
+            (table.register_category)(category_mgr.0, &CLSID, category, &CLSID)
         } else {
-            (table.unregister_category)(
-                category_mgr.0,
-                &CLSID,
-                &ffi::GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
-                &CLSID,
-            )
+            (table.unregister_category)(category_mgr.0, &CLSID, category, &CLSID)
         };
         if hr < 0 {
             Err(hr)
@@ -265,6 +274,15 @@ unsafe fn unregister_inner() -> Result<(), HResult> {
     let hr = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.0).unregister_category)(
         category_mgr.0,
         &CLSID,
+        &ffi::GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
+        &CLSID,
+    );
+    if hr < 0 {
+        return Err(hr);
+    }
+    let hr = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.0).unregister_category)(
+        category_mgr.0,
+        &CLSID,
         &ffi::GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
         &CLSID,
     );
@@ -285,5 +303,21 @@ unsafe fn unregister_inner() -> Result<(), HResult> {
         Ok(())
     } else {
         Err(win32_error(status))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uielement_category_matches_update_script() {
+        let expected = ffi::Guid::new(
+            0x49d2f9cf,
+            0x1f5e,
+            0x11d7,
+            [0xa6, 0xd3, 0, 6, 0x5b, 0x84, 0x43, 0x5c],
+        );
+        assert_eq!(unsafe { ffi::GUID_TFCAT_TIPCAP_UIELEMENTENABLED }, expected);
     }
 }

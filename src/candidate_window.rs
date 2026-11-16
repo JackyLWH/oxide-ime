@@ -17,6 +17,7 @@ const SW_SHOWNOACTIVATE: i32 = 4;
 const SWP_NOACTIVATE: u32 = 0x0010;
 const LOGPIXELSY: i32 = 90;
 const GWLP_WNDPROC: i32 = -4;
+const GWLP_HWNDPARENT: i32 = -8;
 const GWLP_USERDATA: i32 = -21;
 const WM_PAINT: u32 = 0x000f;
 const WM_ERASEBKGND: u32 = 0x0014;
@@ -84,6 +85,8 @@ struct PaintModel {
     clickable_count: usize,
     click_owner: Raw,
     click_handler: Option<unsafe fn(Raw, usize)>,
+    timer_owner: Raw,
+    timer_handler: Option<unsafe fn(Raw)>,
     #[cfg(test)]
     show_events: std::cell::Cell<usize>,
     #[cfg(test)]
@@ -129,6 +132,9 @@ extern "system" {
     ) -> Raw;
     fn DestroyWindow(window: Raw) -> i32;
     fn ShowWindow(window: Raw, command: i32) -> i32;
+    fn GetFocus() -> Raw;
+    fn GetAncestor(window: Raw, flags: u32) -> Raw;
+    fn NotifyWinEvent(event: u32, window: Raw, object: i32, child: i32);
     fn IsWindowVisible(window: Raw) -> i32;
     fn GetWindowRect(window: Raw, rect: *mut Rect) -> i32;
     fn SetWindowTextW(window: Raw, text: *const u16) -> i32;
@@ -440,7 +446,16 @@ unsafe extern "system" fn window_proc(
         }
         if message == WM_TIMER && wparam == 1 {
             KillTimer(window, 1);
-            ShowWindow(window, SW_HIDE);
+            if IsWindowVisible(window) != 0 {
+                ShowWindow(window, SW_HIDE);
+                NotifyWinEvent(0x8028, window, -4, 0);
+            }
+            if let Some(handler) = (*model).timer_handler {
+                let owner = (*model).timer_owner;
+                if !owner.is_null() {
+                    handler(owner);
+                }
+            }
             return 0;
         }
         if message == WM_ERASEBKGND {
@@ -510,6 +525,8 @@ impl CandidateWindow {
                 clickable_count: 0,
                 click_owner: ptr::null_mut(),
                 click_handler: None,
+                timer_owner: ptr::null_mut(),
+                timer_handler: None,
                 #[cfg(test)]
                 show_events: std::cell::Cell::new(0),
                 #[cfg(test)]
@@ -522,7 +539,10 @@ impl CandidateWindow {
         if !self.window.is_null() {
             unsafe {
                 KillTimer(self.window, 1);
-                ShowWindow(self.window, SW_HIDE);
+                if IsWindowVisible(self.window) != 0 {
+                    ShowWindow(self.window, SW_HIDE);
+                    NotifyWinEvent(0x8028, self.window, -4, 0);
+                }
             }
         }
     }
@@ -534,6 +554,20 @@ impl CandidateWindow {
 
     pub(crate) fn owns_window(&self, window: Raw) -> bool {
         !window.is_null() && self.window == window
+    }
+
+    pub(crate) fn set_timer_handler(&mut self, owner: Raw, handler: unsafe fn(Raw)) {
+        self.model.timer_owner = owner;
+        self.model.timer_handler = Some(handler);
+    }
+
+    pub(crate) fn start_mode_timer(&mut self) {
+        unsafe {
+            if self.ensure_window() {
+                KillTimer(self.window, 1);
+                SetTimer(self.window, 1, 1200, ptr::null_mut());
+            }
+        }
     }
 
     pub(crate) fn reset(&mut self) {
@@ -589,12 +623,7 @@ impl CandidateWindow {
             label,
             anchor,
         );
-        unsafe {
-            if !self.window.is_null() && IsWindowVisible(self.window) != 0 {
-                KillTimer(self.window, 1);
-                SetTimer(self.window, 1, 1200, ptr::null_mut());
-            }
-        }
+        self.start_mode_timer();
     }
 
     fn update_items(
@@ -615,6 +644,14 @@ impl CandidateWindow {
         unsafe {
             if !self.ensure_window() {
                 return;
+            }
+            let focus = GetFocus();
+            if !focus.is_null() {
+                let ancestor = GetAncestor(focus, 2); // GA_ROOT
+                let owner = if ancestor.is_null() { focus } else { ancestor };
+                if GetWindowLongPtrW(self.window, GWLP_HWNDPARENT) != owner as isize {
+                    SetWindowLongPtrW(self.window, GWLP_HWNDPARENT, owner as isize);
+                }
             }
             let vertical = matches!(content, WindowContent::Switches);
             let compact = matches!(content, WindowContent::Mode);
@@ -788,6 +825,9 @@ impl CandidateWindow {
                     height,
                     SWP_NOACTIVATE,
                 );
+                if IsWindowVisible(self.window) != 0 {
+                    NotifyWinEvent(0x8029, self.window, -4, 0);
+                }
             }
             if resized || rounded != self.rounded {
                 let region = if rounded {
@@ -815,6 +855,7 @@ impl CandidateWindow {
             InvalidateRect(self.window, ptr::null(), 0);
             if IsWindowVisible(self.window) == 0 {
                 ShowWindow(self.window, SW_SHOWNOACTIVATE);
+                NotifyWinEvent(0x8027, self.window, -4, 0);
             }
         }
     }
