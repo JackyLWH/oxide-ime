@@ -1,0 +1,14 @@
+{
+  "source": "https://github.com/CanCLID/rime-cantonese-upstream",
+  "license": "CC BY 4.0",
+  "files": {
+    "char.csv": {
+      "sha256": "dfaf74f26f95822015107a1dfc477af8e37589ab37339d0daba8c552cc8b20cd",
+      "bytes": 667698
+    },
+    "README.md": {
+      "sha256": "d8cf099295d2e0db25d157545fde49e0924e8fbd9a0eafe3c7e9baf67f463ce4",
+      "bytes": 5269
+    }
+  }
+}

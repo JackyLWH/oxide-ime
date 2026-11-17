@@ -5,7 +5,7 @@
 -- Cifu: Lai & Winterstein (2020), GPL-3.0, https://github.com/gwinterstein/Cifu
 -- 香港外字補收: 內木一郎 suppchara v1.8, CC BY 4.0,
 -- https://github.com/ichitenfont/suppchara （只用香港 A/B/C/1–6 級）
--- 完整來源及重建方法見 E:/RIME/README.md；工作區工具為 tools/build_common_ranking.py。
+-- 來源及重建方法見 tools/rime/README.md。
 return {
     "一",
     "我",
