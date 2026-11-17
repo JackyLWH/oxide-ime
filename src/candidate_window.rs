@@ -1264,7 +1264,8 @@ impl CandidateWindow {
             0,
             0,
             0,
-            ptr::null_mut(),
+            // 沉浸式程式必須在建立視窗時指定擁有者，之後再設定可能被宿主遮蓋。
+            GetFocus(),
             ptr::null_mut(),
             ptr::null_mut(),
             ptr::null_mut(),

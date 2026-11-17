@@ -31,6 +31,7 @@ extern "system" {
     ) -> Raw;
     fn GetThreadDesktop(thread: u32) -> Raw;
     fn SetThreadDesktop(desktop: Raw) -> i32;
+    fn SetFocus(window: Raw) -> Raw;
     fn CloseDesktop(desktop: Raw) -> i32;
     fn IsWindowVisible(window: Raw) -> i32;
     fn GetWindowTextW(window: Raw, text: *mut u16, capacity: i32) -> i32;
@@ -170,7 +171,30 @@ fn candidate_window_shows_and_hides_without_activation() {
         assert!(!old.is_null() && !test.is_null(), "無法建立隔離桌面");
         assert_ne!(SetThreadDesktop(test), 0, "無法切換測試執行緒桌面");
         let _desktop = Desktop { old, test };
+        let host = CreateWindowExW(
+            0,
+            wide("STATIC").as_ptr(),
+            wide("隔離宿主").as_ptr(),
+            WS_POPUP | 0x1000_0000 | SS_NOTIFY,
+            50,
+            50,
+            200,
+            100,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        assert!(!host.is_null(), "無法建立隔離宿主視窗");
+        SetFocus(host);
+        assert_eq!(GetFocus(), host, "隔離宿主未取得焦點");
         let mut window = CandidateWindow::new();
+        assert!(window.ensure_window(), "無法建立候選視窗");
+        assert_eq!(
+            GetWindowLongPtrW(window.window, GWLP_HWNDPARENT),
+            host as isize,
+            "候選視窗建立時須以目前輸入視窗作為擁有者"
+        );
         let clicked = std::sync::atomic::AtomicUsize::new(0);
         window.set_click_handler(
             (&clicked as *const std::sync::atomic::AtomicUsize)
@@ -536,5 +560,7 @@ fn candidate_window_shows_and_hides_without_activation() {
         assert_eq!(IsWindowVisible(window.window), 0);
         window.reset();
         assert_eq!(IsWindowVisible(window.window), 0);
+        drop(window);
+        assert_ne!(DestroyWindow(host), 0);
     }
 }
