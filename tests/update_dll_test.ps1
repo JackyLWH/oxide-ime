@@ -2,20 +2,20 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $fixture = Join-Path $root 'work\update-fixture'
 New-Item -ItemType Directory -Force -Path (Join-Path $fixture 'outputs'), (Join-Path $fixture 'scripts') | Out-Null
-foreach ($name in @('rust_ime_stage21.dll', 'rust_ime_stage21_x86.dll')) {
+foreach ($name in @('rust_ime_stage23.dll', 'rust_ime_stage23_x86.dll')) {
     $path = Join-Path $fixture "outputs\$name"
     if (Test-Path -LiteralPath $path) { Microsoft.PowerShell.Management\Remove-Item -LiteralPath $path -Force }
 }
 Set-Content -LiteralPath (Join-Path $fixture 'outputs\rust_ime_current.dll') -Value 'test' -Encoding utf8
-foreach ($stage in 2..20) {
+foreach ($stage in 2..22) {
     Set-Content -LiteralPath (Join-Path $fixture "outputs\rust_ime_stage$stage.dll") -Value 'test' -Encoding utf8
     if ($stage -ge 14) {
         Set-Content -LiteralPath (Join-Path $fixture "outputs\rust_ime_stage${stage}_x86.dll") -Value 'test' -Encoding utf8
     }
 }
 $global:fakeOld = Join-Path $fixture 'outputs\rust_ime_stage2.dll'
-$global:fakeNew = Join-Path $fixture 'outputs\rust_ime_stage20.dll'
-$global:fakeNewX86 = Join-Path $fixture 'outputs\rust_ime_stage20_x86.dll'
+$global:fakeNew = Join-Path $fixture 'outputs\rust_ime_stage22.dll'
+$global:fakeNewX86 = Join-Path $fixture 'outputs\rust_ime_stage22_x86.dll'
 $global:fakeSandbox = $null
 $global:failSandbox = $false
 $global:fakeX86 = $null
@@ -133,21 +133,21 @@ if (-not $global:fakeTrayExists) { throw '更新後未啟用輸入指示器類�
 if (-not $global:fakeUiExists) { throw '更新後未啟用 UIElement 類別。' }
 if (-not $global:fakeImmersiveExists) { throw '更新後未啟用沉浸式類別。' }
 if (-not $global:fakeDisplayExists) { throw '更新後未啟用顯示屬性類別。' }
-if ($global:fakeSandbox -ne 'stage20') { throw '更新後未啟用沙盒服務。' }
-try { & $copy -Version stage21; throw '缺少版本檔案未被拒絕。' }
+if ($global:fakeSandbox -ne 'stage22') { throw '更新後未啟用沙盒服務。' }
+try { & $copy -Version stage23; throw '缺少版本檔案未被拒絕。' }
 catch { if ($_.Exception.Message -notmatch '找不到版本檔案') { throw } }
 if ($global:fakeServer -ne $global:fakeNew -or $global:fakeX86 -ne $global:fakeNewX86) {
     throw '缺少版本檔案時不應更改登錄。'
 }
-Set-Content -LiteralPath (Join-Path $fixture 'outputs\rust_ime_stage21.dll') -Value 'test' -Encoding utf8
-try { & $copy -Version stage21; throw '缺少 32 位元版本檔案未被拒絕。' }
-catch { if ($_.Exception.Message -notmatch 'rust_ime_stage21_x86.dll') { throw } }
+Set-Content -LiteralPath (Join-Path $fixture 'outputs\rust_ime_stage23.dll') -Value 'test' -Encoding utf8
+try { & $copy -Version stage23; throw '缺少 32 位元版本檔案未被拒絕。' }
+catch { if ($_.Exception.Message -notmatch 'rust_ime_stage23_x86.dll') { throw } }
 if ($global:fakeServer -ne $global:fakeNew -or $global:fakeX86 -ne $global:fakeNewX86) {
     throw '缺少 32 位元版本檔案時不應更改登錄。'
 }
-Set-Content -LiteralPath (Join-Path $fixture 'outputs\rust_ime_stage21_x86.dll') -Value 'test' -Encoding utf8
-& $copy -Version stage21
-if ($global:fakeX86 -ne (Join-Path $fixture 'outputs\rust_ime_stage21_x86.dll') -or $global:fakeSandbox -ne 'stage21') {
+Set-Content -LiteralPath (Join-Path $fixture 'outputs\rust_ime_stage23_x86.dll') -Value 'test' -Encoding utf8
+& $copy -Version stage23
+if ($global:fakeX86 -ne (Join-Path $fixture 'outputs\rust_ime_stage23_x86.dll') -or $global:fakeSandbox -ne 'stage23') {
     throw '提供新版本檔案後應支援切換 32 位元 DLL。'
 }
 & $copy
@@ -157,7 +157,7 @@ if (-not $global:fakeDisplayExists -or $global:fakeX86 -ne (Join-Path $fixture '
 $global:failIconOnce = $true
 try { & $copy -Version stage18; throw '模擬回退失敗未被回報。' }
 catch { if ($_.Exception.Message -ne 'simulated write failure') { throw } }
-if ($global:fakeServer -ne $global:fakeNew -or $global:fakeX86 -ne $global:fakeNewX86 -or $global:fakeSandbox -ne 'stage20') {
+if ($global:fakeServer -ne $global:fakeNew -or $global:fakeX86 -ne $global:fakeNewX86 -or $global:fakeSandbox -ne 'stage22') {
     throw '回退失敗時應還原新版登錄及沙盒服務。'
 }
 & $copy -Version stage17
