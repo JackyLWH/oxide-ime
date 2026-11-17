@@ -1,7 +1,7 @@
 #requires -RunAsAdministrator
 param(
     [ValidatePattern('^(current|stage[1-9][0-9]{0,2})$')]
-    [string]$Version = 'stage22'
+    [string]$Version = 'stage26'
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'x86-registry.ps1')
@@ -57,7 +57,7 @@ $oldDisplay = Test-Path -LiteralPath $displayCategory
 $newDisplay = $stage -ge 18
 # 目前版本支援全部類別，更新或回退時不必依賴其他歷史 DLL。
 $capabilityDll = if ($oldTray -ne $newTray -or $oldUi -ne $newUi -or $oldImmersive -ne $newImmersive -or $oldDisplay -ne $newDisplay) {
-    Resolve-Release 'rust_ime_stage22.dll'
+    Resolve-Release 'rust_ime_stage26.dll'
 } else { $null }
 $oldVersion = if ([IO.Path]::GetFileName($oldDll) -match '^rust_ime_(stage([1-9][0-9]{0,2}))\.dll$') { $Matches[1] } else { $null }
 $oldStage = if ($oldVersion) { [int]$oldVersion.Substring(5) } else { 0 }

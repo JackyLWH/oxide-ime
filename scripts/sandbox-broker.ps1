@@ -3,7 +3,7 @@ param(
     [ValidateSet('Enable', 'Disable')]
     [string]$Action = 'Enable',
     [ValidatePattern('^stage[1-9][0-9]{0,2}$')]
-    [string]$Version = 'stage22',
+    [string]$Version = 'stage26',
     [switch]$IncludePrivate,
     [switch]$BaseOnly
 )

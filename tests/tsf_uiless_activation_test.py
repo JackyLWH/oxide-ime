@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tests'))
 import tsf_real_store_test as t
 
 root = Path(__file__).resolve().parent.parent
-default_dll = root / 'outputs' / 'rust_ime_stage22.dll'
+default_dll = root / 'outputs' / 'rust_ime_stage26.dll'
 if '--test-fixture' not in sys.argv:
     source = Path(sys.argv[1] if len(sys.argv) > 1 else default_dll).resolve()
     workspace = root / 'work'
