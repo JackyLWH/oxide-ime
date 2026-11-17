@@ -184,7 +184,7 @@ unsafe extern "system" fn mouse_message_hook(code: i32, wparam: usize, lparam: i
             MOUSE_HOOK_OWNER.with(|owner| {
                 let service = owner.get();
                 if !service.is_null() && !(*service).window.owns_window(message.window) {
-                    cancel_pending(service);
+                    cancel_pending(service, true);
                 }
             });
         }
@@ -440,7 +440,7 @@ unsafe fn activate_with_flags(this: Raw, manager: Raw, client_id: u32, flags: u3
 
 unsafe extern "system" fn deactivate(this: Raw) -> HResult {
     let service = this as *mut TextService;
-    cancel_pending(service);
+    cancel_pending(service, false);
     remove_mouse_hook(service);
     CandidateUi::detach(ptr::addr_of_mut!((*service).candidate_ui));
     ToastUi::detach(ptr::addr_of_mut!((*service).toast_ui));
@@ -661,33 +661,39 @@ unsafe fn update_window(service: *mut TextService, anchor: Option<Rect>, context
     }
 }
 
-unsafe fn cancel_pending(service: *mut TextService) -> bool {
-    if !(*service).composition.is_active() {
-        if let Some(session) = (*service).session.as_mut() {
-            session.reset_composition();
-        }
-        return true;
-    }
+unsafe fn reset_session_composition(service: *mut TextService) -> bool {
+    let Some(session) = (*service).session.as_mut() else {
+        return false;
+    };
+    let was_jyutping = session.reverse_exact().is_some();
+    session.reset_composition();
+    was_jyutping
+}
+
+unsafe fn cancel_pending(service: *mut TextService, show_return: bool) -> bool {
     let context = (*service).composition.context();
-    let result = request_edit(service, context, Edit::CancelExternal);
-    if result.is_some() {
-        if let Some(session) = (*service).session.as_mut() {
-            session.reset_composition();
-        }
+    if (*service).composition.is_active()
+        && request_edit(service, context, Edit::CancelExternal).is_none()
+    {
+        return false;
+    }
+    let was_jyutping = reset_session_composition(service);
+    if !context.is_null() {
         remove_mouse_hook(service);
         CandidateUi::end(ptr::addr_of_mut!((*service).candidate_ui));
         (*service).window.reset();
-        true
-    } else {
-        false
     }
+    if show_return && was_jyutping {
+        show_mode_toast(service, "倉頡模式", None);
+    }
+    true
 }
 
 unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool {
     if !context.is_null()
         && (*service).composition.is_active()
         && (*service).composition.context() != context
-        && !cancel_pending(service)
+        && !cancel_pending(service, false)
     {
         return false;
     }
@@ -719,9 +725,7 @@ unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool
         return false;
     }
     let reverse = next.reverse_exact();
-    let cancelled_reverse = old_reverse.is_some()
-        && reverse.is_none()
-        && matches!(outcome.edit, Edit::None | Edit::Cancel);
+    let returned_to_cangjie = old_reverse.is_some() && reverse.is_none() && !next.ascii_mode;
     let was_composing = (*service).composition.is_active();
     let mut anchor = if outcome.edit == Edit::None {
         if next.menu_open && !context.is_null() {
@@ -764,7 +768,7 @@ unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool
         Some(if new_simplification { "簡" } else { "繁" })
     } else if key == Key::ToggleJyutping && old_reverse.is_none() && reverse.is_some() {
         Some("粵拼模式")
-    } else if cancelled_reverse {
+    } else if returned_to_cangjie {
         Some("倉頡模式")
     } else if key == Key::ToggleReverseExact && old_reverse != reverse {
         Some(if reverse == Some(true) {
@@ -782,17 +786,21 @@ unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool
         if anchor.is_none() && !context.is_null() {
             anchor = request_edit(service, context, Edit::Inspect).flatten();
         }
-        (*service).mode_toast.hide();
-        (*service).toast_label = label;
-        (*service).toast_anchor = anchor;
-        if ToastUi::begin(ptr::addr_of_mut!((*service).toast_ui), label) {
-            (*service).mode_toast.show_toast(label, anchor);
-        } else {
-            (*service).mode_toast.start_mode_timer();
-        }
+        show_mode_toast(service, label, anchor);
     }
     update_window(service, anchor, context);
     true
+}
+
+unsafe fn show_mode_toast(service: *mut TextService, label: &'static str, anchor: Option<Rect>) {
+    (*service).mode_toast.hide();
+    (*service).toast_label = label;
+    (*service).toast_anchor = anchor;
+    if ToastUi::begin(ptr::addr_of_mut!((*service).toast_ui), label) {
+        (*service).mode_toast.show_toast(label, anchor);
+    } else {
+        (*service).mode_toast.start_mode_timer();
+    }
 }
 
 unsafe fn mode_icon_clicked(owner: Raw) {
@@ -888,7 +896,7 @@ unsafe fn toast_expired(owner: Raw) {
 unsafe extern "system" fn on_set_focus(this: Raw, foreground: i32) -> HResult {
     if foreground == 0 {
         let service = key_owner(this);
-        cancel_pending(service);
+        cancel_pending(service, false);
         CandidateUi::end(ptr::addr_of_mut!((*service).candidate_ui));
         ToastUi::end(ptr::addr_of_mut!((*service).toast_ui));
         (*service).window.reset();
@@ -1045,12 +1053,13 @@ unsafe extern "system" fn on_composition_terminated(
         composition_ptr,
         cookie,
     ) {
-        if let Some(session) = (*service).session.as_mut() {
-            session.reset_composition();
-        }
+        let was_jyutping = reset_session_composition(service);
         (*service).window.reset();
         remove_mouse_hook(service);
         CandidateUi::end(ptr::addr_of_mut!((*service).candidate_ui));
+        if was_jyutping {
+            show_mode_toast(service, "倉頡模式", None);
+        }
     }
     ffi::S_OK
 }

@@ -1,5 +1,5 @@
 param(
-    [string]$Dll = (Join-Path (Split-Path $PSScriptRoot -Parent) 'outputs\rust_ime_stage32_x86.dll')
+    [string]$Dll = (Join-Path (Split-Path $PSScriptRoot -Parent) 'outputs\rust_ime_stage33_x86.dll')
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent

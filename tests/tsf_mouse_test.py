@@ -426,6 +426,33 @@ def worker(dll_path, ui_less=False):
             raise RuntimeError("滑鼠選取長文時未以一次寫入完整上屏")
         print("PASS: 滑鼠點擊候選與框外取消；長文多行一次完整寫入。", flush=True)
 
+        def enter_jyutping():
+            press(0xC0)
+            visible_toast("粵拼模式")
+            for key in "NGO":
+                press(ord(key))
+
+        for key, suffix in ((0x20, "我"), (0x31, "我"), (0x0D, "ngo"), (0x1B, "")):
+            before = store.content()
+            enter_jyutping()
+            press(key)
+            visible_toast("倉頡模式")
+            if store.content() != before + suffix:
+                raise RuntimeError(f"粵拼返回倉頡的文字結果不正確：{key:#x}")
+        before = store.content()
+        enter_jyutping()
+        click(candidate_window(), 16, 16)
+        visible_toast("倉頡模式")
+        if store.content() != before + "我":
+            raise RuntimeError("滑鼠選取粵拼候選後未正確上屏")
+        before = store.content()
+        enter_jyutping()
+        click(hwnd, 5, 5)
+        visible_toast("倉頡模式")
+        if store.content() != before:
+            raise RuntimeError("點擊候選框外時未取消粵拼")
+        print("PASS: 粵拼用鍵盤或滑鼠選字、提交原碼或取消時，返回倉頡會顯示提示。", flush=True)
+
     t.release(sink)
     t.checked("Deactivate text service", t.call(processor, 4, []))
     if source:
