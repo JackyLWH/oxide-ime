@@ -1,5 +1,7 @@
 use super::*;
+use crate::dictionary::{decode_dictionary_text, DICTIONARY_FILES};
 use std::collections::HashMap;
+use std::path::Path;
 
 fn dictionary() -> Arc<Dictionary> {
     let base = "---\n...\n日\ta\n曰\ta\n昌\taa\n昍\taa\n明\tab\n𠀀\tac\n";

@@ -1,0 +1,258 @@
+//! 倉頡碼表的解析、排序及候選文字。
+use crate::commands::Command;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
+
+pub(crate) const DICTIONARY_FILES: [&str; 2] = ["cangjie3.dict.yaml", "cangjie3_custom.dict.yaml"];
+
+#[derive(Debug)]
+struct Entry {
+    code: String,
+    text: String,
+    allowed_in_hong_kong: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DictionaryMatch {
+    entry: usize,
+    form: usize,
+}
+
+#[derive(Debug)]
+pub(crate) struct Dictionary {
+    entries: Vec<Entry>,
+    by_initial: [BTreeMap<usize, Vec<usize>>; 26],
+    remote: bool,
+}
+
+impl Dictionary {
+    pub(crate) fn load(data_dir: &Path, include_custom: bool) -> Result<Self, String> {
+        let mut tables = Vec::new();
+        for name in DICTIONARY_FILES
+            .into_iter()
+            .take(if include_custom { 2 } else { 1 })
+        {
+            let path = data_dir.join(name);
+            let content = std::fs::read_to_string(&path)
+                .map_err(|err| format!("無法讀取 {}：{err}", path.display()))?;
+            tables.push((name, content));
+        }
+        let mut entries =
+            Self::parse_entries(tables.iter().map(|(name, text)| (*name, text.as_str())))?;
+        if !include_custom {
+            // 沙盒的基本字庫不讀取私人詞表；仍保留公開命令及其原有次序。
+            entries.extend(Command::MARKERS.map(|(marker, command)| Entry {
+                code: command.code().to_owned(),
+                text: marker.to_owned(),
+                allowed_in_hong_kong: true,
+            }));
+        }
+        Ok(Self::index(entries))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn parse<'a>(
+        tables: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<Self, String> {
+        Self::parse_entries(tables).map(Self::index)
+    }
+
+    fn parse_entries<'a>(
+        tables: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<Vec<Entry>, String> {
+        let mut entries = Vec::new();
+        for (name, source) in tables {
+            let mut in_body = false;
+            for (line_number, line) in source.lines().enumerate() {
+                if !in_body {
+                    if line.trim_start_matches('\u{feff}') == "..." {
+                        in_body = true;
+                    }
+                    continue;
+                }
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let Some((text, code)) = line.split_once('\t') else {
+                    return Err(format!("{name} 第 {} 行缺少編碼欄位", line_number + 1));
+                };
+                if text.is_empty()
+                    || code.is_empty()
+                    || !code.bytes().all(|b| b.is_ascii_lowercase())
+                {
+                    return Err(format!("{name} 第 {} 行的詞條或編碼無效", line_number + 1));
+                }
+                entries.push(Entry {
+                    code: code.to_owned(),
+                    text: text.to_owned(),
+                    allowed_in_hong_kong: allowed_text(text),
+                });
+            }
+            if !in_body {
+                return Err(format!("{name} 缺少字庫表頭結束標記"));
+            }
+        }
+        Ok(entries)
+    }
+
+    fn index(entries: Vec<Entry>) -> Self {
+        let mut by_initial: [BTreeMap<usize, Vec<usize>>; 26] =
+            std::array::from_fn(|_| BTreeMap::new());
+        for (index, entry) in entries.iter().enumerate() {
+            by_initial[(entry.code.as_bytes()[0] - b'a') as usize]
+                .entry(entry.code.len())
+                .or_default()
+                .push(index);
+        }
+        for lengths in &mut by_initial {
+            for indices in lengths.values_mut() {
+                indices.sort_by(|&left, &right| {
+                    entries[left]
+                        .code
+                        .cmp(&entries[right].code)
+                        .then_with(|| left.cmp(&right))
+                });
+            }
+        }
+        Self {
+            entries,
+            by_initial,
+            remote: false,
+        }
+    }
+
+    pub(crate) fn remote() -> Self {
+        Self {
+            entries: Vec::new(),
+            by_initial: std::array::from_fn(|_| BTreeMap::new()),
+            remote: true,
+        }
+    }
+
+    pub(crate) fn is_remote(&self) -> bool {
+        self.remote
+    }
+
+    pub(crate) fn lookup(
+        &self,
+        prefix: &str,
+        limit_chars: bool,
+        simplification: bool,
+    ) -> Vec<DictionaryMatch> {
+        let Some(first) = prefix.as_bytes().first().copied() else {
+            return Vec::new();
+        };
+        if !first.is_ascii_lowercase() {
+            return Vec::new();
+        }
+        let mut seen = HashSet::new();
+        let mut result = Vec::new();
+        // 先按碼長，再按碼序。每個同長分組用二分搜尋跳過不相符的碼。
+        for (_, indices) in self.by_initial[(first - b'a') as usize].range(prefix.len()..) {
+            let start =
+                indices.partition_point(|&index| self.entries[index].code.as_str() < prefix);
+            for &index in &indices[start..] {
+                let entry = &self.entries[index];
+                if !entry.code.starts_with(prefix) {
+                    break;
+                }
+                if limit_chars && !entry.allowed_in_hong_kong {
+                    continue;
+                }
+                if simplification {
+                    for (form, text) in crate::simplify::candidate_forms(&entry.text)
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if seen.insert(Cow::Owned(text)) {
+                            result.push(DictionaryMatch { entry: index, form });
+                        }
+                    }
+                } else if seen.insert(Cow::Borrowed(entry.text.as_str())) {
+                    result.push(DictionaryMatch {
+                        entry: index,
+                        form: 0,
+                    });
+                }
+            }
+        }
+        result
+    }
+
+    fn render(&self, item: DictionaryMatch, simplification: bool) -> Cow<'_, str> {
+        let text = self.entries[item.entry].text.as_str();
+        if simplification {
+            Cow::Owned(
+                crate::simplify::candidate_forms(text)
+                    .into_iter()
+                    .nth(item.form)
+                    .expect("候選轉換索引無效"),
+            )
+        } else {
+            Cow::Borrowed(text)
+        }
+    }
+
+    pub(crate) fn text(&self, item: DictionaryMatch, simplification: bool) -> String {
+        decode_dictionary_text(&self.render(item, simplification))
+    }
+
+    pub(crate) fn original(&self, item: DictionaryMatch) -> String {
+        decode_dictionary_text(&self.entries[item.entry].text)
+    }
+
+    pub(crate) fn command(&self, item: DictionaryMatch) -> Option<Command> {
+        Command::from_marker(&self.entries[item.entry].text)
+    }
+
+    pub(crate) fn reverse(&self, text: &str) -> String {
+        let mut seen = HashSet::new();
+        self.entries
+            .iter()
+            .filter(|entry| {
+                entry.text == text
+                    || (entry.text.contains("\\n") && decode_dictionary_text(&entry.text) == text)
+            })
+            .filter_map(|entry| {
+                seen.insert(entry.code.as_str())
+                    .then_some(entry.code.as_str())
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// 與現有 `limit_chars` 預設值相同：保留 BMP 與指定 emoji 範圍。
+pub(crate) fn allowed_text(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|ch| (ch as u32) <= 0xffff || (0x1f000..=0x1ffff).contains(&(ch as u32)))
+}
+
+pub(crate) fn decode_dictionary_text(text: &str) -> String {
+    if !text.contains("\\n") {
+        return text.to_owned();
+    }
+    let mut chars = text.chars().peekable();
+    let mut result = String::with_capacity(text.len());
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.peek().copied() {
+                Some('n') => {
+                    chars.next();
+                    result.push('\n');
+                }
+                Some('\\') => {
+                    chars.next();
+                    result.push('\\');
+                }
+                _ => result.push(ch),
+            }
+        } else {
+            result.push(ch);
+        }
+    }
+    result
+}

@@ -1,13 +1,12 @@
 //! 動態命令；剪貼簿只由目前宿主以 Windows 權限讀取，永不透過字庫服務讀取。
+use crate::project_files::{self, FileStamp};
 use std::collections::HashMap;
 #[cfg(not(feature = "integration-fixtures"))]
 use std::ffi::c_void;
-use std::path::PathBuf;
 #[cfg(not(feature = "integration-fixtures"))]
 use std::ptr;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::SystemTime as FileTime;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Command {
@@ -18,14 +17,17 @@ pub(crate) enum Command {
 }
 
 impl Command {
+    pub(crate) const MARKERS: [(&'static str, Self); 4] = [
+        ("__rime_clipboard_raw__", Self::ClipboardRaw),
+        ("__rime_clipboard_s2t__", Self::ClipboardConverted),
+        ("__rime_time__", Self::Time),
+        ("__rime_date__", Self::Date),
+    ];
+
     pub(crate) fn from_marker(text: &str) -> Option<Self> {
-        Some(match text {
-            "__rime_clipboard_raw__" => Self::ClipboardRaw,
-            "__rime_clipboard_s2t__" => Self::ClipboardConverted,
-            "__rime_time__" => Self::Time,
-            "__rime_date__" => Self::Date,
-            _ => return None,
-        })
+        Self::MARKERS
+            .into_iter()
+            .find_map(|(marker, command)| (text == marker).then_some(command))
     }
 
     pub(crate) fn code(self) -> &'static str {
@@ -226,24 +228,10 @@ impl Converter {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct Stamp {
-    size: u64,
-    modified: FileTime,
-}
-
 #[derive(Default)]
 struct ConverterCache {
-    stamp: Option<[Stamp; 2]>,
+    stamp: Option<[FileStamp; 2]>,
     current: Option<Arc<Converter>>,
-}
-
-fn file_stamp(path: &std::path::Path) -> Option<Stamp> {
-    let metadata = std::fs::metadata(path).ok()?;
-    Some(Stamp {
-        size: metadata.len(),
-        modified: metadata.modified().ok()?,
-    })
 }
 
 fn converter() -> Option<Arc<Converter>> {
@@ -254,21 +242,26 @@ fn converter() -> Option<Arc<Converter>> {
         .unwrap_or_else(|error| error.into_inner());
     let reload = || {
         let root = if crate::MODULE.load(Ordering::Relaxed).is_null() {
-            let executable = std::env::current_exe().ok()?;
-            executable.parent()?.parent()?.to_path_buf()
+            project_files::executable_root().ok()?
         } else {
-            let dll = unsafe { crate::registration::module_path() }.ok()?;
-            PathBuf::from(dll).parent()?.parent()?.to_path_buf()
+            project_files::dll_root().ok()?
         };
         let dir = root.join("data").join("clipboard_s2t");
         let paths = [dir.join("custom.txt"), dir.join("standard.txt")];
-        let before = [file_stamp(&paths[0])?, file_stamp(&paths[1])?];
+        let before = [
+            FileStamp::read(&paths[0]).ok()?,
+            FileStamp::read(&paths[1]).ok()?,
+        ];
         if cache.stamp.as_ref() == Some(&before) {
             return cache.current.clone().map(|value| (before, value));
         }
         let custom = std::fs::read_to_string(&paths[0]).ok()?;
         let standard = std::fs::read_to_string(&paths[1]).ok()?;
-        if [file_stamp(&paths[0])?, file_stamp(&paths[1])?] != before {
+        if [
+            FileStamp::read(&paths[0]).ok()?,
+            FileStamp::read(&paths[1]).ok()?,
+        ] != before
+        {
             return None;
         }
         Some((before, Arc::new(Converter::parse(&custom, &standard))))
@@ -297,24 +290,6 @@ mod tests {
         assert_eq!(
             converter.convert("甲乙丙甲乙甲保留🙂\n"),
             "自訂丙自訂一保留🙂\n"
-        );
-    }
-
-    #[test]
-    #[ignore = "需先以隔離合成輸入執行 OpenCC，詳見專案驗證紀錄"]
-    fn converter_matches_opencc_for_synthetic_input() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let data = root.join("data/clipboard_s2t");
-        let reference = root.join("work/opencc-actual");
-        let converter = Converter::parse(
-            &std::fs::read_to_string(data.join("custom.txt")).unwrap(),
-            &std::fs::read_to_string(data.join("standard.txt")).unwrap(),
-        );
-        let input = std::fs::read_to_string(reference.join("input.txt")).unwrap();
-        let expected = std::fs::read_to_string(reference.join("output.txt")).unwrap();
-        assert!(
-            converter.convert(&input) == expected,
-            "與 OpenCC 合成輸入結果不一致"
         );
     }
 }

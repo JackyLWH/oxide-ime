@@ -39,5 +39,5 @@ fn main() {
         .status()
         .expect("無法執行 Windows SDK 資源編譯器");
     assert!(status.success(), "編譯輸入法圖示資源失敗");
-    println!("cargo:rustc-link-arg={}", output.display());
+    println!("cargo:rustc-link-arg-cdylib={}", output.display());
 }

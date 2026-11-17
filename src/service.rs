@@ -8,9 +8,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::candidate_window::CandidateWindow;
 use crate::composition::{self, CompositionState};
+use crate::dictionary::Dictionary;
 use crate::dictionary_store::DictionaryStore;
 use crate::display_attribute;
-use crate::engine::{Dictionary, Edit, Key, Session, Switch};
+use crate::engine::{Edit, Key, Session, Switch};
 use crate::ffi::{
     self, CompositionSinkVtbl, ContextVtbl, DisplayAttributeProviderVtbl, EditSessionVtbl, Guid,
     HResult, KeyEventSinkVtbl, KeyStrokeMgrVtbl, Raw, Rect, TextInputProcessorExVtbl, UnknownVtbl,
@@ -18,7 +19,7 @@ use crate::ffi::{
 use crate::language_bar::LanguageBar;
 use crate::toast_element::ToastUi;
 use crate::ui_element::{Callbacks as UiCallbacks, CandidateUi};
-use crate::{registration, MODULE, OBJECTS};
+use crate::{project_files, MODULE, OBJECTS};
 
 enum DictionarySource {
     Local(Mutex<DictionaryStore>),
@@ -44,13 +45,7 @@ fn dictionary() -> Result<Arc<Dictionary>, HResult> {
         let root = if MODULE.load(Ordering::Relaxed).is_null() {
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         } else {
-            let dll = unsafe { registration::module_path() }
-                .map_err(|_| "無法取得 DLL 路徑".to_owned())?;
-            PathBuf::from(dll)
-                .parent()
-                .and_then(|p| p.parent())
-                .ok_or_else(|| "無法定位專案資料目錄".to_owned())?
-                .to_path_buf()
+            project_files::dll_root()?
         };
         Ok(DictionarySource::Local(Mutex::new(DictionaryStore::new(
             root.join("data"),

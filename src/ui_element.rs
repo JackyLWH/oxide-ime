@@ -450,7 +450,8 @@ unsafe extern "system" fn abort(this: Raw) -> HResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::{Dictionary, Key};
+    use crate::dictionary::Dictionary;
+    use crate::engine::Key;
     use std::sync::Arc;
 
     #[repr(C)]
@@ -564,7 +565,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(root.join("cangjie3_custom.dict.yaml"), "---\n...\n").unwrap();
-        let mut session = Session::new(Arc::new(Dictionary::load(&root).unwrap()));
+        let mut session = Session::new(Arc::new(Dictionary::load(&root, true).unwrap()));
         session.handle(Key::ToggleMode);
         session.handle(Key::Letter('a'));
         let mut calls = Calls::default();

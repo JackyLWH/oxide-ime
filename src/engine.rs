@@ -1,9 +1,9 @@
-//! 倉頡碼表及輸入狀態；不依賴 Windows UI，方便驗證查字與長詞條。
+//! 組字狀態、按鍵及候選，供原生 TSF 與隔離測試共用。
 use crate::commands::{self, Command, CommandProvider};
+use crate::dictionary::{allowed_text, Dictionary, DictionaryMatch};
 use crate::punctuation::{self, Mapping};
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::path::Path;
 use std::sync::Arc;
 
 const PAGE_SIZE: usize = 2;
@@ -15,225 +15,10 @@ const SWITCHES: [Switch; 5] = [
     Switch::FullShape,
     Switch::AsciiPunct,
 ];
-pub(crate) const DICTIONARY_FILES: [&str; 2] = ["cangjie3.dict.yaml", "cangjie3_custom.dict.yaml"];
 const RADICALS: [char; 26] = [
     '日', '月', '金', '木', '水', '火', '土', '竹', '戈', '十', '大', '中', '一', '弓', '人', '心',
     '手', '口', '尸', '廿', '山', '女', '田', '難', '卜', '重',
 ];
-
-#[derive(Debug)]
-struct Entry {
-    code: String,
-    text: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct DictionaryMatch {
-    entry: usize,
-    form: usize,
-}
-
-#[derive(Debug)]
-pub(crate) struct Dictionary {
-    entries: Vec<Entry>,
-    by_initial: [Vec<usize>; 26],
-    remote: bool,
-}
-
-impl Dictionary {
-    /// 讀取獨立專案中的兩份 RIME 格式字庫，保持來源次序。
-    pub(crate) fn load(data_dir: &Path) -> Result<Self, String> {
-        Self::load_tables(data_dir, true)
-    }
-
-    pub(crate) fn load_tables(data_dir: &Path, include_custom: bool) -> Result<Self, String> {
-        let mut tables = Vec::new();
-        for name in DICTIONARY_FILES
-            .into_iter()
-            .take(if include_custom { 2 } else { 1 })
-        {
-            let path = data_dir.join(name);
-            let content = std::fs::read_to_string(&path)
-                .map_err(|err| format!("無法讀取 {}：{err}", path.display()))?;
-            tables.push((name, content));
-        }
-        // 沙盒的基本字庫不含私人自訂表；只加入公開的內建命令標記。
-        const SANDBOX_COMMANDS: &str = "---\n...\n__rime_clipboard_raw__\tzv\n__rime_clipboard_s2t__\tzv\n__rime_time__\tztime\n__rime_date__\tzdate\n";
-        if !include_custom {
-            tables.push(("sandbox-commands", SANDBOX_COMMANDS.to_owned()));
-        }
-        Self::parse(tables.iter().map(|(name, text)| (*name, text.as_str())))
-    }
-
-    fn parse<'a>(tables: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<Self, String> {
-        let mut entries = Vec::new();
-        for (name, source) in tables {
-            let mut in_body = false;
-            for (line_number, line) in source.lines().enumerate() {
-                if !in_body {
-                    if line.trim_start_matches('\u{feff}') == "..." {
-                        in_body = true;
-                    }
-                    continue;
-                }
-                if line.is_empty() || line.starts_with('#') {
-                    continue;
-                }
-                let Some((text, code)) = line.split_once('\t') else {
-                    return Err(format!("{name} 第 {} 行缺少編碼欄位", line_number + 1));
-                };
-                if text.is_empty()
-                    || code.is_empty()
-                    || !code.bytes().all(|b| b.is_ascii_lowercase())
-                {
-                    return Err(format!("{name} 第 {} 行的詞條或編碼無效", line_number + 1));
-                }
-                entries.push(Entry {
-                    code: code.to_owned(),
-                    text: text.to_owned(),
-                });
-            }
-            if !in_body {
-                return Err(format!("{name} 缺少字庫表頭結束標記"));
-            }
-        }
-        let mut by_initial: [Vec<usize>; 26] = std::array::from_fn(|_| Vec::new());
-        for (index, entry) in entries.iter().enumerate() {
-            by_initial[(entry.code.as_bytes()[0] - b'a') as usize].push(index);
-        }
-        for indices in &mut by_initial {
-            indices.sort_by(|&left, &right| {
-                let a = &entries[left].code;
-                let b = &entries[right].code;
-                a.len()
-                    .cmp(&b.len())
-                    .then_with(|| a.cmp(b))
-                    .then_with(|| left.cmp(&right))
-            });
-        }
-        Ok(Self {
-            entries,
-            by_initial,
-            remote: false,
-        })
-    }
-
-    pub(crate) fn remote() -> Self {
-        Self {
-            entries: Vec::new(),
-            by_initial: std::array::from_fn(|_| Vec::new()),
-            remote: true,
-        }
-    }
-
-    pub(crate) fn lookup(
-        &self,
-        prefix: &str,
-        limit_chars: bool,
-        simplification: bool,
-    ) -> Vec<DictionaryMatch> {
-        let Some(first) = prefix.as_bytes().first().copied() else {
-            return Vec::new();
-        };
-        if !first.is_ascii_lowercase() {
-            return Vec::new();
-        }
-        let mut seen = HashSet::new();
-        let mut result = Vec::new();
-        for &index in &self.by_initial[(first - b'a') as usize] {
-            let entry = &self.entries[index];
-            if entry.code.starts_with(prefix) && (!limit_chars || allowed_text(&entry.text)) {
-                let forms = if simplification {
-                    crate::simplify::candidate_forms(&entry.text)
-                } else {
-                    vec![entry.text.clone()]
-                };
-                for (form, text) in forms.into_iter().enumerate() {
-                    if seen.insert(text) {
-                        result.push(DictionaryMatch { entry: index, form });
-                    }
-                }
-            }
-        }
-        result
-    }
-
-    fn render(&self, item: DictionaryMatch, simplification: bool) -> Cow<'_, str> {
-        let text = self.entries[item.entry].text.as_str();
-        if simplification {
-            Cow::Owned(
-                crate::simplify::candidate_forms(text)
-                    .into_iter()
-                    .nth(item.form)
-                    .expect("候選轉換索引無效"),
-            )
-        } else {
-            Cow::Borrowed(text)
-        }
-    }
-
-    pub(crate) fn text(&self, item: DictionaryMatch, simplification: bool) -> String {
-        decode_dictionary_text(&self.render(item, simplification))
-    }
-
-    pub(crate) fn original(&self, item: DictionaryMatch) -> String {
-        decode_dictionary_text(&self.entries[item.entry].text)
-    }
-
-    pub(crate) fn command(&self, item: DictionaryMatch) -> Option<Command> {
-        Command::from_marker(&self.entries[item.entry].text)
-    }
-
-    pub(crate) fn reverse(&self, text: &str) -> String {
-        let mut seen = HashSet::new();
-        self.entries
-            .iter()
-            .filter(|entry| {
-                entry.text == text
-                    || (entry.text.contains("\\n") && decode_dictionary_text(&entry.text) == text)
-            })
-            .filter_map(|entry| {
-                seen.insert(entry.code.as_str())
-                    .then_some(entry.code.as_str())
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-}
-
-/// 與現有 `limit_chars` 預設值相同：保留 BMP 與指定 emoji 範圍。
-fn allowed_text(text: &str) -> bool {
-    !text.is_empty()
-        && text
-            .chars()
-            .all(|ch| (ch as u32) <= 0xffff || (0x1f000..=0x1ffff).contains(&(ch as u32)))
-}
-
-fn decode_dictionary_text(text: &str) -> String {
-    if !text.contains("\\n") {
-        return text.to_owned();
-    }
-    let mut chars = text.chars().peekable();
-    let mut result = String::with_capacity(text.len());
-    while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            match chars.peek().copied() {
-                Some('n') => {
-                    chars.next();
-                    result.push('\n');
-                }
-                Some('\\') => {
-                    chars.next();
-                    result.push('\\');
-                }
-                _ => result.push(ch),
-            }
-        } else {
-            result.push(ch);
-        }
-    }
-    result
-}
 
 /// 候選框只取得縮略文字；實際提交仍使用未截斷的字串。
 pub(crate) fn preview(text: &str) -> String {
@@ -335,7 +120,6 @@ struct PunctuationState {
     selected: usize,
 }
 
-#[derive(Clone)]
 enum Match {
     Local(DictionaryMatch),
     Remote {
@@ -386,7 +170,7 @@ pub(crate) struct Session {
     single_quote_close: bool,
     double_quote_close: bool,
     raw: String,
-    matches: Vec<Match>,
+    matches: Arc<[Match]>,
     lookup_failed: bool,
     selected: usize,
     homophone_frames: Vec<HomophoneFrame>,
@@ -412,7 +196,7 @@ impl Session {
             single_quote_close: false,
             double_quote_close: false,
             raw: String::new(),
-            matches: Vec::new(),
+            matches: Arc::default(),
             lookup_failed: false,
             selected: 0,
             homophone_frames: Vec::new(),
@@ -432,7 +216,7 @@ impl Session {
     }
 
     pub(crate) fn is_sandboxed(&self) -> bool {
-        self.dictionary.remote
+        self.dictionary.is_remote()
     }
 
     pub(crate) fn reverse_exact(&self) -> Option<bool> {
@@ -938,7 +722,7 @@ impl Session {
                 } => match crate::broker::resolve(*snapshot, *index) {
                     Ok(selected) => text.push_str(&selected),
                     Err(_) => {
-                        self.matches.clear();
+                        self.matches = Arc::default();
                         self.lookup_failed = true;
                         return Outcome::handled(Edit::None);
                     }
@@ -1001,7 +785,7 @@ impl Session {
                             && source.as_ref() != "「輸入錯誤」"
                             && source.as_ref() != "「输入错误」"
                     }) {
-                        let reverse = if self.dictionary.remote {
+                        let reverse = if self.dictionary.is_remote() {
                             match self.matches.get(self.selected) {
                                 Some(Match::Remote {
                                     snapshot, index, ..
@@ -1125,7 +909,7 @@ impl Session {
             self.clipboard_snapshot = None;
         }
         self.lookup_failed = false;
-        self.matches = if let Some(exact) = self.reverse_exact {
+        self.matches = (if let Some(exact) = self.reverse_exact {
             let entries = if raw.is_empty() {
                 Vec::new()
             } else if self.is_sandboxed() {
@@ -1152,12 +936,13 @@ impl Session {
             }
         } else {
             self.lookup_dictionary(&raw)
-        };
+        })
+        .into();
         self.selected = 0;
     }
 
     fn lookup_dictionary(&mut self, raw: &str) -> Vec<Match> {
-        if self.dictionary.remote {
+        if self.dictionary.is_remote() {
             if raw.is_empty() {
                 Vec::new()
             } else {
@@ -1266,7 +1051,7 @@ impl Session {
         self.raw.clear();
         self.reverse_exact = None;
         self.punctuation = None;
-        self.matches.clear();
+        self.matches = Arc::default();
         self.lookup_failed = false;
         self.selected = 0;
         self.homophone_frames.clear();

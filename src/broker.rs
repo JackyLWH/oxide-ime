@@ -4,15 +4,16 @@ mod permissions;
 use std::collections::VecDeque;
 use std::ffi::{c_void, OsStr};
 use std::os::windows::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::dictionary::{Dictionary, DictionaryMatch};
 use crate::dictionary_store::DictionaryStore;
-use crate::engine::{preview, Dictionary};
-use crate::registration;
+use crate::engine::preview;
+use crate::project_files;
 
 type Raw = *mut c_void;
 const INVALID: Raw = -1isize as Raw;
@@ -251,13 +252,6 @@ pub(crate) fn is_appcontainer() -> Result<bool, String> {
     Ok(inside != 0)
 }
 
-fn project_root(path: &Path) -> Result<PathBuf, String> {
-    path.parent()
-        .and_then(Path::parent)
-        .map(Path::to_path_buf)
-        .ok_or_else(|| "無法定位輸入法專案".into())
-}
-
 fn project_id(root: &Path) -> u64 {
     let path = root.to_string_lossy().to_lowercase();
     let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
@@ -283,13 +277,9 @@ fn pipe_name(root: &Path) -> Result<Vec<u16>, String> {
 
 fn client_pipe_name() -> Result<&'static [u16], String> {
     static NAME: OnceLock<Result<Vec<u16>, String>> = OnceLock::new();
-    NAME.get_or_init(|| {
-        let path =
-            unsafe { registration::module_path() }.map_err(|_| "無法取得 DLL 路徑".to_owned())?;
-        pipe_name(&project_root(Path::new(&path))?)
-    })
-    .as_deref()
-    .map_err(Clone::clone)
+    NAME.get_or_init(|| pipe_name(&project_files::dll_root()?))
+        .as_deref()
+        .map_err(Clone::clone)
 }
 
 fn deadline_ms(deadline: Instant) -> u32 {
@@ -596,8 +586,7 @@ fn snapshot_text(operation: u8, snapshot: u64, index: u32, flags: u8) -> Result<
 }
 
 pub(crate) fn check() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-    let name = pipe_name(&project_root(&exe)?)?;
+    let name = pipe_name(&project_files::executable_root()?)?;
     let (count, body) = request(&name, 2, 0, &[])?;
     if count != 0 || body != [0] {
         return Err("字庫服務檢查失敗".into());
@@ -687,7 +676,7 @@ struct Snapshot {
     process: u32,
     created: Instant,
     dictionary: Arc<Dictionary>,
-    matches: Vec<crate::engine::DictionaryMatch>,
+    matches: Vec<DictionaryMatch>,
     simplified: bool,
     private: bool,
     sid: Option<String>,
@@ -942,13 +931,12 @@ pub(crate) fn set_test_permission(sid: &str, enabled: bool) -> Result<(), String
     if !sid.starts_with("S-1-15-2-") || !sid.bytes().all(|ch| b"S-0123456789".contains(&ch)) {
         return Err("無效測試 SID".into());
     }
-    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-    permissions::Permissions::new(project_id(&project_root(&exe)?)).write(sid, enabled)
+    permissions::Permissions::new(project_id(&project_files::executable_root()?))
+        .write(sid, enabled)
 }
 
 pub(crate) fn serve() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-    let root = project_root(&exe)?;
+    let root = project_files::executable_root()?;
     let name = pipe_name(&root)?;
     let security = make_security()?;
     // 保留第一個實例直至程序結束，避免其他程序在請求之間佔用管道名稱。

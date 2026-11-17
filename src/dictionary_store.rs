@@ -1,23 +1,18 @@
 //! 各宿主程序按專案字典的檔案狀態重新載入，失敗時保留上一份有效字庫。
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::SystemTime;
 
-use crate::engine::{Dictionary, DICTIONARY_FILES};
+use crate::dictionary::{Dictionary, DICTIONARY_FILES};
 use crate::homophone::Fuzzy;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Stamp {
-    size: u64,
-    modified: SystemTime,
-}
+use crate::project_files::FileStamp;
 
 pub(crate) struct DictionaryStore {
     directory: PathBuf,
     include_custom: bool,
-    attempted: Option<[Option<Stamp>; 2]>,
+    attempted: Option<[Option<FileStamp>; 2]>,
     current: Option<Arc<Dictionary>>,
-    fuzzy_stamp: Option<Stamp>,
+    fuzzy_stamp: Option<FileStamp>,
     fuzzy: Option<Arc<Fuzzy>>,
 }
 
@@ -37,38 +32,28 @@ impl DictionaryStore {
         }
     }
 
-    fn stamp(path: &Path) -> Result<Stamp, String> {
-        let metadata =
-            std::fs::metadata(path).map_err(|error| format!("無法讀取字庫狀態：{error}"))?;
-        let modified = metadata
-            .modified()
-            .map_err(|error| format!("無法讀取字庫更新時間：{error}"))?;
-        Ok(Stamp {
-            size: metadata.len(),
-            modified,
-        })
-    }
-
-    fn stamps(&self) -> Result<[Option<Stamp>; 2], String> {
+    fn stamps(&self) -> Result<[Option<FileStamp>; 2], String> {
+        let stamp = |name| {
+            FileStamp::read(&self.directory.join(name))
+                .map_err(|error| format!("無法讀取 {name} 的檔案狀態：{error}"))
+        };
         Ok([
-            Some(Self::stamp(&self.directory.join(DICTIONARY_FILES[0]))?),
-            if self.include_custom {
-                Some(Self::stamp(&self.directory.join(DICTIONARY_FILES[1]))?)
-            } else {
-                None
-            },
+            Some(stamp(DICTIONARY_FILES[0])?),
+            self.include_custom
+                .then(|| stamp(DICTIONARY_FILES[1]))
+                .transpose()?,
         ])
     }
 
     pub(crate) fn fuzzy(&mut self) -> Arc<Fuzzy> {
         let path = self.directory.join("homophone.fuzzy.yaml");
-        let stamp = match Self::stamp(&path) {
+        let stamp = match FileStamp::read(&path) {
             Ok(stamp) => stamp,
             Err(_) => return self.fuzzy.clone().unwrap_or_else(Fuzzy::standard),
         };
         if self.fuzzy_stamp.as_ref() != Some(&stamp) && stamp.size <= 64 * 1024 {
             if let Ok(source) = std::fs::read_to_string(&path) {
-                if Self::stamp(&path).ok().as_ref() == Some(&stamp) {
+                if FileStamp::read(&path).ok().as_ref() == Some(&stamp) {
                     self.fuzzy_stamp = Some(stamp);
                     if let Ok(fuzzy) = Fuzzy::from_config(&source) {
                         self.fuzzy = Some(fuzzy);
@@ -89,11 +74,7 @@ impl DictionaryStore {
                 return Ok(current.clone());
             }
         }
-        let loaded = if self.include_custom {
-            Dictionary::load(&self.directory)
-        } else {
-            Dictionary::load_tables(&self.directory, false)
-        };
+        let loaded = Dictionary::load(&self.directory, self.include_custom);
         // 編輯器可能正在覆寫或替換檔案；不要發佈讀取期間改變的半成品。
         if self.stamps().ok().as_ref() != Some(&before) {
             return self
