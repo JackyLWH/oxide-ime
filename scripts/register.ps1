@@ -2,8 +2,8 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'x86-registry.ps1')
 $outputs = Join-Path (Split-Path $PSScriptRoot -Parent) 'outputs'
-$dll = Join-Path $outputs 'rust_ime_stage30.dll'
-$dllX86 = Join-Path $outputs 'rust_ime_stage30_x86.dll'
+$dll = Join-Path $outputs 'rust_ime_stage31.dll'
+$dllX86 = Join-Path $outputs 'rust_ime_stage31_x86.dll'
 foreach ($file in @($dll, $dllX86)) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
         throw "找不到 $file；請先依 README 建置並複製兩個 DLL。"
@@ -14,7 +14,7 @@ $classPath = 'SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}'
 $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry32)
 try {
     if (Get-ImeX86Server $base $classPath) { throw '已有 32 位元 COM 登錄；請先解除註冊或使用更新腳本。' }
-    & (Join-Path $PSScriptRoot 'sandbox-broker.ps1') -Action Enable -Version stage30
+    & (Join-Path $PSScriptRoot 'sandbox-broker.ps1') -Action Enable -Version stage31
     try {
         $process = Start-Process -FilePath "$env:WINDIR\System32\regsvr32.exe" -ArgumentList @('/s', ('"{0}"' -f $dll)) -Wait -PassThru
         if ($process.ExitCode -ne 0) { throw "註冊失敗；regsvr32 結束碼：$($process.ExitCode)。" }

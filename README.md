@@ -4,7 +4,7 @@
 
 目前提供倉頡查字、粵語同音搜尋、粵拼反查、日期時間、剪貼簿候選、Google 配色候選窗、F4 設定選單及自訂長文／多行詞條。候選只顯示縮略文字，上屏時透過 TSF 一次寫入完整內容，不模擬逐字按鍵；剪貼簿候選只讀取文字，不會修改剪貼簿。
 
-目前版本為 `outputs\rust_ime_stage30.dll`（x64）及 `outputs\rust_ime_stage30_x86.dll`（x86），Windows 依程式架構載入對應的 DLL。候選窗與 Shift 中英浮標採用一致的圓角灰框、純藍色選取框及正常字重灰階平滑文字。候選框以透明分層視窗平滑外框，並以較高解析度繪製文字及選取框後縮細；無法建立分層畫面時會回退至 GDI 繪製。候選窗與字根之間留有少量間距，靠近螢幕邊緣時會自動避讓，並在組字期間固定位置。右下角中英狀態以微軟雅黑繪製透明背景字樣，依工作列淺色或深色主題使用黑字或白字。
+目前版本為 `outputs\rust_ime_stage31.dll`（x64）及 `outputs\rust_ime_stage31_x86.dll`（x86），Windows 依程式架構載入對應的 DLL。候選窗與 Shift 中英浮標採用一致的圓角灰框、純藍色選取框及正常字重灰階平滑文字。候選框以透明分層視窗平滑外框，並以較高解析度繪製文字及選取框後縮細；無法建立分層畫面時會回退至 GDI 繪製。候選窗與字根之間留有少量間距，靠近螢幕邊緣時會自動避讓，並在組字期間固定位置。右下角中英狀態以微軟雅黑繪製透明背景字樣，依工作列淺色或深色主題使用黑字或白字。
 
 組字期間會提供 TSF 實線底線屬性，提交或取消時清除。應用程式仍會自行決定如何顯示此屬性；新版在 Notepad++ 的實際底線顯示有待確認。
 
@@ -55,9 +55,9 @@
 pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\general\rust-ime-20261116-055114\scripts\update-dll.ps1" -Version stage28
 ```
 
-另保留 `stage29`、`stage22`、`stage20`、`stage19`、`stage18`、`stage17` 和 `stage14` 的兩個架構供回退；第 22 版及之前在 Microsoft Store 搜尋框的候選視窗可能被遮擋。回退至第 19 版或之前會停用沙盒字庫服務。更新腳本也接受其他 `stage數字` 版本；第 20 版及之後的對應 DLL 和字庫程序必須先放在 `outputs/`，缺少時會停止並顯示檔名。
+另保留 `stage30`、`stage29`、`stage22`、`stage20`、`stage19`、`stage18`、`stage17` 和 `stage14` 的兩個架構供回退；第 22 版及之前在 Microsoft Store 搜尋框的候選視窗可能被遮擋。回退至第 19 版或之前會停用沙盒字庫服務。更新腳本也接受其他 `stage數字` 版本；第 20 版及之後的對應 DLL 和字庫程序必須先放在 `outputs/`，缺少時會停止並顯示檔名。
 
-全新安裝時，分別執行 `cargo build --release --offline` 及 `cargo build --release --offline --target i686-pc-windows-msvc`。將 `work\target\release\rust_ime.dll` 複製到 `outputs\rust_ime_stage30.dll`，`work\target\i686-pc-windows-msvc\release\rust_ime.dll` 複製到 `outputs\rust_ime_stage30_x86.dll`，以及 `work\target\release\rust-ime-broker.exe` 複製到 `outputs\rust_ime_broker_stage30.exe`，再以系統管理員執行 `scripts\register.ps1`。如 Windows 選單尚未出現此輸入法，至「設定 → 時間與語言 → 語言與地區」的繁體中文語言選項新增鍵盤，必要時登出再登入。
+全新安裝時，分別執行 `cargo build --release --offline` 及 `cargo build --release --offline --target i686-pc-windows-msvc`。將 `work\target\release\rust_ime.dll` 複製到 `outputs\rust_ime_stage31.dll`，`work\target\i686-pc-windows-msvc\release\rust_ime.dll` 複製到 `outputs\rust_ime_stage31_x86.dll`，以及 `work\target\release\rust-ime-broker.exe` 複製到 `outputs\rust_ime_broker_stage31.exe`，再以系統管理員執行 `scripts\register.ps1`。如 Windows 選單尚未出現此輸入法，至「設定 → 時間與語言 → 語言與地區」的繁體中文語言選項新增鍵盤，必要時登出再登入。
 
 ## 按鍵
 
@@ -105,7 +105,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\gen
 
 Microsoft Store 先前可組字但候選視窗被遮擋，原因是建立候選視窗時沒有指定目前輸入視窗作為擁有者。修正後已在 Microsoft Store 實測中文組字、候選顯示、滑鼠選字及 F4 選單；宿主自行繪製候選時的首次通知亦已修正並通過隔離測試。
 
-候選文字使用 17 點和灰階平滑。西文字型優先使用已安裝的 TeX Gyre Termes Regular，後備為 Times New Roman。中文字型優先使用已安裝的 TW-Kai（全字庫正楷體），再用 SimKai（KaiTi）及 KaiU（標楷體）補足缺字。DLL 不附帶字型檔。文字區的字根及應用程式自行繪製的候選仍由應用程式決定外觀。
+候選文字使用 17 點、字型原有的字寬及間距，以及灰階平滑。西文字型優先使用已安裝的 TeX Gyre Termes Regular，後備為 Times New Roman。中文字型優先使用已安裝的 TW-Kai（全字庫正楷體），再用 SimKai（KaiTi）及 KaiU（標楷體）補足缺字。DLL 不附帶字型檔。文字區的字根及應用程式自行繪製的候選仍由應用程式決定外觀。
 
 「香港字」依原 RIME 規則保留基本多文種平面及 U+1F000–U+1FFFF 的字元；「全字」解除此過濾。「簡」只將原文繁轉簡；「繁」直接輸出原文，不進行簡轉繁。全角及標點依原有設定轉換，部分中文標點會提供候選。
 
@@ -143,7 +143,7 @@ cargo build --release --offline --target i686-pc-windows-msvc
 cargo test --offline candidate_window_shows_and_hides_without_activation -- --ignored --test-threads=1
 ```
 
-Rust 單元測試使用合成自訂詞條；比對倉頡候選順序時只讀取基本碼表。註冊過此輸入法且已備妥新版 DLL 後，可執行 `python .\tests\tsf_real_store_test.py`。此測試在獨立程序載入新版 DLL，以 Windows TSF 管理員、記憶體文字儲存、`work/` 內的碼表副本及合成詞條驗證輸入與重新載入；不複製或修改個人自訂字典，也不使用剪貼簿。可用 `python .\tests\tsf_privacy_test.py` 檢查建立測試資料時沒有讀取或複製個人自訂字典。另可執行 `python .\tests\tsf_mouse_test.py .\outputs\rust_ime_stage30.dll`，在不可見的獨立桌面驗證滑鼠選字、焦點取消，以及宿主自行繪製 UIElement 的情況。
+Rust 單元測試使用合成自訂詞條；比對倉頡候選順序時只讀取基本碼表。註冊過此輸入法且已備妥新版 DLL 後，可執行 `python .\tests\tsf_real_store_test.py`。此測試在獨立程序載入新版 DLL，以 Windows TSF 管理員、記憶體文字儲存、`work/` 內的碼表副本及合成詞條驗證輸入與重新載入；不複製或修改個人自訂字典，也不使用剪貼簿。可用 `python .\tests\tsf_privacy_test.py` 檢查建立測試資料時沒有讀取或複製個人自訂字典。另可執行 `python .\tests\tsf_mouse_test.py .\outputs\rust_ime_stage31.dll`，在不可見的獨立桌面驗證滑鼠選字、焦點取消，以及宿主自行繪製 UIElement 的情況。
 
 沙盒整合測試需要獨立建置只回傳合成剪貼簿內容的測試版，不會讀取或修改系統剪貼簿：
 

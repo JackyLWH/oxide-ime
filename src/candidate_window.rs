@@ -965,7 +965,7 @@ impl CandidateWindow {
             let dpi = GetDeviceCaps(dc, LOGPIXELSY).max(1);
             let styled = matches!(content, WindowContent::Candidates(_) | WindowContent::Mode);
             if styled {
-                self.ensure_candidate_fonts(dc, dpi, if compact { 18 } else { 17 });
+                self.ensure_styled_fonts(dc, dpi, compact);
             }
             let scale = |n: i32| (n * dpi + 48) / 96;
             let margin_x = scale(if compact { 9 } else { 12 }).max(1);
@@ -1167,7 +1167,8 @@ impl CandidateWindow {
         }
     }
 
-    unsafe fn ensure_candidate_fonts(&mut self, dc: Raw, dpi: i32, points: i32) {
+    unsafe fn ensure_styled_fonts(&mut self, dc: Raw, dpi: i32, toast: bool) {
+        let points = if toast { 18 } else { 17 };
         if self
             .styled_fonts
             .as_ref()
@@ -1219,7 +1220,12 @@ impl CandidateWindow {
         };
         let open = |names: &[&str]| {
             for name in names {
-                let handle = create_wider(name);
+                // 候選用字型原有的字寬及間距，浮標保留稍闊的樣式。
+                let handle = if toast {
+                    create_wider(name)
+                } else {
+                    create(name, 0)
+                };
                 if handle.is_null() {
                     continue;
                 }

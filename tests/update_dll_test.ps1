@@ -7,15 +7,15 @@ foreach ($name in @('rust_ime_stage99.dll', 'rust_ime_stage99_x86.dll')) {
     if (Test-Path -LiteralPath $path) { Microsoft.PowerShell.Management\Remove-Item -LiteralPath $path -Force }
 }
 Set-Content -LiteralPath (Join-Path $fixture 'outputs\rust_ime_current.dll') -Value 'test' -Encoding utf8
-foreach ($stage in 2..30) {
+foreach ($stage in 2..31) {
     Set-Content -LiteralPath (Join-Path $fixture "outputs\rust_ime_stage$stage.dll") -Value 'test' -Encoding utf8
     if ($stage -ge 14) {
         Set-Content -LiteralPath (Join-Path $fixture "outputs\rust_ime_stage${stage}_x86.dll") -Value 'test' -Encoding utf8
     }
 }
 $global:fakeOld = Join-Path $fixture 'outputs\rust_ime_stage2.dll'
-$global:fakeNew = Join-Path $fixture 'outputs\rust_ime_stage30.dll'
-$global:fakeNewX86 = Join-Path $fixture 'outputs\rust_ime_stage30_x86.dll'
+$global:fakeNew = Join-Path $fixture 'outputs\rust_ime_stage31.dll'
+$global:fakeNewX86 = Join-Path $fixture 'outputs\rust_ime_stage31_x86.dll'
 $global:fakeSandbox = $null
 $global:failSandbox = $false
 $global:fakeX86 = $null
@@ -133,7 +133,7 @@ if (-not $global:fakeTrayExists) { throw '更新後未啟用輸入指示器類�
 if (-not $global:fakeUiExists) { throw '更新後未啟用 UIElement 類別。' }
 if (-not $global:fakeImmersiveExists) { throw '更新後未啟用沉浸式類別。' }
 if (-not $global:fakeDisplayExists) { throw '更新後未啟用顯示屬性類別。' }
-if ($global:fakeSandbox -ne 'stage30') { throw '更新後未啟用沙盒服務。' }
+if ($global:fakeSandbox -ne 'stage31') { throw '更新後未啟用沙盒服務。' }
 try { & $copy -Version stage99; throw '缺少版本檔案未被拒絕。' }
 catch { if ($_.Exception.Message -notmatch '找不到版本檔案') { throw } }
 if ($global:fakeServer -ne $global:fakeNew -or $global:fakeX86 -ne $global:fakeNewX86) {
@@ -157,7 +157,7 @@ if (-not $global:fakeDisplayExists -or $global:fakeX86 -ne (Join-Path $fixture '
 $global:failIconOnce = $true
 try { & $copy -Version stage18; throw '模擬回退失敗未被回報。' }
 catch { if ($_.Exception.Message -ne 'simulated write failure') { throw } }
-if ($global:fakeServer -ne $global:fakeNew -or $global:fakeX86 -ne $global:fakeNewX86 -or $global:fakeSandbox -ne 'stage30') {
+if ($global:fakeServer -ne $global:fakeNew -or $global:fakeX86 -ne $global:fakeNewX86 -or $global:fakeSandbox -ne 'stage31') {
     throw '回退失敗時應還原新版登錄及沙盒服務。'
 }
 & $copy -Version stage17
