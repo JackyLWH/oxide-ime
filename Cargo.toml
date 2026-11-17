@@ -9,6 +9,8 @@ name = "rust_ime"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+fancy-regex = "0.16"
+yaml-rust2 = "0.10"
 
 [features]
 # 僅供隔離整合測試，正式發行絕不啟用。

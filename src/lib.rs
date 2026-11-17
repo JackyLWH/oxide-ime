@@ -26,13 +26,19 @@ mod ui_element;
 mod tests;
 
 #[doc(hidden)]
-pub fn run_dictionary_broker(include_custom: bool) -> Result<(), String> {
-    broker::serve(include_custom)
+pub fn run_dictionary_broker() -> Result<(), String> {
+    broker::serve()
 }
 
 #[doc(hidden)]
-pub fn check_dictionary_broker(include_custom: bool) -> Result<(), String> {
-    broker::check(include_custom)
+pub fn check_dictionary_broker() -> Result<(), String> {
+    broker::check()
+}
+
+#[doc(hidden)]
+#[cfg(feature = "integration-fixtures")]
+pub fn set_test_sandbox_permission(sid: &str, enabled: bool) -> Result<(), String> {
+    broker::set_test_permission(sid, enabled)
 }
 
 #[cfg(feature = "integration-fixtures")]

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::engine::{Dictionary, DICTIONARY_FILES};
+use crate::homophone::Fuzzy;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Stamp {
@@ -16,6 +17,8 @@ pub(crate) struct DictionaryStore {
     include_custom: bool,
     attempted: Option<[Option<Stamp>; 2]>,
     current: Option<Arc<Dictionary>>,
+    fuzzy_stamp: Option<Stamp>,
+    fuzzy: Option<Arc<Fuzzy>>,
 }
 
 impl DictionaryStore {
@@ -29,6 +32,8 @@ impl DictionaryStore {
             include_custom,
             attempted: None,
             current: None,
+            fuzzy_stamp: None,
+            fuzzy: None,
         }
     }
 
@@ -53,6 +58,25 @@ impl DictionaryStore {
                 None
             },
         ])
+    }
+
+    pub(crate) fn fuzzy(&mut self) -> Arc<Fuzzy> {
+        let path = self.directory.join("homophone.fuzzy.yaml");
+        let stamp = match Self::stamp(&path) {
+            Ok(stamp) => stamp,
+            Err(_) => return self.fuzzy.clone().unwrap_or_else(Fuzzy::standard),
+        };
+        if self.fuzzy_stamp.as_ref() != Some(&stamp) && stamp.size <= 64 * 1024 {
+            if let Ok(source) = std::fs::read_to_string(&path) {
+                if Self::stamp(&path).ok().as_ref() == Some(&stamp) {
+                    self.fuzzy_stamp = Some(stamp);
+                    if let Ok(fuzzy) = Fuzzy::from_config(&source) {
+                        self.fuzzy = Some(fuzzy);
+                    }
+                }
+            }
+        }
+        self.fuzzy.clone().unwrap_or_else(Fuzzy::standard)
     }
 
     pub(crate) fn refresh(&mut self) -> Result<Arc<Dictionary>, String> {

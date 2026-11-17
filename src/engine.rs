@@ -258,11 +258,14 @@ pub(crate) enum Switch {
     AsciiMode,
     FullShape,
     AsciiPunct,
+    SandboxPrivate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Key {
     Menu,
+    StartReverse,
+    ToggleReverseExact,
     ToggleMode,
     ToggleSimplification,
     ToggleOption(Switch),
@@ -376,6 +379,9 @@ pub(crate) struct Session {
     pub ascii_punct: bool,
     pub menu_open: bool,
     menu_selected: usize,
+    private_enabled: bool,
+    reverse_exact: Option<bool>,
+    fuzzy: Option<Arc<crate::homophone::Fuzzy>>,
     punctuation: Option<PunctuationState>,
     single_quote_close: bool,
     double_quote_close: bool,
@@ -399,6 +405,9 @@ impl Session {
             ascii_punct: true,
             menu_open: false,
             menu_selected: 0,
+            private_enabled: false,
+            reverse_exact: None,
+            fuzzy: None,
             punctuation: None,
             single_quote_close: false,
             double_quote_close: false,
@@ -420,6 +429,35 @@ impl Session {
         if !self.raw.is_empty() {
             self.refresh();
         }
+    }
+
+    pub(crate) fn is_sandboxed(&self) -> bool {
+        self.dictionary.remote
+    }
+
+    pub(crate) fn reverse_exact(&self) -> Option<bool> {
+        self.reverse_exact
+    }
+
+    pub(crate) fn needs_local_phonetics(&self, key: Key) -> bool {
+        !self.is_sandboxed()
+            && (self.reverse_exact.is_some()
+                || self.homophone_anchor().is_some()
+                || matches!(key, Key::StartReverse | Key::Letter('z' | 'Z')))
+    }
+
+    pub(crate) fn set_fuzzy(&mut self, fuzzy: Arc<crate::homophone::Fuzzy>) {
+        self.fuzzy = Some(fuzzy);
+    }
+
+    fn switches(&self) -> impl Iterator<Item = Switch> {
+        SWITCHES
+            .into_iter()
+            .chain(self.is_sandboxed().then_some(Switch::SandboxPrivate))
+    }
+
+    fn switch_count(&self) -> usize {
+        SWITCHES.len() + usize::from(self.is_sandboxed())
     }
 
     pub(crate) fn is_composing(&self) -> bool {
@@ -446,10 +484,13 @@ impl Session {
 
     pub(crate) fn ui_count(&self) -> usize {
         if self.menu_open {
-            SWITCHES.len()
+            self.switch_count()
         } else if self.current_count() == 0 {
             usize::from(
-                self.is_composing() && (self.raw.len() <= 6 || self.homophone_anchor().is_some()),
+                self.is_composing()
+                    && (self.raw.len() <= 6
+                        || self.homophone_anchor().is_some()
+                        || self.reverse_exact.is_some()),
             )
         } else {
             self.current_count()
@@ -491,7 +532,7 @@ impl Session {
 
     pub(crate) fn ui_set_selection(&mut self, index: usize) -> Option<Edit> {
         if self.menu_open {
-            if index >= SWITCHES.len() {
+            if index >= self.switch_count() {
                 return None;
             }
             self.menu_selected = index;
@@ -528,7 +569,10 @@ impl Session {
             }
         }
         if self.matches.is_empty() {
-            return if self.raw.len() <= 6 || self.homophone_anchor().is_some() {
+            return if self.raw.len() <= 6
+                || self.homophone_anchor().is_some()
+                || self.reverse_exact.is_some()
+            {
                 vec![CandidateView {
                     text: self.lookup_message().to_owned(),
                     selected: true,
@@ -585,8 +629,7 @@ impl Session {
     }
 
     pub(crate) fn switch_items(&self) -> Vec<SwitchView> {
-        SWITCHES
-            .into_iter()
+        self.switches()
             .enumerate()
             .map(|(index, option)| {
                 let (name, state) = match option {
@@ -603,6 +646,9 @@ impl Session {
                     }
                     Switch::AsciiMode => ("中英", if self.ascii_mode { "英文" } else { "中文" }),
                     Switch::FullShape => ("字形", if self.full_shape { "全角" } else { "半角" }),
+                    Switch::SandboxPrivate => {
+                        ("私人詞典", if self.private_enabled { "開" } else { "關" })
+                    }
                     Switch::AsciiPunct => ("標點", if self.ascii_punct { "．，" } else { "。，" }),
                 };
                 SwitchView {
@@ -622,7 +668,21 @@ impl Session {
         {
             return true;
         }
-        if self.is_composing() {
+        if key == Key::StartReverse {
+            return !self.is_composing()
+                && (!self.ascii_mode
+                    || punctuation::mapping(
+                        '`',
+                        self.ascii_mode,
+                        self.full_shape,
+                        self.ascii_punct,
+                    )
+                    .is_some());
+        }
+        if key == Key::ToggleReverseExact {
+            return self.reverse_exact.is_some() || self.is_composing();
+        }
+        if self.is_composing() || self.reverse_exact.is_some() {
             return true;
         }
         match key {
@@ -645,6 +705,9 @@ impl Session {
         }
         if key == Key::Menu {
             self.menu_open = !self.menu_open;
+            if self.menu_open && self.is_sandboxed() {
+                self.private_enabled = crate::broker::private_enabled().unwrap_or(false);
+            }
             return Outcome::handled(Edit::None);
         }
         if key == Key::ToggleSimplification {
@@ -664,14 +727,14 @@ impl Session {
                     Outcome::handled(Edit::None)
                 }
                 Key::Next | Key::NextPage => {
-                    self.menu_selected = (self.menu_selected + 1).min(SWITCHES.len() - 1);
+                    self.menu_selected = (self.menu_selected + 1).min(self.switch_count() - 1);
                     Outcome::handled(Edit::None)
                 }
-                Key::Select(index) if index < SWITCHES.len() => {
+                Key::Select(index) if index < self.switch_count() => {
                     self.menu_selected = index;
-                    self.toggle_option(SWITCHES[index])
+                    self.toggle_menu(index)
                 }
-                Key::Space | Key::Enter => self.toggle_option(SWITCHES[self.menu_selected]),
+                Key::Space | Key::Enter => self.toggle_menu(self.menu_selected),
                 Key::ToggleMode => self.toggle_ascii(),
                 _ => Outcome::handled(Edit::None),
             };
@@ -681,19 +744,40 @@ impl Session {
             Key::ToggleSimplification => unreachable!(),
             Key::ToggleOption(_) => unreachable!(),
             Key::Menu => unreachable!(),
+            Key::StartReverse => {
+                if self.ascii_mode {
+                    return self.insert_symbol('`');
+                }
+                self.reverse_exact = Some(false);
+                Outcome::handled(Edit::None)
+            }
+            Key::ToggleReverseExact => {
+                if let Some(exact) = self.reverse_exact {
+                    self.reverse_exact = Some(!exact);
+                    self.refresh();
+                }
+                Outcome::handled(Edit::None)
+            }
             Key::Letter(ch) => {
                 if self.ascii_mode {
                     return self.insert_symbol(ch);
                 }
-                self.advance_homophone(ch);
+                if self.reverse_exact.is_none() {
+                    self.advance_homophone(ch);
+                }
                 self.raw.push(ch);
                 self.refresh();
                 Outcome::handled(Edit::Preedit(self.preedit()))
             }
             Key::Backspace => {
                 if self.raw.is_empty() {
+                    let edit = if self.is_composing() {
+                        Edit::Cancel
+                    } else {
+                        Edit::None
+                    };
                     self.clear();
-                    return Outcome::handled(Edit::Cancel);
+                    return Outcome::handled(edit);
                 }
                 self.raw.pop();
                 self.homophone_frames.pop();
@@ -710,17 +794,30 @@ impl Session {
                 }
             }
             Key::Escape => {
+                let edit = if self.is_composing() {
+                    Edit::Cancel
+                } else {
+                    Edit::None
+                };
                 self.clear();
-                Outcome::handled(Edit::Cancel)
+                Outcome::handled(edit)
             }
             Key::Enter => {
                 let raw = self.raw_text();
                 self.clear();
-                Outcome::handled(Edit::Commit(raw))
+                Outcome::handled(if raw.is_empty() {
+                    Edit::None
+                } else {
+                    Edit::Commit(raw)
+                })
             }
             Key::Space => {
                 if !self.is_composing() {
-                    self.insert_symbol(' ')
+                    if self.reverse_exact.take().is_some() {
+                        Outcome::handled(Edit::None)
+                    } else {
+                        self.insert_symbol(' ')
+                    }
                 } else if self.current_count() == 0 {
                     self.clear();
                     Outcome::handled(Edit::Cancel)
@@ -757,7 +854,7 @@ impl Session {
                 self.selection_changed()
             }
             Key::Symbol(ch) => {
-                if self.is_composing() {
+                if self.is_composing() || self.reverse_exact.is_some() {
                     Outcome::handled(Edit::None)
                 } else {
                     self.insert_symbol(ch)
@@ -774,6 +871,7 @@ impl Session {
             self.clear();
             Outcome::handled(Edit::Commit(raw))
         } else {
+            self.reverse_exact = None;
             Outcome::handled(Edit::None)
         }
     }
@@ -812,6 +910,11 @@ impl Session {
         }
     }
 
+    fn toggle_menu(&mut self, index: usize) -> Outcome {
+        let option = self.switches().nth(index).expect("選單項目無效");
+        self.toggle_option(option)
+    }
+
     fn toggle_option(&mut self, option: Switch) -> Outcome {
         match option {
             Switch::LimitChars => self.limit_chars = !self.limit_chars,
@@ -819,6 +922,10 @@ impl Session {
             Switch::AsciiMode => return self.toggle_ascii(),
             Switch::FullShape => self.full_shape = !self.full_shape,
             Switch::AsciiPunct => self.ascii_punct = !self.ascii_punct,
+            Switch::SandboxPrivate => {
+                let _ = crate::broker::request_private_change();
+                self.menu_open = false;
+            }
         }
         if self.is_composing() && matches!(option, Switch::LimitChars | Switch::Simplification) {
             self.refresh();
@@ -969,9 +1076,22 @@ impl Session {
     }
 
     fn homophone_matches(&self, anchor: &HomophoneAnchor, tone_index: usize) -> Vec<Match> {
+        let entries = if self.is_sandboxed() {
+            crate::broker::homophones(&anchor.source, tone_index).unwrap_or_default()
+        } else {
+            let fuzzy = self
+                .fuzzy
+                .clone()
+                .unwrap_or_else(crate::homophone::Fuzzy::standard);
+            crate::homophone::lookup(&fuzzy, &anchor.source, tone_index)
+        };
+        self.phonetic_matches(entries)
+    }
+
+    fn phonetic_matches(&self, entries: Vec<(String, String)>) -> Vec<Match> {
         let mut seen = HashSet::new();
         let mut result = Vec::new();
-        for (original, comment) in crate::homophone::lookup(&anchor.source, tone_index) {
+        for (original, comment) in entries {
             if original == "「輸入錯誤」" && comment.is_empty() {
                 continue;
             }
@@ -1018,7 +1138,26 @@ impl Session {
             self.clipboard_snapshot = None;
         }
         self.lookup_failed = false;
-        self.matches = if let Some(frame) = self.homophone_frames.last() {
+        self.matches = if let Some(exact) = self.reverse_exact {
+            let entries = if raw.is_empty() {
+                Vec::new()
+            } else if self.is_sandboxed() {
+                match crate::broker::jyutping(&raw, exact) {
+                    Ok(entries) => entries,
+                    Err(_) => {
+                        self.lookup_failed = true;
+                        Vec::new()
+                    }
+                }
+            } else {
+                let fuzzy = self
+                    .fuzzy
+                    .clone()
+                    .unwrap_or_else(crate::homophone::Fuzzy::standard);
+                crate::homophone::reverse(&fuzzy, &raw, exact)
+            };
+            self.phonetic_matches(entries)
+        } else if let Some(frame) = self.homophone_frames.last() {
             if let Some(anchor) = &frame.anchor {
                 self.homophone_matches(anchor, frame.tone_index)
             } else {
@@ -1128,6 +1267,7 @@ impl Session {
 
     fn clear(&mut self) {
         self.raw.clear();
+        self.reverse_exact = None;
         self.punctuation = None;
         self.matches.clear();
         self.lookup_failed = false;
@@ -1138,6 +1278,9 @@ impl Session {
 
     fn preedit(&self) -> String {
         let prefix = self.selected_punctuation();
+        if self.reverse_exact.is_some() {
+            return self.raw.to_ascii_lowercase();
+        }
         if self.raw.is_empty() {
             return prefix.to_owned();
         }

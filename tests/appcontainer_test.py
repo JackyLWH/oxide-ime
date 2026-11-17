@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import uuid
+import winreg
 
 ROOT = Path(__file__).resolve().parent.parent
 PTR = c.c_void_p
@@ -59,6 +60,7 @@ def configure_api():
     userenv.DeleteAppContainerProfile.argtypes = [w.LPCWSTR]
     userenv.DeleteAppContainerProfile.restype = c.c_long
     advapi.FreeSid.argtypes = [PTR]
+    advapi.ConvertSidToStringSidW.argtypes = [PTR, c.POINTER(PTR)]
     kernel.CreatePipe.argtypes = [c.POINTER(PTR), c.POINTER(PTR), c.POINTER(SecurityAttributes), w.DWORD]
     kernel.SetHandleInformation.argtypes = [PTR, w.DWORD, w.DWORD]
     kernel.InitializeProcThreadAttributeList.argtypes = [PTR, w.DWORD, w.DWORD, c.POINTER(c.c_size_t)]
@@ -154,6 +156,22 @@ def verify_foreign_snapshot_denied(pipe_name, token):
                 raise RuntimeError("不同程序不應能取得其他程序的候選快照或其反查字碼")
 
 
+def sid_text(kernel, sid):
+    advapi = c.WinDLL("advapi32", use_last_error=True)
+    advapi.ConvertSidToStringSidW.argtypes = [PTR, c.POINTER(PTR)]
+    value = PTR()
+    if not advapi.ConvertSidToStringSidW(sid, c.byref(value)):
+        raise c.WinError(c.get_last_error())
+    try:
+        return c.wstring_at(value)
+    finally:
+        kernel.LocalFree(value)
+
+
+def set_permission(broker, setting, sid):
+    subprocess.run([str(broker), setting, sid], creationflags=subprocess.CREATE_NO_WINDOW, check=True, timeout=5)
+
+
 def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture, lpac, registered, server_ref, broker):
     security = SecurityAttributes(c.sizeof(SecurityAttributes), None, 1)
     input_read, input_write, output_read, output_write = PTR(), PTR(), PTR(), PTR()
@@ -207,6 +225,7 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
         offline_checked = False
         restarted = False
         private_restarted = False
+        sent = set()
         deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
             available = w.DWORD()
@@ -218,6 +237,20 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
                 output.extend(data.raw[:received.value])
                 if len(output) > 65536:
                     raise RuntimeError("AppContainer 測試輸出過多")
+            if b"READY_INITIAL_GRANT" in output and b"INITIAL_GRANT" not in sent:
+                set_permission(broker, "--test-allow", sid_text(kernel, sid) + "1")
+                reply = b"other allowed\n"
+                written = w.DWORD()
+                if not kernel.WriteFile(input_write, c.create_string_buffer(reply), len(reply), c.byref(written), None):
+                    raise c.WinError(c.get_last_error())
+                sent.add(b"INITIAL_GRANT")
+            if b"READY_THIS_GRANT" in output and b"THIS_GRANT" not in sent:
+                set_permission(broker, "--test-allow", sid_text(kernel, sid))
+                reply = b"this allowed\n"
+                written = w.DWORD()
+                if not kernel.WriteFile(input_write, c.create_string_buffer(reply), len(reply), c.byref(written), None):
+                    raise c.WinError(c.get_last_error())
+                sent.add(b"THIS_GRANT")
             if not reloaded and b"READY_FOR_RELOAD" in output:
                 private.write_text("---\n...\n即時更新詞條\tz\n" + COMMAND_MARKERS, encoding="utf-8")
                 data = c.create_string_buffer(b"continue\n")
@@ -243,6 +276,7 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
                     raise c.WinError(c.get_last_error())
                 offline_checked = True
             if offline_checked and not restarted and b"READY_RESTART" in output:
+                set_permission(broker, "--test-deny", sid_text(kernel, sid))
                 server_ref[0] = subprocess.Popen([str(broker)], creationflags=subprocess.CREATE_NO_WINDOW, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 time.sleep(0.5)
                 if server_ref[0].poll() is not None:
@@ -255,7 +289,8 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
             if restarted and not private_restarted and b"READY_PRIVATE" in output:
                 server_ref[0].terminate()
                 server_ref[0].wait(timeout=5)
-                server_ref[0] = subprocess.Popen([str(broker), "--include-private"], creationflags=subprocess.CREATE_NO_WINDOW, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                set_permission(broker, "--test-allow", sid_text(kernel, sid))
+                server_ref[0] = subprocess.Popen([str(broker)], creationflags=subprocess.CREATE_NO_WINDOW, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 time.sleep(0.5)
                 if server_ref[0].poll() is not None:
                     raise RuntimeError("測試私人字庫程序重啟失敗")
@@ -343,7 +378,8 @@ def main():
             grant_read(runtime, True)
             grant_read(tests, True)
             grant_read(test_dll)
-            server_ref = [subprocess.Popen([str(broker), "--include-private"], creationflags=subprocess.CREATE_NO_WINDOW, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
+            server_ref = [subprocess.Popen([str(broker)], creationflags=subprocess.CREATE_NO_WINDOW, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
+            registry_key = "Software\\RustIme\\" + get_pipe_name(kernel, fixture).rsplit("-", 1)[-1] + r"\SandboxDictionaries"
             try:
                 time.sleep(0.5)
                 if server_ref[0].poll() is not None:
@@ -353,6 +389,10 @@ def main():
                 if server_ref[0].poll() is None:
                     server_ref[0].terminate()
                     server_ref[0].wait(timeout=5)
+                try:
+                    winreg.DeleteKey(winreg.HKEY_CURRENT_USER, registry_key)
+                except FileNotFoundError:
+                    pass
     finally:
         advapi.FreeSid(sid)
         if userenv.DeleteAppContainerProfile(name) != 0:

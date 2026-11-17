@@ -1,4 +1,6 @@
 //! 只為受限宿主提供查字；字典檔由同一登入工作階段的桌面程序保管。
+mod permissions;
+
 use std::collections::VecDeque;
 use std::ffi::{c_void, OsStr};
 use std::os::windows::ffi::OsStrExt;
@@ -105,6 +107,12 @@ extern "system" {
     fn WaitNamedPipeW(name: *const u16, timeout: u32) -> i32;
     fn GetNamedPipeClientSessionId(pipe: Raw, session: *mut u32) -> i32;
     fn GetNamedPipeClientProcessId(pipe: Raw, process: *mut u32) -> i32;
+    fn GetNamedPipeServerProcessId(pipe: Raw, process: *mut u32) -> i32;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn AllowSetForegroundWindow(process: u32) -> i32;
 }
 
 #[link(name = "bcrypt")]
@@ -250,17 +258,22 @@ fn project_root(path: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| "無法定位輸入法專案".into())
 }
 
-fn pipe_name(root: &Path) -> Result<Vec<u16>, String> {
-    let mut session = 0;
-    if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) } == 0 {
-        return Err(last_error());
-    }
+fn project_id(root: &Path) -> u64 {
     let path = root.to_string_lossy().to_lowercase();
     let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
     let mut hash = 0xcbf29ce484222325u64;
     for byte in path.as_bytes() {
         hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
     }
+    hash
+}
+
+fn pipe_name(root: &Path) -> Result<Vec<u16>, String> {
+    let mut session = 0;
+    if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) } == 0 {
+        return Err(last_error());
+    }
+    let hash = project_id(root);
     let name = format!(
         r"\\.\pipe\rust-ime-v1-{}-{session}-{hash:016x}",
         current_user_sid()?
@@ -408,7 +421,7 @@ fn request(
                 0,
                 ptr::null_mut(),
                 3,
-                0x4000_0000,
+                0x4011_0000, // FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION
                 ptr::null_mut(),
             )
         };
@@ -420,6 +433,12 @@ fn request(
         }
         unsafe { WaitNamedPipeW(name.as_ptr(), deadline_ms(deadline).min(30)) };
     };
+    if operation == 7 {
+        let mut pid = 0;
+        if unsafe { GetNamedPipeServerProcessId(pipe.0, &mut pid) } != 0 {
+            unsafe { AllowSetForegroundWindow(pid) };
+        }
+    }
     let extended = operation == 5 && payload.len() > u16::MAX as usize;
     let mut request = Vec::with_capacity(12 + payload.len());
     request.extend_from_slice(MAGIC);
@@ -516,6 +535,38 @@ pub(crate) fn private_enabled() -> Result<bool, String> {
     Ok(body[0] == 1)
 }
 
+pub(crate) fn request_private_change() -> Result<(), String> {
+    request(client_pipe_name()?, 7, 0, &[]).map(|_| ())
+}
+
+fn phonetic_request(
+    operation: u8,
+    flags: u8,
+    input: &str,
+) -> Result<Vec<(String, String)>, String> {
+    if input.is_empty() || input.len() > MAX_PREFIX {
+        return Ok(Vec::new());
+    }
+    let (count, body) = request(client_pipe_name()?, operation, flags, input.as_bytes())?;
+    if count % 2 != 0 {
+        return Err("字音候選資料不完整".into());
+    }
+    Ok(decode_response(&body, count)?
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| (pair[0].to_string(), pair[1].to_string()))
+        .collect())
+}
+
+pub(crate) fn jyutping(code: &str, exact: bool) -> Result<Vec<(String, String)>, String> {
+    phonetic_request(8, u8::from(exact), code)
+}
+
+pub(crate) fn homophones(text: &str, tone: usize) -> Result<Vec<(String, String)>, String> {
+    phonetic_request(9, tone.min(u8::MAX as usize) as u8, text)
+}
+
 pub(crate) fn convert_clipboard(text: &str) -> Result<String, String> {
     if text.is_empty() {
         return Err("剪貼簿文字為空".into());
@@ -544,11 +595,11 @@ fn snapshot_text(operation: u8, snapshot: u64, index: u32, flags: u8) -> Result<
     Ok(entries.remove(0).to_string())
 }
 
-pub(crate) fn check(include_custom: bool) -> Result<(), String> {
+pub(crate) fn check() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     let name = pipe_name(&project_root(&exe)?)?;
     let (count, body) = request(&name, 2, 0, &[])?;
-    if count != 0 || body != [u8::from(include_custom)] {
+    if count != 0 || body != [0] {
         return Err("字庫服務檢查失敗".into());
     }
     Ok(())
@@ -638,12 +689,15 @@ struct Snapshot {
     dictionary: Arc<Dictionary>,
     matches: Vec<crate::engine::DictionaryMatch>,
     simplified: bool,
+    private: bool,
+    sid: Option<String>,
 }
 
 struct BrokerState {
-    dictionary: Mutex<DictionaryStore>,
+    base: Mutex<DictionaryStore>,
+    private: Mutex<DictionaryStore>,
     snapshots: Mutex<VecDeque<Snapshot>>,
-    include_custom: bool,
+    permissions: permissions::Permissions,
 }
 
 fn new_snapshot_token() -> Result<u64, String> {
@@ -692,7 +746,7 @@ fn handle_client(pipe: Handle, state: Arc<BrokerState>) -> Result<(), String> {
         deadline = Instant::now() + Duration::from_secs(5);
     }
     let mut length = u16::from_le_bytes([header[6], header[7]]) as usize;
-    if &header[..4] != MAGIC || (operation == 5 && !state.include_custom) {
+    if &header[..4] != MAGIC {
         return Err("查字要求無效".into());
     }
     if operation == 5 && length == 0 {
@@ -705,12 +759,21 @@ fn handle_client(pipe: Handle, state: Arc<BrokerState>) -> Result<(), String> {
     }
     let mut payload = vec![0; length];
     transfer_all(&pipe, &mut payload, false, deadline)?;
+    let sid = permissions::client_sid(&pipe)?;
+    let include_custom = sid
+        .as_deref()
+        .is_some_and(|sid| state.permissions.enabled(sid));
+    let store = if include_custom {
+        &state.private
+    } else {
+        &state.base
+    };
     let mut body = Vec::new();
+    let mut prompt = false;
     let count = match operation {
         0 | 4 if flags & !3 == 0 && length > 0 && payload.iter().all(u8::is_ascii_lowercase) => {
             let code = std::str::from_utf8(&payload).map_err(|_| "查字編碼無效")?;
-            let dictionary = state
-                .dictionary
+            let dictionary = store
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .refresh()?;
@@ -760,6 +823,8 @@ fn handle_client(pipe: Handle, state: Arc<BrokerState>) -> Result<(), String> {
                     dictionary,
                     matches,
                     simplified,
+                    private: include_custom,
+                    sid: sid.clone(),
                 });
             }
             count
@@ -780,6 +845,8 @@ fn handle_client(pipe: Handle, state: Arc<BrokerState>) -> Result<(), String> {
                     .find(|entry| {
                         entry.token == token
                             && entry.process == client_process
+                            && entry.sid == sid
+                            && (!entry.private || include_custom)
                             && entry.created.elapsed() < Duration::from_secs(3600)
                     })
                     .ok_or("候選快照已過期")?;
@@ -800,25 +867,57 @@ fn handle_client(pipe: Handle, state: Arc<BrokerState>) -> Result<(), String> {
             1
         }
         2 if flags == 0 && length == 0 => {
-            body.push(u8::from(state.include_custom));
+            body.push(u8::from(include_custom));
             0
         }
         3 if flags == 0 && length > 0 => {
             let text = std::str::from_utf8(&payload).map_err(|_| "反查文字無效")?;
-            let dictionary = state
-                .dictionary
+            let dictionary = store
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .refresh()?;
             add_text(&mut body, &dictionary.reverse(text))?;
             1
         }
-        5 if flags == 0 && length > 0 && state.include_custom => {
+        5 if flags == 0 && length > 0 && include_custom => {
             let text = std::str::from_utf8(&payload).map_err(|_| "轉換文字編碼無效")?;
             let converted =
                 crate::commands::convert_clipboard_text(text).ok_or("無法讀取私人轉換規則")?;
             add_text(&mut body, &converted)?;
             1
+        }
+        7 if flags == 0 && length == 0 && sid.is_some() => {
+            prompt = true;
+            0
+        }
+        8 | 9 if length > 0 => {
+            let input = std::str::from_utf8(&payload).map_err(|_| "字音查詢編碼無效")?;
+            let entries = if operation == 8 {
+                if flags > 1 || !input.bytes().all(|ch| ch.is_ascii_lowercase()) {
+                    return Err("拼音查詢無效".into());
+                }
+                let fuzzy = state
+                    .base
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .fuzzy();
+                crate::homophone::reverse(&fuzzy, input, flags != 0)
+            } else if input.chars().count() <= 20 {
+                let fuzzy = state
+                    .base
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .fuzzy();
+                crate::homophone::lookup(&fuzzy, input, flags as usize)
+            } else {
+                Vec::new()
+            };
+            let count = entries.len() * 2;
+            for (text, comment) in entries {
+                add_text(&mut body, &text)?;
+                add_text(&mut body, &comment)?;
+            }
+            count
         }
         _ => return Err("查字要求無效".into()),
     };
@@ -828,10 +927,26 @@ fn handle_client(pipe: Handle, state: Arc<BrokerState>) -> Result<(), String> {
     response.extend_from_slice(&(count as u32).to_le_bytes());
     response.extend_from_slice(&(body.len() as u32).to_le_bytes());
     transfer_all(&pipe, &mut response, true, deadline)?;
-    transfer_all(&pipe, &mut body, true, deadline)
+    transfer_all(&pipe, &mut body, true, deadline)?;
+    drop(pipe);
+    if prompt {
+        state
+            .permissions
+            .ask(client_process, sid.as_deref().expect("沙盒 SID"))?;
+    }
+    Ok(())
 }
 
-pub(crate) fn serve(include_custom: bool) -> Result<(), String> {
+#[cfg(feature = "integration-fixtures")]
+pub(crate) fn set_test_permission(sid: &str, enabled: bool) -> Result<(), String> {
+    if !sid.starts_with("S-1-15-2-") || !sid.bytes().all(|ch| b"S-0123456789".contains(&ch)) {
+        return Err("無效測試 SID".into());
+    }
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    permissions::Permissions::new(project_id(&project_root(&exe)?)).write(sid, enabled)
+}
+
+pub(crate) fn serve() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     let root = project_root(&exe)?;
     let name = pipe_name(&root)?;
@@ -852,15 +967,13 @@ pub(crate) fn serve(include_custom: bool) -> Result<(), String> {
     })?;
     connect(&anchor)?;
     let state = Arc::new(BrokerState {
-        dictionary: Mutex::new(DictionaryStore::with_custom(
-            root.join("data"),
-            include_custom,
-        )),
+        base: Mutex::new(DictionaryStore::with_custom(root.join("data"), false)),
+        private: Mutex::new(DictionaryStore::new(root.join("data"))),
         snapshots: Mutex::new(VecDeque::new()),
-        include_custom,
+        permissions: permissions::Permissions::new(project_id(&root)),
     });
     state
-        .dictionary
+        .base
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .refresh()?;

@@ -3,10 +3,12 @@
 fn main() {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     let result = match args.as_slice() {
-        [] => rust_ime::run_dictionary_broker(false),
-        [arg] if arg == "--include-private" => rust_ime::run_dictionary_broker(true),
-        [arg] if arg == "--check-base" => rust_ime::check_dictionary_broker(false),
-        [arg] if arg == "--check-private" => rust_ime::check_dictionary_broker(true),
+        [] => rust_ime::run_dictionary_broker(),
+        [arg] if arg == "--check-base" => rust_ime::check_dictionary_broker(),
+        #[cfg(feature = "integration-fixtures")]
+        [arg, sid] if arg == "--test-allow" || arg == "--test-deny" => {
+            rust_ime::set_test_sandbox_permission(&sid.to_string_lossy(), arg == "--test-allow")
+        }
         _ => Err("無效的啟動參數".into()),
     };
     if let Err(error) = result {

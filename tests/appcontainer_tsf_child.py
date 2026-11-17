@@ -126,6 +126,12 @@ def main():
             if allowed:
                 raise
 
+    convert("简体", False)
+    print("READY_INITIAL_GRANT", flush=True)
+    assert sys.stdin.readline().strip() == "other allowed"
+    convert("简体", False)
+    print("READY_THIS_GRANT", flush=True)
+    assert sys.stdin.readline().strip() == "this allowed"
     # 請求包含超過 64 KiB 的合成內容，驗證完整回應和延長封包。
     convert("简体" * 12000, True)
 
@@ -244,8 +250,8 @@ def main():
     press(ord("A"))
     if store.content() != "日":
         raise RuntimeError("倉頡組字文字不正確")
-    if len(ui_sink.opened) != previous_opened + 1 or ui_sink.opened[-1] not in ui_sink.updated[previous_updates:]:
-        raise RuntimeError("沙盒宿主沒有收到首次候選顯示和內容更新")
+    if len(ui_sink.opened) != previous_opened + 2 or ui_sink.opened[-1] not in ui_sink.updated[previous_updates:]:
+        raise RuntimeError("沙盒宿主沒有收到首次沙盒提示、候選顯示和內容更新")
     candidate_id = ui_sink.opened[-1]
     element = t.PTR()
     check("candidate UI element", t.call(ui_manager, 6, [t.DWORD, t.PPTR], candidate_id, c.byref(element)))
@@ -273,10 +279,22 @@ def main():
     if candidate_id not in ui_sink.closed:
         raise RuntimeError("選字後沙盒宿主未收到候選結束通知")
 
+    press(0xC0)
+    for letter in "NGOXX":
+        press(ord(letter))
+    if not store.content().endswith("ngoxx"):
+        raise RuntimeError("粵拼反查組字應顯示原始拼音")
+    press(ord("1"))
+    if not store.content().endswith("我"):
+        raise RuntimeError("粵拼反查未能選出第五聲的「我」")
+    # 以下既有測試使用固定的文字前綴。
+    press(0xC0)
+    press(0x1B)
+    before_homophone = store.content()
     for letter in "AZX":
         press(ord(letter))
     press(ord("2"))
-    if store.content() != "曰逸":
+    if store.content() != before_homophone + "逸":
         raise RuntimeError("沙盒內同音完整音搜尋或選字失敗")
     before_reload = store.content()
 
@@ -337,6 +355,27 @@ def main():
         raise RuntimeError("只使用基本碼表時不應取得私人詞條")
     press(0x1B)
     # 沙盒預設可用合成剪貼簿原文，沒有私人簡轉繁候選。
+    def check_private_menu(expected):
+        press(0x73)
+        element = t.PTR()
+        check("F4 UI element", t.call(ui_manager, 6, [t.DWORD, t.PPTR], ui_sink.opened[-1], c.byref(element)))
+        hr, candidates = t.query(element, t.guid("85fad185-58ce-497a-9460-355366b64b9a"))
+        check("F4 menu list", hr)
+        count = t.DWORD()
+        check("F4 option count", t.call(candidates, 9, [c.POINTER(t.DWORD)], c.byref(count)))
+        if count.value != 6:
+            raise RuntimeError("沙盒 F4 應顯示第六項私人詞典")
+        value = t.PTR()
+        check("F4 private state", t.call(candidates, 11, [t.DWORD, t.PPTR], 5, c.byref(value)))
+        actual = c.wstring_at(value, oleauto.SysStringLen(value))
+        oleauto.SysFreeString(value)
+        t.release(candidates)
+        t.release(element)
+        if actual != "私人詞典　" + expected:
+            raise RuntimeError("沙盒 F4 私人詞典狀態與服務授權不一致")
+        press(0x1B)
+
+    check_private_menu("關")
     before_clipboard = store.content()
     press(ord("Z"))
     press(ord("V"))
@@ -350,6 +389,7 @@ def main():
     print("READY_PRIVATE", flush=True)
     if sys.stdin.readline().strip() != "private":
         raise RuntimeError("測試未收到私人字典啟用訊號")
+    check_private_menu("開")
     press(0x73)
     press(ord("2"))  # 簡 → 繁
     press(0x73)

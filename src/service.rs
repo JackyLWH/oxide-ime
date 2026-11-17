@@ -85,6 +85,7 @@ struct TextService {
     ui_less: bool,
     toast_label: &'static str,
     toast_anchor: Option<Rect>,
+    sandbox_hint_shown: bool,
     mouse_hook: Raw,
     shift_pending: bool,
     eaten_keys: [bool; 256],
@@ -251,6 +252,7 @@ pub unsafe fn create(iid: *const Guid, out: *mut Raw) -> HResult {
         ui_less: false,
         toast_label: "英",
         toast_anchor: None,
+        sandbox_hint_shown: false,
         mouse_hook: ptr::null_mut(),
         shift_pending: false,
         eaten_keys: [false; 256],
@@ -536,6 +538,17 @@ fn translate_key(
     if ctrl && !shift && !alt && !win && key == 0xbf {
         return Some(Key::ToggleSimplification);
     }
+    if !shift && !alt && !win && key == 0xc0 {
+        if ctrl {
+            return Some(Key::ToggleReverseExact);
+        }
+        if !composing && !menu_open {
+            return Some(Key::StartReverse);
+        }
+    }
+    if !ctrl && !shift && !alt && !win && key == 0x73 && !composing {
+        return Some(Key::Menu);
+    }
     if composing {
         // Caps Lock 必須交給系統切換狀態；單獨 Shift 由 key sink 處理。
         if key == 0x14 || shift_key(key) {
@@ -579,16 +592,13 @@ fn translate_key(
     if win {
         return None;
     }
-    if !ctrl && !alt && !shift && key == 0x73 {
-        return Some(Key::Menu);
-    }
     if menu_open {
         if ctrl || alt || shift {
             return None;
         }
         return Some(match key {
-            0x31..=0x35 => Key::Select(key - 0x31),
-            0x61..=0x65 => Key::Select(key - 0x61),
+            0x31..=0x36 => Key::Select(key - 0x31),
+            0x61..=0x66 => Key::Select(key - 0x61),
             0x1b => Key::Escape,
             0x0d => Key::Enter,
             0x20 => Key::Space,
@@ -653,6 +663,9 @@ unsafe fn update_window(service: *mut TextService, anchor: Option<Rect>, context
 
 unsafe fn cancel_pending(service: *mut TextService) -> bool {
     if !(*service).composition.is_active() {
+        if let Some(session) = (*service).session.as_mut() {
+            session.reset_composition();
+        }
         return true;
     }
     let context = (*service).composition.context();
@@ -687,6 +700,17 @@ unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool
             next.update_dictionary(updated);
         }
     }
+    if next.needs_local_phonetics(key) {
+        if let Some(Ok(DictionarySource::Local(store))) = DICTIONARY.get() {
+            next.set_fuzzy(
+                store
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .fuzzy(),
+            );
+        }
+    }
+    let old_reverse = next.reverse_exact();
     let old_ascii = next.ascii_mode;
     let old_simplification = next.simplification;
     let old_menu = next.menu_open;
@@ -718,6 +742,9 @@ unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool
     }
     let new_ascii = next.ascii_mode;
     let new_simplification = next.simplification;
+    let reverse = next.reverse_exact();
+    let sandbox_hint =
+        next.is_sandboxed() && !(*service).sandbox_hint_shown && matches!(key, Key::Letter(_));
     let composing = next.is_composing();
     (*service).session = Some(next);
     if composing {
@@ -732,6 +759,17 @@ unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool
         Some(if new_ascii { "英" } else { "中" })
     } else if old_simplification != new_simplification && key == Key::ToggleSimplification {
         Some(if new_simplification { "簡" } else { "繁" })
+    } else if key == Key::StartReverse && reverse.is_some() {
+        Some("反查拼音")
+    } else if key == Key::ToggleReverseExact && old_reverse != reverse {
+        Some(if reverse == Some(true) {
+            "精確拼音"
+        } else {
+            "模糊拼音"
+        })
+    } else if sandbox_hint {
+        (*service).sandbox_hint_shown = true;
+        Some("沙盒應用")
     } else {
         None
     };
@@ -854,6 +892,7 @@ unsafe extern "system" fn on_set_focus(this: Raw, foreground: i32) -> HResult {
             session.close_menu();
         }
         (*service).shift_pending = false;
+        (*service).sandbox_hint_shown = false;
         (*service).eaten_keys.fill(false);
     }
     ffi::S_OK
@@ -881,7 +920,12 @@ unsafe extern "system" fn on_test_key_down(
         return ffi::S_OK;
     }
     if let Some(session) = (*service).session.as_ref() {
-        if let Some(action) = translate_key(key, mods, session.is_composing(), session.menu_open) {
+        if let Some(action) = translate_key(
+            key,
+            mods,
+            session.is_composing() || (session.reverse_exact().is_some() && !session.menu_open),
+            session.menu_open,
+        ) {
             *eaten = session.accepts(action) as i32;
         }
     }
@@ -930,7 +974,12 @@ unsafe extern "system" fn on_key_down(
     let Some(session) = (*service).session.as_ref() else {
         return ffi::S_OK;
     };
-    let Some(action) = translate_key(key, mods, session.is_composing(), session.menu_open) else {
+    let Some(action) = translate_key(
+        key,
+        mods,
+        session.is_composing() || (session.reverse_exact().is_some() && !session.menu_open),
+        session.menu_open,
+    ) else {
         return ffi::S_OK;
     };
     if perform_key(service, context, action) {
@@ -1231,7 +1280,7 @@ mod tests {
         );
         assert_eq!(
             translate_key(0x36, Modifiers::default(), false, true),
-            Some(Key::Block)
+            Some(Key::Select(5))
         );
         assert_eq!(
             translate_key(0xbf, Modifiers::default(), false, false),

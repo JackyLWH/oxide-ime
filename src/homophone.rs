@@ -1,6 +1,8 @@
 //! 根據現用粵拼字音、模糊音及香港用字次序查詢同音字。
+use fancy_regex::Regex;
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
+use yaml_rust2::YamlLoader;
 
 #[derive(Clone, Copy)]
 struct Reading {
@@ -15,6 +17,9 @@ struct Data {
     ranks: HashMap<(&'static str, &'static str), u8>,
     multisyllable: Vec<Reading>,
     common_rank: HashMap<&'static str, usize>,
+    canonical: Vec<(&'static str, &'static str)>,
+    by_weight: bool,
+    weights: HashMap<(&'static str, &'static str), f64>,
     native_order: HashMap<&'static str, Vec<(&'static str, &'static str)>>,
 }
 
@@ -70,11 +75,45 @@ fn data() -> &'static Data {
             assert!(fields.next().is_none(), "同音排序資料欄位無效");
             native_order.entry(code).or_default().push((text, reading));
         }
+        let source = include_str!("../data/homophone/jyut6ping3.chars.dict.yaml");
+        let (header, body) = source.split_once("\n...").expect("缺少粵拼表頭");
+        let by_weight = header.lines().any(|line| line.trim() == "sort: by_weight");
+        let mut weights = HashMap::new();
+        let mut canonical = Vec::new();
+        for line in body.lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut fields = line.split('\t');
+            let Some((text, reading)) = fields.next().zip(fields.next()) else {
+                continue;
+            };
+            // 現用字表沒有預設詞頻表。RIME 的百分比乘以預設詞頻，
+            // 因此單獨的百分比權重為零；直接數值則按原值排序。
+            let weight = fields
+                .next()
+                .and_then(|field| field.parse::<f64>().ok())
+                .filter(|weight| weight.is_finite())
+                .unwrap_or(0.0);
+            if reading.len() > 1
+                && reading.as_bytes()[reading.len() - 1].is_ascii_digit()
+                && reading.as_bytes()[..reading.len() - 1]
+                    .iter()
+                    .all(u8::is_ascii_lowercase)
+                && !weights.contains_key(&(text, reading))
+            {
+                weights.insert((text, reading), weight);
+                canonical.push((text, reading));
+            }
+        }
         Data {
             readings,
             ranks,
             multisyllable,
             common_rank,
+            canonical,
+            by_weight,
+            weights,
             native_order,
         }
     })
@@ -87,69 +126,155 @@ fn strip_tone(reading: &str) -> String {
         .collect()
 }
 
-fn replace_final(reading: &str, from: &str, to: &str) -> Option<String> {
-    let tone = reading.as_bytes().last().copied()?;
-    if !matches!(tone, b'1'..=b'6') {
-        return None;
-    }
-    let stem = reading[..reading.len() - 1].strip_suffix(from)?;
-    Some(format!("{stem}{to}{}", tone as char))
+struct Rule {
+    pattern: Regex,
+    replacement: String,
 }
 
-/// 與現用 schema 的 derive 規則順序相同，每條只處理當時已有的讀音一次。
-fn query_codes(reading: &str) -> Vec<String> {
-    let mut variants = vec![reading.to_owned()];
-    let mut seen = HashSet::from([reading.to_owned()]);
-    for rule in 0..7 {
-        for index in 0..variants.len() {
-            let value = &variants[index];
-            let changed = match rule {
-                0 => value
-                    .strip_prefix("ng")
-                    .filter(|rest| {
-                        rest.as_bytes()
-                            .first()
-                            .is_some_and(|ch| b"aeiou".contains(ch))
-                    })
-                    .map(str::to_owned),
-                1 => value
-                    .as_bytes()
-                    .first()
-                    .filter(|ch| b"aeiou".contains(ch))
-                    .map(|_| format!("ng{value}")),
-                2 => value
-                    .strip_prefix('n')
-                    .filter(|rest| !rest.starts_with('g'))
-                    .map(|rest| format!("l{rest}")),
-                3 => replace_final(value, "n", "ng"),
-                4 => replace_final(value, "ng", "n"),
-                5 => replace_final(value, "t", "k"),
-                6 => replace_final(value, "k", "t"),
-                _ => unreachable!(),
+pub(crate) struct Fuzzy {
+    rules: Vec<Rule>,
+    aliases: HashMap<String, Vec<(&'static str, &'static str)>>,
+    baseline: bool,
+}
+
+const DEFAULT: &str = r#"enabled: true
+rules:
+  - 'derive/^ng([aeiou])/$1/'
+  - 'derive/^([aeiou])/ng$1/'
+  - 'derive/^n(?!g)/l/'
+  - 'derive/n(?=\d)/ng/'
+  - 'derive/ng(?=\d)/n/'
+  - 'derive/t(?=\d)/k/'
+  - 'derive/k(?=\d)/t/'
+"#;
+
+impl Fuzzy {
+    pub(crate) fn standard() -> Arc<Self> {
+        static STANDARD: OnceLock<Arc<Fuzzy>> = OnceLock::new();
+        STANDARD
+            .get_or_init(|| Arc::new(Self::parse(DEFAULT).expect("內建模糊音規則無效")))
+            .clone()
+    }
+
+    pub(crate) fn from_config(source: &str) -> Result<Arc<Self>, String> {
+        if source == DEFAULT {
+            Ok(Self::standard())
+        } else {
+            Self::parse(source).map(Arc::new)
+        }
+    }
+
+    fn parse(source: &str) -> Result<Self, String> {
+        const MAX_RULES: usize = 64;
+        if source.len() > 64 * 1024 {
+            return Err("模糊音設定太長".into());
+        }
+        let docs = YamlLoader::load_from_str(source).map_err(|error| error.to_string())?;
+        let [doc] = docs.as_slice() else {
+            return Err("需要一份模糊音設定".into());
+        };
+        let enabled = doc["enabled"]
+            .as_bool()
+            .ok_or("enabled 需要 true 或 false")?;
+        let definitions = doc["rules"].as_vec().ok_or("rules 需要規則清單")?;
+        if definitions.len() > MAX_RULES {
+            return Err("模糊音規則太多".into());
+        }
+        let mut rules = Vec::new();
+        for definition in definitions {
+            let value = definition.as_str().ok_or("模糊音規則需要字串")?;
+            let mut fields = value.split('/');
+            match (
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+            ) {
+                (Some("derive"), Some(pattern), Some(replacement), Some(""), None)
+                    if !pattern.is_empty() && pattern.len() <= 256 && replacement.len() <= 64 =>
+                {
+                    rules.push(Rule {
+                        pattern: fancy_regex::RegexBuilder::new(pattern)
+                            .backtrack_limit(10_000)
+                            .build()
+                            .map_err(|err| err.to_string())?,
+                        replacement: replacement.to_owned(),
+                    });
+                }
+                _ => return Err(format!("無效模糊音規則：{value}")),
+            }
+        }
+        let baseline_defs = YamlLoader::load_from_str(DEFAULT).expect("內建模糊音設定無效");
+        let baseline = enabled && doc["rules"] == baseline_defs[0]["rules"];
+        if !enabled {
+            rules.clear();
+        }
+        let mut result = Self {
+            rules,
+            aliases: HashMap::new(),
+            baseline,
+        };
+        // 每個標準讀音只展開一次，與字數無關。
+        let mut codes = HashMap::new();
+        for &(text, reading) in &data().canonical {
+            let variants = if let Some(variants) = codes.get(reading) {
+                variants
+            } else {
+                let values = result.codes(reading)?;
+                codes.entry(reading).or_insert(values)
             };
-            if let Some(changed) = changed {
-                if seen.insert(changed.clone()) {
-                    variants.push(changed);
+            for code in variants {
+                result
+                    .aliases
+                    .entry(code.clone())
+                    .or_default()
+                    .push((text, reading));
+            }
+        }
+        Ok(result)
+    }
+
+    fn codes(&self, reading: &str) -> Result<Vec<String>, String> {
+        let mut variants = vec![reading.to_owned()];
+        let mut seen = HashSet::from([reading.to_owned()]);
+        for rule in &self.rules {
+            for index in 0..variants.len() {
+                let value = &variants[index];
+                let changed = rule
+                    .pattern
+                    .try_replacen(value, 0, rule.replacement.as_str())
+                    .map_err(|error| error.to_string())?;
+                if changed.len() <= 64
+                    && changed
+                        .bytes()
+                        .all(|ch| ch.is_ascii_lowercase() || (b'1'..=b'6').contains(&ch))
+                    && seen.insert(changed.to_string())
+                {
+                    if variants.len() >= 128 {
+                        return Err("單一粵拼的模糊變體超過 128 個".into());
+                    }
+                    variants.push(changed.into_owned());
                 }
             }
         }
+        let mut seen = HashSet::new();
+        Ok(variants
+            .into_iter()
+            .map(|value| strip_tone(&value))
+            .filter(|value| !value.is_empty() && seen.insert(value.clone()))
+            .collect())
     }
-    let mut seen = HashSet::new();
-    variants
-        .into_iter()
-        .map(|value| strip_tone(&value))
-        .filter(|value| !value.is_empty() && seen.insert(value.clone()))
-        .collect()
 }
 
-fn multisyllable_matches(left: &str, right: &str) -> bool {
+fn multisyllable_matches(fuzzy: &Fuzzy, left: &str, right: &str) -> bool {
     let mut left = left.split(' ');
     let mut right = right.split(' ');
     loop {
         match (left.next(), right.next()) {
             (Some(a), Some(b)) => {
-                let a = query_codes(a);
-                let b = query_codes(b);
+                let a = fuzzy.codes(a).unwrap_or_default();
+                let b = fuzzy.codes(b).unwrap_or_default();
                 if !a.iter().any(|value| b.contains(value)) {
                     return false;
                 }
@@ -161,11 +286,12 @@ fn multisyllable_matches(left: &str, right: &str) -> bool {
 }
 
 impl Data {
-    fn group(&self, reading: &str, exact: bool) -> Vec<&'static str> {
+    fn group(&self, fuzzy: &Fuzzy, reading: &str, exact: bool) -> Vec<&'static str> {
         struct Ranked {
             text: &'static str,
             level: u8,
             order: usize,
+            weight: f64,
         }
         let mut entries: Vec<Ranked> = Vec::new();
         let mut seen: HashMap<&str, usize> = HashMap::new();
@@ -177,17 +303,24 @@ impl Data {
             order += 1;
             let rank = self.ranks.get(&(text, canonical)).copied().unwrap_or(4);
             let level = if rank <= 2 { 1 } else { rank - 1 };
+            let weight = self.weight(text, canonical);
             if let Some(&index) = seen.get(text) {
+                entries[index].weight = entries[index].weight.max(weight);
                 entries[index].level = entries[index].level.min(level);
             } else {
                 seen.insert(text, entries.len());
-                entries.push(Ranked { text, level, order });
+                entries.push(Ranked {
+                    text,
+                    level,
+                    order,
+                    weight,
+                });
             }
         };
         if reading.contains(' ') {
             for entry in &self.multisyllable {
                 if (exact && entry.reading == reading)
-                    || (!exact && multisyllable_matches(reading, entry.reading))
+                    || (!exact && multisyllable_matches(fuzzy, reading, entry.reading))
                 {
                     add(entry.text, entry.reading);
                 }
@@ -196,32 +329,51 @@ impl Data {
             let codes = if exact {
                 vec![strip_tone(reading)]
             } else {
-                query_codes(reading)
+                fuzzy.codes(reading).unwrap_or_default()
             };
             for code in codes {
-                if let Some(values) = self.native_order.get(code.as_str()) {
+                let values = if exact || fuzzy.baseline {
+                    self.native_order.get(code.as_str())
+                } else {
+                    fuzzy.aliases.get(&code)
+                };
+                if let Some(values) = values {
                     for &(text, canonical) in values {
                         add(text, canonical);
                     }
                 }
             }
         }
-        entries.sort_by_key(|entry| {
-            (
-                entry.level,
-                self.common_rank
-                    .get(entry.text)
-                    .copied()
-                    .unwrap_or(usize::MAX),
-                entry.order,
-            )
+        entries.sort_by(|a, b| {
+            a.level
+                .cmp(&b.level)
+                .then_with(|| self.common(a.text).cmp(&self.common(b.text)))
+                .then_with(|| {
+                    if fuzzy.baseline || exact {
+                        std::cmp::Ordering::Equal
+                    } else {
+                        b.weight.total_cmp(&a.weight)
+                    }
+                })
+                .then_with(|| a.order.cmp(&b.order))
         });
         entries.into_iter().map(|entry| entry.text).collect()
+    }
+    fn common(&self, text: &str) -> usize {
+        self.common_rank.get(text).copied().unwrap_or(usize::MAX)
+    }
+
+    fn weight(&self, text: &str, reading: &str) -> f64 {
+        if self.by_weight {
+            self.weights.get(&(text, reading)).copied().unwrap_or(0.0)
+        } else {
+            0.0
+        }
     }
 }
 
 /// `tone_index` 為零時查普通同音；由一開始依來源字的讀音次序查完整音。
-pub(crate) fn lookup(source: &str, tone_index: usize) -> Vec<(String, String)> {
+pub(crate) fn lookup(fuzzy: &Fuzzy, source: &str, tone_index: usize) -> Vec<(String, String)> {
     let data = data();
     let readings = data.readings.get(source).map(Vec::as_slice).unwrap_or(&[]);
     if readings.is_empty() && tone_index == 0 {
@@ -251,7 +403,7 @@ pub(crate) fn lookup(source: &str, tone_index: usize) -> Vec<(String, String)> {
         if !groups.insert(strip_tone(entry.reading)) {
             continue;
         }
-        for text in data.group(entry.reading, tone_index != 0) {
+        for text in data.group(fuzzy, entry.reading, tone_index != 0) {
             if seen.insert(text.to_owned()) {
                 result.push((text.to_owned(), String::new()));
             }
@@ -260,17 +412,93 @@ pub(crate) fn lookup(source: &str, tone_index: usize) -> Vec<(String, String)> {
     result
 }
 
+/// 反查用字頻、權重和字典次序；同等字頻時優先標準拼法。
+pub(crate) fn reverse(fuzzy: &Fuzzy, code: &str, exact: bool) -> Vec<(String, String)> {
+    let mut stem = code;
+    let mut tone = None;
+    for (suffix, number) in [
+        ("vv", b'4'),
+        ("xx", b'5'),
+        ("qq", b'6'),
+        ("v", b'1'),
+        ("x", b'2'),
+        ("q", b'3'),
+    ] {
+        if let Some(value) = code.strip_suffix(suffix) {
+            stem = value;
+            tone = Some(number);
+            break;
+        }
+    }
+    let data = data();
+    let Some(entries) = fuzzy.aliases.get(stem) else {
+        return Vec::new();
+    };
+    let canonical = |reading: &str| &reading.as_bytes()[..reading.len() - 1] == stem.as_bytes();
+    let mut entries: Vec<_> = entries
+        .iter()
+        .copied()
+        .filter(|&(_, reading)| {
+            (!exact || canonical(reading))
+                && tone.is_none_or(|tone| reading.as_bytes().last() == Some(&tone))
+        })
+        .collect();
+    entries.sort_by(|(a, ar), (b, br)| {
+        data.common(a)
+            .cmp(&data.common(b))
+            .then_with(|| data.weight(b, br).total_cmp(&data.weight(a, ar)))
+            .then_with(|| canonical(br).cmp(&canonical(ar)))
+    });
+    let mut seen = HashSet::new();
+    entries
+        .into_iter()
+        .filter(|(text, _)| seen.insert(*text))
+        .map(|(text, _)| (text.to_owned(), String::new()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn lookup(source: &str, tone: usize) -> Vec<(String, String)> {
+        super::lookup(&Fuzzy::standard(), source, tone)
+    }
+
     #[test]
     fn tone_and_fuzzy_aliases_follow_current_rules() {
-        assert_eq!(query_codes("ngo5"), ["ngo", "o"]);
-        assert_eq!(query_codes("nei5"), ["nei", "lei"]);
-        assert_eq!(query_codes("bat1"), ["bat", "bak"]);
-        assert!(multisyllable_matches("ngaa1 nei5", "aa6 lei1"));
-        assert!(!multisyllable_matches("ngaa1", "ngaa1 nei5"));
+        assert_eq!(Fuzzy::standard().codes("ngo5").unwrap(), ["ngo", "o"]);
+        assert_eq!(Fuzzy::standard().codes("nei5").unwrap(), ["nei", "lei"]);
+        assert_eq!(Fuzzy::standard().codes("bat1").unwrap(), ["bat", "bak"]);
+        assert!(multisyllable_matches(
+            &Fuzzy::standard(),
+            "ngaa1 nei5",
+            "aa6 lei1"
+        ));
+        assert!(!multisyllable_matches(
+            &Fuzzy::standard(),
+            "ngaa1",
+            "ngaa1 nei5"
+        ));
+    }
+
+    #[test]
+    fn shared_replacement_and_exact_reverse() {
+        let ordinary = Fuzzy::standard();
+        let reverse_contains = |fuzzy: &Fuzzy, code, exact, text| {
+            reverse(fuzzy, code, exact)
+                .iter()
+                .any(|(value, _)| value == text)
+        };
+        assert_eq!(reverse(&ordinary, "ngo", false)[0].0, "我");
+        assert!(reverse_contains(&ordinary, "ngoxx", true, "我"));
+        assert!(!reverse_contains(&ordinary, "ngov", true, "我"));
+        let custom = Fuzzy::from_config("enabled: true\nrules: ['derive/^ngo/xyz/']\n").unwrap();
+        assert!(reverse_contains(&custom, "xyzxx", false, "我"));
+        assert!(!reverse_contains(&custom, "xyzxx", true, "我"));
+        assert!(super::lookup(&custom, "我", 0).len() > 1);
+        let plain = Fuzzy::from_config("enabled: false\nrules: []\n").unwrap();
+        assert!(!reverse_contains(&plain, "oxx", false, "我"));
     }
 
     #[test]
