@@ -3,6 +3,7 @@
 #[cfg(not(all(windows, any(target_arch = "x86_64", target_arch = "x86"))))]
 compile_error!("此原型只支援 x64 或 x86 Windows。");
 
+mod broker;
 mod candidate_window;
 mod com;
 mod composition;
@@ -21,6 +22,16 @@ mod ui_element;
 
 #[cfg(test)]
 mod tests;
+
+#[doc(hidden)]
+pub fn run_dictionary_broker() -> Result<(), String> {
+    broker::serve()
+}
+
+#[doc(hidden)]
+pub fn check_dictionary_broker() -> Result<(), String> {
+    broker::check()
+}
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicIsize, AtomicPtr, Ordering};

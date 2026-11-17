@@ -1,0 +1,233 @@
+"""在真正的 AppContainer token 下測試 TSF；所有字典內容均為合成測試資料。"""
+import ctypes as c
+from ctypes import wintypes as w
+from pathlib import Path
+import struct
+import sys
+
+sys.dont_write_bytecode = True
+import tsf_real_store_test as t
+
+
+def check(label, hr):
+    if hr < 0:
+        raise RuntimeError(f"{label}: {t.hr_text(hr)}")
+    return hr
+
+
+def main():
+    dll_path, private_path, pipe_name = sys.argv[1:4]
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    advapi = c.WinDLL("advapi32", use_last_error=True)
+    kernel.GetCurrentProcess.restype = t.PTR
+    kernel.CloseHandle.argtypes = [t.PTR]
+    kernel.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, t.PTR, w.DWORD, w.DWORD, t.PTR]
+    kernel.CreateFileW.restype = t.PTR
+    kernel.CreateNamedPipeW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, w.DWORD, w.DWORD, w.DWORD, w.DWORD, t.PTR]
+    kernel.CreateNamedPipeW.restype = t.PTR
+    kernel.GetModuleHandleW.argtypes = [w.LPCWSTR]
+    kernel.GetModuleHandleW.restype = t.PTR
+    kernel.ReadFile.argtypes = [t.PTR, t.PTR, w.DWORD, c.POINTER(w.DWORD), t.PTR]
+    kernel.WriteFile.argtypes = [t.PTR, t.PTR, w.DWORD, c.POINTER(w.DWORD), t.PTR]
+    advapi.OpenProcessToken.argtypes = [t.PTR, w.DWORD, t.PPTR]
+    advapi.GetTokenInformation.argtypes = [t.PTR, w.DWORD, t.PTR, w.DWORD, c.POINTER(w.DWORD)]
+    token = t.PTR()
+    assert advapi.OpenProcessToken(kernel.GetCurrentProcess(), 8, c.byref(token))
+    try:
+        inside, used = w.DWORD(), w.DWORD()
+        assert advapi.GetTokenInformation(token, 29, c.byref(inside), 4, c.byref(used)) and inside.value == 1
+    finally:
+        kernel.CloseHandle(token)
+    invalid = t.PTR(-1).value
+    ordinary_only = kernel.CreateFileW(sys.argv[5], 0x80000000, 7, None, 3, 0, None)
+    if sys.argv[4] == "lpac":
+        if ordinary_only != invalid:
+            kernel.CloseHandle(ordinary_only)
+            raise RuntimeError("LPAC 不應讀到只開放一般 AppContainer 的測試檔案")
+        if c.get_last_error() != 5:
+            raise RuntimeError("LPAC 隔離測試未取得拒絕存取")
+    else:
+        if ordinary_only == invalid:
+            raise RuntimeError(f"一般 AppContainer 應可讀取測試檔案：{c.get_last_error()}")
+        kernel.CloseHandle(ordinary_only)
+    direct = kernel.CreateFileW(private_path, 0x80000000, 7, None, 3, 0, None)
+    if direct != invalid:
+        kernel.CloseHandle(direct)
+        raise RuntimeError("AppContainer 不應直接讀取私人測試字典")
+    if c.get_last_error() != 5:
+        raise RuntimeError("私人測試字典沒有以拒絕存取的方式隔離")
+    if len(sys.argv) > 7:
+        installed_private = kernel.CreateFileW(sys.argv[7], 0x80000000, 7, None, 3, 0, None)
+        if installed_private != invalid:
+            kernel.CloseHandle(installed_private)
+            raise RuntimeError("AppContainer 不應直接讀取實際私人字典")
+        if c.get_last_error() != 5:
+            raise RuntimeError("實際私人字典沒有以拒絕存取的方式隔離")
+    spoof = kernel.CreateNamedPipeW(pipe_name, 0x40000003, 8, 12, 4096, 4096, 0, None)
+    if spoof != invalid:
+        kernel.CloseHandle(spoof)
+        raise RuntimeError("AppContainer 不應能夠建立字庫服務的管道實例")
+    if c.get_last_error() != 5:
+        raise RuntimeError("管道建立權限測試沒有取得預期的拒絕存取")
+
+    pipe = kernel.CreateFileW(pipe_name, 0x00120003, 0, None, 3, 0, None)
+    if pipe == invalid:
+        raise RuntimeError(f"沙盒無法連接測試字庫管道：{c.get_last_error()}")
+    try:
+        request = c.create_string_buffer(b"RI01\x01\x00\x01\x00z")
+        written = w.DWORD()
+        if not kernel.WriteFile(pipe, request, 9, c.byref(written), None) or written.value != 9:
+            raise RuntimeError("測試查詢傳送失敗")
+        def read_exact(length):
+            result = bytearray()
+            while len(result) < length:
+                data, count = c.create_string_buffer(length - len(result)), w.DWORD()
+                if not kernel.ReadFile(pipe, data, len(data), c.byref(count), None) or not count.value:
+                    raise RuntimeError("測試查詢回應不完整")
+                result.extend(data.raw[:count.value])
+            return bytes(result)
+        magic, status, count, length = struct.unpack("<4sIII", read_exact(16))
+        body = read_exact(length)
+        if magic != b"RI01" or status != 0 or count != 1 or "第二行".encode() in body:
+            raise RuntimeError("查字回應應只包含縮略文字")
+        snapshot, text_length = struct.unpack_from("<QI", body)
+        text = body[12:].decode("utf-8")
+        if not snapshot or text_length != len(body) - 12 or not text.endswith("…") or len(text) != 21:
+            raise RuntimeError("長詞條縮略文字或快照不正確")
+    finally:
+        kernel.CloseHandle(pipe)
+    print(f"SNAPSHOT_TEST {snapshot}", flush=True)
+    if sys.stdin.readline().strip() != "snapshot checked":
+        raise RuntimeError("測試未確認候選快照隔離")
+
+    ole = c.WinDLL("ole32")
+    ole.CoInitializeEx.argtypes = [t.PTR, t.DWORD]
+    ole.CoInitializeEx.restype = t.HR
+    ole.CoCreateInstance.argtypes = [c.POINTER(t.Guid), t.PTR, t.DWORD, c.POINTER(t.Guid), t.PPTR]
+    ole.CoCreateInstance.restype = t.HR
+    ole.CoRegisterClassObject.argtypes = [c.POINTER(t.Guid), t.PTR, t.DWORD, t.DWORD, c.POINTER(t.DWORD)]
+    ole.CoRegisterClassObject.restype = t.HR
+    check("CoInitializeEx", ole.CoInitializeEx(None, 2))
+    dll = c.WinDLL(str(Path(dll_path)))
+    dll.DllGetClassObject.argtypes = [c.POINTER(t.Guid), c.POINTER(t.Guid), t.PPTR]
+    dll.DllGetClassObject.restype = t.HR
+    factory = t.PTR()
+    check("factory", dll.DllGetClassObject(c.byref(t.OUR_CLSID), c.byref(t.ICLASSFACTORY), c.byref(factory)))
+    proxy = t.FactoryProxy(factory)
+    registration = t.DWORD()
+    check("register test factory", ole.CoRegisterClassObject(c.byref(t.OUR_CLSID), proxy.ptr, 1, 1, c.byref(registration)))
+    manager = t.create_com(ole, "529a9e6b-6587-4f23-ab9e-9c7d683e3c50", "3e90ade3-7594-4cb0-bb58-69628f5f458c")
+    profiles = t.create_com(ole, "33c53a50-f456-4884-b049-85fd643ecfed", "71c6e74c-0f28-11d8-a82a-00065b84435c")
+    client = t.DWORD()
+    check("ActivateEx UIElement only", t.call(manager, 14, [c.POINTER(t.DWORD), t.DWORD], c.byref(client), 4))
+    document = t.PTR()
+    check("document", t.call(manager, 5, [t.PPTR], c.byref(document)))
+    store = t.MemoryTextStore()
+    context, cookie = t.PTR(), t.DWORD()
+    check("context", t.call(document, 3, [t.DWORD, t.DWORD, t.PTR, t.PPTR, c.POINTER(t.DWORD)], client.value, 0, store.ptr, c.byref(context), c.byref(cookie)))
+    check("push", t.call(document, 4, [t.PTR], context))
+    check("focus", t.call(manager, 8, [t.PTR], document))
+    check("activate profile", t.call(profiles, 3, [t.DWORD, c.c_uint16, c.POINTER(t.Guid), c.POINTER(t.Guid), t.PTR, t.DWORD], 1, 0x0404, c.byref(t.OUR_CLSID), c.byref(t.PROFILE), None, 0x10000004))
+    if not proxy.processor:
+        raise RuntimeError("AppContainer 內沒有啟用文字服務")
+    hr, sink = t.query(proxy.processor, t.IKEYEVENTSINK)
+    check("key sink", hr)
+
+    def event(slot, value):
+        eaten = t.LONG()
+        check("key", t.call(sink, slot, [t.PTR, c.c_size_t, c.c_ssize_t, c.POINTER(t.LONG)], context, value, 0, c.byref(eaten)))
+        return eaten.value
+
+    def press(value):
+        if event(4, value) != 1 or event(6, value) != 1:
+            raise RuntimeError(f"文字服務沒有處理按鍵 {value:#x}")
+        if event(5, value):
+            event(7, value)
+
+    event(4, 0x10)
+    if event(5, 0x10) != 1 or event(7, 0x10) != 0:
+        raise RuntimeError("Shift 未能切換中文")
+    press(ord("A"))
+    if store.content() != "日":
+        raise RuntimeError("倉頡組字文字不正確")
+    press(ord("2"))
+    if store.content() != "曰":
+        raise RuntimeError(f"第二候選未能上屏，測試文字：{store.content()!r}")
+
+    # 詞條更改前已顯示的候選仍須完整提交；下次組字才採用新版。
+    press(ord("Z"))
+    print("READY_FOR_RELOAD", flush=True)
+    if sys.stdin.readline().strip() != "continue":
+        raise RuntimeError("測試未收到重載訊號")
+    writes = store.write_count
+    press(ord("1"))
+    old = "這是一條長文測試詞條超過二十個字元測試完整輸出\n第二行"
+    if store.content() != "曰" + old or store.write_count != writes + 1:
+        raise RuntimeError("重載前的多行長詞條未以一次編輯完整上屏")
+    press(ord("Z"))
+    press(ord("1"))
+    if not store.content().endswith("即時更新詞條"):
+        raise RuntimeError("沙盒內的既有程序未採用更新後字典")
+
+    press(0x73)
+    press(ord("3"))  # 繁 → 簡
+    press(0x73)
+    press(ord("S"))
+    press(ord("1"))
+    if not store.content().endswith("发"):
+        raise RuntimeError("沙盒內繁轉簡失敗")
+    press(0x73)
+    press(ord("2"))  # 香港字 → 全字
+    press(0x73)
+    press(ord("S"))
+    press(ord("X"))
+    press(ord("1"))
+    if not store.content().endswith("𠀀"):
+        raise RuntimeError("沙盒內全字選項或補充平面字元失敗")
+
+    press(ord("Z"))
+    before_disconnect = store.content()
+    print("READY_OFFLINE", flush=True)
+    if sys.stdin.readline().strip() != "offline":
+        raise RuntimeError("測試未收到離線訊號")
+    press(ord("1"))
+    if store.content() != before_disconnect:
+        raise RuntimeError("字庫中斷時不應提交錯誤文字或清除組字")
+    press(0x08)
+    if store.content() != before_disconnect[:-1]:
+        raise RuntimeError("字庫中斷後無法取消組字")
+    print("READY_RESTART", flush=True)
+    if sys.stdin.readline().strip() != "restarted":
+        raise RuntimeError("測試未收到重啟訊號")
+    press(0x73)
+    press(ord("3"))  # 簡 → 繁
+    press(0x73)
+    press(ord("Z"))
+    press(ord("1"))
+    if not store.content().endswith("即時更新詞條"):
+        raise RuntimeError("字庫恢復後無法重新查字")
+
+    t.release(sink)
+    check("unfocus", t.call(manager, 8, [t.PTR], None))
+    check("pop", t.call(document, 5, [t.DWORD], 1))
+    t.release(context)
+    t.release(document)
+    check("deactivate", t.call(manager, 4, []))
+    t.release(proxy.processor)
+    t.release(manager)
+    t.release(profiles)
+    check("revoke", ole.CoRevokeClassObject(registration.value))
+    t.release(factory)
+    if len(sys.argv) > 6:
+        registered = t.PTR()
+        check("系統登錄的文字服務", ole.CoCreateInstance(c.byref(t.OUR_CLSID), None, 1, c.byref(t.ITEXTINPUTPROCESSOR), c.byref(registered)))
+        t.release(registered)
+        if not kernel.GetModuleHandleW(Path(sys.argv[6]).name):
+            raise RuntimeError("沙盒未載入目前登錄的輸入法 DLL")
+        print("PASS: 沙盒可透過 Windows COM 登錄載入正式 DLL，私人字典仍不能直接讀取。", flush=True)
+    ole.CoUninitialize()
+    print("PASS: AppContainer TSF、候選選取、多行、字典重載、繁簡、全字及斷線恢復。", flush=True)
+
+
+if __name__ == "__main__":
+    main()

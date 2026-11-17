@@ -20,17 +20,27 @@ use crate::toast_element::ToastUi;
 use crate::ui_element::{Callbacks as UiCallbacks, CandidateUi};
 use crate::{registration, MODULE, OBJECTS};
 
-static DICTIONARY: OnceLock<Result<Mutex<DictionaryStore>, String>> = OnceLock::new();
+enum DictionarySource {
+    Local(Mutex<DictionaryStore>),
+    Sandboxed(Arc<Dictionary>),
+}
+
+static DICTIONARY: OnceLock<Result<DictionarySource, String>> = OnceLock::new();
 
 #[cfg(test)]
 pub(crate) fn set_test_dictionary(directory: PathBuf) {
     assert!(DICTIONARY
-        .set(Ok(Mutex::new(DictionaryStore::new(directory))))
+        .set(Ok(DictionarySource::Local(Mutex::new(
+            DictionaryStore::new(directory)
+        ))))
         .is_ok());
 }
 
 fn dictionary() -> Result<Arc<Dictionary>, HResult> {
     let loaded = DICTIONARY.get_or_init(|| {
+        if crate::broker::is_appcontainer()? {
+            return Ok(DictionarySource::Sandboxed(Arc::new(Dictionary::remote())));
+        }
         let root = if MODULE.load(Ordering::Relaxed).is_null() {
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         } else {
@@ -42,14 +52,18 @@ fn dictionary() -> Result<Arc<Dictionary>, HResult> {
                 .ok_or_else(|| "無法定位專案資料目錄".to_owned())?
                 .to_path_buf()
         };
-        Ok(Mutex::new(DictionaryStore::new(root.join("data"))))
+        Ok(DictionarySource::Local(Mutex::new(DictionaryStore::new(
+            root.join("data"),
+        ))))
     });
-    let cache = loaded.as_ref().map_err(|_| ffi::E_FAIL)?;
-    cache
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .refresh()
-        .map_err(|_| ffi::E_FAIL)
+    match loaded.as_ref().map_err(|_| ffi::E_FAIL)? {
+        DictionarySource::Local(cache) => cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .refresh()
+            .map_err(|_| ffi::E_FAIL),
+        DictionarySource::Sandboxed(dictionary) => Ok(dictionary.clone()),
+    }
 }
 
 #[repr(C)]

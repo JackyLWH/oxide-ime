@@ -23,6 +23,7 @@ struct Entry {
 pub(crate) struct Dictionary {
     entries: Vec<Entry>,
     by_initial: [Vec<usize>; 26],
+    remote: bool,
 }
 
 impl Dictionary {
@@ -87,10 +88,24 @@ impl Dictionary {
         Ok(Self {
             entries,
             by_initial,
+            remote: false,
         })
     }
 
-    fn lookup(&self, prefix: &str, limit_chars: bool, simplification: bool) -> Vec<usize> {
+    pub(crate) fn remote() -> Self {
+        Self {
+            entries: Vec::new(),
+            by_initial: std::array::from_fn(|_| Vec::new()),
+            remote: true,
+        }
+    }
+
+    pub(crate) fn lookup(
+        &self,
+        prefix: &str,
+        limit_chars: bool,
+        simplification: bool,
+    ) -> Vec<usize> {
         let Some(first) = prefix.as_bytes().first().copied() else {
             return Vec::new();
         };
@@ -120,7 +135,7 @@ impl Dictionary {
         }
     }
 
-    fn text(&self, index: usize, simplification: bool) -> String {
+    pub(crate) fn text(&self, index: usize, simplification: bool) -> String {
         decode_dictionary_text(&self.render(index, simplification))
     }
 }
@@ -247,6 +262,16 @@ struct PunctuationState {
 }
 
 #[derive(Clone)]
+enum Match {
+    Local(usize),
+    Remote {
+        preview: Arc<str>,
+        snapshot: u64,
+        index: u32,
+    },
+}
+
+#[derive(Clone)]
 pub(crate) struct Session {
     dictionary: Arc<Dictionary>,
     pub ascii_mode: bool,
@@ -261,7 +286,8 @@ pub(crate) struct Session {
     single_quote_close: bool,
     double_quote_close: bool,
     raw: String,
-    matches: Vec<usize>,
+    matches: Vec<Match>,
+    lookup_failed: bool,
     selected: usize,
 }
 
@@ -282,6 +308,7 @@ impl Session {
             double_quote_close: false,
             raw: String::new(),
             matches: Vec::new(),
+            lookup_failed: false,
             selected: 0,
         }
     }
@@ -346,7 +373,7 @@ impl Session {
                 .map(|item| format!("{}　{}", item.name, item.state));
         }
         if self.current_count() == 0 {
-            return (index == 0 && self.ui_count() == 1).then(|| "「輸入錯誤」".into());
+            return (index == 0 && self.ui_count() == 1).then(|| self.lookup_message().into());
         }
         if self.raw.is_empty() {
             return self
@@ -358,7 +385,7 @@ impl Session {
         }
         self.matches
             .get(index)
-            .map(|entry| preview(&self.dictionary.text(*entry, self.simplification)))
+            .map(|entry| preview(&self.match_text(entry)))
     }
 
     pub(crate) fn ui_set_selection(&mut self, index: usize) -> Option<Edit> {
@@ -402,7 +429,7 @@ impl Session {
         if self.matches.is_empty() {
             return if self.raw.len() <= 6 {
                 vec![CandidateView {
-                    text: "「輸入錯誤」".to_owned(),
+                    text: self.lookup_message().to_owned(),
                     selected: true,
                 }]
             } else {
@@ -415,8 +442,8 @@ impl Session {
             .skip(first)
             .take(PAGE_SIZE)
             .enumerate()
-            .map(|(position, &index)| CandidateView {
-                text: preview(&self.dictionary.text(index, self.simplification)),
+            .map(|(position, entry)| CandidateView {
+                text: preview(&self.match_text(entry)),
                 selected: first + position == self.selected,
             })
             .collect()
@@ -701,29 +728,78 @@ impl Session {
                 text = punctuation.choices[index].to_owned();
             }
         } else {
-            text.push_str(
-                &self
-                    .dictionary
-                    .text(self.matches[index], self.simplification),
-            );
+            match &self.matches[index] {
+                Match::Local(_) => text.push_str(&self.match_text(&self.matches[index])),
+                Match::Remote {
+                    snapshot, index, ..
+                } => match crate::broker::resolve(*snapshot, *index) {
+                    Ok(selected) => text.push_str(&selected),
+                    Err(_) => {
+                        self.matches.clear();
+                        self.lookup_failed = true;
+                        return Outcome::handled(Edit::None);
+                    }
+                },
+            }
         }
         self.clear();
         Outcome::handled(Edit::Commit(text))
     }
 
     fn refresh(&mut self) {
-        self.matches = self.dictionary.lookup(
-            &self.raw.to_ascii_lowercase(),
-            self.limit_chars,
-            self.simplification,
-        );
+        let raw = self.raw.to_ascii_lowercase();
+        self.lookup_failed = false;
+        self.matches = if self.dictionary.remote {
+            if raw.is_empty() {
+                Vec::new()
+            } else {
+                match crate::broker::lookup(&raw, self.limit_chars, self.simplification) {
+                    Ok(entries) => entries
+                        .previews
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, preview)| Match::Remote {
+                            preview,
+                            snapshot: entries.snapshot,
+                            index: index as u32,
+                        })
+                        .collect(),
+                    Err(_) => {
+                        self.lookup_failed = true;
+                        Vec::new()
+                    }
+                }
+            }
+        } else {
+            self.dictionary
+                .lookup(&raw, self.limit_chars, self.simplification)
+                .into_iter()
+                .map(Match::Local)
+                .collect()
+        };
         self.selected = 0;
+    }
+
+    fn match_text<'a>(&self, entry: &'a Match) -> Cow<'a, str> {
+        match entry {
+            Match::Local(index) => Cow::Owned(self.dictionary.text(*index, self.simplification)),
+            Match::Remote { preview, .. } => Cow::Borrowed(preview),
+        }
+    }
+
+    fn lookup_message(&self) -> &'static str {
+        if self.lookup_failed {
+            "「字庫未連線」"
+        } else {
+            "「輸入錯誤」"
+        }
     }
 
     fn clear(&mut self) {
         self.raw.clear();
         self.punctuation = None;
         self.matches.clear();
+        self.lookup_failed = false;
         self.selected = 0;
     }
 
