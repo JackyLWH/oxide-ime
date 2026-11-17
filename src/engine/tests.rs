@@ -454,6 +454,36 @@ fn unavailable_or_identical_clipboard_candidates_are_handled_like_rime() {
 }
 
 #[test]
+fn clipboard_text_can_equal_the_error_label_or_contain_supplementary_characters() {
+    struct FakeCommands(&'static str);
+    impl CommandProvider for FakeCommands {
+        fn clipboard(&self) -> Option<commands::ClipboardSnapshot> {
+            Some(commands::ClipboardSnapshot {
+                raw: self.0.into(),
+                converted: None,
+            })
+        }
+        fn time(&self) -> String {
+            String::new()
+        }
+        fn date(&self) -> String {
+            String::new()
+        }
+    }
+    let table = "---\n...\n__rime_clipboard_raw__\tzv\n";
+    let dictionary = Arc::new(Dictionary::parse([("test", table)]).unwrap());
+    for raw in ["「輸入錯誤」", "𠀀🙂\n第二行"] {
+        let mut session = Session::new(dictionary.clone());
+        session.ascii_mode = false;
+        session.limit_chars = true;
+        session.command_provider = Arc::new(FakeCommands(raw));
+        session.handle(Key::Letter('z'));
+        session.handle(Key::Letter('v'));
+        assert_eq!(session.handle(Key::Space).edit, Edit::Commit(raw.into()));
+    }
+}
+
+#[test]
 fn dynamic_command_order_matches_isolated_rime() {
     struct FakeCommands;
     impl CommandProvider for FakeCommands {
