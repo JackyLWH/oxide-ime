@@ -1,5 +1,4 @@
 //! 僅宣告原型所需的 Windows SDK COM ABI；介面順序依 msctf.h。
-#![allow(dead_code)]
 
 use std::ffi::c_void;
 
@@ -19,8 +18,6 @@ pub const CLASS_E_CLASSNOTAVAILABLE: HResult = 0x80040111u32 as i32;
 pub const RPC_E_CHANGED_MODE: HResult = 0x80010106u32 as i32;
 pub const TF_ES_SYNC: u32 = 0x1;
 pub const TF_ES_READWRITE: u32 = 0x6;
-pub const TF_IAS_NOQUERY: u32 = 0x1;
-pub const TF_IAS_QUERYONLY: u32 = 0x2;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +53,7 @@ pub struct ClassFactoryVtbl {
     pub lock_server: unsafe extern "system" fn(Raw, i32) -> HResult,
 }
 
+#[cfg(test)]
 #[repr(C)]
 pub struct TextInputProcessorVtbl {
     pub base: UnknownVtbl,

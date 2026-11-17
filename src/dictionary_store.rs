@@ -3,9 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use crate::engine::Dictionary;
-
-const FILES: [&str; 2] = ["cangjie3.dict.yaml", "cangjie3_custom.dict.yaml"];
+use crate::engine::{Dictionary, DICTIONARY_FILES};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Stamp {
@@ -42,8 +40,8 @@ impl DictionaryStore {
 
     fn stamps(&self) -> Result<[Stamp; 2], String> {
         Ok([
-            Self::stamp(&self.directory.join(FILES[0]))?,
-            Self::stamp(&self.directory.join(FILES[1]))?,
+            Self::stamp(&self.directory.join(DICTIONARY_FILES[0]))?,
+            Self::stamp(&self.directory.join(DICTIONARY_FILES[1]))?,
         ])
     }
 
@@ -85,8 +83,8 @@ mod tests {
     #[test]
     fn saved_changes_reload_and_invalid_intermediate_files_keep_the_last_good_table() {
         let dir = crate::tests::fixture_dir("dictionary-reload");
-        let base = dir.join(FILES[0]);
-        let custom = dir.join(FILES[1]);
+        let base = dir.join(DICTIONARY_FILES[0]);
+        let custom = dir.join(DICTIONARY_FILES[1]);
         std::fs::write(&base, "---\n...\n日\ta\n").unwrap();
         std::fs::write(&custom, "---\n...\n").unwrap();
         let mut store = DictionaryStore::new(dir.clone());

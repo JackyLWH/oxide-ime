@@ -22,6 +22,13 @@ use crate::{registration, MODULE, OBJECTS};
 
 static DICTIONARY: OnceLock<Result<Mutex<DictionaryStore>, String>> = OnceLock::new();
 
+#[cfg(test)]
+pub(crate) fn set_test_dictionary(directory: PathBuf) {
+    assert!(DICTIONARY
+        .set(Ok(Mutex::new(DictionaryStore::new(directory))))
+        .is_ok());
+}
+
 fn dictionary() -> Result<Arc<Dictionary>, HResult> {
     let loaded = DICTIONARY.get_or_init(|| {
         let root = if MODULE.load(Ordering::Relaxed).is_null() {

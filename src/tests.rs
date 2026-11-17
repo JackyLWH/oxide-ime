@@ -233,6 +233,10 @@ extern "system" {
 
 #[test]
 fn text_service_lifecycle_and_native_tsf_manager() {
+    let directory = fixture_dir("service-test");
+    std::fs::write(directory.join("cangjie3.dict.yaml"), "---\n...\n日\ta\n").unwrap();
+    std::fs::write(directory.join("cangjie3_custom.dict.yaml"), "---\n...\n").unwrap();
+    crate::service::set_test_dictionary(directory.clone());
     unsafe {
         assert_eq!(DllCanUnloadNow(), ffi::S_OK);
         let mut factory = ptr::null_mut();
@@ -413,4 +417,5 @@ fn text_service_lifecycle_and_native_tsf_manager() {
         ffi::release(factory);
         assert_eq!(DllCanUnloadNow(), ffi::S_OK);
     }
+    remove_fixture(&directory);
 }
