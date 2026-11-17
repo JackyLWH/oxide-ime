@@ -304,6 +304,17 @@ def worker(dll_path, ui_less=False):
         t.checked("Get candidate count", t.call(behavior, 9, [c.POINTER(t.DWORD)], c.byref(count)))
         if count.value != 2:
             raise RuntimeError("宿主收到的候選數量不正確")
+        for expected in ("簡", "繁"):
+            ctrl_slash()
+            toast = t.PTR()
+            t.checked("Get composing toast", t.call(ui_manager, 6, [t.DWORD, t.PPTR], ui_sink.opened[-1], c.byref(toast)))
+            label = t.PTR()
+            t.checked("Get composing toast description", t.call(toast, 3, [t.PPTR], c.byref(label)))
+            description = c.wstring_at(label, oleauto.SysStringLen(label))
+            oleauto.SysFreeString(label)
+            t.release(toast)
+            if description != expected or store.content() != "日":
+                raise RuntimeError("組字中的繁簡提示或文字不正確")
         document_from_element = t.PTR()
         t.checked("Candidate document", t.call(behavior, 8, [t.PPTR], c.byref(document_from_element)))
         t.release(document_from_element)
