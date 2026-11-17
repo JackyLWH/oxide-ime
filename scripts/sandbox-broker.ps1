@@ -3,12 +3,9 @@ param(
     [ValidateSet('Enable', 'Disable')]
     [string]$Action = 'Enable',
     [ValidatePattern('^stage[1-9][0-9]{0,2}$')]
-    [string]$Version = 'stage29',
-    [switch]$IncludePrivate,
-    [switch]$BaseOnly
+    [string]$Version = 'stage30'
 )
 $ErrorActionPreference = 'Stop'
-if ($IncludePrivate -and $BaseOnly) { throw '不能同時選擇使用及不使用私人字典。' }
 $project = [IO.Path]::GetFullPath((Split-Path $PSScriptRoot -Parent)).TrimEnd('\')
 $outputs = Join-Path $project 'outputs'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -32,7 +29,6 @@ if ($oldTask) {
     $oldXml = Export-ScheduledTask -TaskName $taskName
 }
 $oldIncludesPrivate = $oldTask -and $actions[0].Arguments -eq '--include-private'
-$usePrivate = if ($IncludePrivate) { $true } elseif ($BaseOnly) { $false } else { [bool]$oldIncludesPrivate }
 function Wait-BrokerStopped([string]$Executable) {
     $name = [IO.Path]::GetFileNameWithoutExtension($Executable)
     for ($attempt = 0; $attempt -lt 40; $attempt++) {
@@ -105,7 +101,7 @@ try {
         Stop-ScheduledTask -TaskName $taskName
         if (-not (Wait-BrokerStopped $actions[0].Execute)) { throw '舊字庫程序未能停止。' }
     }
-    $taskAction = if ($usePrivate) { New-ScheduledTaskAction -Execute $broker -Argument '--include-private' } else { New-ScheduledTaskAction -Execute $broker }
+    $taskAction = New-ScheduledTaskAction -Execute $broker
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $identity.Name
     $principal = New-ScheduledTaskPrincipal -UserId $identity.User.Value -LogonType Interactive -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
@@ -115,7 +111,7 @@ try {
     Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger $trigger `
         -Principal $principal -Settings $settings -Description 'Rust IME 本機沙盒查字服務' -Force | Out-Null
     Start-ScheduledTask -TaskName $taskName
-    if (-not (Wait-Broker $broker $usePrivate)) { throw '字庫服務未能啟動或回應。' }
+    if (-not (Wait-Broker $broker $false)) { throw '字庫服務未能啟動或回應。' }
 } catch {
     $failure = $_
     $rollbackErrors = [Collections.Generic.List[string]]::new()
@@ -145,5 +141,4 @@ try {
     if ($rollbackErrors.Count) { throw "設定失敗：$($failure.Exception.Message)；回復失敗：$($rollbackErrors -join '；')" }
     throw $failure
 }
-$mode = if ($usePrivate) { '包含私人詞條' } else { '只使用基本碼表' }
-Write-Host "已設定沙盒 DLL 讀取權限及登入後啟動的字庫服務（$mode）；字典檔案權限沒有更改。"
+Write-Host '已設定沙盒 DLL 讀取權限及登入後啟動的字庫服務。新版由各沙盒應用個別授權。'

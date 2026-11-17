@@ -491,7 +491,7 @@ def run_with_fixture(dll_path):
 
 
 def main():
-    dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/rust_ime_stage29.dll").resolve()
+    dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/rust_ime_stage30.dll").resolve()
     version = re.fullmatch(r"rust_ime_stage(\d+)\.dll", dll_path.name.lower())
     stage = int(version.group(1)) if version else 0
     stage5 = "--stage5" in sys.argv or stage >= 5
@@ -927,7 +927,7 @@ def main():
         user32.GetKeyboardState.argtypes = [c.POINTER(c.c_ubyte)]
         user32.SetKeyboardState.argtypes = [c.POINTER(c.c_ubyte)]
 
-        def ctrl_slash():
+        def ctrl_key(key):
             saved = keyboard_type()
             if not user32.GetKeyboardState(saved):
                 raise c.WinError(c.get_last_error())
@@ -936,7 +936,7 @@ def main():
             if not user32.SetKeyboardState(modified):
                 raise c.WinError(c.get_last_error())
             try:
-                press(0xbf)
+                press(key)
             finally:
                 if not user32.SetKeyboardState(saved):
                     raise c.WinError(c.get_last_error())
@@ -945,19 +945,52 @@ def main():
         for letter in "shike":
             press(ord(letter.upper()))
         preedit = store.content()
-        ctrl_slash()  # 組字中繁 → 簡，不應提交或取消字碼。
+        ctrl_key(0xBF)  # 組字中繁 → 簡，不應提交或取消字碼。
         if store.content() != preedit:
             raise RuntimeError("組字中 Ctrl+/ 不應提交或取消字碼")
         press(0x20)
         if store.content() != before + "发":
             raise RuntimeError("組字中 Ctrl+/ 沒有切換至簡體")
-        ctrl_slash()  # 無組字時簡 → 繁。
+        ctrl_key(0xBF)  # 無組字時簡 → 繁。
         for letter in "shike":
             press(ord(letter.upper()))
         press(0x20)
         if store.content() != before + "发髮":
             raise RuntimeError("無組字時 Ctrl+/ 沒有切換至原文直出")
         print("PASS: 真正 TSF 的 Ctrl+/ 可在組字中及無組字時切換繁簡。", flush=True)
+
+    if stage >= 30:
+        fuzzy_path = dll_path.parent.parent / "data" / "homophone.fuzzy.yaml"
+
+        def reverse_code(code):
+            press(0xC0)
+            for letter in code:
+                press(ord(letter.upper()))
+
+        before = store.content()
+        reverse_code("ngoxx")
+        if store.content() != before + "ngoxx":
+            raise RuntimeError("粵拼組字應顯示英文字母")
+        press(0x31)
+        if store.content() != before + "我":
+            raise RuntimeError("第五聲反查未選出「我」")
+        press(ord("A"))
+        if store.content() != before + "我日":
+            raise RuntimeError("反查選字後未返回倉頡")
+        press(0x1B)
+
+        fuzzy_path.write_text("enabled: true\nrules: ['derive/^ngo/xyz/']\n", encoding="utf-8")
+        before = store.content()
+        reverse_code("xyzxx")
+        ctrl_key(0xC0)
+        press(0x31)
+        if store.content() != before + "xyzxx":
+            raise RuntimeError("精確反查不應選取模糊拼法")
+        ctrl_key(0xC0)
+        press(0x31)
+        if store.content() != before + "我":
+            raise RuntimeError("反查沒有採用已儲存的自訂模糊音")
+        print("PASS: 真正 TSF 的粵拼聲調、精確切換、規則重載及返回倉頡。", flush=True)
 
     if "--lua-fixture" in sys.argv:
         if stage < 28:
