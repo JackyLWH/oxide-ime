@@ -381,7 +381,28 @@ def worker(dll_path, ui_less=False):
                 raise OSError(c.get_last_error(), "無法取得繁簡提示位置")
             if (actual.left, actual.top, actual.right, actual.bottom) != (reference.left, reference.top, reference.right, reference.bottom):
                 raise RuntimeError("繁簡提示位置或大小與中英提示不一致")
+        press(0xC0)
+        visible_toast("粵拼模式")
+        press(0xC0)
+        visible_toast("倉頡模式")
+        if store.content():
+            raise RuntimeError("取消空白粵拼模式不應上屏")
+        press(0xC0)
+        visible_toast("粵拼模式")
+        for key in "NGO":
+            press(ord(key))
+        if store.content() != "ngo":
+            raise RuntimeError("粵拼碼未顯示在組字中")
+        candidate_window()
+        press(0xC0)
+        visible_toast("倉頡模式")
+        if store.content():
+            raise RuntimeError("切回倉頡時應清除未完成的粵拼")
+        print("PASS: 反引號可取消空白或正在組字的粵拼模式，切換時顯示正確提示。", flush=True)
         press(0x41)
+        press(0xC0)
+        if store.content() != "日":
+            raise RuntimeError("組字中的反引號不應切換倉頡或輸入標點")
         for label in ("簡", "繁"):
             ctrl_slash()
             visible_toast(label)

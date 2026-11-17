@@ -542,8 +542,8 @@ fn translate_key(
         if ctrl {
             return Some(Key::ToggleReverseExact);
         }
-        if !composing && !menu_open {
-            return Some(Key::StartReverse);
+        if !menu_open {
+            return Some(Key::ToggleJyutping);
         }
     }
     if !ctrl && !shift && !alt && !win && key == 0x73 && !composing {
@@ -718,6 +718,10 @@ unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool
     if !outcome.handled {
         return false;
     }
+    let reverse = next.reverse_exact();
+    let cancelled_reverse = old_reverse.is_some()
+        && reverse.is_none()
+        && matches!(outcome.edit, Edit::None | Edit::Cancel);
     let was_composing = (*service).composition.is_active();
     let mut anchor = if outcome.edit == Edit::None {
         if next.menu_open && !context.is_null() {
@@ -742,7 +746,6 @@ unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool
     }
     let new_ascii = next.ascii_mode;
     let new_simplification = next.simplification;
-    let reverse = next.reverse_exact();
     let sandbox_hint =
         next.is_sandboxed() && !(*service).sandbox_hint_shown && matches!(key, Key::Letter(_));
     let composing = next.is_composing();
@@ -759,8 +762,10 @@ unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool
         Some(if new_ascii { "英" } else { "中" })
     } else if old_simplification != new_simplification && key == Key::ToggleSimplification {
         Some(if new_simplification { "簡" } else { "繁" })
-    } else if key == Key::StartReverse && reverse.is_some() {
-        Some("反查拼音")
+    } else if key == Key::ToggleJyutping && old_reverse.is_none() && reverse.is_some() {
+        Some("粵拼模式")
+    } else if cancelled_reverse {
+        Some("倉頡模式")
     } else if key == Key::ToggleReverseExact && old_reverse != reverse {
         Some(if reverse == Some(true) {
             "精確拼音"

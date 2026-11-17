@@ -264,7 +264,7 @@ pub(crate) enum Switch {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Key {
     Menu,
-    StartReverse,
+    ToggleJyutping,
     ToggleReverseExact,
     ToggleMode,
     ToggleSimplification,
@@ -443,7 +443,7 @@ impl Session {
         !self.is_sandboxed()
             && (self.reverse_exact.is_some()
                 || self.homophone_anchor().is_some()
-                || matches!(key, Key::StartReverse | Key::Letter('z' | 'Z')))
+                || matches!(key, Key::ToggleJyutping | Key::Letter('z' | 'Z')))
     }
 
     pub(crate) fn set_fuzzy(&mut self, fuzzy: Arc<crate::homophone::Fuzzy>) {
@@ -668,16 +668,11 @@ impl Session {
         {
             return true;
         }
-        if key == Key::StartReverse {
-            return !self.is_composing()
-                && (!self.ascii_mode
-                    || punctuation::mapping(
-                        '`',
-                        self.ascii_mode,
-                        self.full_shape,
-                        self.ascii_punct,
-                    )
-                    .is_some());
+        if key == Key::ToggleJyutping {
+            return !self.ascii_mode
+                || self.is_composing()
+                || punctuation::mapping('`', self.ascii_mode, self.full_shape, self.ascii_punct)
+                    .is_some();
         }
         if key == Key::ToggleReverseExact {
             return self.reverse_exact.is_some() || self.is_composing();
@@ -744,7 +739,13 @@ impl Session {
             Key::ToggleSimplification => unreachable!(),
             Key::ToggleOption(_) => unreachable!(),
             Key::Menu => unreachable!(),
-            Key::StartReverse => {
+            Key::ToggleJyutping => {
+                if self.reverse_exact.is_some() {
+                    return self.cancel_composition();
+                }
+                if self.is_composing() {
+                    return Outcome::handled(Edit::None);
+                }
                 if self.ascii_mode {
                     return self.insert_symbol('`');
                 }
@@ -771,13 +772,7 @@ impl Session {
             }
             Key::Backspace => {
                 if self.raw.is_empty() {
-                    let edit = if self.is_composing() {
-                        Edit::Cancel
-                    } else {
-                        Edit::None
-                    };
-                    self.clear();
-                    return Outcome::handled(edit);
+                    return self.cancel_composition();
                 }
                 self.raw.pop();
                 self.homophone_frames.pop();
@@ -793,15 +788,7 @@ impl Session {
                     Outcome::handled(Edit::Preedit(self.preedit()))
                 }
             }
-            Key::Escape => {
-                let edit = if self.is_composing() {
-                    Edit::Cancel
-                } else {
-                    Edit::None
-                };
-                self.clear();
-                Outcome::handled(edit)
-            }
+            Key::Escape => self.cancel_composition(),
             Key::Enter => {
                 let raw = self.raw_text();
                 self.clear();
@@ -1263,6 +1250,16 @@ impl Session {
         } else {
             "「輸入錯誤」"
         }
+    }
+
+    fn cancel_composition(&mut self) -> Outcome {
+        let edit = if self.is_composing() {
+            Edit::Cancel
+        } else {
+            Edit::None
+        };
+        self.clear();
+        Outcome::handled(edit)
     }
 
     fn clear(&mut self) {

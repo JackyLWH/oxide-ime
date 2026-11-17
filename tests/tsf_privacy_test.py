@@ -38,7 +38,7 @@ def guarded_copy(source, destination, *args, **kwargs):
 
 
 def main():
-    dll = Path(sys.argv[1] if len(sys.argv) > 1 else root / "outputs" / "rust_ime_stage31.dll").resolve()
+    dll = Path(sys.argv[1] if len(sys.argv) > 1 else root / "outputs" / "rust_ime_stage32.dll").resolve()
     sys.argv = [str(Path(integration.__file__).resolve()), str(dll)]
     with mock.patch.object(builtins, "open", guarded_builtin_open), \
          mock.patch.object(io, "open", guarded_io_open), \

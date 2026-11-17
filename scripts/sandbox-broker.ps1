@@ -3,7 +3,7 @@ param(
     [ValidateSet('Enable', 'Disable')]
     [string]$Action = 'Enable',
     [ValidatePattern('^stage[1-9][0-9]{0,2}$')]
-    [string]$Version = 'stage31'
+    [string]$Version = 'stage32'
 )
 $ErrorActionPreference = 'Stop'
 $project = [IO.Path]::GetFullPath((Split-Path $PSScriptRoot -Parent)).TrimEnd('\')
