@@ -7,4 +7,6 @@
 - `common_chars.lua`：原 RIME 的香港用字綜合排名資料，只讀取字序，不執行 Lua。檔頭列出各來源及授權；Cifu 使用 GPL-3.0，香港外字資料使用 CC BY 4.0，授權文件隨附。
 - `native-order.tsv`：以合成自訂詞典及隔離 RIME 設定，依現用拼寫規則導出的粵拼查詢次序；每行依次為無調查詢碼、字、標準帶調讀音。共 53,750 筆，SHA-256 為 `dcdd71361d75ebcb50e67fed60fcad3e9c02a0f8b95164927dbb8cf46abd2f89`。
 
+目前 Rust 查詢使用上述現用規則與編譯時的排序資料；`sorted_jyutping_no_tone.schema.yaml` 是參考副本，單獨修改它或原 RIME 設定不會更改 Rust IME 的模糊音規則。
+
 上述來源從原 RIME 或舊維護工作區唯讀複製；導出時只向本專案 `work/` 內的隔離副本寫入。

@@ -2,9 +2,9 @@
 
 以 Rust 和 Windows 原生 Text Services Framework（TSF）製作的個人倉頡三代輸入法，提供 x64 及 x86 文字服務。倉頡碼表、自訂詞條、按鍵與候選顯示參考本機原有 RIME 設定；原 RIME 目錄只作唯讀參考。
 
-目前已完成倉頡查字、Google 配色候選窗、選字與翻頁、退格、取消、中英切換、F4 設定選單及自訂長文／多行詞條。候選只顯示縮略文字，上屏時透過 TSF 一次寫入完整內容，不模擬逐字按鍵，也不使用剪貼簿。
+目前提供倉頡查字、粵語同音搜尋、日期時間、剪貼簿候選、Google 配色候選窗、F4 設定選單及自訂長文／多行詞條。候選只顯示縮略文字，上屏時透過 TSF 一次寫入完整內容，不模擬逐字按鍵；剪貼簿候選只讀取文字，不會修改剪貼簿。
 
-目前版本為 `outputs\rust_ime_stage26.dll`（x64）及 `outputs\rust_ime_stage26_x86.dll`（x86），Windows 依程式架構載入對應的 DLL。候選窗與 Shift 中英浮標採用一致的圓角灰框、純藍色選取框及正常字重灰階平滑文字。候選框以透明分層視窗平滑外框，並以較高解析度繪製文字及選取框後縮細；無法建立分層畫面時會回退至 GDI 繪製。候選窗與字根之間留有少量間距，靠近螢幕邊緣時會自動避讓，並在組字期間固定位置。右下角中英狀態以微軟雅黑繪製透明背景字樣，依工作列淺色或深色主題使用黑字或白字。
+目前版本為 `outputs\rust_ime_stage27.dll`（x64）及 `outputs\rust_ime_stage27_x86.dll`（x86），Windows 依程式架構載入對應的 DLL。候選窗與 Shift 中英浮標採用一致的圓角灰框、純藍色選取框及正常字重灰階平滑文字。候選框以透明分層視窗平滑外框，並以較高解析度繪製文字及選取框後縮細；無法建立分層畫面時會回退至 GDI 繪製。候選窗與字根之間留有少量間距，靠近螢幕邊緣時會自動避讓，並在組字期間固定位置。右下角中英狀態以微軟雅黑繪製透明背景字樣，依工作列淺色或深色主題使用黑字或白字。
 
 組字期間會提供 TSF 實線底線屬性，提交或取消時清除。應用程式仍會自行決定如何顯示此屬性；新版在 Notepad++ 的實際底線顯示有待確認。
 
@@ -24,7 +24,7 @@
 | `work/` | 建置快取和診斷結果；舊階段紀錄放在 `work/history/`。 |
 | `backups/` | 安裝前的系統設定及其他備份。 |
 
-`outputs/`、`work/` 和 `backups/` 均不納入 Git。整理時已移除不再需要的 RIME 隔離比對副本，原 RIME 目錄及專案字典沒有更動。
+`outputs/`、`work/` 和 `backups/` 均不納入 Git。與 RIME 比對使用 `work/` 內的隔離副本和合成詞條，不修改原 RIME 目錄。
 
 ## 更新及測試
 
@@ -42,21 +42,22 @@
 5. 按 `a` 後單獨按 **Shift**，應上屏原始碼 `a` 並切回英文；接著輸入英文字母應直接上屏。再次單獨按 Shift 可切回中文。
 6. 參照 `data\cangjie3_custom.dict.yaml` 中一筆含 `\n` 的自訂詞條，輸入其編碼並選字。候選窗只應顯示縮略文字，上屏後應是完整長文且有換行。可在記事本與 Notepad++ 各測一次。
 7. 按 **F4** 開啟六項設定，可按 `1`–`6` 或滑鼠點選，也可用方向鍵及空白鍵／Enter 切換；再按 F4 或 Esc 關閉。選「全字」後輸入 `mls`，首個候選應可選到「𠀀」；選「簡」後輸入 `shike` 並按空白鍵，應輸出「发」，切回「繁」後同碼選字應保留「髮」。
-8. F4 將「標點」切到「。，」後，按句號應輸出「。」；將「字形」切到「全角」後，未組字時按 `1` 應輸出「１」。同音搜尋的選項可以切換，但目前不會啟動同音搜尋。
+8. F4 將「標點」切到「。，」後，按句號應輸出「。」；將「字形」切到「全角」後，未組字時按 `1` 應輸出「１」。
 9. 完全關閉並重新開啟工作管理員，點進搜尋框，選取 Rust IME，按 Shift 切中文後輸入 `a` 並選字。確認可輸入、選字及搜尋。
 10. 在專案字典加入或修改一筆測試詞條並儲存，回到已開啟的記事本重新輸入其編碼，確認新詞條生效；不必重新開啟記事本。完成後可移除測試詞條並再次儲存。
+11. 開啟 F4「同音搜尋」，輸入 `az` 應顯示「日」及同音字，接著按 `x` 應顯示第一個完整讀音的同音字；用方向鍵選取後再按 `z` 可繼續查該字的同音，Backspace 會還原上一層。輸入 `zdate`、`ztime` 可選日期、時間。複製一段測試文字後輸入 `zv`，可選原文或簡轉繁結果；選取後應完整上屏，剪貼簿內容保持原樣。
 
 測試後可按需要把選項切回「香港字」「繁」「半角」「．，」。
 
-如需暫時回到原本已安裝的版本，關閉測試程式，以系統管理員 PowerShell 執行以下命令，再重新開啟程式：
+如需暫時回到先前已安裝的版本，關閉測試程式，以系統管理員 PowerShell 執行以下命令，再重新開啟程式：
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\general\rust-ime-20261116-055114\scripts\update-dll.ps1" -Version stage22
+pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\general\rust-ime-20261116-055114\scripts\update-dll.ps1" -Version stage26
 ```
 
-另保留 `stage20`、`stage19`、`stage18`、`stage17` 和 `stage14` 的兩個架構供回退；第 22 版及之前在 Microsoft Store 搜尋框的候選視窗可能被遮擋。回退至第 19 版或之前會停用沙盒字庫服務。更新腳本也接受其他 `stage數字` 版本；第 20 版及之後的對應 DLL 和字庫程序必須先放在 `outputs/`，缺少時會停止並顯示檔名。
+另保留 `stage22`、`stage20`、`stage19`、`stage18`、`stage17` 和 `stage14` 的兩個架構供回退；第 22 版及之前在 Microsoft Store 搜尋框的候選視窗可能被遮擋。回退至第 19 版或之前會停用沙盒字庫服務。更新腳本也接受其他 `stage數字` 版本；第 20 版及之後的對應 DLL 和字庫程序必須先放在 `outputs/`，缺少時會停止並顯示檔名。
 
-全新安裝時，分別執行 `cargo build --release --offline` 及 `cargo build --release --offline --target i686-pc-windows-msvc`。將 `work\target\release\rust_ime.dll` 複製到 `outputs\rust_ime_stage26.dll`，`work\target\i686-pc-windows-msvc\release\rust_ime.dll` 複製到 `outputs\rust_ime_stage26_x86.dll`，以及 `work\target\release\rust-ime-broker.exe` 複製到 `outputs\rust_ime_broker_stage26.exe`，再以系統管理員執行 `scripts\register.ps1`。如 Windows 選單尚未出現此輸入法，至「設定 → 時間與語言 → 語言與地區」的繁體中文語言選項新增鍵盤，必要時登出再登入。
+全新安裝時，分別執行 `cargo build --release --offline` 及 `cargo build --release --offline --target i686-pc-windows-msvc`。將 `work\target\release\rust_ime.dll` 複製到 `outputs\rust_ime_stage27.dll`，`work\target\i686-pc-windows-msvc\release\rust_ime.dll` 複製到 `outputs\rust_ime_stage27_x86.dll`，以及 `work\target\release\rust-ime-broker.exe` 複製到 `outputs\rust_ime_broker_stage27.exe`，再以系統管理員執行 `scripts\register.ps1`。如 Windows 選單尚未出現此輸入法，至「設定 → 時間與語言 → 語言與地區」的繁體中文語言選項新增鍵盤，必要時登出再登入。
 
 ## 按鍵
 
@@ -71,6 +72,10 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\gen
 | Backspace、Esc | 刪除最後一碼、取消組字。 |
 | Enter | 提交原始編碼，保留輸入時的英文字母大小寫。 |
 
+開啟 F4「同音搜尋」後，在倉頡候選上按 `z` 查粵語同音，按 `x` 依次查來源字的完整讀音；選中其他同音字再按 `z` 可繼續查詢。退格會還原各層原本選中的候選。現時採用原 RIME 的讀音、字頻和啟用中的模糊音規則；修改原 RIME 設定不會自動同步到此專案。
+
+`zdate` 輸出本機日期 `日/月/年`，`ztime` 輸出本機時間 `時:分:秒`。`zv` 第一個候選為剪貼簿原文（簡體模式則繁轉簡），第二個候選為依專案私人規則簡轉繁；文字包含換行或表情符號時亦完整提交。與原 RIME 一樣，輸入命令前綴 `z` 時若應用程式預先載入候選，便可能讀取剪貼簿；同一次組字沿用同一份快照。只會讀取 Windows 容許該宿主讀取的 Unicode 文字，不寫入或清空剪貼簿。更新簡轉繁規則的方法見 [data/clipboard_s2t/README.md](data/clipboard_s2t/README.md)。
+
 中英模式依參考設定預設為英文。右下角由 Windows 原生輸入指示器顯示「中／英」；Windows 要求模式狀態以圖標提供，因此輸入法用微軟雅黑動態繪製透明背景字樣。按 Shift 時，插入點右上方另有短暫提示。一般候選窗位於文字插入點附近；若應用程式沒有提供文字位置，會嘗試使用系統插入點或該控制項的角落。特殊保護欄位及尚未列出的 RIME 擴充功能不在此原型的保證範圍。
 
 ## AppContainer 與私人字典
@@ -80,6 +85,8 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\gen
 **私人詞條的限制：**若手動允許沙盒使用私人字典，沙盒程式雖然仍不能直接開啟字典檔，但同一登入工作階段的程式可以主動反覆查碼，並要求候選的完整內容，惡意程式因此有機會逐步收集自訂詞條，即使你沒有在該程式打字。中介程序減少直接暴露和每次傳送的內容，不能保證字典內容對不受信任的程式保密。查詢與候選只在本機傳送，不會由字庫服務上傳；單次完整候選資料最多 64 MiB，超出時不會截斷上屏。
 
 沙盒程式仍會收到你在該程式輸入的文字，也可能接收組字狀態。若同時執行小狼毫，其服務使用自己的 RIME 詞典和通訊權限；Rust IME 的沙盒設定不會限制小狼毫服務。
+
+日期、時間及公開同音資料可供沙盒使用。`zv` 由沙盒中的輸入法直接向 Windows 唯讀取得剪貼簿；若系統拒絕該程式讀取，就不會產生剪貼簿候選。預設沙盒不能讀取私人簡轉繁字典，所以只有原文候選。只有手動啟用 `-IncludePrivate` 後，才會將該次已讀到的文字交給本機字庫服務轉換；此設定亦容許沙盒反覆查詢私人轉換規則，可能逐步推測規則內容。字庫服務本身不會讀取剪貼簿或記錄查詢；單次服務轉換的文字及回應各有 64 MiB 上限。
 
 如理解以上風險，並要在沙盒程式使用私人詞條，可在系統管理員 PowerShell 執行 `pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\sandbox-broker.ps1 -Action Enable -IncludePrivate`；要恢復只使用基本碼表，將最後的 `-IncludePrivate` 改為 `-BaseOnly`。變更時會重啟字庫服務，正在進行的組字須重新開始。日後更新輸入法會保留這項選擇。
 
@@ -105,6 +112,8 @@ TW-Kai 字型檔約 35 MiB，編譯時內嵌在 DLL 中，佔各 DLL 體積的�
 
 儲存為 UTF-8 後，已開啟的程式會在後續輸入時自動檢查並重新載入字庫。若正在選字，已顯示的候選先按原字庫提交，之後採用新字庫；格式無效或檔案仍在寫入時保留上一份有效字庫，修正並儲存後再自動載入。此檔包含個人詞條，已納入**本地 Git 歷史**，分享或推送整個儲存庫前請自行確認內容。修改專案副本不會同步到原 RIME。
 
+字典內 `__rime_clipboard_raw__`、`__rime_clipboard_s2t__`、`__rime_time__`、`__rime_date__` 是保留的命令標記，請保留其編碼欄位；輸入法會以動態候選取代標記，不會把標記本身上屏。
+
 ## 建置與自動驗證
 
 開發環境已確認：Windows x64、rustup 1.29.3、rustc 1.100.0、Cargo 1.100.0、`x86_64-pc-windows-msvc` 和 `i686-pc-windows-msvc` 目標、MSVC 14.52.37025 的 x64／x86 建置工具及 Windows SDK 10.0.26100.0。建置及驗證的原始輸出放在 `work/`。
@@ -127,9 +136,16 @@ cargo build --release --offline --target i686-pc-windows-msvc
 cargo test --offline candidate_window_shows_and_hides_without_activation -- --ignored --test-threads=1
 ```
 
-Rust 單元測試使用合成自訂詞條；比對倉頡候選順序時只讀取基本碼表。註冊過此輸入法且已備妥新版 DLL 後，可執行 `python .\tests\tsf_real_store_test.py`。此測試在獨立程序載入新版 DLL，以 Windows TSF 管理員、記憶體文字儲存、`work/` 內的碼表副本及合成詞條驗證輸入與重新載入；不複製或修改個人自訂字典，也不使用剪貼簿。可用 `python .\tests\tsf_privacy_test.py` 檢查建立測試資料時沒有讀取或複製個人自訂字典。另可執行 `python .\tests\tsf_mouse_test.py .\outputs\rust_ime_stage26.dll`，在不可見的獨立桌面驗證滑鼠選字、焦點取消，以及宿主自行繪製 UIElement 的情況。
+Rust 單元測試使用合成自訂詞條；比對倉頡候選順序時只讀取基本碼表。註冊過此輸入法且已備妥新版 DLL 後，可執行 `python .\tests\tsf_real_store_test.py`。此測試在獨立程序載入新版 DLL，以 Windows TSF 管理員、記憶體文字儲存、`work/` 內的碼表副本及合成詞條驗證輸入與重新載入；不複製或修改個人自訂字典，也不使用剪貼簿。可用 `python .\tests\tsf_privacy_test.py` 檢查建立測試資料時沒有讀取或複製個人自訂字典。另可執行 `python .\tests\tsf_mouse_test.py .\outputs\rust_ime_stage27.dll`，在不可見的獨立桌面驗證滑鼠選字、焦點取消，以及宿主自行繪製 UIElement 的情況。
 
-執行 `python .\tests\appcontainer_test.py` 可用臨時 AppContainer 和合成字典驗證沙盒 TSF；加上 `--lpac` 可測試有基本 COM／登錄讀取能力的 LPAC。測試會在 `work/` 暫時複製目前 Python 執行環境並授予該副本讀取權限，結束後移除測試資料及臨時 AppContainer 設定。若要驗證 x86 DLL，提供 x86 DLL、x64 字庫程序及 `--python-root` 指向 32 位元 Python；傳入 `--registered-dll` 可額外檢查正式 COM 載入和實際私人字典的拒絕存取，不讀取其內容。
+沙盒整合測試需要獨立建置只回傳合成剪貼簿內容的測試版，不會讀取或修改系統剪貼簿：
+
+```powershell
+cargo build --release --offline --features integration-fixtures --target-dir work/fixture-target
+python .\tests\appcontainer_test.py .\work\fixture-target\release\rust_ime.dll .\work\fixture-target\release\rust-ime-broker.exe
+```
+
+加上 `--lpac` 可測試有基本 COM／登錄讀取能力的 LPAC。測試會在 `work/` 暫時複製目前 Python 執行環境並授予該副本讀取權限，結束後移除測試資料及臨時 AppContainer 設定。若要驗證 x86 DLL，另以 `--target i686-pc-windows-msvc` 建置同一測試特性，提供 x86 測試 DLL、x64 字庫程序及 `--python-root` 指向 32 位元 Python；傳入 `--registered-dll` 可額外檢查正式 COM 載入和實際私人字典、轉換規則的拒絕存取，不讀取其內容。**不要將啟用 `integration-fixtures` 的測試 DLL 安裝為正式版。**
 
 新版已註冊後，可執行 `python .\tests\tsf_uiless_activation_test.py`，使用 `work/` 內的合成字典驗證 Windows 在只接受 UIElement 的 TSF 執行緒啟用輸入法並處理中文組字。
 
