@@ -1,9 +1,11 @@
 param(
-    [string]$Dll = (Join-Path (Split-Path $PSScriptRoot -Parent) 'outputs\rust_ime_stage33_x86.dll')
+    [string]$Dll
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 . (Join-Path $root 'scripts\x86-registry.ps1')
+. (Join-Path $root 'scripts\release-info.ps1')
+if (-not $Dll) { $Dll = (Get-ImeRelease).DllX86 }
 $dllPath = (Resolve-Path -LiteralPath $Dll).Path
 $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry32)
 try {

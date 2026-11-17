@@ -3,11 +3,13 @@ param(
     [ValidateSet('Enable', 'Disable')]
     [string]$Action = 'Enable',
     [ValidatePattern('^stage[1-9][0-9]{0,2}$')]
-    [string]$Version = 'stage33'
+    [string]$Version
 )
 $ErrorActionPreference = 'Stop'
-$project = [IO.Path]::GetFullPath((Split-Path $PSScriptRoot -Parent)).TrimEnd('\')
-$outputs = Join-Path $project 'outputs'
+. (Join-Path $PSScriptRoot 'release-info.ps1')
+$release = Get-ImeRelease $Version
+$project = [IO.Path]::GetFullPath($release.Project).TrimEnd('\')
+$outputs = $release.Outputs
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $hasher = [Security.Cryptography.SHA256]::Create()
 try {
@@ -64,11 +66,8 @@ if ($Action -eq 'Disable') {
     return
 }
 
-$dlls = @(
-    (Join-Path $outputs "rust_ime_$Version.dll"),
-    (Join-Path $outputs "rust_ime_${Version}_x86.dll")
-)
-$broker = Join-Path $outputs "rust_ime_broker_$Version.exe"
+$dlls = @($release.Dll, $release.DllX86)
+$broker = $release.Broker
 foreach ($file in @($dlls + $broker + (Join-Path $project 'data\cangjie3.dict.yaml') + (Join-Path $project 'data\cangjie3_custom.dict.yaml'))) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "缺少所需檔案：$file" }
 }

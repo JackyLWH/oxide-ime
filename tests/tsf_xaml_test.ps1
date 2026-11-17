@@ -1,8 +1,10 @@
 param(
-    [string]$Dll = (Join-Path (Split-Path $PSScriptRoot -Parent) 'outputs\rust_ime_stage33.dll')
+    [string]$Dll
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+. (Join-Path $root 'scripts\release-info.ps1')
+if (-not $Dll) { $Dll = (Get-ImeRelease).Dll }
 $dllPath = (Resolve-Path -LiteralPath $Dll).Path
 $server = 'HKLM:\SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\InprocServer32'
 $registered = (Get-Item -LiteralPath $server).GetValue('')

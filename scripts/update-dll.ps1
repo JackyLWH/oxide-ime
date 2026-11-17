@@ -1,25 +1,23 @@
 #requires -RunAsAdministrator
 param(
     [ValidatePattern('^(current|stage[1-9][0-9]{0,2})$')]
-    [string]$Version = 'stage33'
+    [string]$Version
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'x86-registry.ps1')
-$project = Split-Path $PSScriptRoot -Parent
-$outputs = [IO.Path]::GetFullPath((Join-Path $project 'outputs')) + [IO.Path]::DirectorySeparatorChar
-function Resolve-Release([string]$Name) {
-    $path = Join-Path $outputs $Name
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-        throw "找不到版本檔案：$path；請先建置或提供該版本。"
+. (Join-Path $PSScriptRoot 'release-info.ps1')
+$release = Get-ImeRelease $Version
+$Version = $release.Version
+$stage = $release.Stage
+$outputs = [IO.Path]::GetFullPath($release.Outputs) + [IO.Path]::DirectorySeparatorChar
+function Resolve-Release([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "找不到版本檔案：$Path；請先建置或提供該版本。"
     }
-    (Resolve-Path -LiteralPath $path).Path
+    (Resolve-Path -LiteralPath $Path).Path
 }
-$filename = "rust_ime_$Version.dll"
-$stage = if ($Version -eq 'current') { 0 } else { [int]$Version.Substring(5) }
-$newDll = Resolve-Release $filename
-$newX86 = if ($stage -ge 14) {
-    Resolve-Release "rust_ime_${Version}_x86.dll"
-} else { $null }
+$newDll = Resolve-Release $release.Dll
+$newX86 = if ($stage -ge 14) { Resolve-Release $release.DllX86 } else { $null }
 $x86Class = 'SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}'
 function Get-X86Path {
     $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry32)
@@ -57,7 +55,7 @@ $oldDisplay = Test-Path -LiteralPath $displayCategory
 $newDisplay = $stage -ge 18
 # 目前版本支援全部類別，更新或回退時不必依賴其他歷史 DLL。
 $capabilityDll = if ($oldTray -ne $newTray -or $oldUi -ne $newUi -or $oldImmersive -ne $newImmersive -or $oldDisplay -ne $newDisplay) {
-    Resolve-Release 'rust_ime_stage33.dll'
+    Resolve-Release (Get-ImeRelease).Dll
 } else { $null }
 $oldVersion = if ([IO.Path]::GetFileName($oldDll) -match '^rust_ime_(stage([1-9][0-9]{0,2}))\.dll$') { $Matches[1] } else { $null }
 $oldStage = if ($oldVersion) { [int]$oldVersion.Substring(5) } else { 0 }

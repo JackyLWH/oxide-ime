@@ -490,8 +490,16 @@ def run_with_fixture(dll_path):
         subprocess.run([sys.executable, str(Path(__file__).resolve()), str(copied_dll), *sys.argv[2:], "--test-fixture"], check=True)
 
 
+def release_dll():
+    root = Path(__file__).resolve().parent.parent
+    version = (root / "release-version.txt").read_text(encoding="utf-8").strip()
+    if not re.fullmatch(r"stage[1-9][0-9]{0,2}", version):
+        raise ValueError("release-version.txt 的發行版本無效")
+    return root / "outputs" / f"rust_ime_{version}.dll"
+
+
 def main():
-    dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/rust_ime_stage33.dll").resolve()
+    dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else release_dll()).resolve()
     version = re.fullmatch(r"rust_ime_stage(\d+)\.dll", dll_path.name.lower())
     stage = int(version.group(1)) if version else 0
     stage5 = "--stage5" in sys.argv or stage >= 5
