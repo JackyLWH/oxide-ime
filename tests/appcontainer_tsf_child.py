@@ -63,12 +63,71 @@ def main():
             raise RuntimeError("AppContainer 不應直接讀取實際私人字典")
         if c.get_last_error() != 5:
             raise RuntimeError("實際私人字典沒有以拒絕存取的方式隔離")
+        conversion_root = Path(sys.argv[7]).parent / "clipboard_s2t"
+        for name in ("custom.txt", "standard.txt", "source/custom.json"):
+            private_rules = kernel.CreateFileW(str(conversion_root / name), 0x80000000, 7, None, 3, 0, None)
+            if private_rules != invalid:
+                kernel.CloseHandle(private_rules)
+                raise RuntimeError("AppContainer 不應直接讀取實際私人轉換規則")
+            if c.get_last_error() != 5:
+                raise RuntimeError("實際私人轉換規則沒有以拒絕存取的方式隔離")
     spoof = kernel.CreateNamedPipeW(pipe_name, 0x40000003, 8, 12, 4096, 4096, 0, None)
     if spoof != invalid:
         kernel.CloseHandle(spoof)
         raise RuntimeError("AppContainer 不應能夠建立字庫服務的管道實例")
     if c.get_last_error() != 5:
         raise RuntimeError("管道建立權限測試沒有取得預期的拒絕存取")
+
+    def convert(text, allowed):
+        payload = text.encode("utf-8")
+        short_length = len(payload) if len(payload) <= 0xffff else 0
+        request = struct.pack("<4sBBH", b"RI01", 0, 5, short_length)
+        if not short_length:
+            request += struct.pack("<I", len(payload))
+        try:
+            pipe = kernel.CreateFileW(pipe_name, 0x00120003, 0, None, 3, 0, None)
+            if pipe == invalid:
+                raise c.WinError(c.get_last_error())
+            try:
+                request += payload
+                offset = 0
+                while offset < len(request):
+                    chunk = c.create_string_buffer(request[offset:])
+                    written = w.DWORD()
+                    if not kernel.WriteFile(pipe, chunk, len(request) - offset, c.byref(written), None) or not written.value:
+                        raise c.WinError(c.get_last_error())
+                    offset += written.value
+                def read_exact(length):
+                    result = bytearray()
+                    while len(result) < length:
+                        part, received = c.create_string_buffer(length - len(result)), w.DWORD()
+                        if not kernel.ReadFile(pipe, part, len(part), c.byref(received), None) or not received.value:
+                            break
+                        result.extend(part.raw[:received.value])
+                    return bytes(result)
+                header = read_exact(16)
+                if len(header) != 16:
+                    if allowed:
+                        raise RuntimeError("已啟用私人字典時，未收到轉換結果")
+                    return
+                magic, status, count, length = struct.unpack("<4sIII", header)
+                body = read_exact(length)
+                if not allowed:
+                    raise RuntimeError("基本碼表模式不應提供私人轉換規則")
+                if magic != b"RI01" or status or count != 1 or len(body) != length:
+                    raise RuntimeError("私人轉換回應無效")
+                text_length = struct.unpack_from("<I", body)[0]
+                result = body[4:].decode("utf-8")
+                if text_length != len(body) - 4 or result != text.replace("简体", "繁體"):
+                    raise RuntimeError("合成轉換結果不正確")
+            finally:
+                kernel.CloseHandle(pipe)
+        except OSError:
+            if allowed:
+                raise
+
+    # 請求包含超過 64 KiB 的合成內容，驗證完整回應和延長封包。
+    convert("简体" * 12000, True)
 
     user32 = c.WinDLL("user32", use_last_error=True)
     user32.CreateWindowExW.argtypes = [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD, c.c_int, c.c_int, c.c_int, c.c_int, t.PTR, t.PTR, t.PTR, t.PTR]
@@ -105,6 +164,21 @@ def main():
         text = body[12:].decode("utf-8")
         if not snapshot or text_length != len(body) - 12 or not text.endswith("…") or len(text) != 21:
             raise RuntimeError("長詞條縮略文字或快照不正確")
+    finally:
+        kernel.CloseHandle(pipe)
+    # 長詞條超過一般反查請求的長度上限，透過本程序快照仍可取得完整字碼。
+    pipe = kernel.CreateFileW(pipe_name, 0x00120003, 0, None, 3, 0, None)
+    if pipe == invalid:
+        raise c.WinError(c.get_last_error())
+    try:
+        request = c.create_string_buffer(struct.pack("<4sBBHQI", b"RI01", 0, 6, 12, snapshot, 0))
+        written = w.DWORD()
+        if not kernel.WriteFile(pipe, request, 20, c.byref(written), None) or written.value != 20:
+            raise RuntimeError("反查請求傳送失敗")
+        magic, status, count, length = struct.unpack("<4sIII", read_exact(16))
+        body = read_exact(length)
+        if magic != b"RI01" or status or count != 1 or body != struct.pack("<I", 1) + b"z":
+            raise RuntimeError("以候選快照反查長詞條字碼失敗")
     finally:
         kernel.CloseHandle(pipe)
     print(f"SNAPSHOT_TEST {snapshot}", flush=True)
@@ -199,6 +273,13 @@ def main():
     if candidate_id not in ui_sink.closed:
         raise RuntimeError("選字後沙盒宿主未收到候選結束通知")
 
+    for letter in "AZX":
+        press(ord(letter))
+    press(ord("2"))
+    if store.content() != "曰逸":
+        raise RuntimeError("沙盒內同音完整音搜尋或選字失敗")
+    before_reload = store.content()
+
     # 詞條更改前已顯示的候選仍須完整提交；下次組字才採用新版。
     press(ord("Z"))
     print("READY_FOR_RELOAD", flush=True)
@@ -206,8 +287,8 @@ def main():
         raise RuntimeError("測試未收到重載訊號")
     writes = store.write_count
     press(ord("1"))
-    old = "這是一條長文測試詞條超過二十個字元測試完整輸出\n第二行"
-    if store.content() != "曰" + old or store.write_count != writes + 1:
+    old = "這是一條長文測試詞條超過二十個字元測試完整輸出" + "長" * 100 + "\n第二行"
+    if store.content() != before_reload + old or store.write_count != writes + 1:
         raise RuntimeError("重載前的多行長詞條未以一次編輯完整上屏")
     press(ord("Z"))
     press(ord("1"))
@@ -247,12 +328,25 @@ def main():
     print("READY_RESTART", flush=True)
     if sys.stdin.readline().strip() != "restarted":
         raise RuntimeError("測試未收到重啟訊號")
+    convert("简体", False)
     press(ord("Z"))
+    press(ord("Q"))
     base_only_preedit = store.content()
     press(ord("1"))
     if store.content() != base_only_preedit:
         raise RuntimeError("只使用基本碼表時不應取得私人詞條")
-    press(0x08)
+    press(0x1B)
+    # 沙盒預設可用合成剪貼簿原文，沒有私人簡轉繁候選。
+    before_clipboard = store.content()
+    press(ord("Z"))
+    press(ord("V"))
+    raw_preedit = store.content()
+    press(ord("2"))
+    if store.content() != raw_preedit:
+        raise RuntimeError("基本碼表模式不應提供私人簡轉繁候選")
+    press(ord("1"))
+    if store.content() != before_clipboard + "合成简体\n第二行🙂":
+        raise RuntimeError("沙盒合成剪貼簿原文未完整上屏")
     print("READY_PRIVATE", flush=True)
     if sys.stdin.readline().strip() != "private":
         raise RuntimeError("測試未收到私人字典啟用訊號")
@@ -263,6 +357,13 @@ def main():
     press(ord("1"))
     if not store.content().endswith("即時更新詞條"):
         raise RuntimeError("字庫恢復後無法重新查字")
+
+    before_clipboard = store.content()
+    press(ord("Z"))
+    press(ord("V"))
+    press(ord("2"))
+    if store.content() != before_clipboard + "合成繁體\n第二行🙂":
+        raise RuntimeError("已啟用私人字典時，沙盒簡轉繁候選未完整上屏")
 
     t.release(sink)
     check("unfocus", t.call(manager, 8, [t.PTR], None))

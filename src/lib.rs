@@ -35,6 +35,12 @@ pub fn check_dictionary_broker(include_custom: bool) -> Result<(), String> {
     broker::check(include_custom)
 }
 
+#[cfg(feature = "integration-fixtures")]
+#[no_mangle]
+pub extern "system" fn RustImeSyntheticClipboardFixture() -> i32 {
+    1
+}
+
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicIsize, AtomicPtr, Ordering};
 

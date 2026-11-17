@@ -16,6 +16,10 @@ import uuid
 
 ROOT = Path(__file__).resolve().parent.parent
 PTR = c.c_void_p
+COMMAND_MARKERS = (
+    "__rime_clipboard_raw__\tzv\n__rime_clipboard_s2t__\tzv\n"
+    "__rime_time__\tztime\n__rime_date__\tzdate\n"
+)
 
 
 class SecurityAttributes(c.Structure):
@@ -127,26 +131,27 @@ def get_pipe_name(kernel, root):
 
 
 def verify_foreign_snapshot_denied(pipe_name, token):
-    for _ in range(30):
-        try:
-            stream = open(pipe_name, "r+b", buffering=0)
-            break
-        except OSError as error:
-            if error.winerror != 231:
-                raise
-            time.sleep(0.01)
-    else:
-        raise RuntimeError("測試管道忙碌")
-    with stream:
-        stream.write(b"RI01\x00\x01\x0c\x00" + struct.pack("<QI", token, 0))
-        try:
-            result = stream.read(16)
-        except OSError as error:
-            if error.winerror not in (109, 232, 233):
-                raise
-            result = b""
-        if result:
-            raise RuntimeError("不同程序不應能取得其他程序的候選快照")
+    for operation in (1, 6):
+        for _ in range(30):
+            try:
+                stream = open(pipe_name, "r+b", buffering=0)
+                break
+            except OSError as error:
+                if error.winerror != 231:
+                    raise
+                time.sleep(0.01)
+        else:
+            raise RuntimeError("測試管道忙碌")
+        with stream:
+            stream.write(struct.pack("<4sBBH", b"RI01", 0, operation, 12) + struct.pack("<QI", token, 0))
+            try:
+                result = stream.read(16)
+            except OSError as error:
+                if error.winerror not in (109, 232, 233):
+                    raise
+                result = b""
+            if result:
+                raise RuntimeError("不同程序不應能取得其他程序的候選快照或其反查字碼")
 
 
 def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture, lpac, registered, server_ref, broker):
@@ -214,7 +219,7 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
                 if len(output) > 65536:
                     raise RuntimeError("AppContainer 測試輸出過多")
             if not reloaded and b"READY_FOR_RELOAD" in output:
-                private.write_text("---\n...\n即時更新詞條\tz\n", encoding="utf-8")
+                private.write_text("---\n...\n即時更新詞條\tz\n" + COMMAND_MARKERS, encoding="utf-8")
                 data = c.create_string_buffer(b"continue\n")
                 written = w.DWORD()
                 if not kernel.WriteFile(input_write, data, 9, c.byref(written), None) or written.value != 9:
@@ -304,6 +309,8 @@ def main():
     args = parser.parse_args()
     dll = Path(args.dll).resolve()
     broker_source = Path(args.broker).resolve()
+    if b"RustImeSyntheticClipboardFixture" not in dll.read_bytes():
+        raise RuntimeError("此測試必須使用啟用 integration-fixtures 的測試 DLL，避免讀取系統剪貼簿")
     kernel, userenv, advapi = configure_api()
     name = "RustImeTsfTest-" + uuid.uuid4().hex
     sid = PTR()
@@ -325,7 +332,11 @@ def main():
             shutil.copy2(broker_source, broker)
             (data / "cangjie3.dict.yaml").write_text("---\n...\n日\ta\n曰\ta\n昌\taa\n髮\ts\n𠀀\tsx\n", encoding="utf-8")
             private = data / "cangjie3_custom.dict.yaml"
-            private.write_text("---\n...\n這是一條長文測試詞條超過二十個字元測試完整輸出\\n第二行\tz\n", encoding="utf-8")
+            private.write_text("---\n...\n這是一條長文測試詞條超過二十個字元測試完整輸出" + "長" * 100 + "\\n第二行\tz\n" + COMMAND_MARKERS, encoding="utf-8")
+            conversion = data / "clipboard_s2t"
+            conversion.mkdir()
+            (conversion / "custom.txt").write_text("简体\t繁體\n", encoding="utf-8")
+            (conversion / "standard.txt").write_text("简\t簡\n体\t體\n", encoding="utf-8")
             ordinary_only = fixture / "ordinary-only.txt"
             ordinary_only.write_text("synthetic", encoding="utf-8")
             subprocess.run(["icacls", str(ordinary_only), "/grant", "*S-1-15-2-1:(RX)"], check=True, capture_output=True)

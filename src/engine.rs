@@ -897,7 +897,13 @@ impl Session {
                             && source.as_ref() != "「输入错误」"
                     }) {
                         let reverse = if self.dictionary.remote {
-                            crate::broker::reverse(&source).unwrap_or_default()
+                            match self.matches.get(self.selected) {
+                                Some(Match::Remote {
+                                    snapshot, index, ..
+                                }) => crate::broker::reverse_match(*snapshot, *index)
+                                    .unwrap_or_default(),
+                                _ => crate::broker::reverse(&source).unwrap_or_default(),
+                            }
                         } else {
                             self.dictionary.reverse(&source)
                         };

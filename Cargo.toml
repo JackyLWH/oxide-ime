@@ -9,3 +9,7 @@ name = "rust_ime"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+
+[features]
+# 僅供隔離整合測試，正式發行絕不啟用。
+integration-fixtures = []

@@ -1,7 +1,9 @@
 //! 動態命令；剪貼簿只由目前宿主以 Windows 權限讀取，永不透過字庫服務讀取。
 use std::collections::HashMap;
+#[cfg(not(feature = "integration-fixtures"))]
 use std::ffi::c_void;
 use std::path::PathBuf;
+#[cfg(not(feature = "integration-fixtures"))]
 use std::ptr;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -64,11 +66,15 @@ struct SystemTime {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetLocalTime(time: *mut SystemTime);
+    #[cfg(not(feature = "integration-fixtures"))]
     fn GlobalSize(memory: *mut c_void) -> usize;
+    #[cfg(not(feature = "integration-fixtures"))]
     fn GlobalLock(memory: *mut c_void) -> *mut c_void;
+    #[cfg(not(feature = "integration-fixtures"))]
     fn GlobalUnlock(memory: *mut c_void) -> i32;
 }
 
+#[cfg(not(feature = "integration-fixtures"))]
 #[link(name = "user32")]
 extern "system" {
     fn OpenClipboard(owner: *mut c_void) -> i32;
@@ -79,7 +85,17 @@ extern "system" {
 impl CommandProvider for WindowsCommands {
     fn clipboard(&self) -> Option<ClipboardSnapshot> {
         let raw = read_clipboard()?;
-        let converted = converter().map(|rules| rules.convert(&raw));
+        let converted = convert_clipboard_text(&raw).or_else(|| {
+            // 只有使用者明確啟用沙盒私人字典時，才可請同一工作階段
+            // 的服務使用私人轉換規則；服務不會讀取系統剪貼簿。
+            if crate::broker::is_appcontainer().unwrap_or(false)
+                && crate::broker::private_enabled().unwrap_or(false)
+            {
+                crate::broker::convert_clipboard(&raw).ok()
+            } else {
+                None
+            }
+        });
         Some(ClipboardSnapshot { raw, converted })
     }
 
@@ -96,20 +112,30 @@ impl CommandProvider for WindowsCommands {
     }
 }
 
+#[cfg(not(feature = "integration-fixtures"))]
 struct ClipboardGuard;
+#[cfg(not(feature = "integration-fixtures"))]
 impl Drop for ClipboardGuard {
     fn drop(&mut self) {
         unsafe { CloseClipboard() };
     }
 }
 
+#[cfg(not(feature = "integration-fixtures"))]
 struct GlobalGuard(*mut c_void);
+#[cfg(not(feature = "integration-fixtures"))]
 impl Drop for GlobalGuard {
     fn drop(&mut self) {
         unsafe { GlobalUnlock(self.0) };
     }
 }
 
+#[cfg(feature = "integration-fixtures")]
+fn read_clipboard() -> Option<String> {
+    Some("合成简体\n第二行🙂".to_owned())
+}
+
+#[cfg(not(feature = "integration-fixtures"))]
 fn read_clipboard() -> Option<String> {
     if unsafe { OpenClipboard(ptr::null_mut()) } == 0 {
         return None;
@@ -228,7 +254,8 @@ fn converter() -> Option<Arc<Converter>> {
         .unwrap_or_else(|error| error.into_inner());
     let reload = || {
         let root = if crate::MODULE.load(Ordering::Relaxed).is_null() {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            let executable = std::env::current_exe().ok()?;
+            executable.parent()?.parent()?.to_path_buf()
         } else {
             let dll = unsafe { crate::registration::module_path() }.ok()?;
             PathBuf::from(dll).parent()?.parent()?.to_path_buf()
@@ -251,6 +278,10 @@ fn converter() -> Option<Arc<Converter>> {
         cache.current = Some(value);
     }
     cache.current.clone()
+}
+
+pub(crate) fn convert_clipboard_text(text: &str) -> Option<String> {
+    converter().map(|rules| rules.convert(text))
 }
 
 #[cfg(test)]

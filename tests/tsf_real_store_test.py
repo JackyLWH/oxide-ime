@@ -473,7 +473,17 @@ def run_with_fixture(dll_path):
         shutil.copy2(data_dir / "cangjie3.dict.yaml", fixture / "data")
         copied_custom = fixture / "data" / "cangjie3_custom.dict.yaml"
         long_text = ("測" * 140 + "\\n") * 6 + "😀" + "試" * 32
-        copied_custom.write_text("---\n...\n" + long_text + "\t" + "z" * 20 + "\n", encoding="utf-8")
+        markers = ""
+        if "--lua-fixture" in sys.argv:
+            if b"RustImeSyntheticClipboardFixture" not in dll_path.read_bytes():
+                raise RuntimeError("Lua 功能測試必須使用合成剪貼簿測試 DLL")
+            markers = ("__rime_clipboard_raw__\tzv\n__rime_clipboard_s2t__\tzv\n"
+                       "__rime_time__\tztime\n__rime_date__\tzdate\n")
+            conversion = fixture / "data" / "clipboard_s2t"
+            conversion.mkdir()
+            (conversion / "custom.txt").write_text("简体\t繁體\n", encoding="utf-8")
+            (conversion / "standard.txt").write_text("简\t簡\n体\t體\n", encoding="utf-8")
+        copied_custom.write_text("---\n...\n" + long_text + "\t" + "z" * 20 + "\n" + markers, encoding="utf-8")
         copied_dll = fixture / "outputs" / dll_path.name
         shutil.copy2(dll_path, copied_dll)
         print("使用 work 內的隔離碼表及合成詞條進行測試。", flush=True)
@@ -481,7 +491,7 @@ def run_with_fixture(dll_path):
 
 
 def main():
-    dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/rust_ime_stage26.dll").resolve()
+    dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/rust_ime_stage27.dll").resolve()
     version = re.fullmatch(r"rust_ime_stage(\d+)\.dll", dll_path.name.lower())
     stage = int(version.group(1)) if version else 0
     stage5 = "--stage5" in sys.argv or stage >= 5
@@ -908,6 +918,38 @@ def main():
         if not store.content().endswith("修復之後的新詞條"):
             raise RuntimeError("字庫修復後未重新載入")
         print("PASS: 既有 TSF 程序重新載入、保留已顯示候選及處理無效字庫。", flush=True)
+
+    if "--lua-fixture" in sys.argv:
+        # 前面的 F4 測試關閉過同音；重新啟用後測試完整音的第二候選。
+        press(0x73)
+        press(0x31)
+        press(0x73)
+        before = store.content()
+        for letter in "azx":
+            press(ord(letter.upper()))
+        press(0x32)
+        if store.content() != before + "逸":
+            raise RuntimeError("TSF 同音完整音的第二候選未正確上屏")
+        before = store.content()
+        for letter in "zdate":
+            press(ord(letter.upper()))
+        press(0x31)
+        if not re.fullmatch(re.escape(before) + r"\d{2}/\d{2}/\d{4}", store.content()):
+            raise RuntimeError("TSF 日期命令格式或上屏不正確")
+        before = store.content()
+        for letter in "ztime":
+            press(ord(letter.upper()))
+        press(0x31)
+        if not re.fullmatch(re.escape(before) + r"\d{2}:\d{2}:\d{2}", store.content()):
+            raise RuntimeError("TSF 時間命令格式或上屏不正確")
+        before = store.content()
+        for letter in "zv":
+            press(ord(letter.upper()))
+        writes = store.write_count
+        press(0x32)
+        if store.content() != before + "合成繁體\n第二行🙂" or store.write_count != writes + 1:
+            raise RuntimeError("TSF 合成剪貼簿候選未以一次提交完整上屏")
+        print("PASS: 真正 TSF 同音、日期、時間及合成剪貼簿候選。", flush=True)
 
     release(sink)
     release(mode_button)

@@ -391,10 +391,15 @@ fn request(
     flags: u8,
     payload: &[u8],
 ) -> Result<(usize, Vec<u8>), String> {
-    if payload.len() > u16::MAX as usize {
+    if payload.len() > MAX_BODY || (payload.len() > u16::MAX as usize && operation != 5) {
         return Err("查字要求過長".into());
     }
-    let deadline = Instant::now() + TIMEOUT;
+    let deadline = Instant::now()
+        + if operation == 5 {
+            Duration::from_secs(5)
+        } else {
+            TIMEOUT
+        };
     let pipe = loop {
         let raw = unsafe {
             CreateFileW(
@@ -415,11 +420,15 @@ fn request(
         }
         unsafe { WaitNamedPipeW(name.as_ptr(), deadline_ms(deadline).min(30)) };
     };
-    let mut request = Vec::with_capacity(8 + payload.len());
+    let extended = operation == 5 && payload.len() > u16::MAX as usize;
+    let mut request = Vec::with_capacity(12 + payload.len());
     request.extend_from_slice(MAGIC);
     request.push(flags);
     request.push(operation);
-    request.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+    request.extend_from_slice(&(if extended { 0 } else { payload.len() as u16 }).to_le_bytes());
+    if extended {
+        request.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    }
     request.extend_from_slice(payload);
     transfer_all(&pipe, &mut request, true, deadline)?;
     let mut header = [0u8; 16];
@@ -495,11 +504,39 @@ pub(crate) fn reverse(text: &str) -> Result<String, String> {
     Ok(entries.remove(0).to_string())
 }
 
+pub(crate) fn reverse_match(snapshot: u64, index: u32) -> Result<String, String> {
+    snapshot_text(6, snapshot, index, 0)
+}
+
+pub(crate) fn private_enabled() -> Result<bool, String> {
+    let (count, body) = request(client_pipe_name()?, 2, 0, &[])?;
+    if count != 0 || body.len() != 1 || body[0] > 1 {
+        return Err("字庫服務狀態無效".into());
+    }
+    Ok(body[0] == 1)
+}
+
+pub(crate) fn convert_clipboard(text: &str) -> Result<String, String> {
+    if text.is_empty() {
+        return Err("剪貼簿文字為空".into());
+    }
+    let (count, body) = request(client_pipe_name()?, 5, 0, text.as_bytes())?;
+    let mut values = decode_response(&body, count)?;
+    if values.len() != 1 {
+        return Err("轉換結果無效".into());
+    }
+    Ok(values.remove(0).to_string())
+}
+
 fn resolve_form(snapshot: u64, index: u32, original: bool) -> Result<String, String> {
+    snapshot_text(1, snapshot, index, u8::from(original))
+}
+
+fn snapshot_text(operation: u8, snapshot: u64, index: u32, flags: u8) -> Result<String, String> {
     let mut payload = [0u8; 12];
     payload[..8].copy_from_slice(&snapshot.to_le_bytes());
     payload[8..].copy_from_slice(&index.to_le_bytes());
-    let (count, body) = request(client_pipe_name()?, 1, u8::from(original), &payload)?;
+    let (count, body) = request(client_pipe_name()?, operation, flags, &payload)?;
     let mut entries = decode_response(&body, count)?;
     if entries.len() != 1 {
         return Err("選取的候選無效".into());
@@ -646,13 +683,24 @@ fn handle_client(pipe: Handle, state: Arc<BrokerState>) -> Result<(), String> {
     {
         return Err("連線並非來自目前登入工作階段".into());
     }
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut deadline = Instant::now() + Duration::from_secs(2);
     let mut header = [0u8; 8];
     transfer_all(&pipe, &mut header, false, deadline)?;
     let flags = header[4];
     let operation = header[5];
-    let length = u16::from_le_bytes([header[6], header[7]]) as usize;
-    if &header[..4] != MAGIC || length > MAX_PREFIX {
+    if operation == 5 {
+        deadline = Instant::now() + Duration::from_secs(5);
+    }
+    let mut length = u16::from_le_bytes([header[6], header[7]]) as usize;
+    if &header[..4] != MAGIC || (operation == 5 && !state.include_custom) {
+        return Err("查字要求無效".into());
+    }
+    if operation == 5 && length == 0 {
+        let mut extended = [0u8; 4];
+        transfer_all(&pipe, &mut extended, false, deadline)?;
+        length = read_u32(&extended) as usize;
+    }
+    if length > if operation == 5 { MAX_BODY } else { MAX_PREFIX } {
         return Err("查字要求無效".into());
     }
     let mut payload = vec![0; length];
@@ -716,7 +764,10 @@ fn handle_client(pipe: Handle, state: Arc<BrokerState>) -> Result<(), String> {
             }
             count
         }
-        1 if flags <= 1 && length == 12 => {
+        1 | 6
+            if length == 12
+                && ((operation == 1 && flags <= 1) || (operation == 6 && flags == 0)) =>
+        {
             let token = u64::from_le_bytes(payload[..8].try_into().expect("八位元組"));
             let index = read_u32(&payload[8..]) as usize;
             let (dictionary, selected, simplified) = {
@@ -738,7 +789,9 @@ fn handle_client(pipe: Handle, state: Arc<BrokerState>) -> Result<(), String> {
                     snapshot.simplified,
                 )
             };
-            let text = if flags == 1 {
+            let text = if operation == 6 {
+                dictionary.reverse(&dictionary.original(selected))
+            } else if flags == 1 {
                 dictionary.original(selected)
             } else {
                 dictionary.text(selected, simplified)
@@ -758,6 +811,13 @@ fn handle_client(pipe: Handle, state: Arc<BrokerState>) -> Result<(), String> {
                 .unwrap_or_else(|error| error.into_inner())
                 .refresh()?;
             add_text(&mut body, &dictionary.reverse(text))?;
+            1
+        }
+        5 if flags == 0 && length > 0 && state.include_custom => {
+            let text = std::str::from_utf8(&payload).map_err(|_| "轉換文字編碼無效")?;
+            let converted =
+                crate::commands::convert_clipboard_text(text).ok_or("無法讀取私人轉換規則")?;
+            add_text(&mut body, &converted)?;
             1
         }
         _ => return Err("查字要求無效".into()),
