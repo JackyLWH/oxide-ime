@@ -2,20 +2,22 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $fixture = Join-Path $root 'work\update-fixture'
 New-Item -ItemType Directory -Force -Path (Join-Path $fixture 'outputs'), (Join-Path $fixture 'scripts') | Out-Null
-foreach ($name in @('rust_ime_stage20.dll', 'rust_ime_stage20_x86.dll')) {
+foreach ($name in @('rust_ime_stage21.dll', 'rust_ime_stage21_x86.dll')) {
     $path = Join-Path $fixture "outputs\$name"
     if (Test-Path -LiteralPath $path) { Microsoft.PowerShell.Management\Remove-Item -LiteralPath $path -Force }
 }
 Set-Content -LiteralPath (Join-Path $fixture 'outputs\rust_ime_current.dll') -Value 'test' -Encoding utf8
-foreach ($stage in 2..19) {
+foreach ($stage in 2..20) {
     Set-Content -LiteralPath (Join-Path $fixture "outputs\rust_ime_stage$stage.dll") -Value 'test' -Encoding utf8
     if ($stage -ge 14) {
         Set-Content -LiteralPath (Join-Path $fixture "outputs\rust_ime_stage${stage}_x86.dll") -Value 'test' -Encoding utf8
     }
 }
 $global:fakeOld = Join-Path $fixture 'outputs\rust_ime_stage2.dll'
-$global:fakeNew = Join-Path $fixture 'outputs\rust_ime_stage19.dll'
-$global:fakeNewX86 = Join-Path $fixture 'outputs\rust_ime_stage19_x86.dll'
+$global:fakeNew = Join-Path $fixture 'outputs\rust_ime_stage20.dll'
+$global:fakeNewX86 = Join-Path $fixture 'outputs\rust_ime_stage20_x86.dll'
+$global:fakeSandbox = $null
+$global:failSandbox = $false
 $global:fakeX86 = $null
 $global:x86FailuresRemaining = 0
 $global:fakeStage7 = Join-Path $fixture 'outputs\rust_ime_stage7.dll'
@@ -113,6 +115,12 @@ function Set-ImeX86Server($Root, $ClassPath, $Dll) {
 }
 '@
 Set-Content -LiteralPath (Join-Path $fixture 'scripts\x86-registry.ps1') -Value $fakeX86Module -Encoding utf8
+$fakeSandboxHelper = @'
+param([string]$Action, [string]$Version)
+if ($global:failSandbox) { throw 'simulated sandbox failure' }
+$global:fakeSandbox = if ($Action -eq 'Enable') { $Version } else { $null }
+'@
+Set-Content -LiteralPath (Join-Path $fixture 'scripts\sandbox-broker.ps1') -Value $fakeSandboxHelper -Encoding utf8
 $copy = Join-Path (Join-Path $fixture 'scripts') 'test-update-dll.ps1'
 Set-Content -LiteralPath $copy -Value $script -Encoding utf8
 & $copy
@@ -125,26 +133,33 @@ if (-not $global:fakeTrayExists) { throw '更新後未啟用輸入指示器類�
 if (-not $global:fakeUiExists) { throw '更新後未啟用 UIElement 類別。' }
 if (-not $global:fakeImmersiveExists) { throw '更新後未啟用沉浸式類別。' }
 if (-not $global:fakeDisplayExists) { throw '更新後未啟用顯示屬性類別。' }
-try { & $copy -Version stage20; throw '缺少版本檔案未被拒絕。' }
+if ($global:fakeSandbox -ne 'stage20') { throw '更新後未啟用沙盒服務。' }
+try { & $copy -Version stage21; throw '缺少版本檔案未被拒絕。' }
 catch { if ($_.Exception.Message -notmatch '找不到版本檔案') { throw } }
 if ($global:fakeServer -ne $global:fakeNew -or $global:fakeX86 -ne $global:fakeNewX86) {
     throw '缺少版本檔案時不應更改登錄。'
 }
-Set-Content -LiteralPath (Join-Path $fixture 'outputs\rust_ime_stage20.dll') -Value 'test' -Encoding utf8
-try { & $copy -Version stage20; throw '缺少 32 位元版本檔案未被拒絕。' }
-catch { if ($_.Exception.Message -notmatch 'rust_ime_stage20_x86.dll') { throw } }
+Set-Content -LiteralPath (Join-Path $fixture 'outputs\rust_ime_stage21.dll') -Value 'test' -Encoding utf8
+try { & $copy -Version stage21; throw '缺少 32 位元版本檔案未被拒絕。' }
+catch { if ($_.Exception.Message -notmatch 'rust_ime_stage21_x86.dll') { throw } }
 if ($global:fakeServer -ne $global:fakeNew -or $global:fakeX86 -ne $global:fakeNewX86) {
     throw '缺少 32 位元版本檔案時不應更改登錄。'
 }
-Set-Content -LiteralPath (Join-Path $fixture 'outputs\rust_ime_stage20_x86.dll') -Value 'test' -Encoding utf8
-& $copy -Version stage20
-if ($global:fakeX86 -ne (Join-Path $fixture 'outputs\rust_ime_stage20_x86.dll')) {
+Set-Content -LiteralPath (Join-Path $fixture 'outputs\rust_ime_stage21_x86.dll') -Value 'test' -Encoding utf8
+& $copy -Version stage21
+if ($global:fakeX86 -ne (Join-Path $fixture 'outputs\rust_ime_stage21_x86.dll') -or $global:fakeSandbox -ne 'stage21') {
     throw '提供新版本檔案後應支援切換 32 位元 DLL。'
 }
 & $copy
 & $copy -Version stage18
-if (-not $global:fakeDisplayExists -or $global:fakeX86 -ne (Join-Path $fixture 'outputs\rust_ime_stage18_x86.dll')) { throw '回退 stage18 時應保留顯示屬性並更新 32 位元 DLL。' }
+if (-not $global:fakeDisplayExists -or $global:fakeX86 -ne (Join-Path $fixture 'outputs\rust_ime_stage18_x86.dll') -or $global:fakeSandbox) { throw '回退 stage18 時應停用沙盒服務、保留顯示屬性並更新 32 位元 DLL。' }
 & $copy
+$global:failIconOnce = $true
+try { & $copy -Version stage18; throw '模擬回退失敗未被回報。' }
+catch { if ($_.Exception.Message -ne 'simulated write failure') { throw } }
+if ($global:fakeServer -ne $global:fakeNew -or $global:fakeX86 -ne $global:fakeNewX86 -or $global:fakeSandbox -ne 'stage20') {
+    throw '回退失敗時應還原新版登錄及沙盒服務。'
+}
 & $copy -Version stage17
 if ($global:fakeDisplayExists -or $global:fakeX86 -ne (Join-Path $fixture 'outputs\rust_ime_stage17_x86.dll')) { throw '回退時應移除顯示屬性類別並更新 32 位元 DLL。' }
 & $copy
@@ -191,6 +206,11 @@ if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fake
     throw '回退選項未還原兩個指向。'
 }
 if ($global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists -or $global:fakeDisplayExists) { throw '回退後未移除新版類別。' }
+$global:failSandbox = $true
+try { & $copy; throw '沙盒服務啟動失敗時應停止更新。' }
+catch { if ($_.Exception.Message -ne 'simulated sandbox failure') { throw } }
+if ($global:fakeServer -ne $global:fakeOld -or $global:fakeX86 -or $global:fakeSandbox) { throw '沙盒服務失敗時不應變更輸入法登錄。' }
+$global:failSandbox = $false
 $global:fakeServer = $global:fakeOld
 $global:fakeIcon = $global:fakeOld
 $global:failIconOnce = $true
@@ -199,7 +219,7 @@ catch { if ($_.Exception.Message -ne 'simulated write failure') { throw } }
 if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld) {
     throw '寫入失敗後未還原原有指向。'
 }
-if ($global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists -or $global:fakeDisplayExists) { throw '寫入失敗後未還原原有類別。' }
+if ($global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists -or $global:fakeDisplayExists -or $global:fakeSandbox) { throw '寫入失敗後未還原原有類別或沙盒服務。' }
 $global:failDisplayOnce = $true
 try { & $copy; throw '模擬顯示屬性更新失敗未被回報。' }
 catch { if ($_.Exception.Message -notmatch 'displayattribute 類別失敗') { throw } }

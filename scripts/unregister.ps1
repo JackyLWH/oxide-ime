@@ -40,4 +40,6 @@ if (Test-Path -LiteralPath $userServer) {
         Write-Warning '使用者層級另有不同的 COM 設定，未自動移除。'
     }
 }
+try { & (Join-Path $PSScriptRoot 'sandbox-broker.ps1') -Action Disable }
+catch { throw "輸入法已解除註冊，但沙盒服務未能停用：$($_.Exception.Message)" }
 Write-Host '解除註冊成功；關閉使用過輸入法的應用程式後，Windows 才會釋放 DLL。'

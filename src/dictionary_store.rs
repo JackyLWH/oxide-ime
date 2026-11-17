@@ -13,14 +13,20 @@ struct Stamp {
 
 pub(crate) struct DictionaryStore {
     directory: PathBuf,
-    attempted: Option<[Stamp; 2]>,
+    include_custom: bool,
+    attempted: Option<[Option<Stamp>; 2]>,
     current: Option<Arc<Dictionary>>,
 }
 
 impl DictionaryStore {
     pub(crate) fn new(directory: PathBuf) -> Self {
+        Self::with_custom(directory, true)
+    }
+
+    pub(crate) fn with_custom(directory: PathBuf, include_custom: bool) -> Self {
         Self {
             directory,
+            include_custom,
             attempted: None,
             current: None,
         }
@@ -38,10 +44,14 @@ impl DictionaryStore {
         })
     }
 
-    fn stamps(&self) -> Result<[Stamp; 2], String> {
+    fn stamps(&self) -> Result<[Option<Stamp>; 2], String> {
         Ok([
-            Self::stamp(&self.directory.join(DICTIONARY_FILES[0]))?,
-            Self::stamp(&self.directory.join(DICTIONARY_FILES[1]))?,
+            Some(Self::stamp(&self.directory.join(DICTIONARY_FILES[0]))?),
+            if self.include_custom {
+                Some(Self::stamp(&self.directory.join(DICTIONARY_FILES[1]))?)
+            } else {
+                None
+            },
         ])
     }
 
@@ -55,7 +65,11 @@ impl DictionaryStore {
                 return Ok(current.clone());
             }
         }
-        let loaded = Dictionary::load(&self.directory);
+        let loaded = if self.include_custom {
+            Dictionary::load(&self.directory)
+        } else {
+            Dictionary::load_tables(&self.directory, false)
+        };
         // 編輯器可能正在覆寫或替換檔案；不要發佈讀取期間改變的半成品。
         if self.stamps().ok().as_ref() != Some(&before) {
             return self
@@ -102,6 +116,21 @@ mod tests {
         std::fs::write(&custom, "---\n...\n已修復的詞條\ta\n").unwrap();
         let fixed = store.refresh().unwrap();
         assert!(!Arc::ptr_eq(&second, &fixed));
+        crate::tests::remove_fixture(&dir);
+    }
+
+    #[test]
+    fn base_only_store_never_requires_or_reloads_custom_dictionary() {
+        let dir = crate::tests::fixture_dir("dictionary-base-only");
+        std::fs::write(dir.join(DICTIONARY_FILES[0]), "---\n...\n日\ta\n").unwrap();
+        let mut store = DictionaryStore::with_custom(dir.clone(), false);
+        let first = store.refresh().unwrap();
+        let mut session = Session::new(first.clone());
+        session.handle(Key::ToggleMode);
+        session.handle(Key::Letter('a'));
+        assert_eq!(session.candidates()[0].text, "日");
+        std::fs::write(dir.join(DICTIONARY_FILES[1]), "這不是有效字典").unwrap();
+        assert!(Arc::ptr_eq(&first, &store.refresh().unwrap()));
         crate::tests::remove_fixture(&dir);
     }
 }

@@ -487,11 +487,11 @@ pub(crate) fn resolve(snapshot: u64, index: u32) -> Result<String, String> {
     Ok(entries.remove(0).to_string())
 }
 
-pub(crate) fn check() -> Result<(), String> {
+pub(crate) fn check(include_custom: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     let name = pipe_name(&project_root(&exe)?)?;
     let (count, body) = request(&name, 2, 0, &[])?;
-    if count != 0 || !body.is_empty() {
+    if count != 0 || body != [u8::from(include_custom)] {
         return Err("字庫服務檢查失敗".into());
     }
     Ok(())
@@ -586,6 +586,7 @@ struct Snapshot {
 struct BrokerState {
     dictionary: Mutex<DictionaryStore>,
     snapshots: Mutex<VecDeque<Snapshot>>,
+    include_custom: bool,
 }
 
 fn new_snapshot_token() -> Result<u64, String> {
@@ -711,7 +712,10 @@ fn handle_client(pipe: Handle, state: Arc<BrokerState>) -> Result<(), String> {
             add_text(&mut body, &dictionary.text(selected, simplified))?;
             1
         }
-        2 if flags == 0 && length == 0 => 0,
+        2 if flags == 0 && length == 0 => {
+            body.push(u8::from(state.include_custom));
+            0
+        }
         _ => return Err("查字要求無效".into()),
     };
     let mut response = Vec::with_capacity(16);
@@ -723,7 +727,7 @@ fn handle_client(pipe: Handle, state: Arc<BrokerState>) -> Result<(), String> {
     transfer_all(&pipe, &mut body, true, deadline)
 }
 
-pub(crate) fn serve() -> Result<(), String> {
+pub(crate) fn serve(include_custom: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     let root = project_root(&exe)?;
     let name = pipe_name(&root)?;
@@ -744,8 +748,12 @@ pub(crate) fn serve() -> Result<(), String> {
     })?;
     connect(&anchor)?;
     let state = Arc::new(BrokerState {
-        dictionary: Mutex::new(DictionaryStore::new(root.join("data"))),
+        dictionary: Mutex::new(DictionaryStore::with_custom(
+            root.join("data"),
+            include_custom,
+        )),
         snapshots: Mutex::new(VecDeque::new()),
+        include_custom,
     });
     state
         .dictionary

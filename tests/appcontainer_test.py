@@ -201,6 +201,7 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
         snapshot_checked = False
         offline_checked = False
         restarted = False
+        private_restarted = False
         deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
             available = w.DWORD()
@@ -246,6 +247,18 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
                 if not kernel.WriteFile(input_write, data, 10, c.byref(written), None) or written.value != 10:
                     raise c.WinError(c.get_last_error())
                 restarted = True
+            if restarted and not private_restarted and b"READY_PRIVATE" in output:
+                server_ref[0].terminate()
+                server_ref[0].wait(timeout=5)
+                server_ref[0] = subprocess.Popen([str(broker), "--include-private"], creationflags=subprocess.CREATE_NO_WINDOW, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                time.sleep(0.5)
+                if server_ref[0].poll() is not None:
+                    raise RuntimeError("測試私人字庫程序重啟失敗")
+                data = c.create_string_buffer(b"private\n")
+                written = w.DWORD()
+                if not kernel.WriteFile(input_write, data, 8, c.byref(written), None) or written.value != 8:
+                    raise c.WinError(c.get_last_error())
+                private_restarted = True
             if kernel.WaitForSingleObject(process.process, 0) == 0:
                 break
             time.sleep(0.01)
@@ -263,7 +276,7 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
         kernel.GetExitCodeProcess(process.process, c.byref(status))
         text = output.decode("utf-8", errors="replace")
         print(re.sub(r"SNAPSHOT_TEST \d+", "候選快照已驗證程序隔離", text), end="")
-        if status.value != 0 or not reloaded or not snapshot_checked or not offline_checked or not restarted or "PASS: AppContainer TSF" not in text:
+        if status.value != 0 or not reloaded or not snapshot_checked or not offline_checked or not restarted or not private_restarted or "PASS: AppContainer TSF" not in text:
             raise RuntimeError(f"AppContainer 測試失敗，結束碼 {status.value}")
     finally:
         if process.process:
@@ -319,7 +332,7 @@ def main():
             grant_read(runtime, True)
             grant_read(tests, True)
             grant_read(test_dll)
-            server_ref = [subprocess.Popen([str(broker)], creationflags=subprocess.CREATE_NO_WINDOW, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
+            server_ref = [subprocess.Popen([str(broker), "--include-private"], creationflags=subprocess.CREATE_NO_WINDOW, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
             try:
                 time.sleep(0.5)
                 if server_ref[0].poll() is not None:

@@ -70,6 +70,17 @@ def main():
     if c.get_last_error() != 5:
         raise RuntimeError("管道建立權限測試沒有取得預期的拒絕存取")
 
+    user32 = c.WinDLL("user32", use_last_error=True)
+    user32.CreateWindowExW.argtypes = [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD, c.c_int, c.c_int, c.c_int, c.c_int, t.PTR, t.PTR, t.PTR, t.PTR]
+    user32.CreateWindowExW.restype = t.PTR
+    user32.DestroyWindow.argtypes = [t.PTR]
+    candidate_window = user32.CreateWindowExW(0x08080088, "STATIC", "", 0x80000000, 0, 0, 80, 30, None, None, None, None)
+    if candidate_window:
+        user32.DestroyWindow(candidate_window)
+        print("沙盒可建立隱藏的候選視窗。", flush=True)
+    else:
+        print(f"沙盒建立候選視窗失敗：{c.get_last_error()}", flush=True)
+
     pipe = kernel.CreateFileW(pipe_name, 0x00120003, 0, None, 3, 0, None)
     if pipe == invalid:
         raise RuntimeError(f"沙盒無法連接測試字庫管道：{c.get_last_error()}")
@@ -199,6 +210,15 @@ def main():
     print("READY_RESTART", flush=True)
     if sys.stdin.readline().strip() != "restarted":
         raise RuntimeError("測試未收到重啟訊號")
+    press(ord("Z"))
+    base_only_preedit = store.content()
+    press(ord("1"))
+    if store.content() != base_only_preedit:
+        raise RuntimeError("只使用基本碼表時不應取得私人詞條")
+    press(0x08)
+    print("READY_PRIVATE", flush=True)
+    if sys.stdin.readline().strip() != "private":
+        raise RuntimeError("測試未收到私人字典啟用訊號")
     press(0x73)
     press(ord("3"))  # 簡 → 繁
     press(0x73)
@@ -221,12 +241,51 @@ def main():
     if len(sys.argv) > 6:
         registered = t.PTR()
         check("系統登錄的文字服務", ole.CoCreateInstance(c.byref(t.OUR_CLSID), None, 1, c.byref(t.ITEXTINPUTPROCESSOR), c.byref(registered)))
-        t.release(registered)
         if not kernel.GetModuleHandleW(Path(sys.argv[6]).name):
             raise RuntimeError("沙盒未載入目前登錄的輸入法 DLL")
-        print("PASS: 沙盒可透過 Windows COM 登錄載入正式 DLL，私人字典仍不能直接讀取。", flush=True)
+        t.release(registered)
+        ole.CoGetClassObject.argtypes = [c.POINTER(t.Guid), t.DWORD, t.PTR, c.POINTER(t.Guid), t.PPTR]
+        ole.CoGetClassObject.restype = t.HR
+        system_factory = t.PTR()
+        check("取得已登錄類別工廠", ole.CoGetClassObject(c.byref(t.OUR_CLSID), 1, None, c.byref(t.ICLASSFACTORY), c.byref(system_factory)))
+        system_proxy, registration = t.FactoryProxy(system_factory), t.DWORD()
+        check("建立正式版測試代理", ole.CoRegisterClassObject(c.byref(t.OUR_CLSID), system_proxy.ptr, 1, 1, c.byref(registration)))
+        manager = t.create_com(ole, "529a9e6b-6587-4f23-ab9e-9c7d683e3c50", "3e90ade3-7594-4cb0-bb58-69628f5f458c")
+        profiles = t.create_com(ole, "33c53a50-f456-4884-b049-85fd643ecfed", "71c6e74c-0f28-11d8-a82a-00065b84435c")
+        client = t.DWORD()
+        check("正式版 TSF 啟用", t.call(manager, 14, [c.POINTER(t.DWORD), t.DWORD], c.byref(client), 4))
+        document, context, cookie = t.PTR(), t.PTR(), t.DWORD()
+        store = t.MemoryTextStore()
+        check("正式版文件", t.call(manager, 5, [t.PPTR], c.byref(document)))
+        check("正式版文字區", t.call(document, 3, [t.DWORD, t.DWORD, t.PTR, t.PPTR, c.POINTER(t.DWORD)], client.value, 0, store.ptr, c.byref(context), c.byref(cookie)))
+        check("正式版推入文字區", t.call(document, 4, [t.PTR], context))
+        check("正式版焦點", t.call(manager, 8, [t.PTR], document))
+        check("正式版設定檔啟用", t.call(profiles, 3, [t.DWORD, c.c_uint16, c.POINTER(t.Guid), c.POINTER(t.Guid), t.PTR, t.DWORD], 1, 0x0404, c.byref(t.OUR_CLSID), c.byref(t.PROFILE), None, 0x10000004))
+        if not system_proxy.processor:
+            raise RuntimeError("TSF 未建立已登錄的正式版文字服務")
+        hr, sink = t.query(system_proxy.processor, t.IKEYEVENTSINK)
+        check("正式版按鍵介面", hr)
+        event(4, 0x10)
+        if event(5, 0x10) != 1 or event(7, 0x10) != 0:
+            raise RuntimeError("正式版無法切換中文")
+        press(ord("A"))
+        press(ord("2"))
+        if store.content() != "曰":
+            raise RuntimeError("已註冊的輸入法未能在沙盒內查字及上屏")
+        t.release(sink)
+        check("正式版清除焦點", t.call(manager, 8, [t.PTR], None))
+        check("正式版移除文字區", t.call(document, 5, [t.DWORD], 1))
+        t.release(context)
+        t.release(document)
+        check("正式版 TSF 停用", t.call(manager, 4, []))
+        t.release(system_proxy.processor)
+        t.release(manager)
+        t.release(profiles)
+        check("撤銷正式版測試代理", ole.CoRevokeClassObject(registration.value))
+        t.release(system_factory)
+        print("PASS: 沙盒可透過 Windows COM 登錄載入正式 DLL、使用實際字庫服務輸入；私人字典仍不能直接讀取。", flush=True)
     ole.CoUninitialize()
-    print("PASS: AppContainer TSF、候選選取、多行、字典重載、繁簡、全字及斷線恢復。", flush=True)
+    print("PASS: AppContainer TSF、候選選取、多行、字典重載、私人字典預設隔離及斷線恢復。", flush=True)
 
 
 if __name__ == "__main__":

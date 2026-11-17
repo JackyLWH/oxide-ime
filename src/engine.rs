@@ -29,8 +29,15 @@ pub(crate) struct Dictionary {
 impl Dictionary {
     /// 讀取獨立專案中的兩份 RIME 格式字庫，保持來源次序。
     pub(crate) fn load(data_dir: &Path) -> Result<Self, String> {
+        Self::load_tables(data_dir, true)
+    }
+
+    pub(crate) fn load_tables(data_dir: &Path, include_custom: bool) -> Result<Self, String> {
         let mut tables = Vec::new();
-        for name in DICTIONARY_FILES {
+        for name in DICTIONARY_FILES
+            .into_iter()
+            .take(if include_custom { 2 } else { 1 })
+        {
             let path = data_dir.join(name);
             let content = std::fs::read_to_string(&path)
                 .map_err(|err| format!("無法讀取 {}：{err}", path.display()))?;

@@ -24,13 +24,13 @@ mod ui_element;
 mod tests;
 
 #[doc(hidden)]
-pub fn run_dictionary_broker() -> Result<(), String> {
-    broker::serve()
+pub fn run_dictionary_broker(include_custom: bool) -> Result<(), String> {
+    broker::serve(include_custom)
 }
 
 #[doc(hidden)]
-pub fn check_dictionary_broker() -> Result<(), String> {
-    broker::check()
+pub fn check_dictionary_broker(include_custom: bool) -> Result<(), String> {
+    broker::check(include_custom)
 }
 
 use std::ffi::c_void;

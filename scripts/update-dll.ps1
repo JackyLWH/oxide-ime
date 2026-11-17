@@ -1,7 +1,7 @@
 #requires -RunAsAdministrator
 param(
     [ValidatePattern('^(current|stage[1-9][0-9]{0,2})$')]
-    [string]$Version = 'stage19'
+    [string]$Version = 'stage20'
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'x86-registry.ps1')
@@ -57,8 +57,12 @@ $oldDisplay = Test-Path -LiteralPath $displayCategory
 $newDisplay = $stage -ge 18
 # 目前版本支援全部類別，更新或回退時不必依賴其他歷史 DLL。
 $capabilityDll = if ($oldTray -ne $newTray -or $oldUi -ne $newUi -or $oldImmersive -ne $newImmersive -or $oldDisplay -ne $newDisplay) {
-    Resolve-Release 'rust_ime_stage19.dll'
+    Resolve-Release 'rust_ime_stage20.dll'
 } else { $null }
+$oldVersion = if ([IO.Path]::GetFileName($oldDll) -match '^rust_ime_(stage([1-9][0-9]{0,2}))\.dll$') { $Matches[1] } else { $null }
+$oldStage = if ($oldVersion) { [int]$oldVersion.Substring(5) } else { 0 }
+$sandboxHelper = Join-Path $PSScriptRoot 'sandbox-broker.ps1'
+$sandboxChanged = $false
 $trayChanged = $false
 $uiChanged = $false
 $immersiveChanged = $false
@@ -73,6 +77,13 @@ function Set-Capability([bool]$Enabled, [string]$Name, [string]$Dll) {
     if ($process.ExitCode -ne 0) { throw "更新 $Name 類別失敗；regsvr32 結束碼：$($process.ExitCode)。" }
 }
 try {
+    if ($stage -ge 20) {
+        & $sandboxHelper -Action Enable -Version $Version
+        $sandboxChanged = $true
+    } elseif ($oldStage -ge 20) {
+        & $sandboxHelper -Action Disable
+        $sandboxChanged = $true
+    }
     if ($oldTray -ne $newTray) {
         Set-Capability $newTray 'tray' $capabilityDll
         $trayChanged = $true
@@ -115,6 +126,12 @@ try {
     }
     if ($trayChanged) {
         try { Set-Capability $oldTray 'tray' $capabilityDll } catch { $rollbackErrors.Add("系統匣：$($_.Exception.Message)") }
+    }
+    if ($sandboxChanged) {
+        try {
+            if ($oldStage -ge 20) { & $sandboxHelper -Action Enable -Version $oldVersion }
+            else { & $sandboxHelper -Action Disable }
+        } catch { $rollbackErrors.Add("沙盒字庫服務：$($_.Exception.Message)") }
     }
     if ($rollbackErrors.Count) {
         throw "更新失敗：$($failure.Exception.Message)；部分設定未能回復：$($rollbackErrors -join '；')"

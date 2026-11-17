@@ -4,7 +4,7 @@
 
 目前已完成倉頡查字、Google 配色候選窗、選字與翻頁、退格、取消、中英切換、F4 設定選單及自訂長文／多行詞條。候選只顯示縮略文字，上屏時透過 TSF 一次寫入完整內容，不模擬逐字按鍵，也不使用剪貼簿。
 
-目前電腦已安裝 `outputs\rust_ime_stage19.dll`（x64）及 `outputs\rust_ime_stage19_x86.dll`（x86），Windows 依程式架構載入對應的 DLL。候選窗與 Shift 中英浮標採用一致的圓角灰框、純藍色選取框及正常字重灰階平滑文字。候選框以透明分層視窗平滑外框，並以較高解析度繪製文字及選取框後縮細；無法建立分層畫面時會回退至 GDI 繪製。候選窗與字根之間留有少量間距，靠近螢幕邊緣時會自動避讓，並在組字期間固定位置。右下角中英狀態以微軟雅黑繪製透明背景字樣，依工作列淺色或深色主題使用黑字或白字。
+目前版本為 `outputs\rust_ime_stage20.dll`（x64）及 `outputs\rust_ime_stage20_x86.dll`（x86），Windows 依程式架構載入對應的 DLL。候選窗與 Shift 中英浮標採用一致的圓角灰框、純藍色選取框及正常字重灰階平滑文字。候選框以透明分層視窗平滑外框，並以較高解析度繪製文字及選取框後縮細；無法建立分層畫面時會回退至 GDI 繪製。候選窗與字根之間留有少量間距，靠近螢幕邊緣時會自動避讓，並在組字期間固定位置。右下角中英狀態以微軟雅黑繪製透明背景字樣，依工作列淺色或深色主題使用黑字或白字。
 
 組字期間會提供 TSF 實線底線屬性，提交或取消時清除。應用程式仍會自行決定如何顯示此屬性；新版在 Notepad++ 的實際底線顯示有待確認。
 
@@ -19,7 +19,7 @@
 | `src/`、`assets/` | Rust 程式、圖標及字型資源；較長模組的單元測試放在對應子目錄。 |
 | `data/` | 倉頡碼表、自訂詞條及繁簡轉換資料。 |
 | `scripts/`、`tests/` | 安裝、更新及自動驗證工具。 |
-| `outputs/` | 已安裝的 DLL 及保留的回退版本。 |
+| `outputs/` | 已安裝的 DLL、沙盒字庫程序及保留的回退版本。 |
 | `assets/reference/` | 使用者提供的參考圖片及其他字型樣式，不納入 Git。實際使用的圖標和字型在 `assets/` 及 `assets/fonts/`。 |
 | `work/` | 建置快取和診斷結果；舊階段紀錄放在 `work/history/`。 |
 | `backups/` | 安裝前的系統設定及其他備份。 |
@@ -28,7 +28,7 @@
 
 ## 更新及測試
 
-以下命令會將本機註冊切換至新版，並加入 Windows 輸入指示器、UIElement、沉浸式模式及組字顯示屬性所需的 TSF 類別。
+以下命令會將本機註冊切換至新版，加入 Windows 輸入指示器、UIElement、沉浸式模式及組字顯示屬性所需的 TSF 類別，並設定沙盒字庫服務的登入排程。
 
 1. 在系統管理員 PowerShell 執行以下命令。此命令切換註冊指向，不覆蓋正在使用的舊 DLL。
 
@@ -51,12 +51,12 @@
 如需暫時回到原本已安裝的版本，關閉測試程式，以系統管理員 PowerShell 執行以下命令，再重新開啟程式：
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\general\rust-ime-20261116-055114\scripts\update-dll.ps1" -Version stage18
+pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\general\rust-ime-20261116-055114\scripts\update-dll.ps1" -Version stage19
 ```
 
-另保留 `stage17` 和 `stage14` 的兩個架構供回退。更新腳本也接受其他 `stage數字` 版本；對應 DLL 必須先放在 `outputs/`，缺少時會停止並顯示檔名。
+另保留 `stage18`、`stage17` 和 `stage14` 的兩個架構供回退。回退至第 19 版或之前會停用沙盒字庫服務。更新腳本也接受其他 `stage數字` 版本；第 20 版及之後的對應 DLL 和字庫程序必須先放在 `outputs/`，缺少時會停止並顯示檔名。
 
-全新安裝時，分別執行 `cargo build --release --offline` 及 `cargo build --release --offline --target i686-pc-windows-msvc`，將 `work\target\release\rust_ime.dll` 複製到 `outputs\rust_ime_stage19.dll`，並將 `work\target\i686-pc-windows-msvc\release\rust_ime.dll` 複製到 `outputs\rust_ime_stage19_x86.dll`，再以系統管理員執行 `scripts\register.ps1`。如 Windows 選單尚未出現此輸入法，至「設定 → 時間與語言 → 語言與地區」的繁體中文語言選項新增鍵盤，必要時登出再登入。
+全新安裝時，分別執行 `cargo build --release --offline` 及 `cargo build --release --offline --target i686-pc-windows-msvc`。將 `work\target\release\rust_ime.dll` 複製到 `outputs\rust_ime_stage20.dll`，`work\target\i686-pc-windows-msvc\release\rust_ime.dll` 複製到 `outputs\rust_ime_stage20_x86.dll`，以及 `work\target\release\rust-ime-broker.exe` 複製到 `outputs\rust_ime_broker_stage20.exe`，再以系統管理員執行 `scripts\register.ps1`。如 Windows 選單尚未出現此輸入法，至「設定 → 時間與語言 → 語言與地區」的繁體中文語言選項新增鍵盤，必要時登出再登入。
 
 ## 按鍵
 
@@ -71,13 +71,23 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\gen
 | Backspace、Esc | 刪除最後一碼、取消組字。 |
 | Enter | 提交原始編碼，保留輸入時的英文字母大小寫。 |
 
-中英模式依參考設定預設為英文。右下角由 Windows 原生輸入指示器顯示「中／英」；Windows 要求模式狀態以圖標提供，因此輸入法用微軟雅黑動態繪製透明背景字樣。按 Shift 時，插入點右上方另有短暫提示。一般候選窗位於文字插入點附近；若應用程式沒有提供文字位置，會嘗試使用系統插入點或該控制項的角落。應用程式容器、特殊保護欄位，以及尚未列出的 RIME 擴充功能不在此原型的保證範圍。
+中英模式依參考設定預設為英文。右下角由 Windows 原生輸入指示器顯示「中／英」；Windows 要求模式狀態以圖標提供，因此輸入法用微軟雅黑動態繪製透明背景字樣。按 Shift 時，插入點右上方另有短暫提示。一般候選窗位於文字插入點附近；若應用程式沒有提供文字位置，會嘗試使用系統插入點或該控制項的角落。特殊保護欄位及尚未列出的 RIME 擴充功能不在此原型的保證範圍。
 
-沉浸式類別亦會令 Windows 將輸入法視為支援商店應用程式；但目前 DLL 和字典位於使用者文件夾，受 AppContainer 限制的應用程式無法讀取，因而仍未支援。為保護自訂詞條，安裝程序沒有給其他應用程式容器新增字典讀取權限。
+## AppContainer 與私人字典
+
+受 AppContainer 和 LPAC 限制的程式可在其權限容許載入 TSF 時使用輸入法。安裝程序只授權沙盒讀取兩個輸入法 DLL；不修改 `data/` 字典的檔案權限。以目前使用者的有限權限執行的字庫服務在登入後自動啟動，沙盒透過限於本機和同一登入工作階段的具名管道查字。**預設沙盒只可查詢基本碼表，不載入私人自訂字典；一般桌面程式仍可使用私人詞條。**查詢先傳送縮略候選，選取時才取得完整詞條；候選快照限於提出查詢的程序，字庫服務不記錄輸入內容。字典儲存後仍會自動重新載入；服務暫時無法連線時顯示「字庫未連線」，原有組字不會誤上屏。
+
+**私人詞條的限制：**若手動允許沙盒使用私人字典，沙盒程式雖然仍不能直接開啟字典檔，但同一登入工作階段的程式可以主動反覆查碼，並要求候選的完整內容，惡意程式因此有機會逐步收集自訂詞條，即使你沒有在該程式打字。中介程序減少直接暴露和每次傳送的內容，不能保證字典內容對不受信任的程式保密。查詢與候選只在本機傳送，不會由字庫服務上傳；單次完整候選資料最多 64 MiB，超出時不會截斷上屏。
+
+沙盒程式仍會收到你在該程式輸入的文字，也可能接收組字狀態。若同時執行小狼毫，其服務使用自己的 RIME 詞典和通訊權限；Rust IME 的沙盒設定不會限制小狼毫服務。
+
+如理解以上風險，並要在沙盒程式使用私人詞條，可在系統管理員 PowerShell 執行 `pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\sandbox-broker.ps1 -Action Enable -IncludePrivate`；要恢復只使用基本碼表，將最後的 `-IncludePrivate` 改為 `-BaseOnly`。變更時會重啟字庫服務，正在進行的組字須重新開始。日後更新輸入法會保留這項選擇。
 
 目前已登記鍵盤文字服務、系統匣、UIElement 及沉浸式能力；x86 和 x64 的獨立 XAML 測試均已驗證實際載入與輸入。登入／安全桌面需要另外實作和驗證安全模式；未經驗證前不宣告支援。部分程式可能自行處理鍵盤而不使用標準文字輸入介面，不能單靠登記保證相容。
 
-小狼毫 0.17.4 使用獨立的 [WeaselServer](https://github.com/rime/weasel/blob/0.17.4/WeaselServer/WeaselServerApp.cpp) 處理 Rime 請求，並透過[本機具名管道](https://github.com/rime/weasel/blob/0.17.4/WeaselIPC/PipeChannel.cpp)通訊。使用合成資料的 AppContainer 測試證實：容器不能讀取目前 DLL 和測試用私人檔案，但可透過限制使用者及存取權限的本機測試管道通訊。這可作為相容設計的參考；但接收查詢結果的程式仍可能取得相關候選，因此不能把中介程序當作絕對的詞典保密保證。目前尚未加入中介程序或改動私人字典的權限，該管道測試也不等同已完成沙盒輸入法。
+設計參考小狼毫 0.17.4 的獨立 [WeaselServer](https://github.com/rime/weasel/blob/0.17.4/WeaselServer/WeaselServerApp.cpp) 和[本機具名管道](https://github.com/rime/weasel/blob/0.17.4/WeaselIPC/PipeChannel.cpp)。以合成資料啟動真正的 AppContainer 和 LPAC 程序，已驗證 x64／x86 TSF 的組字、選字、長文、字典重載和斷線恢復；不同應用程式的 TSF 權限與自身輸入介面仍可能有差異。
+
+Microsoft Store 實測可組字並用數字選字，但候選框和 F4 選單當時未顯示；實際視覺顯示仍待進一步驗證。
 
 候選窗使用內建的 TeX Gyre Termes 和 TW-Kai 字型，並使用灰階平滑以減少彩色子像素造成的彩邊；文字區的倉頡字根字型由宿主程式決定。應用程式可透過 TSF 決定自行繪製候選介面；此時候選外觀由該程式控制。
 
@@ -117,7 +127,9 @@ cargo build --release --offline --target i686-pc-windows-msvc
 cargo test --offline candidate_window_shows_and_hides_without_activation -- --ignored --test-threads=1
 ```
 
-Rust 單元測試使用合成自訂詞條；比對倉頡候選順序時只讀取基本碼表。註冊過此輸入法且已備妥新版 DLL 後，可執行 `python .\tests\tsf_real_store_test.py`。此測試在獨立程序載入新版 DLL，以 Windows TSF 管理員、記憶體文字儲存、`work/` 內的碼表副本及合成詞條驗證輸入與重新載入；不複製或修改個人自訂字典，也不使用剪貼簿。可用 `python .\tests\tsf_privacy_test.py` 檢查建立測試資料時沒有讀取或複製個人自訂字典。另可執行 `python .\tests\tsf_mouse_test.py .\outputs\rust_ime_stage19.dll`，在不可見的獨立桌面驗證滑鼠選字、焦點取消，以及宿主自行繪製 UIElement 的情況。
+Rust 單元測試使用合成自訂詞條；比對倉頡候選順序時只讀取基本碼表。註冊過此輸入法且已備妥新版 DLL 後，可執行 `python .\tests\tsf_real_store_test.py`。此測試在獨立程序載入新版 DLL，以 Windows TSF 管理員、記憶體文字儲存、`work/` 內的碼表副本及合成詞條驗證輸入與重新載入；不複製或修改個人自訂字典，也不使用剪貼簿。可用 `python .\tests\tsf_privacy_test.py` 檢查建立測試資料時沒有讀取或複製個人自訂字典。另可執行 `python .\tests\tsf_mouse_test.py .\outputs\rust_ime_stage20.dll`，在不可見的獨立桌面驗證滑鼠選字、焦點取消，以及宿主自行繪製 UIElement 的情況。
+
+執行 `python .\tests\appcontainer_test.py` 可用臨時 AppContainer 和合成字典驗證沙盒 TSF；加上 `--lpac` 可測試有基本 COM／登錄讀取能力的 LPAC。測試會在 `work/` 暫時複製目前 Python 執行環境並授予該副本讀取權限，結束後移除測試資料及臨時 AppContainer 設定。若要驗證 x86 DLL，提供 x86 DLL、x64 字庫程序及 `--python-root` 指向 32 位元 Python；傳入 `--registered-dll` 可額外檢查正式 COM 載入和實際私人字典的拒絕存取，不讀取其內容。
 
 新版已註冊後，可執行 `python .\tests\tsf_uiless_activation_test.py`，使用 `work/` 內的合成字典驗證 Windows 在只接受 UIElement 的 TSF 執行緒啟用輸入法並處理中文組字。
 
