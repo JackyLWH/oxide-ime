@@ -1,10 +1,12 @@
 //! 使用原生 TSF composition 更新組字，並在單一編輯工作階段提交文字。
 use std::ptr;
 
+use crate::display_attribute::INPUT_ATTRIBUTE;
 use crate::engine::Edit;
 use crate::ffi::{
-    self, ComPtr, CompositionVtbl, ContextCompositionVtbl, ContextFullVtbl, ContextViewVtbl,
-    HResult, InsertAtSelectionVtbl, RangeVtbl, Raw, Rect, Selection,
+    self, CategoryMgrVtbl, ComPtr, CompositionVtbl, ContextCompositionVtbl, ContextFullVtbl,
+    ContextViewVtbl, HResult, InsertAtSelectionVtbl, PropertyVtbl, RangeVtbl, Raw, Rect, Selection,
+    Variant, VariantData,
 };
 
 const MAX_ORIGINAL_UTF16: usize = 8 * 1024 * 1024;
@@ -13,6 +15,8 @@ pub(crate) struct CompositionState {
     active: Raw,
     context: Raw,
     original: Vec<u16>,
+    display_atom: u32,
+    display_applied: bool,
 }
 
 impl CompositionState {
@@ -21,6 +25,8 @@ impl CompositionState {
             active: ptr::null_mut(),
             context: ptr::null_mut(),
             original: Vec::new(),
+            display_atom: 0,
+            display_applied: false,
         }
     }
     pub(crate) fn is_active(&self) -> bool {
@@ -130,6 +136,63 @@ unsafe fn set_range_text(range: Raw, cookie: u32, text: &[u16]) -> HResult {
     (ffi::vtable::<RangeVtbl>(range).set_text)(range, cookie, 0, data, text.len() as i32)
 }
 
+unsafe fn attribute_property(context: Raw) -> Result<ComPtr, HResult> {
+    let mut property = ptr::null_mut();
+    let hr = (ffi::vtable::<ContextFullVtbl>(context).get_property)(
+        context,
+        &ffi::GUID_PROP_ATTRIBUTE,
+        &mut property,
+    );
+    checked_ptr(hr, property)
+}
+
+unsafe fn apply_display_attribute(
+    state: *mut CompositionState,
+    context: Raw,
+    cookie: u32,
+    range: Raw,
+) {
+    if (*state).display_atom == 0 {
+        let Ok(manager) =
+            ffi::create_instance(&ffi::CLSID_TF_CategoryMgr, &ffi::IID_ITfCategoryMgr)
+        else {
+            return;
+        };
+        let mut atom = 0;
+        if (ffi::vtable::<CategoryMgrVtbl>(manager.0).register_guid)(
+            manager.0,
+            &INPUT_ATTRIBUTE,
+            &mut atom,
+        ) >= 0
+        {
+            (*state).display_atom = atom;
+        }
+    }
+    if (*state).display_atom == 0 {
+        return;
+    }
+    if let Ok(property) = attribute_property(context) {
+        let value = Variant {
+            kind: 3,
+            reserved: [0; 3],
+            data: VariantData {
+                storage: [(*state).display_atom as usize, 0],
+            },
+        }; // VT_I4
+        if (ffi::vtable::<PropertyVtbl>(property.0).set_value)(property.0, cookie, range, &value)
+            >= 0
+        {
+            (*state).display_applied = true;
+        }
+    }
+}
+
+unsafe fn clear_display_attribute(context: Raw, cookie: u32, range: Raw) {
+    if let Ok(property) = attribute_property(context) {
+        let _ = (ffi::vtable::<PropertyVtbl>(property.0).clear)(property.0, cookie, range);
+    }
+}
+
 unsafe fn caret_and_anchor(context: Raw, composition: Raw, cookie: u32) -> Option<Rect> {
     let range = composition_range(composition).ok()?;
     let caret = clone_range(range.0).ok()?;
@@ -221,6 +284,7 @@ unsafe fn finish(state: *mut CompositionState, cookie: u32) -> HResult {
     let composition = std::mem::replace(&mut (*state).active, ptr::null_mut());
     let context = std::mem::replace(&mut (*state).context, ptr::null_mut());
     (*state).original.clear();
+    (*state).display_applied = false;
     if composition.is_null() {
         return ffi::E_UNEXPECTED;
     }
@@ -311,6 +375,10 @@ pub(crate) unsafe fn apply(
                 }
                 return Err(hr);
             }
+            if let Ok(updated_range) = composition_range((*state).active) {
+                // 屬性只影響顯示；即使宿主不支援，也不能重複送出已寫入的字根。
+                apply_display_attribute(state, context, cookie, updated_range.0);
+            }
             Ok(caret_and_anchor(context, (*state).active, cookie))
         }
         Edit::Commit(text) => {
@@ -322,6 +390,11 @@ pub(crate) unsafe fn apply(
             let hr = set_range_text(range.0, cookie, &encoded);
             if hr < 0 {
                 return Err(hr);
+            }
+            if (*state).display_applied {
+                if let Ok(updated_range) = composition_range((*state).active) {
+                    clear_display_attribute(context, cookie, updated_range.0);
+                }
             }
             let anchor = caret_and_anchor(context, (*state).active, cookie);
             let _ = finish(state, cookie);
@@ -336,6 +409,11 @@ pub(crate) unsafe fn apply(
             let hr = set_range_text(range.0, cookie, &original);
             if hr < 0 {
                 return Err(hr);
+            }
+            if (*state).display_applied {
+                if let Ok(updated_range) = composition_range((*state).active) {
+                    clear_display_attribute(context, cookie, updated_range.0);
+                }
             }
             let anchor = if *edit == Edit::Cancel {
                 caret_and_anchor(context, (*state).active, cookie)
@@ -360,8 +438,12 @@ pub(crate) unsafe fn terminated(
     let active = std::mem::replace(&mut (*state).active, ptr::null_mut());
     let context = std::mem::replace(&mut (*state).context, ptr::null_mut());
     let original = std::mem::take(&mut (*state).original);
+    let display_applied = std::mem::replace(&mut (*state).display_applied, false);
     if let Ok(range) = composition_range(active) {
         let _ = set_range_text(range.0, cookie, &original);
+        if display_applied && !context.is_null() {
+            clear_display_attribute(context, cookie, range.0);
+        }
     }
     ffi::release(active);
     if !context.is_null() {
@@ -375,6 +457,7 @@ pub(crate) unsafe fn abandon(state: *mut CompositionState) {
     let active = std::mem::replace(&mut (*state).active, ptr::null_mut());
     let context = std::mem::replace(&mut (*state).context, ptr::null_mut());
     (*state).original.clear();
+    (*state).display_applied = false;
     if !active.is_null() {
         ffi::release(active);
     }

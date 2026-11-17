@@ -193,6 +193,7 @@ unsafe fn register_inner(path: &str) -> Result<(), HResult> {
             &ffi::GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
             &ffi::GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
             &ffi::GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+            &ffi::GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
         ] {
             let hr = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.0).register_category)(
                 category_mgr.0,
@@ -301,6 +302,7 @@ unsafe fn unregister_inner() -> Result<(), HResult> {
         return Err(hr);
     }
     for category in [
+        &ffi::GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
         &ffi::GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
         &ffi::GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
         &ffi::GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
@@ -327,6 +329,20 @@ unsafe fn unregister_inner() -> Result<(), HResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_attribute_category_matches_update_script() {
+        let expected = ffi::Guid::new(
+            0x046b8c80,
+            0x1647,
+            0x40f7,
+            [0x9b, 0x21, 0xb9, 0x3b, 0x81, 0xaa, 0xbc, 0x1b],
+        );
+        assert_eq!(
+            unsafe { ffi::GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER },
+            expected
+        );
+    }
 
     #[test]
     fn uielement_category_matches_update_script() {

@@ -12,6 +12,8 @@ pub const E_NOTIMPL: HResult = 0x80004001u32 as i32;
 pub const E_NOINTERFACE: HResult = 0x80004002u32 as i32;
 pub const E_POINTER: HResult = 0x80004003u32 as i32;
 pub const E_UNEXPECTED: HResult = 0x8000ffffu32 as i32;
+pub const E_INVALIDARG: HResult = 0x80070057u32 as i32;
+pub const E_OUTOFMEMORY: HResult = 0x8007000eu32 as i32;
 pub const CLASS_E_NOAGGREGATION: HResult = 0x80040110u32 as i32;
 pub const CLASS_E_CLASSNOTAVAILABLE: HResult = 0x80040111u32 as i32;
 pub const RPC_E_CHANGED_MODE: HResult = 0x80010106u32 as i32;
@@ -159,8 +161,80 @@ pub struct ContextFullVtbl {
     pub get_start: usize,
     pub get_end: usize,
     pub get_active_view: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
-    pub before_document_mgr: [usize; 6],
+    pub before_property: [usize; 2],
+    pub get_property: unsafe extern "system" fn(Raw, *const Guid, *mut Raw) -> HResult,
+    pub before_document_mgr: [usize; 3],
     pub get_document_mgr: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
+}
+
+#[repr(C)]
+pub union VariantData {
+    pub long: i32,
+    pub storage: [usize; 2],
+}
+
+#[repr(C)]
+pub struct Variant {
+    pub kind: u16,
+    pub reserved: [u16; 3],
+    pub data: VariantData,
+}
+
+#[repr(C)]
+pub struct PropertyVtbl {
+    pub base: UnknownVtbl,
+    pub get_type: usize,
+    pub enum_ranges: usize,
+    pub get_value: unsafe extern "system" fn(Raw, u32, Raw, *mut Variant) -> HResult,
+    pub get_context: usize,
+    pub find_range: usize,
+    pub set_value_store: usize,
+    pub set_value: unsafe extern "system" fn(Raw, u32, Raw, *const Variant) -> HResult,
+    pub clear: unsafe extern "system" fn(Raw, u32, Raw) -> HResult,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct DisplayColor {
+    pub kind: i32,
+    pub value: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct DisplayAttribute {
+    pub text: DisplayColor,
+    pub background: DisplayColor,
+    pub line_style: i32,
+    pub bold_line: i32,
+    pub line_color: DisplayColor,
+    pub attribute: i32,
+}
+
+#[repr(C)]
+pub struct DisplayAttributeProviderVtbl {
+    pub base: UnknownVtbl,
+    pub enumerate: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
+    pub get_info: unsafe extern "system" fn(Raw, *const Guid, *mut Raw) -> HResult,
+}
+
+#[repr(C)]
+pub struct DisplayAttributeInfoVtbl {
+    pub base: UnknownVtbl,
+    pub get_guid: unsafe extern "system" fn(Raw, *mut Guid) -> HResult,
+    pub get_description: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
+    pub get_attribute: unsafe extern "system" fn(Raw, *mut DisplayAttribute) -> HResult,
+    pub set_attribute: unsafe extern "system" fn(Raw, *const DisplayAttribute) -> HResult,
+    pub reset: unsafe extern "system" fn(Raw) -> HResult,
+}
+
+#[repr(C)]
+pub struct EnumDisplayAttributeInfoVtbl {
+    pub base: UnknownVtbl,
+    pub clone_enum: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
+    pub next: unsafe extern "system" fn(Raw, u32, *mut Raw, *mut u32) -> HResult,
+    pub reset: unsafe extern "system" fn(Raw) -> HResult,
+    pub skip: unsafe extern "system" fn(Raw, u32) -> HResult,
 }
 
 #[repr(C)]
@@ -295,6 +369,8 @@ pub struct CategoryMgrVtbl {
         unsafe extern "system" fn(Raw, *const Guid, *const Guid, *const Guid) -> HResult,
     pub unregister_category:
         unsafe extern "system" fn(Raw, *const Guid, *const Guid, *const Guid) -> HResult,
+    pub before_register_guid: [usize; 9],
+    pub register_guid: unsafe extern "system" fn(Raw, *const Guid, *mut u32) -> HResult,
 }
 
 #[link(name = "uuid", kind = "static", modifiers = "-bundle")]
@@ -317,6 +393,11 @@ extern "system" {
     pub static GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT: Guid;
     pub static GUID_TFCAT_TIPCAP_UIELEMENTENABLED: Guid;
     pub static GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT: Guid;
+    pub static GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER: Guid;
+    pub static GUID_PROP_ATTRIBUTE: Guid;
+    pub static IID_ITfDisplayAttributeProvider: Guid;
+    pub static IID_ITfDisplayAttributeInfo: Guid;
+    pub static IID_IEnumTfDisplayAttributeInfo: Guid;
     pub static IID_ITfUIElementMgr: Guid;
     pub static IID_ITfUIElement: Guid;
     pub static IID_ITfCandidateListUIElement: Guid;

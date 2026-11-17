@@ -9,10 +9,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::candidate_window::CandidateWindow;
 use crate::composition::{self, CompositionState};
 use crate::dictionary_store::DictionaryStore;
+use crate::display_attribute;
 use crate::engine::{Dictionary, Edit, Key, Session};
 use crate::ffi::{
-    self, CompositionSinkVtbl, ContextVtbl, EditSessionVtbl, Guid, HResult, KeyEventSinkVtbl,
-    KeyStrokeMgrVtbl, Raw, Rect, TextInputProcessorExVtbl, UnknownVtbl,
+    self, CompositionSinkVtbl, ContextVtbl, DisplayAttributeProviderVtbl, EditSessionVtbl, Guid,
+    HResult, KeyEventSinkVtbl, KeyStrokeMgrVtbl, Raw, Rect, TextInputProcessorExVtbl, UnknownVtbl,
 };
 use crate::language_bar::LanguageBar;
 use crate::toast_element::ToastUi;
@@ -49,6 +50,7 @@ struct TextService {
     processor_vtbl: *const TextInputProcessorExVtbl,
     key_sink_vtbl: *const KeyEventSinkVtbl,
     composition_sink_vtbl: *const CompositionSinkVtbl,
+    attribute_provider_vtbl: *const DisplayAttributeProviderVtbl,
     refs: AtomicU32,
     key_mgr: Raw,
     client_id: u32,
@@ -199,12 +201,22 @@ static COMPOSITION_SINK_VTBL: CompositionSinkVtbl = CompositionSinkVtbl {
     },
     terminated: on_composition_terminated,
 };
+static ATTRIBUTE_PROVIDER_VTBL: DisplayAttributeProviderVtbl = DisplayAttributeProviderVtbl {
+    base: UnknownVtbl {
+        query: attribute_query,
+        add_ref: attribute_add_ref,
+        release: attribute_release,
+    },
+    enumerate: attribute_enumerate,
+    get_info: attribute_get_info,
+};
 
 pub unsafe fn create(iid: *const Guid, out: *mut Raw) -> HResult {
     let service = Box::into_raw(Box::new(TextService {
         processor_vtbl: &PROCESSOR_VTBL,
         key_sink_vtbl: &KEY_SINK_VTBL,
         composition_sink_vtbl: &COMPOSITION_SINK_VTBL,
+        attribute_provider_vtbl: &ATTRIBUTE_PROVIDER_VTBL,
         refs: AtomicU32::new(1),
         key_mgr: ptr::null_mut(),
         client_id: 0,
@@ -244,6 +256,11 @@ unsafe fn composition_owner(this: Raw) -> *mut TextService {
         .sub(offset_of!(TextService, composition_sink_vtbl))
         .cast()
 }
+unsafe fn attribute_owner(this: Raw) -> *mut TextService {
+    (this as *mut u8)
+        .sub(offset_of!(TextService, attribute_provider_vtbl))
+        .cast()
+}
 
 unsafe extern "system" fn processor_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
     if out.is_null() {
@@ -263,6 +280,8 @@ unsafe extern "system" fn processor_query(this: Raw, iid: *const Guid, out: *mut
         *out = ptr::addr_of_mut!((*object).key_sink_vtbl).cast();
     } else if *iid == ffi::IID_ITfCompositionSink {
         *out = ptr::addr_of_mut!((*object).composition_sink_vtbl).cast();
+    } else if *iid == ffi::IID_ITfDisplayAttributeProvider {
+        *out = ptr::addr_of_mut!((*object).attribute_provider_vtbl).cast();
     } else {
         return ffi::E_NOINTERFACE;
     }
@@ -304,6 +323,25 @@ unsafe extern "system" fn composition_add_ref(this: Raw) -> u32 {
 }
 unsafe extern "system" fn composition_release(this: Raw) -> u32 {
     processor_release(composition_owner(this).cast())
+}
+unsafe extern "system" fn attribute_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
+    processor_query(attribute_owner(this).cast(), iid, out)
+}
+unsafe extern "system" fn attribute_add_ref(this: Raw) -> u32 {
+    processor_add_ref(attribute_owner(this).cast())
+}
+unsafe extern "system" fn attribute_release(this: Raw) -> u32 {
+    processor_release(attribute_owner(this).cast())
+}
+unsafe extern "system" fn attribute_enumerate(_this: Raw, out: *mut Raw) -> HResult {
+    display_attribute::enumerate(out)
+}
+unsafe extern "system" fn attribute_get_info(
+    _this: Raw,
+    guid: *const Guid,
+    out: *mut Raw,
+) -> HResult {
+    display_attribute::get_info(guid, out)
 }
 
 unsafe extern "system" fn activate(this: Raw, manager: Raw, client_id: u32) -> HResult {

@@ -2,12 +2,12 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $fixture = Join-Path $root 'work\update-fixture'
 New-Item -ItemType Directory -Force -Path (Join-Path $fixture 'outputs'), (Join-Path $fixture 'scripts') | Out-Null
-foreach ($name in @('rust_ime_current.dll', 'rust_ime_stage2.dll', 'rust_ime_stage3.dll', 'rust_ime_stage4.dll', 'rust_ime_stage5.dll', 'rust_ime_stage6.dll', 'rust_ime_stage7.dll', 'rust_ime_stage8.dll', 'rust_ime_stage9.dll', 'rust_ime_stage10.dll', 'rust_ime_stage11.dll', 'rust_ime_stage12.dll', 'rust_ime_stage13.dll', 'rust_ime_stage14.dll', 'rust_ime_stage14_x86.dll', 'rust_ime_stage15.dll', 'rust_ime_stage15_x86.dll', 'rust_ime_stage16.dll', 'rust_ime_stage16_x86.dll', 'rust_ime_stage17.dll', 'rust_ime_stage17_x86.dll')) {
+foreach ($name in @('rust_ime_current.dll', 'rust_ime_stage2.dll', 'rust_ime_stage3.dll', 'rust_ime_stage4.dll', 'rust_ime_stage5.dll', 'rust_ime_stage6.dll', 'rust_ime_stage7.dll', 'rust_ime_stage8.dll', 'rust_ime_stage9.dll', 'rust_ime_stage10.dll', 'rust_ime_stage11.dll', 'rust_ime_stage12.dll', 'rust_ime_stage13.dll', 'rust_ime_stage14.dll', 'rust_ime_stage14_x86.dll', 'rust_ime_stage15.dll', 'rust_ime_stage15_x86.dll', 'rust_ime_stage16.dll', 'rust_ime_stage16_x86.dll', 'rust_ime_stage17.dll', 'rust_ime_stage17_x86.dll', 'rust_ime_stage18.dll', 'rust_ime_stage18_x86.dll')) {
     Set-Content -LiteralPath (Join-Path $fixture "outputs\$name") -Value 'test' -Encoding utf8
 }
 $global:fakeOld = Join-Path $fixture 'outputs\rust_ime_stage2.dll'
-$global:fakeNew = Join-Path $fixture 'outputs\rust_ime_stage17.dll'
-$global:fakeNewX86 = Join-Path $fixture 'outputs\rust_ime_stage17_x86.dll'
+$global:fakeNew = Join-Path $fixture 'outputs\rust_ime_stage18.dll'
+$global:fakeNewX86 = Join-Path $fixture 'outputs\rust_ime_stage18_x86.dll'
 $global:fakeX86 = $null
 $global:x86FailuresRemaining = 0
 $global:fakeStage7 = Join-Path $fixture 'outputs\rust_ime_stage7.dll'
@@ -18,9 +18,11 @@ $global:failIconOnce = $false
 $global:failTrayOnce = $false
 $global:failUiOnce = $false
 $global:failImmersiveOnce = $false
+$global:failDisplayOnce = $false
 $global:fakeTrayExists = $false
 $global:fakeUiExists = $false
 $global:fakeImmersiveExists = $false
+$global:fakeDisplayExists = $false
 $global:fakeUserExists = $true
 $global:fakeUserDll = $global:fakeOld
 $global:trayChanges = 0
@@ -31,6 +33,7 @@ function Test-Path {
     if ($LiteralPath -like 'HKLM:*' -and $LiteralPath -like '*25504FB4-7BAB-4BC1-9C69-CF81890F0EF5*') { return $global:fakeTrayExists }
     if ($LiteralPath -like 'HKLM:*' -and $LiteralPath -like '*49D2F9CF-1F5E-11D7-A6D3-00065B84435C*') { return $global:fakeUiExists }
     if ($LiteralPath -like 'HKLM:*' -and $LiteralPath -like '*13A016DF-560B-46CD-947A-4C3AF1E0E35D*') { return $global:fakeImmersiveExists }
+    if ($LiteralPath -like 'HKLM:*' -and $LiteralPath -like '*046B8C80-1647-40F7-9B21-B93B81AABC1B*') { return $global:fakeDisplayExists }
     if ($LiteralPath -like 'HKLM:*') { return $true }
     if ($LiteralPath -like 'HKCU:*') { return $global:fakeUserExists }
     Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath
@@ -74,6 +77,9 @@ function Start-Process {
     } elseif ($ArgumentList -contains '/i:immersive') {
         if ($global:failImmersiveOnce) { $global:failImmersiveOnce = $false; return [pscustomobject]@{ ExitCode = 1 } }
         $global:fakeImmersiveExists = $ArgumentList -notcontains '/u'
+    } elseif ($ArgumentList -contains '/i:displayattribute') {
+        if ($global:failDisplayOnce) { $global:failDisplayOnce = $false; return [pscustomobject]@{ ExitCode = 1 } }
+        $global:fakeDisplayExists = $ArgumentList -notcontains '/u'
     } else {
         if ($global:failTrayOnce) { $global:failTrayOnce = $false; return [pscustomobject]@{ ExitCode = 1 } }
         $global:trayChanges++
@@ -110,6 +116,11 @@ if ($global:fakeUserExists) { throw '成功路徑未清理舊版使用者覆寫�
 if (-not $global:fakeTrayExists) { throw '更新後未啟用輸入指示器類別。' }
 if (-not $global:fakeUiExists) { throw '更新後未啟用 UIElement 類別。' }
 if (-not $global:fakeImmersiveExists) { throw '更新後未啟用沉浸式類別。' }
+if (-not $global:fakeDisplayExists) { throw '更新後未啟用顯示屬性類別。' }
+& $copy -Version stage17
+if ($global:fakeDisplayExists -or $global:fakeX86 -ne (Join-Path $fixture 'outputs\rust_ime_stage17_x86.dll')) { throw '回退時應移除顯示屬性類別並更新 32 位元 DLL。' }
+& $copy
+if (-not $global:fakeDisplayExists) { throw '重新更新時應恢復顯示屬性類別。' }
 & $copy -Version stage16
 if ($global:fakeX86 -ne (Join-Path $fixture 'outputs\rust_ime_stage16_x86.dll')) { throw '回退時未同步更新 32 位元 DLL。' }
 & $copy
@@ -151,7 +162,7 @@ if (-not $global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersi
 if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld) {
     throw '回退選項未還原兩個指向。'
 }
-if ($global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists) { throw '回退後未移除新版類別。' }
+if ($global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists -or $global:fakeDisplayExists) { throw '回退後未移除新版類別。' }
 $global:fakeServer = $global:fakeOld
 $global:fakeIcon = $global:fakeOld
 $global:failIconOnce = $true
@@ -160,35 +171,41 @@ catch { if ($_.Exception.Message -ne 'simulated write failure') { throw } }
 if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld) {
     throw '寫入失敗後未還原原有指向。'
 }
-if ($global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists) { throw '寫入失敗後未還原原有類別。' }
+if ($global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists -or $global:fakeDisplayExists) { throw '寫入失敗後未還原原有類別。' }
+$global:failDisplayOnce = $true
+try { & $copy; throw '模擬顯示屬性更新失敗未被回報。' }
+catch { if ($_.Exception.Message -notmatch 'displayattribute 類別失敗') { throw } }
+if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld -or $global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists -or $global:fakeDisplayExists) {
+    throw '顯示屬性更新失敗後未還原原有設定。'
+}
 $global:failUiOnce = $true
 try { & $copy; throw '模擬 UIElement 更新失敗未被回報。' }
 catch { if ($_.Exception.Message -notmatch 'uielement 類別失敗') { throw } }
-if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld -or $global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists) {
+if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld -or $global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists -or $global:fakeDisplayExists) {
     throw 'UIElement 更新失敗後未還原原有設定。'
 }
 $global:failImmersiveOnce = $true
 try { & $copy; throw '模擬沉浸式類別更新失敗未被回報。' }
 catch { if ($_.Exception.Message -notmatch 'immersive 類別失敗') { throw } }
-if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld -or $global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists) {
+if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld -or $global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists -or $global:fakeDisplayExists) {
     throw '沉浸式類別更新失敗後未還原原有設定。'
 }
 $global:failTrayOnce = $true
 try { & $copy; throw '模擬類別更新失敗未被回報。' }
 catch { if ($_.Exception.Message -notmatch 'tray 類別失敗') { throw } }
-if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld -or $global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists) {
+if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld -or $global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists -or $global:fakeDisplayExists) {
     throw '類別更新失敗時不應改變原有設定。'
 }
 $global:x86FailuresRemaining = 1
 try { & $copy; throw '模擬 32 位元更新失敗未被回報。' }
 catch { if ($_.Exception.Message -ne 'simulated x86 failure') { throw } }
-if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld -or $global:fakeX86 -or $global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists) {
+if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld -or $global:fakeX86 -or $global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists -or $global:fakeDisplayExists) {
     throw '32 位元更新失敗後未還原兩個架構及原有類別。'
 }
 $global:x86FailuresRemaining = 2
 try { & $copy; throw '模擬 32 位元回復失敗未被回報。' }
 catch { if ($_.Exception.Message -notmatch '部分設定未能回復：32 位元') { throw } }
-if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld -or $global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists) {
+if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld -or $global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists -or $global:fakeDisplayExists) {
     throw '32 位元回復失敗仍須嘗試還原 64 位元及原有類別。'
 }
 $global:rejectLegacyHelpers = $true

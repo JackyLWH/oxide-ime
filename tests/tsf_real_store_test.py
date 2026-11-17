@@ -45,6 +45,14 @@ class Run(c.Structure):
     _fields_ = [("count", ULONG), ("kind", LONG)]
 
 
+class VariantData(c.Union):
+    _fields_ = [("long", LONG), ("storage", c.c_size_t * 2)]
+
+
+class Variant(c.Structure):
+    _fields_ = [("kind", c.c_uint16), ("reserved", c.c_uint16 * 3), ("data", VariantData)]
+
+
 def guid(text):
     return Guid.from_buffer_copy(uuid.UUID(text).bytes_le)
 
@@ -88,6 +96,79 @@ ITEXTINPUTPROCESSOR = guid("aa80e7f7-2021-11d2-93e0-0060b067b86e")
 IKEYEVENTSINK = guid("aa80e7f5-2021-11d2-93e0-0060b067b86e")
 OUR_CLSID = guid("4bd0700e-5dd1-4310-a9d2-f3d579d54730")
 PROFILE = guid("21a75529-20a1-4cf2-b7d8-1bb94267e1c9")
+EDIT_SESSION = guid("aa80e803-2021-11d2-93e0-0060b067b86e")
+DISPLAY_PROPERTY = guid("34b45670-7526-11d2-a147-00105a2799b5")
+INPUT_ATTRIBUTE = guid("240e3ecc-a260-41cf-985a-e17252572803")
+
+
+class ReadDisplayAttribute:
+    """由 TSF 真正的讀取工作階段檢查第一個字的顯示屬性。"""
+    def __init__(self, context, offset=0):
+        self.context = context
+        self.offset = offset
+        self.refs = 1
+        self.result = None
+        self.error = None
+        methods = [
+            (HR, [c.POINTER(Guid), PPTR], self.query),
+            (ULONG, [], self.add_ref),
+            (ULONG, [], self.release),
+            (HR, [DWORD], self.read),
+        ]
+        self.callbacks = [WIN(restype, PTR, *args)(fn) for restype, args, fn in methods]
+        self.table = (PTR * len(methods))(*[c.cast(fn, PTR).value for fn in self.callbacks])
+        self.obj = Obj(c.cast(self.table, c.POINTER(PTR)))
+        self.ptr = c.cast(c.pointer(self.obj), PTR)
+
+    def query(self, this, iid, out):
+        out[0] = None
+        if bytes(iid.contents) not in (bytes(IUNKNOWN), bytes(EDIT_SESSION)):
+            return E_NOINTERFACE
+        out[0] = this
+        self.refs += 1
+        return S_OK
+
+    def add_ref(self, this):
+        self.refs += 1
+        return self.refs
+
+    def release(self, this):
+        self.refs -= 1
+        return self.refs
+
+    def read(self, this, cookie):
+        prop, text_range = PTR(), PTR()
+        try:
+            checked("Get display property", call(self.context, 12, [c.POINTER(Guid), PPTR], c.byref(DISPLAY_PROPERTY), c.byref(prop)))
+            checked("Get start", call(self.context, 7, [DWORD, PPTR], cookie, c.byref(text_range)))
+            moved = LONG()
+            checked("Expand range", call(text_range, 9, [DWORD, LONG, c.POINTER(LONG), PTR], cookie, self.offset + 1, c.byref(moved), None))
+            if moved.value != self.offset + 1:
+                raise RuntimeError("無法讀取指定字元的顯示屬性")
+            if self.offset:
+                checked("Shift range start", call(text_range, 8, [DWORD, LONG, c.POINTER(LONG), PTR], cookie, self.offset, c.byref(moved), None))
+                if moved.value != self.offset:
+                    raise RuntimeError("無法定位指定字元")
+            value = Variant()
+            checked("Get display value", call(prop, 5, [DWORD, PTR, c.POINTER(Variant)], cookie, text_range, c.byref(value)))
+            self.result = (value.kind, value.data.long)
+            return S_OK
+        except Exception as error:
+            self.error = error
+            return E_FAIL
+        finally:
+            release(text_range)
+            release(prop)
+
+    def get(self, client):
+        result = HR()
+        checked("Request display read", call(self.context, 3, [DWORD, PTR, DWORD, c.POINTER(HR)], client, self.ptr, 3, c.byref(result)))
+        if self.error:
+            raise self.error
+        checked("Display read result", result.value)
+        if self.result is None:
+            raise RuntimeError("顯示屬性讀取工作階段未執行")
+        return self.result
 
 
 class MemoryTextStore:
@@ -349,7 +430,7 @@ def run_with_fixture(dll_path):
 
 
 def main():
-    dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/rust_ime_stage17.dll").resolve()
+    dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/rust_ime_stage18.dll").resolve()
     version = re.fullmatch(r"rust_ime_stage(\d+)\.dll", dll_path.name.lower())
     stage = int(version.group(1)) if version else 0
     stage5 = "--stage5" in sys.argv or stage >= 5
@@ -460,15 +541,32 @@ def main():
     press(0x41)
     if store.content() != "日":
         raise RuntimeError("組字預編輯文字不正確")
+    if stage >= 18:
+        kind, atom = ReadDisplayAttribute(context).get(client.value)
+        if kind != 3 or not atom:
+            raise RuntimeError("組字文字未套用 TSF 顯示屬性")
+        category = create_com(ole, "a4b544a1-438d-4b41-9325-869523e2d6c7", "c3acefb5-f69d-4905-938f-fcadcf4be830")
+        resolved = Guid()
+        checked("Resolve display atom", call(category, 15, [DWORD, c.POINTER(Guid)], atom, c.byref(resolved)))
+        release(category)
+        if bytes(resolved) != bytes(INPUT_ATTRIBUTE):
+            raise RuntimeError("組字顯示屬性並非輸入法的底線屬性")
     # 既有組字的候選上屏失敗後，可再次選字；原組字不應被清除。
     store.fail_write_once = True
     if key_event(4, 0x32) != 1 or key_event(6, 0x32) != 0 or store.content() != "日":
         raise RuntimeError("候選寫入失敗時未保留原組字")
     if store.fail_write_once:
         raise RuntimeError("未觸發預期的候選寫入失敗")
+    if stage >= 18 and ReadDisplayAttribute(context).get(client.value) != (3, atom):
+        raise RuntimeError("候選寫入失敗後，原本的組字底線不應消失")
     press(0x32)
     if store.content() != "曰":
         raise RuntimeError("第二候選提交不正確")
+    if stage >= 18:
+        kind, _ = ReadDisplayAttribute(context).get(client.value)
+        if kind != 0:
+            raise RuntimeError("候選提交後仍保留組字底線屬性")
+        print("PASS: TSF 組字底線屬性已套用，提交後已清除。", flush=True)
     print("編輯鎖及寫入失敗：原文字與組字狀態均正確保留。", flush=True)
     store.start, store.end = 0, 1
     checked("OnSelectionChange", call(store.sink, 4, []))
@@ -483,6 +581,8 @@ def main():
     press(0x42)
     if store.content() != "曰日月":
         raise RuntimeError("多碼預編輯不正確")
+    if stage >= 18 and any(ReadDisplayAttribute(context, offset).get(client.value) != (3, atom) for offset in (1, 2)):
+        raise RuntimeError("多碼組字的每個字根均應保留底線")
     press(0x1b)
     if store.content() != "曰":
         raise RuntimeError("Escape 未取消組字")
@@ -522,6 +622,8 @@ def main():
     press(0x1b)
     if store.content() != "曰昌":
         raise RuntimeError("取消組字未還原選取文字")
+    if stage >= 18 and ReadDisplayAttribute(context).get(client.value)[0] != 0:
+        raise RuntimeError("取消組字後，還原文字不應保留組字底線")
     store.start = store.end = len(store.text)
     checked("OnSelectionChange", call(store.sink, 4, []))
 

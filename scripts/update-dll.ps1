@@ -1,7 +1,7 @@
 #requires -RunAsAdministrator
 param(
-    [ValidateSet('stage17', 'stage16', 'stage15', 'stage14', 'stage13', 'stage12', 'stage11', 'stage10', 'stage9', 'stage8', 'stage7', 'stage6', 'stage5', 'stage4', 'stage3', 'stage2', 'current')]
-    [string]$Version = 'stage17'
+    [ValidateSet('stage18', 'stage17', 'stage16', 'stage15', 'stage14', 'stage13', 'stage12', 'stage11', 'stage10', 'stage9', 'stage8', 'stage7', 'stage6', 'stage5', 'stage4', 'stage3', 'stage2', 'current')]
+    [string]$Version = 'stage18'
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'x86-registry.ps1')
@@ -31,6 +31,7 @@ $profile = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D547
 $trayCategory = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\Category\Category\{25504FB4-7BAB-4BC1-9C69-CF81890F0EF5}\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}'
 $uiCategory = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\Category\Category\{49D2F9CF-1F5E-11D7-A6D3-00065B84435C}\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}'
 $immersiveCategory = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\Category\Category\{13A016DF-560B-46CD-947A-4C3AF1E0E35D}\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}'
+$displayCategory = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\Category\Category\{046B8C80-1647-40F7-9B21-B93B81AABC1B}\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}'
 if (-not (Test-Path -LiteralPath $server) -or -not (Test-Path -LiteralPath $profile)) {
     throw '找不到 rust-ime 原本的 COM 或 TSF 註冊。'
 }
@@ -45,13 +46,16 @@ $oldUi = Test-Path -LiteralPath $uiCategory
 $newUi = $stage -ge 5
 $oldImmersive = Test-Path -LiteralPath $immersiveCategory
 $newImmersive = $stage -ge 7
+$oldDisplay = Test-Path -LiteralPath $displayCategory
+$newDisplay = $stage -ge 18
 # 目前版本支援全部類別，更新或回退時不必依賴其他歷史 DLL。
-$capabilityDll = if ($oldTray -ne $newTray -or $oldUi -ne $newUi -or $oldImmersive -ne $newImmersive) {
-    (Resolve-Path -LiteralPath (Join-Path $outputs 'rust_ime_stage17.dll')).Path
+$capabilityDll = if ($oldTray -ne $newTray -or $oldUi -ne $newUi -or $oldImmersive -ne $newImmersive -or $oldDisplay -ne $newDisplay) {
+    (Resolve-Path -LiteralPath (Join-Path $outputs 'rust_ime_stage18.dll')).Path
 } else { $null }
 $trayChanged = $false
 $uiChanged = $false
 $immersiveChanged = $false
+$displayChanged = $false
 $x86Changed = $false
 function Set-Capability([bool]$Enabled, [string]$Name, [string]$Dll) {
     $argsList = @('/s', '/n')
@@ -74,6 +78,10 @@ try {
         Set-Capability $newImmersive 'immersive' $capabilityDll
         $immersiveChanged = $true
     }
+    if ($oldDisplay -ne $newDisplay) {
+        Set-Capability $newDisplay 'displayattribute' $capabilityDll
+        $displayChanged = $true
+    }
     Set-Item -LiteralPath $server -Value $newDll
     Set-ItemProperty -LiteralPath $profile -Name IconFile -Value $newDll
     if ($oldX86 -ne $newX86) {
@@ -89,6 +97,9 @@ try {
     }
     try { Set-Item -LiteralPath $server -Value $oldDll } catch { $rollbackErrors.Add("64 位元：$($_.Exception.Message)") }
     try { Set-ItemProperty -LiteralPath $profile -Name IconFile -Value $oldIcon } catch { $rollbackErrors.Add("圖標：$($_.Exception.Message)") }
+    if ($displayChanged) {
+        try { Set-Capability $oldDisplay 'displayattribute' $capabilityDll } catch { $rollbackErrors.Add("組字底線：$($_.Exception.Message)") }
+    }
     if ($immersiveChanged) {
         try { Set-Capability $oldImmersive 'immersive' $capabilityDll } catch { $rollbackErrors.Add("沉浸式：$($_.Exception.Message)") }
     }

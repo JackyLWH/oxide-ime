@@ -141,7 +141,19 @@ void run_test(bool registered, wchar_t const* dll_path) {
 
     if (registered) {
         if (!GetModuleHandleW(dll_path)) throw std::runtime_error("沉浸式執行緒未載入已註冊的 DLL");
+        constexpr GUID attribute_id{0x240e3ecc, 0xa260, 0x41cf, {0x98, 0x5a, 0xe1, 0x72, 0x52, 0x57, 0x28, 0x03}};
+        com_ptr<ITfDisplayAttributeMgr> attributes;
+        check("ITfDisplayAttributeMgr", CoCreateInstance(CLSID_TF_DisplayAttributeMgr, nullptr,
+                                                         CLSCTX_INPROC_SERVER, IID_PPV_ARGS(attributes.put())));
+        com_ptr<ITfDisplayAttributeInfo> info;
+        CLSID owner{};
+        check("GetDisplayAttributeInfo", attributes->GetDisplayAttributeInfo(attribute_id, info.put(), &owner));
+        TF_DISPLAYATTRIBUTE style{};
+        check("GetAttributeInfo", info->GetAttributeInfo(&style));
+        if (owner != service_id || style.lsStyle != TF_LS_SOLID || style.fBoldLine || style.bAttr != TF_ATTR_INPUT)
+            throw std::runtime_error("已註冊的組字底線屬性不正確");
         std::puts("PASS: Windows 在沉浸式 XAML 執行緒載入已註冊的輸入法。");
+        std::puts("PASS: Windows 能取得已註冊的組字實線顯示屬性。");
     } else {
         com_ptr<ITfDocumentMgr> document;
         check("GetFocus", thread->GetFocus(document.put()));
