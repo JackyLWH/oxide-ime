@@ -105,54 +105,6 @@ class FakeKeyManager:
         return 0
 
 
-class UiSink:
-    def __init__(self):
-        self.refs = 1
-        self.opened = []
-        self.updated = []
-        self.closed = []
-        self.callbacks = [
-            t.WIN(t.HR, t.PTR, c.POINTER(t.Guid), t.PPTR)(self.query),
-            t.WIN(t.ULONG, t.PTR)(self.add_ref),
-            t.WIN(t.ULONG, t.PTR)(self.release),
-            t.WIN(t.HR, t.PTR, t.DWORD, c.POINTER(t.LONG))(self.begin),
-            t.WIN(t.HR, t.PTR, t.DWORD)(self.update),
-            t.WIN(t.HR, t.PTR, t.DWORD)(self.end),
-        ]
-        self.table = (t.PTR * len(self.callbacks))(*[c.cast(fn, t.PTR).value for fn in self.callbacks])
-        self.object = t.Obj(c.cast(self.table, c.POINTER(t.PTR)))
-        self.ptr = c.cast(c.pointer(self.object), t.PTR)
-
-    def query(self, this, iid, out):
-        if bytes(iid.contents) not in (bytes(t.IUNKNOWN), bytes(t.guid("ea1ea136-19df-11d7-a6d2-00065b84435c"))):
-            out[0] = None
-            return t.E_NOINTERFACE
-        out[0] = this
-        self.refs += 1
-        return 0
-
-    def add_ref(self, this):
-        self.refs += 1
-        return self.refs
-
-    def release(self, this):
-        self.refs -= 1
-        return self.refs
-
-    def begin(self, this, element_id, show):
-        self.opened.append(element_id)
-        show[0] = 0
-        return 0
-
-    def update(self, this, element_id):
-        self.updated.append(element_id)
-        return 0
-
-    def end(self, this, element_id):
-        self.closed.append(element_id)
-        return 0
-
-
 def worker(dll_path, ui_less=False):
     desktop = u.CreateDesktopW(f"rust-ime-mouse-{uuid.uuid4()}", None, None, 0, 0xF01FF, None)
     if not desktop or not u.SetThreadDesktop(desktop):
@@ -195,7 +147,7 @@ def worker(dll_path, ui_less=False):
     if ui_less:
         hr, source = t.query(manager, t.guid("4ea48a35-60ae-446f-8fd6-e6a8d82459f7"))
         t.checked("Query source", hr)
-        ui_sink = UiSink()
+        ui_sink = t.UiElementSink()
         ui_sink_id = t.guid("ea1ea136-19df-11d7-a6d2-00065b84435c")
         t.checked("Advise UI sink", t.call(source, 3, [c.POINTER(t.Guid), t.PTR, c.POINTER(t.DWORD)],
                                             c.byref(ui_sink_id), ui_sink.ptr, c.byref(sink_cookie)))

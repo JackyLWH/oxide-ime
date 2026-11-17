@@ -101,6 +101,57 @@ DISPLAY_PROPERTY = guid("34b45670-7526-11d2-a147-00105a2799b5")
 INPUT_ATTRIBUTE = guid("240e3ecc-a260-41cf-985a-e17252572803")
 
 
+class UiElementSink:
+    """模擬自行繪製候選的宿主，記錄 TSF 的生命週期通知。"""
+
+    def __init__(self):
+        self.refs = 1
+        self.opened = []
+        self.updated = []
+        self.closed = []
+        methods = [
+            (HR, [c.POINTER(Guid), PPTR], self.query),
+            (ULONG, [], self.add_ref),
+            (ULONG, [], self.release),
+            (HR, [DWORD, c.POINTER(LONG)], self.begin),
+            (HR, [DWORD], self.update),
+            (HR, [DWORD], self.end),
+        ]
+        self.callbacks = [WIN(restype, PTR, *args)(fn) for restype, args, fn in methods]
+        self.table = (PTR * len(methods))(*[c.cast(fn, PTR).value for fn in self.callbacks])
+        self.object = Obj(c.cast(self.table, c.POINTER(PTR)))
+        self.ptr = c.cast(c.pointer(self.object), PTR)
+
+    def query(self, this, iid, out):
+        if bytes(iid.contents) not in (bytes(IUNKNOWN), bytes(guid("ea1ea136-19df-11d7-a6d2-00065b84435c"))):
+            out[0] = None
+            return E_NOINTERFACE
+        out[0] = this
+        self.refs += 1
+        return S_OK
+
+    def add_ref(self, this):
+        self.refs += 1
+        return self.refs
+
+    def release(self, this):
+        self.refs -= 1
+        return self.refs
+
+    def begin(self, this, element_id, show):
+        self.opened.append(element_id)
+        show[0] = 0
+        return S_OK
+
+    def update(self, this, element_id):
+        self.updated.append(element_id)
+        return S_OK
+
+    def end(self, this, element_id):
+        self.closed.append(element_id)
+        return S_OK
+
+
 class ReadDisplayAttribute:
     """由 TSF 真正的讀取工作階段檢查第一個字的顯示屬性。"""
     def __init__(self, context, offset=0):

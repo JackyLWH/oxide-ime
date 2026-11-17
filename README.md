@@ -85,7 +85,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\gen
 
 目前已登記鍵盤文字服務、系統匣、UIElement 及沉浸式能力；x86 和 x64 的獨立 XAML 測試均已驗證實際載入與輸入。登入／安全桌面需要另外實作和驗證安全模式；未經驗證前不宣告支援。部分程式可能自行處理鍵盤而不使用標準文字輸入介面，不能單靠登記保證相容。
 
-設計參考小狼毫 0.17.4 的獨立 [WeaselServer](https://github.com/rime/weasel/blob/0.17.4/WeaselServer/WeaselServerApp.cpp) 和[本機具名管道](https://github.com/rime/weasel/blob/0.17.4/WeaselIPC/PipeChannel.cpp)。以合成資料啟動真正的 AppContainer 和 LPAC 程序，已驗證 x64／x86 TSF 的組字、選字、長文、字典重載和斷線恢復；不同應用程式的 TSF 權限與自身輸入介面仍可能有差異。
+設計參考小狼毫 0.17.4 的獨立 [WeaselServer](https://github.com/rime/weasel/blob/0.17.4/WeaselServer/WeaselServerApp.cpp) 和[本機具名管道](https://github.com/rime/weasel/blob/0.17.4/WeaselIPC/PipeChannel.cpp)。以合成資料啟動真正的 AppContainer 和 LPAC 程序，已驗證 x64／x86 TSF 的組字、宿主接收候選通知和內容、選字、長文、字典重載和斷線恢復；不同應用程式的 TSF 權限與自身輸入介面仍可能有差異。
 
 Microsoft Store 第 20 版實測可組字並用數字選字，但候選框和 F4 選單當時未顯示。第 22 版修正了宿主自行繪製時缺少首次內容更新通知的問題，並已通過隔離 TSF 宿主測試；Microsoft Store 的實際視覺顯示仍待再次驗證。
 

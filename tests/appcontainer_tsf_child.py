@@ -131,6 +131,14 @@ def main():
     profiles = t.create_com(ole, "33c53a50-f456-4884-b049-85fd643ecfed", "71c6e74c-0f28-11d8-a82a-00065b84435c")
     client = t.DWORD()
     check("ActivateEx UIElement only", t.call(manager, 14, [c.POINTER(t.DWORD), t.DWORD], c.byref(client), 4))
+    hr, ui_source = t.query(manager, t.guid("4ea48a35-60ae-446f-8fd6-e6a8d82459f7"))
+    check("query UI source", hr)
+    hr, ui_manager = t.query(manager, t.guid("ea1ea135-19df-11d7-a6d2-00065b84435c"))
+    check("query UI manager", hr)
+    ui_sink = t.UiElementSink()
+    ui_sink_id = t.guid("ea1ea136-19df-11d7-a6d2-00065b84435c")
+    ui_cookie = t.DWORD()
+    check("advise UI sink", t.call(ui_source, 3, [c.POINTER(t.Guid), t.PTR, c.POINTER(t.DWORD)], c.byref(ui_sink_id), ui_sink.ptr, c.byref(ui_cookie)))
     document = t.PTR()
     check("document", t.call(manager, 5, [t.PPTR], c.byref(document)))
     store = t.MemoryTextStore()
@@ -158,12 +166,38 @@ def main():
     event(4, 0x10)
     if event(5, 0x10) != 1 or event(7, 0x10) != 0:
         raise RuntimeError("Shift 未能切換中文")
+    previous_opened, previous_updates = len(ui_sink.opened), len(ui_sink.updated)
     press(ord("A"))
     if store.content() != "日":
         raise RuntimeError("倉頡組字文字不正確")
+    if len(ui_sink.opened) != previous_opened + 1 or ui_sink.opened[-1] not in ui_sink.updated[previous_updates:]:
+        raise RuntimeError("沙盒宿主沒有收到首次候選顯示和內容更新")
+    candidate_id = ui_sink.opened[-1]
+    element = t.PTR()
+    check("candidate UI element", t.call(ui_manager, 6, [t.DWORD, t.PPTR], candidate_id, c.byref(element)))
+    hr, candidates = t.query(element, t.guid("85fad185-58ce-497a-9460-355366b64b9a"))
+    check("candidate list", hr)
+    count = t.DWORD()
+    check("candidate count", t.call(candidates, 9, [c.POINTER(t.DWORD)], c.byref(count)))
+    if count.value < 2:
+        raise RuntimeError("沙盒宿主收到的候選數量不正確")
+    value = t.PTR()
+    check("first candidate", t.call(candidates, 11, [t.DWORD, t.PPTR], 0, c.byref(value)))
+    oleauto = c.WinDLL("oleaut32")
+    oleauto.SysStringLen.argtypes = [t.PTR]
+    oleauto.SysStringLen.restype = t.ULONG
+    oleauto.SysFreeString.argtypes = [t.PTR]
+    first = c.wstring_at(value, oleauto.SysStringLen(value))
+    oleauto.SysFreeString(value)
+    t.release(candidates)
+    t.release(element)
+    if first != "日":
+        raise RuntimeError("沙盒宿主收到的首個候選不正確")
     press(ord("2"))
     if store.content() != "曰":
         raise RuntimeError(f"第二候選未能上屏，測試文字：{store.content()!r}")
+    if candidate_id not in ui_sink.closed:
+        raise RuntimeError("選字後沙盒宿主未收到候選結束通知")
 
     # 詞條更改前已顯示的候選仍須完整提交；下次組字才採用新版。
     press(ord("Z"))
@@ -180,7 +214,10 @@ def main():
     if not store.content().endswith("即時更新詞條"):
         raise RuntimeError("沙盒內的既有程序未採用更新後字典")
 
+    previous_opened, previous_updates = len(ui_sink.opened), len(ui_sink.updated)
     press(0x73)
+    if len(ui_sink.opened) != previous_opened + 1 or ui_sink.opened[-1] not in ui_sink.updated[previous_updates:]:
+        raise RuntimeError("沙盒宿主沒有收到首次 F4 選單顯示和內容更新")
     press(ord("3"))  # 繁 → 簡
     press(0x73)
     press(ord("S"))
@@ -232,6 +269,9 @@ def main():
     check("pop", t.call(document, 5, [t.DWORD], 1))
     t.release(context)
     t.release(document)
+    check("unadvise UI sink", t.call(ui_source, 4, [t.DWORD], ui_cookie.value))
+    t.release(ui_source)
+    t.release(ui_manager)
     check("deactivate", t.call(manager, 4, []))
     t.release(proxy.processor)
     t.release(manager)
