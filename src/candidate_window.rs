@@ -273,8 +273,8 @@ extern "system" {
     fn GetTextExtentPoint32W(dc: Raw, text: *const u16, count: i32, size: *mut Size) -> i32;
     fn GetTextMetricsW(dc: Raw, metrics: *mut TextMetric) -> i32;
     fn CreateSolidBrush(color: u32) -> Raw;
-    fn AddFontMemResourceEx(data: Raw, size: u32, reserved: Raw, count: *mut u32) -> Raw;
-    fn RemoveFontMemResourceEx(handle: Raw) -> i32;
+    fn GetTextFaceW(dc: Raw, count: i32, face: *mut u16) -> i32;
+    fn GetFontData(dc: Raw, table: u32, offset: u32, data: Raw, bytes: u32) -> u32;
     fn CreatePen(style: i32, width: i32, color: u32) -> Raw;
     fn GetStockObject(index: i32) -> Raw;
     fn CreateRoundRectRgn(
@@ -333,14 +333,24 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
 }
 
-fn candidate_runs(text: &str, latin: Raw, cjk: Raw) -> Vec<(String, Raw)> {
+struct CandidateFont {
+    handle: Raw,
+    cmap: Vec<u8>,
+}
+
+impl Drop for CandidateFont {
+    fn drop(&mut self) {
+        unsafe { DeleteObject(self.handle) };
+    }
+}
+
+fn candidate_runs(text: &str, fonts: &[CandidateFont], fallback: Raw) -> Vec<(String, Raw)> {
     let mut runs: Vec<(String, Raw)> = Vec::new();
     for ch in text.chars() {
-        let selected = if font::supports(font::PRIMARY, ch) {
-            latin
-        } else {
-            cjk
-        };
+        let selected = fonts
+            .iter()
+            .find(|face| font::supports(&face.cmap, ch))
+            .map_or(fallback, |face| face.handle);
         if let Some((value, face)) = runs.last_mut() {
             if *face == selected {
                 value.push(ch);
@@ -774,13 +784,8 @@ pub(crate) struct CandidateWindow {
     window: Raw,
     font: Raw,
     page_font: Raw,
-    latin_font: Raw,
-    cjk_font: Raw,
-    latin_resource: Raw,
-    cjk_resource: Raw,
-    candidate_fonts_loaded: bool,
+    styled_fonts: Option<((i32, i32), Vec<CandidateFont>)>,
     anchor: Option<Rect>,
-    candidate_origin: Option<Point>,
     rounded: bool,
     model: Box<PaintModel>,
 }
@@ -798,13 +803,8 @@ impl CandidateWindow {
             window: ptr::null_mut(),
             font: ptr::null_mut(),
             page_font: ptr::null_mut(),
-            latin_font: ptr::null_mut(),
-            cjk_font: ptr::null_mut(),
-            latin_resource: ptr::null_mut(),
-            cjk_resource: ptr::null_mut(),
-            candidate_fonts_loaded: false,
+            styled_fonts: None,
             anchor: None,
-            candidate_origin: None,
             rounded: false,
             model: Box::new(PaintModel {
                 original_proc: 0,
@@ -873,7 +873,6 @@ impl CandidateWindow {
     pub(crate) fn reset(&mut self) {
         self.hide();
         self.anchor = None;
-        self.candidate_origin = None;
     }
 
     pub(crate) fn update(
@@ -966,7 +965,7 @@ impl CandidateWindow {
             let dpi = GetDeviceCaps(dc, LOGPIXELSY).max(1);
             let styled = matches!(content, WindowContent::Candidates(_) | WindowContent::Mode);
             if styled {
-                self.ensure_candidate_fonts(dc, dpi);
+                self.ensure_candidate_fonts(dc, dpi, if compact { 18 } else { 17 });
             }
             let scale = |n: i32| (n * dpi + 48) / 96;
             let margin_x = scale(if compact { 9 } else { 12 }).max(1);
@@ -980,19 +979,8 @@ impl CandidateWindow {
             let mut max_height = 0;
             for (value, selected) in items {
                 let groups = if styled {
-                    candidate_runs(
-                        value,
-                        if self.latin_font.is_null() {
-                            self.font
-                        } else {
-                            self.latin_font
-                        },
-                        if self.cjk_font.is_null() {
-                            self.font
-                        } else {
-                            self.cjk_font
-                        },
-                    )
+                    let (_, fonts) = self.styled_fonts.as_ref().expect("字型已初始化");
+                    candidate_runs(value, fonts, self.font)
                 } else {
                     vec![(value.clone(), self.font)]
                 };
@@ -1065,6 +1053,19 @@ impl CandidateWindow {
             } else {
                 max_height + margin_y * 2
             };
+            if self.anchor.is_none() {
+                self.anchor = fallback_rect();
+            }
+            let Some(rect) = self.anchor else {
+                self.hide();
+                return;
+            };
+            let width = if matches!(content, WindowContent::Candidates(_)) {
+                monitor_work_area(rect)
+                    .map_or(width, |work| width.min((work.right - work.left).max(1)))
+            } else {
+                width
+            };
             if vertical {
                 for item in &mut paint_items {
                     item.rect.right = width - margin_x;
@@ -1097,18 +1098,7 @@ impl CandidateWindow {
             } else {
                 scale(4).max(2)
             };
-            if self.anchor.is_none() {
-                self.anchor = fallback_rect();
-            }
-            let Some(rect) = self.anchor else {
-                self.hide();
-                return;
-            };
-            let (x, y) = if let (WindowContent::Candidates(_), Some(origin)) =
-                (&content, self.candidate_origin)
-            {
-                (origin.x, origin.y)
-            } else if compact {
+            let (x, y) = if compact {
                 fit_above_right(rect, width, height)
             } else {
                 let gap = if matches!(content, WindowContent::Candidates(_)) {
@@ -1118,9 +1108,6 @@ impl CandidateWindow {
                 };
                 fit_to_monitor(rect, width, height, gap)
             };
-            if matches!(content, WindowContent::Candidates(_)) && self.candidate_origin.is_none() {
-                self.candidate_origin = Some(Point { x, y });
-            }
             let mut current = Rect::default();
             let exists = GetWindowRect(self.window, &mut current) != 0;
             let resized = !exists
@@ -1180,26 +1167,15 @@ impl CandidateWindow {
         }
     }
 
-    unsafe fn ensure_candidate_fonts(&mut self, dc: Raw, dpi: i32) {
-        if self.candidate_fonts_loaded {
+    unsafe fn ensure_candidate_fonts(&mut self, dc: Raw, dpi: i32, points: i32) {
+        if self
+            .styled_fonts
+            .as_ref()
+            .is_some_and(|(key, _)| *key == (dpi, points))
+        {
             return;
         }
-        self.candidate_fonts_loaded = true;
-        let mut count = 0;
-        self.latin_resource = AddFontMemResourceEx(
-            font::PRIMARY.as_ptr().cast_mut().cast(),
-            font::PRIMARY.len() as u32,
-            ptr::null_mut(),
-            &mut count,
-        );
-        count = 0;
-        self.cjk_resource = AddFontMemResourceEx(
-            font::FALLBACK.as_ptr().cast_mut().cast(),
-            font::FALLBACK.len() as u32,
-            ptr::null_mut(),
-            &mut count,
-        );
-        let height = -((18 * dpi.max(1) + 36) / 72);
+        let height = -((points * dpi + 36) / 72);
         let create = |face: &str, width| {
             CreateFontW(
                 height,
@@ -1241,12 +1217,51 @@ impl CandidateWindow {
             DeleteObject(normal);
             wider
         };
-        if !self.latin_resource.is_null() {
-            self.latin_font = create_wider("TeXGyreTermes");
-        }
-        if !self.cjk_resource.is_null() {
-            self.cjk_font = create_wider("TW-Kai");
-        }
+        let open = |names: &[&str]| {
+            for name in names {
+                let handle = create_wider(name);
+                if handle.is_null() {
+                    continue;
+                }
+                let mut font = CandidateFont {
+                    handle,
+                    cmap: Vec::new(),
+                };
+                let old = SelectObject(dc, handle);
+                if old.is_null() || old as isize == -1 {
+                    continue;
+                }
+                let mut face = [0; 64];
+                let count = GetTextFaceW(dc, face.len() as i32, face.as_mut_ptr());
+                let actual = String::from_utf16_lossy(
+                    &face[..face.iter().position(|&ch| ch == 0).unwrap_or(face.len())],
+                );
+                // GDI 在指定家族不存在時仍可能回傳一個替代字型。
+                if count > 0 && names.iter().any(|name| actual.eq_ignore_ascii_case(name)) {
+                    const CMAP: u32 = u32::from_le_bytes(*b"cmap");
+                    let bytes = GetFontData(dc, CMAP, 0, ptr::null_mut(), 0);
+                    if (1..=2_000_000).contains(&bytes) {
+                        font.cmap.resize(bytes as usize, 0);
+                        if GetFontData(dc, CMAP, 0, font.cmap.as_mut_ptr().cast(), bytes) != bytes {
+                            font.cmap.clear();
+                        }
+                    }
+                }
+                SelectObject(dc, old);
+                if !font.cmap.is_empty() {
+                    return Some(font);
+                }
+            }
+            None
+        };
+        let mut fonts = Vec::new();
+        fonts.extend(
+            open(&["TeXGyreTermes", "TeX Gyre Termes"]).or_else(|| open(&["Times New Roman"])),
+        );
+        fonts.extend(open(&["全字庫正楷體", "TW-Kai"]));
+        fonts.extend(open(&["KaiTi", "楷体", "SimKai"]));
+        fonts.extend(open(&["標楷體", "DFKai-SB"]));
+        self.styled_fonts = Some(((dpi, points), fonts));
     }
 
     unsafe fn ensure_window(&mut self) -> bool {
@@ -1343,18 +1358,6 @@ impl Drop for CandidateWindow {
             if !self.page_font.is_null() {
                 DeleteObject(self.page_font);
             }
-            if !self.latin_font.is_null() {
-                DeleteObject(self.latin_font);
-            }
-            if !self.cjk_font.is_null() {
-                DeleteObject(self.cjk_font);
-            }
-            if !self.latin_resource.is_null() {
-                RemoveFontMemResourceEx(self.latin_resource);
-            }
-            if !self.cjk_resource.is_null() {
-                RemoveFontMemResourceEx(self.cjk_resource);
-            }
         }
     }
 }
@@ -1423,7 +1426,7 @@ fn fit_vertical(anchor: Rect, height: i32, gap: i32, work: Rect) -> i32 {
     }
 }
 
-unsafe fn fit_to_monitor(anchor: Rect, width: i32, height: i32, gap: i32) -> (i32, i32) {
+unsafe fn monitor_work_area(anchor: Rect) -> Option<Rect> {
     let point = Point {
         x: anchor.left,
         y: anchor.bottom,
@@ -1435,15 +1438,17 @@ unsafe fn fit_to_monitor(anchor: Rect, width: i32, height: i32, gap: i32) -> (i3
         work: Rect::default(),
         flags: 0,
     };
-    if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
-        return (point.x, point.y.saturating_add(gap));
-    }
-    let x = point.x.clamp(
-        info.work.left,
-        (info.work.right - width).max(info.work.left),
-    );
-    let y = fit_vertical(anchor, height, gap, info.work);
-    (x, y)
+    (!monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0).then_some(info.work)
+}
+
+unsafe fn fit_to_monitor(anchor: Rect, width: i32, height: i32, gap: i32) -> (i32, i32) {
+    let Some(work) = monitor_work_area(anchor) else {
+        return (anchor.left, anchor.bottom.saturating_add(gap));
+    };
+    let x = anchor
+        .left
+        .clamp(work.left, (work.right - width).max(work.left));
+    (x, fit_vertical(anchor, height, gap, work))
 }
 
 unsafe fn fit_above_right(anchor: Rect, width: i32, height: i32) -> (i32, i32) {

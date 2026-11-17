@@ -47,7 +47,6 @@ extern "system" {
 #[link(name = "gdi32")]
 extern "system" {
     fn GetPixel(dc: Raw, x: i32, y: i32) -> u32;
-    fn GetTextFaceW(dc: Raw, capacity: i32, text: *mut u16) -> i32;
     fn GetObjectW(object: Raw, size: i32, data: Raw) -> i32;
 }
 #[link(name = "kernel32")]
@@ -247,63 +246,35 @@ fn candidate_window_shows_and_hides_without_activation() {
         let dc = GetDC(window.window);
         assert!(!dc.is_null());
         assert!(window.model.layered, "應啟用透明圓角繪製");
-        assert!(!window.latin_resource.is_null() && !window.cjk_resource.is_null());
-        for (face, requested, expected) in [
-            (window.latin_font, "TeXGyreTermes", "TeXGyreTermes"),
-            (window.cjk_font, "TW-Kai", "全字庫正楷體"),
-        ] {
-            assert!(!face.is_null());
+        let (key, fonts) = window.styled_fonts.as_ref().unwrap();
+        assert_eq!(*key, (GetDeviceCaps(dc, LOGPIXELSY), 17));
+        for font in fonts {
             let mut logical: LogFont = std::mem::zeroed();
             let size = std::mem::size_of::<LogFont>() as i32;
             assert_eq!(
-                GetObjectW(face, size, (&mut logical as *mut LogFont).cast()),
+                GetObjectW(font.handle, size, (&mut logical as *mut LogFont).cast()),
                 size
             );
             assert_eq!(logical.weight, 400, "候選字體應使用正常粗幼");
-            assert_eq!(
-                logical.height,
-                -((18 * GetDeviceCaps(dc, LOGPIXELSY) + 36) / 72)
-            );
-            let old = SelectObject(dc, face);
-            let mut name = [0u16; 128];
-            let length = GetTextFaceW(dc, name.len() as i32, name.as_mut_ptr());
-            let mut wider_metrics = TextMetric::default();
-            assert_ne!(GetTextMetricsW(dc, &mut wider_metrics), 0);
-            SelectObject(dc, old);
-            let actual = String::from_utf16_lossy(&name[..length.saturating_sub(1) as usize]);
-            assert_eq!(actual, expected);
-            let normal = CreateFontW(
-                logical.height,
-                0,
-                0,
-                0,
-                400,
-                0,
-                0,
-                0,
-                1,
-                0,
-                0,
-                4,
-                0,
-                wide(requested).as_ptr(),
-            );
-            assert!(!normal.is_null());
-            let old = SelectObject(dc, normal);
-            let mut normal_metrics = TextMetric::default();
-            assert_ne!(GetTextMetricsW(dc, &mut normal_metrics), 0);
-            SelectObject(dc, old);
-            DeleteObject(normal);
-            assert!(
-                wider_metrics.average_width > normal_metrics.average_width,
-                "候選字體應比原來稍闊"
-            );
+            assert_eq!(logical.height, -((17 * key.0 + 36) / 72));
         }
         assert!(window.model.strengthen_text, "候選文字應溫和加深");
         let runs = &window.model.items[0].runs;
         assert_eq!(runs.len(), 2);
-        assert_eq!(runs[0].font, window.latin_font);
-        assert_eq!(runs[1].font, window.cjk_font);
+        assert_eq!(
+            runs[0].font,
+            fonts
+                .iter()
+                .find(|face| font::supports(&face.cmap, '1'))
+                .map_or(window.font, |face| face.handle)
+        );
+        assert_eq!(
+            runs[1].font,
+            fonts
+                .iter()
+                .find(|face| font::supports(&face.cmap, '日'))
+                .map_or(window.font, |face| face.handle)
+        );
         ReleaseDC(window.window, dc);
         let surface = render_surface(&window.model).expect("無法繪製測試畫面");
         let dc = surface.dc;
@@ -471,14 +442,21 @@ fn candidate_window_shows_and_hides_without_activation() {
             );
             assert!(page.rect.left >= window.model.items[1].rect.right);
         }
-        UpdateWindow(window.window);
-        let gdi_before = GetGuiResources(GetCurrentProcess(), 0);
-        for page in 0..200 {
-            window.update(&candidates, page % 3, None);
-            UpdateWindow(window.window);
-        }
-        let gdi_after = GetGuiResources(GetCurrentProcess(), 0);
-        assert!(gdi_before > 0 && gdi_after <= gdi_before + 1);
+        let stress_pages = |window: &mut CandidateWindow| {
+            for page in 0..200 {
+                window.update(&candidates, page % 3, None);
+                UpdateWindow(window.window);
+            }
+            GdiFlush();
+            GetGuiResources(GetCurrentProcess(), 0)
+        };
+        // 先用相同頁碼走一輪，讓 Windows 字型和分層視窗快取進入穩定狀態。
+        let gdi_before = stress_pages(&mut window);
+        let gdi_after = stress_pages(&mut window);
+        assert!(
+            gdi_before > 0 && gdi_after <= gdi_before + 1,
+            "GDI 物件數 {gdi_before} → {gdi_after}"
+        );
         assert_eq!(window.model.show_events.get(), initial_show_events);
         assert_eq!(window.model.hide_events.get(), initial_hide_events);
         let original = format!("{}\n第二行", "長".repeat(30));
@@ -491,6 +469,23 @@ fn candidate_window_shows_and_hides_without_activation() {
         let displayed = String::from_utf16_lossy(&text[..len as usize]);
         assert!(displayed.contains('…'));
         assert!(!displayed.contains('\n') && !displayed.contains(&original));
+        let work = monitor_work_area(initial_rect).expect("找不到測試螢幕");
+        let edge_anchor = Rect {
+            left: work.right - 32,
+            right: work.right - 31,
+            top: work.top + 30,
+            bottom: work.top + 50,
+        };
+        window.reset();
+        window.update(&changed, 0, Some(edge_anchor));
+        let mut narrow = Rect::default();
+        assert_ne!(GetWindowRect(window.window, &mut narrow), 0);
+        window.update(&long, 0, None);
+        let mut wide = Rect::default();
+        assert_ne!(GetWindowRect(window.window, &mut wide), 0);
+        assert!(wide.left < narrow.left && wide.left >= work.left && wide.right <= work.right);
+        assert_eq!(wide.top, narrow.top);
+        window.reset();
         let switches = [
             SwitchView {
                 name: "同音搜尋",
@@ -544,7 +539,7 @@ fn candidate_window_shows_and_hides_without_activation() {
         let len = GetWindowTextW(window.window, text.as_mut_ptr(), text.len() as i32);
         assert_eq!(String::from_utf16_lossy(&text[..len as usize]), "中");
         assert!(window.model.corner_diameter > 0);
-        assert_eq!(window.model.items[0].runs[0].font, window.cjk_font);
+        assert_eq!(window.styled_fonts.as_ref().unwrap().0 .1, 18);
         capture_if_requested(&window, "stage18-toast.bmp");
         let mut toast_rect = Rect::default();
         assert_ne!(GetWindowRect(window.window, &mut toast_rect), 0);
@@ -562,7 +557,7 @@ fn candidate_window_shows_and_hides_without_activation() {
             let len = GetWindowTextW(window.window, text.as_mut_ptr(), text.len() as i32);
             assert_eq!(String::from_utf16_lossy(&text[..len as usize]), label);
             assert!(window.model.corner_diameter > 0);
-            assert_eq!(window.model.items[0].runs[0].font, window.cjk_font);
+            assert_eq!(window.styled_fonts.as_ref().unwrap().0 .1, 18);
             let mut rect = Rect::default();
             assert_ne!(GetWindowRect(window.window, &mut rect), 0);
             assert!(rect.left >= 101 && rect.bottom <= 100);

@@ -1,7 +1,4 @@
-//! 依字型自身的 Unicode cmap 選擇候選字型，不變更系統字型設定。
-
-pub(crate) static PRIMARY: &[u8] = include_bytes!("../assets/fonts/texgyretermes-regular.otf");
-pub(crate) static FALLBACK: &[u8] = include_bytes!("../assets/fonts/TW-Kai.ttf");
+//! 讀取 Windows 所選字型的 Unicode cmap，支援補充平面的字元。
 
 fn u16_at(data: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes(
@@ -13,19 +10,6 @@ fn u32_at(data: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes(
         data.get(at..at.checked_add(4)?)?.try_into().ok()?,
     ))
-}
-
-fn cmap(data: &[u8]) -> Option<&[u8]> {
-    let count = usize::from(u16_at(data, 4)?);
-    for index in 0..count {
-        let record = 12usize.checked_add(index.checked_mul(16)?)?;
-        if data.get(record..record.checked_add(4)?)? == b"cmap" {
-            let start = usize::try_from(u32_at(data, record + 8)?).ok()?;
-            let length = usize::try_from(u32_at(data, record + 12)?).ok()?;
-            return data.get(start..start.checked_add(length)?);
-        }
-    }
-    None
 }
 
 fn format4(table: &[u8], code: u32) -> Option<bool> {
@@ -84,8 +68,7 @@ fn format12(table: &[u8], code: u32) -> Option<bool> {
     Some(false)
 }
 
-pub(crate) fn supports(data: &[u8], ch: char) -> bool {
-    let Some(cmap) = cmap(data) else { return false };
+pub(crate) fn supports(cmap: &[u8], ch: char) -> bool {
     let Some(count) = u16_at(cmap, 2) else {
         return false;
     };
@@ -116,19 +99,4 @@ pub(crate) fn supports(data: &[u8], ch: char) -> bool {
         }
     }
     false
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn selected_fonts_cover_the_expected_characters() {
-        assert!(supports(PRIMARY, 'A'));
-        assert!(supports(PRIMARY, '1'));
-        assert!(!supports(PRIMARY, '日'));
-        assert!(supports(FALLBACK, '日'));
-        assert!(supports(FALLBACK, '月'));
-        assert!(!supports(&[], 'A'));
-    }
 }
