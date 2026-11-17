@@ -491,7 +491,7 @@ def run_with_fixture(dll_path):
 
 
 def main():
-    dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/rust_ime_stage28.dll").resolve()
+    dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/rust_ime_stage29.dll").resolve()
     version = re.fullmatch(r"rust_ime_stage(\d+)\.dll", dll_path.name.lower())
     stage = int(version.group(1)) if version else 0
     stage5 = "--stage5" in sys.argv or stage >= 5
