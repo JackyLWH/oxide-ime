@@ -1,0 +1,10 @@
+# 粵拼同音資料
+
+這些資料是原 RIME 現用同音功能的公開字音與排序資料；不包含自訂詞典或剪貼簿內容。Rust 輸入引擎使用資料本身，不執行 Lua 或依賴 RIME 程序。
+
+- `pronunciation.tsv`：字、完整粵拼及原讀音分類，來源為 [rime-cantonese 上游詞表](https://github.com/CanCLID/rime-cantonese-upstream)，採 CC BY 4.0；來源說明見 `pronunciation-source.md`。
+- `jyut6ping3.chars.dict.yaml` 和 `sorted_jyutping_no_tone.schema.yaml`：原 RIME 現用粵拼字典及拼寫規則的唯讀副本。
+- `common_chars.lua`：原 RIME 的香港用字綜合排名資料，只讀取字序，不執行 Lua。檔頭列出各來源及授權；Cifu 使用 GPL-3.0，香港外字資料使用 CC BY 4.0，授權文件隨附。
+- `native-order.tsv`：以合成自訂詞典及隔離 RIME 設定，依現用拼寫規則導出的粵拼查詢次序；每行依次為無調查詢碼、字、標準帶調讀音。共 53,750 筆，SHA-256 為 `dcdd71361d75ebcb50e67fed60fcad3e9c02a0f8b95164927dbb8cf46abd2f89`。
+
+上述來源從原 RIME 或舊維護工作區唯讀複製；導出時只向本專案 `work/` 內的隔離副本寫入。

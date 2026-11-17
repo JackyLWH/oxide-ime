@@ -1,0 +1,123 @@
+# Rime schema settings
+# encoding: utf-8
+# 粵拼字典及拼寫規則：rime/rime-cantonese
+# 固定版本：259f0e48bba840c3a2e0d117539e96937f3d89bc
+# https://github.com/rime/rime-cantonese/blob/259f0e48bba840c3a2e0d117539e96937f3d89bc/jyut6ping3.schema.yaml
+
+schema:
+  schema_id: sorted_jyutping_no_tone
+  name: "粵拼同音查詢「帶調字典、無調搜尋」"
+  version: "2"
+
+engine:
+  translators:
+    - table_translator
+
+# 模糊音開關：取消相應行首 # 開啟，加返 # 關閉，重新部署後生效。
+# 官方可選模糊音原始預設關閉；目前已開 ng／零聲母、n→l、n/ng 及 t/k。
+# 標明「下兩行」嘅組別須一齊開／關；其餘以實際規則行有冇 # 為準。
+# Lua 同音搜尋直接讀取此處已啟用嘅 derive 規則；提示仍顯示標準帶調讀音。
+# 同音查詢只用完整無調音節；已註釋停用唔影響查音嘅手打容錯、簡拼及聲調字母規則。
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+  algebra:
+    # 取消下兩行註釋（移除 # 號），支援疑影交替： ng- 通 Ø-，Ø- 通 ng-
+    - derive/^ng([aeiou])/$1/
+    - derive/^([aeiou])/ng$1/
+
+    # 取消下行註釋，支援泥來合流： n- 併入 l- ，如「你」讀若「理」
+    - derive/^n(?!g)/l/
+
+    # 取消下行註釋，支援圓唇輔音合口韻缺位：韻母 o 之前 gw-, kw- 併入 g-, k- ，如「國」讀若「各」、「廓」讀若「確」
+    #- derive/^(g|k)wo/$1o/
+
+    # 取消下行註釋，支援獨立鼻音韻 ng 併入 m，如「吳」讀若「唔」
+    #- derive/^ng(?=\d)/m/
+
+    # 取消下兩行註釋，支援韻尾 -n、-ng 交替，如「恒生」讀若「痕身」
+    - derive/n(?=\d)/ng/
+    - derive/ng(?=\d)/n/
+
+    # 取消下兩行註釋，支援韻尾 –t、-k 交替，如「北」讀若「不」
+    - derive/t(?=\d)/k/
+    - derive/k(?=\d)/t/
+
+    # 取消下兩行註釋，支援韻尾 –m、-n 交替，如「點」讀 din2
+    #- derive/m(?=\d)/n/
+    #- derive/n(?=\d)/m/
+
+    # 取消下兩行註釋，支援韻尾 –p、-t 交替，如「碟」讀 dit2
+    #- derive/p(?=\d)/t/
+    #- derive/t(?=\d)/p/
+
+    # 以下 derive 會保留原拼法，再增加可接受拼法；例子唔代表改字嘅標準讀音。
+    # 已停用：只增加手打粵拼嘅別名，對目前自動查音候選冇影響。
+    # 元音開頭可加 q 作喉塞標記，例如「安」on1 亦可寫 qon1。
+    #- derive/^([aeiou])/q$1/
+
+    # 字首 j／jy 可寫成 y，例如「爺」je4 → ye4、「魚」jyu4 → yu4。
+    # - derive/^jy?([aeiou])/y$1/
+
+    # 字首 jyu 亦可省略 y，寫成 ju，例如「魚」jyu4 → ju4。
+    # - derive/^jyu/ju/
+
+    # 已停用：呢個省略 u 嘅手打容錯，對目前自動查音候選冇影響。
+    # yu 後面唔係 ng 或 k 時，可省略 u，例如「魚」jyu4 → jy4；配合前面規則亦可 yu4 → y4。
+    # 「容」衍生嘅 yung4、「玉」衍生嘅 yuk6 唔會按呢條規則縮成 yng4／yk6。
+    #- derive/yu(?!ng|k)/y/
+
+    # 已停用：呢個補 w 嘅手打容錯，對目前自動查音候選冇影響。
+    # gu／ku 嘅 u 後面唔係 ng 或 k 時，可加 w，例如「姑」gu1 → gwu1、「箍」ku1 → kwu1。
+    # 「公」gung1、「谷」guk1 唔會按呢條規則加入 w。
+    #- derive/(g|k)u(?!ng|k)/$1wu/
+
+    # 已停用：呢個 eoy 手打容錯，對目前自動查音候選冇影響。
+    # 聲調數字前嘅 eoi 可寫成 eoy，例如「水」seoi2 → seoy2。
+    #- derive/eoi(?=\d)/eoy/
+
+    # eo 可寫成 oe，例如「居」geoi1 → goei1；呢個係拼寫容錯，唔係改讀音。
+    # - derive/eo/oe/
+
+    # oe 可寫成 eo，例如「靴」hoe1 → heo1；同上一條一齊容許兩種拼法。
+    # - derive/oe/eo/
+
+    # 聲調數字前嘅 aa 可縮成 a，例如「家」gaa1 → ga1；gaan1 嘅 aa 後面仲有 n，唔會縮短。
+    # - derive/aa(?=\d)/a/
+
+    # 去掉聲調數字，容許無調輸入，例如「日」jat6 → jat。
+    - derive/\d//
+
+    # 已停用：本方案唔用粵拼簡拼查字。
+    # 只保留首個英文字母作簡拼，例如「我」ngo5 → n；本方案同音搜尋唔使用簡拼。
+    #- abbrev/^([a-z]).+$/$1/
+
+    # 以下 xform 已停用：只供手打粵拼輸入聲調，本方案同音搜尋唔會使用。
+    # 普通 z 搜尋仍然無調；後綴 x 仍然按來源字嘅標準帶調讀音逐個查。
+    # 陰平：聲調 1 改用一個 v，例如「詩」si1 → siv。
+    #- xform/1/v/
+
+    # 陽平：聲調 4 改用兩個 v，例如「時」si4 → sivv。
+    #- xform/4/vv/
+
+    # 陰上：聲調 2 改用一個 x，例如「史」si2 → six。
+    #- xform/2/x/
+
+    # 陽上：聲調 5 改用兩個 x，例如「市」si5 → sixx。
+    #- xform/5/xx/
+
+    # 陰去：聲調 3 改用一個 q，例如「試」si3 → siq。
+    #- xform/3/q/
+
+    # 陽去：聲調 6 改用兩個 q，例如「事」si6 → siqq。
+    #- xform/6/qq/
+
+translator:
+  dictionary: jyut6ping3.chars
+  prism: sorted_jyutping_no_tone
+  enable_encoder: false
+  encode_commit_history: false
+  max_phrase_length: 1
+  sentence_over_completion: false
+  enable_sentence: false
+  enable_user_dict: false
