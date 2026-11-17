@@ -1,17 +1,24 @@
 #requires -RunAsAdministrator
 param(
-    [ValidateSet('stage18', 'stage17', 'stage16', 'stage15', 'stage14', 'stage13', 'stage12', 'stage11', 'stage10', 'stage9', 'stage8', 'stage7', 'stage6', 'stage5', 'stage4', 'stage3', 'stage2', 'current')]
-    [string]$Version = 'stage18'
+    [ValidatePattern('^(current|stage[1-9][0-9]{0,2})$')]
+    [string]$Version = 'stage19'
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'x86-registry.ps1')
 $project = Split-Path $PSScriptRoot -Parent
 $outputs = [IO.Path]::GetFullPath((Join-Path $project 'outputs')) + [IO.Path]::DirectorySeparatorChar
+function Resolve-Release([string]$Name) {
+    $path = Join-Path $outputs $Name
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        throw "找不到版本檔案：$path；請先建置或提供該版本。"
+    }
+    (Resolve-Path -LiteralPath $path).Path
+}
 $filename = "rust_ime_$Version.dll"
 $stage = if ($Version -eq 'current') { 0 } else { [int]$Version.Substring(5) }
-$newDll = (Resolve-Path -LiteralPath (Join-Path $outputs $filename)).Path
+$newDll = Resolve-Release $filename
 $newX86 = if ($stage -ge 14) {
-    (Resolve-Path -LiteralPath (Join-Path $outputs "rust_ime_${Version}_x86.dll")).Path
+    Resolve-Release "rust_ime_${Version}_x86.dll"
 } else { $null }
 $x86Class = 'SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}'
 function Get-X86Path {
@@ -50,7 +57,7 @@ $oldDisplay = Test-Path -LiteralPath $displayCategory
 $newDisplay = $stage -ge 18
 # 目前版本支援全部類別，更新或回退時不必依賴其他歷史 DLL。
 $capabilityDll = if ($oldTray -ne $newTray -or $oldUi -ne $newUi -or $oldImmersive -ne $newImmersive -or $oldDisplay -ne $newDisplay) {
-    (Resolve-Path -LiteralPath (Join-Path $outputs 'rust_ime_stage18.dll')).Path
+    Resolve-Release 'rust_ime_stage19.dll'
 } else { $null }
 $trayChanged = $false
 $uiChanged = $false

@@ -86,6 +86,22 @@ void press(ITfKeyEventSink* sink, ITfContext* context, WPARAM key) {
 }
 
 void run_test(bool registered, wchar_t const* dll_path) {
+    com_ptr<IClassFactory> proxy_owner;
+    FactoryProxy* proxy = nullptr;
+    ClassRegistration registration;
+    if (!registered) {
+        // 必須先註冊代理；若目前系統已選用 Rust IME，建立 XAML 視窗時便可能先啟用文字服務。
+        HMODULE dll = LoadLibraryW(dll_path);
+        if (!dll) throw hresult_error(HRESULT_FROM_WIN32(GetLastError()));
+        auto factory = reinterpret_cast<HRESULT (STDAPICALLTYPE*)(REFCLSID, REFIID, void**)>(
+            GetProcAddress(dll, "DllGetClassObject"));
+        if (!factory) throw hresult_error(HRESULT_FROM_WIN32(GetLastError()));
+        proxy = new FactoryProxy;
+        proxy_owner.attach(proxy);
+        check("DllGetClassObject", factory(service_id, IID_PPV_ARGS(proxy->inner.put())));
+        check("CoRegisterClassObject", CoRegisterClassObject(service_id, proxy_owner.get(), CLSCTX_INPROC_SERVER,
+                                                              REGCLS_MULTIPLEUSE, &registration.cookie));
+    }
     HWND window = CreateWindowExW(0, L"STATIC", L"rust-ime XAML test", WS_OVERLAPPEDWINDOW,
                                   100, 100, 500, 250, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!window) throw hresult_error(HRESULT_FROM_WIN32(GetLastError()));
@@ -114,22 +130,6 @@ void run_test(bool registered, wchar_t const* dll_path) {
     check("ITfInputProcessorProfileMgr", CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr,
                                                              CLSCTX_INPROC_SERVER, IID_PPV_ARGS(profiles.put())));
 
-    com_ptr<IClassFactory> proxy_owner;
-    FactoryProxy* proxy = nullptr;
-    ClassRegistration registration;
-    if (!registered) {
-        // 測試用 DLL 及不含個人詞條的字典位於 work；進程結束時釋放 DLL。
-        HMODULE dll = LoadLibraryW(dll_path);
-        if (!dll) throw hresult_error(HRESULT_FROM_WIN32(GetLastError()));
-        auto factory = reinterpret_cast<HRESULT (STDAPICALLTYPE*)(REFCLSID, REFIID, void**)>(
-            GetProcAddress(dll, "DllGetClassObject"));
-        if (!factory) throw hresult_error(HRESULT_FROM_WIN32(GetLastError()));
-        proxy = new FactoryProxy;
-        proxy_owner.attach(proxy);
-        check("DllGetClassObject", factory(service_id, IID_PPV_ARGS(proxy->inner.put())));
-        check("CoRegisterClassObject", CoRegisterClassObject(service_id, proxy_owner.get(), CLSCTX_INPROC_SERVER,
-                                                              REGCLS_MULTIPLEUSE, &registration.cookie));
-    }
     check("ActivateProfile", profiles->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR, 0x0404,
                                                          service_id, profile_id, nullptr,
                                                          TF_IPPMF_FORPROCESS | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE));
@@ -157,7 +157,8 @@ void run_test(bool registered, wchar_t const* dll_path) {
     } else {
         com_ptr<ITfDocumentMgr> document;
         check("GetFocus", thread->GetFocus(document.put()));
-        if (!document || !proxy->processor) throw std::runtime_error("找不到文件或文字服務");
+        if (!document) throw std::runtime_error("XAML 文字框沒有 TSF 焦點文件");
+        if (!proxy->processor) throw std::runtime_error("測試用文字服務沒有由代理建立");
         com_ptr<ITfContext> context;
         check("GetTop", document->GetTop(context.put()));
         if (!context) throw std::runtime_error("找不到 XAML 文字內容");

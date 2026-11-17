@@ -1,4 +1,3 @@
-
 use super::*;
 #[repr(C)]
 struct Message {

@@ -1,17 +1,36 @@
 """以真實 TSF 只啟用 UIElement 的執行緒驗證已註冊的輸入法。"""
 import ctypes as c
 from pathlib import Path
+import shutil
+import subprocess
 import sys
+import tempfile
 sys.dont_write_bytecode=True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tests'))
 import tsf_real_store_test as t
+
+root = Path(__file__).resolve().parent.parent
+default_dll = root / 'outputs' / 'rust_ime_stage19.dll'
+if '--test-fixture' not in sys.argv:
+    source = Path(sys.argv[1] if len(sys.argv) > 1 else default_dll).resolve()
+    workspace = root / 'work'
+    workspace.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='tsf-uiless-', dir=workspace) as directory:
+        fixture = Path(directory)
+        (fixture / 'data').mkdir()
+        (fixture / 'outputs').mkdir()
+        (fixture / 'data' / 'cangjie3.dict.yaml').write_text('---\n...\n日\ta\n', encoding='utf-8')
+        (fixture / 'data' / 'cangjie3_custom.dict.yaml').write_text('---\n...\n', encoding='utf-8')
+        dll = fixture / 'outputs' / source.name
+        shutil.copy2(source, dll)
+        subprocess.run([sys.executable, str(Path(__file__).resolve()), str(dll), '--test-fixture'], check=True)
+    sys.exit(0)
 
 ole=c.WinDLL('ole32')
 ole.CoInitializeEx.argtypes=[t.PTR,t.DWORD]; ole.CoInitializeEx.restype=t.HR
 ole.CoCreateInstance.argtypes=[c.POINTER(t.Guid),t.PTR,t.DWORD,c.POINTER(t.Guid),t.PPTR]; ole.CoCreateInstance.restype=t.HR
 ole.CoRegisterClassObject.argtypes=[c.POINTER(t.Guid),t.PTR,t.DWORD,t.DWORD,c.POINTER(t.DWORD)]; ole.CoRegisterClassObject.restype=t.HR
 t.checked('CoInitializeEx',ole.CoInitializeEx(None,2))
-default_dll = Path(__file__).resolve().parent.parent / 'outputs' / 'rust_ime_stage18.dll'
 dll=c.WinDLL(str(Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else default_dll))
 dll.DllGetClassObject.argtypes=[c.POINTER(t.Guid),c.POINTER(t.Guid),t.PPTR]; dll.DllGetClassObject.restype=t.HR
 factory=t.PTR(); t.checked('Factory',dll.DllGetClassObject(c.byref(t.OUR_CLSID),c.byref(t.ICLASSFACTORY),c.byref(factory)))
