@@ -72,7 +72,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\gen
 
 目前已登記鍵盤文字服務、系統匣、UIElement 及沉浸式能力；x86 和 x64 的獨立 XAML 測試均已驗證實際載入與輸入。登入／安全桌面需要另外實作和驗證安全模式；未經驗證前不宣告支援。部分程式可能自行處理鍵盤而不使用標準文字輸入介面，不能單靠登記保證相容。
 
-小狼毫 0.17.4 使用獨立的 [WeaselServer](https://github.com/rime/weasel/blob/0.17.4/WeaselServer/WeaselServerApp.cpp) 處理 Rime 請求，並透過[本機具名管道](https://github.com/rime/weasel/blob/0.17.4/WeaselIPC/PipeChannel.cpp)通訊。這可作為 AppContainer 相容設計的參考；但接收查詢結果的程式仍可能取得相關候選，因此不能把中介程序當作絕對的詞典保密保證。目前尚未加入中介程序或改動私人字典的權限。
+小狼毫 0.17.4 使用獨立的 [WeaselServer](https://github.com/rime/weasel/blob/0.17.4/WeaselServer/WeaselServerApp.cpp) 處理 Rime 請求，並透過[本機具名管道](https://github.com/rime/weasel/blob/0.17.4/WeaselIPC/PipeChannel.cpp)通訊。使用合成資料的 AppContainer 測試證實：容器不能讀取目前 DLL 和測試用私人檔案，但可透過限制使用者及存取權限的本機測試管道通訊。這可作為相容設計的參考；但接收查詢結果的程式仍可能取得相關候選，因此不能把中介程序當作絕對的詞典保密保證。目前尚未加入中介程序或改動私人字典的權限，該管道測試也不等同已完成沙盒輸入法。
 
 候選窗使用內建的 TeX Gyre Termes 和 TW-Kai 字型，並使用灰階平滑以減少彩色子像素造成的彩邊；文字區的倉頡字根字型由宿主程式決定。應用程式可透過 TSF 決定自行繪製候選介面；此時候選外觀由該程式控制。
 
