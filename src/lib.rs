@@ -4,25 +4,14 @@
 compile_error!("此原型只支援 x64 或 x86 Windows。");
 
 mod broker;
-mod candidate_window;
-mod com;
 mod commands;
-mod composition;
 mod dictionary;
-mod dictionary_store;
-mod display_attribute;
 mod engine;
-mod ffi;
-mod font;
 mod homophone;
-mod language_bar;
 mod project_files;
 mod punctuation;
-mod registration;
-mod service;
 mod simplify;
-mod toast_element;
-mod ui_element;
+mod tsf;
 
 #[cfg(test)]
 mod tests;
@@ -52,7 +41,8 @@ pub extern "system" fn RustImeSyntheticClipboardFixture() -> i32 {
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicIsize, AtomicPtr, Ordering};
 
-use ffi::{Guid, HResult, CLASS_E_CLASSNOTAVAILABLE, S_FALSE, S_OK};
+use tsf::ffi::{self, Guid, HResult, CLASS_E_CLASSNOTAVAILABLE, S_FALSE, S_OK};
+use tsf::{com, registration};
 
 pub(crate) static MODULE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) static OBJECTS: AtomicIsize = AtomicIsize::new(0);

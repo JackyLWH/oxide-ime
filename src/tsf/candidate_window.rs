@@ -1,9 +1,9 @@
 //! 不搶焦點的原生橫向候選窗。
 use std::ptr;
 
+use super::ffi::{Raw, Rect};
+use super::font;
 use crate::engine::{CandidateView, SwitchView};
-use crate::ffi::{Raw, Rect};
-use crate::font;
 
 const WS_POPUP: u32 = 0x80000000;
 const SS_CENTERIMAGE: u32 = 0x00000200;

@@ -1,8 +1,12 @@
 //! 倉頡碼表的解析、排序及候選文字。
+mod store;
+
 use crate::commands::Command;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
+
+pub(crate) use store::DictionaryStore;
 
 pub(crate) const DICTIONARY_FILES: [&str; 2] = ["cangjie3.dict.yaml", "cangjie3_custom.dict.yaml"];
 

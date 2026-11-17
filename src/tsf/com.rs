@@ -3,8 +3,9 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::ffi::{self, ClassFactoryVtbl, Guid, HResult, Raw, UnknownVtbl};
-use crate::{service, OBJECTS};
+use super::ffi::{self, ClassFactoryVtbl, Guid, HResult, Raw, UnknownVtbl};
+use super::service;
+use crate::OBJECTS;
 
 #[repr(C)]
 struct Factory {

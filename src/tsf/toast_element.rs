@@ -2,7 +2,7 @@
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::ffi::{self, Guid, HResult, Raw, UiElementMgrVtbl, UiElementVtbl, UnknownVtbl};
+use super::ffi::{self, Guid, HResult, Raw, UiElementMgrVtbl, UiElementVtbl, UnknownVtbl};
 use crate::OBJECTS;
 
 const GUID: Guid = Guid::new(

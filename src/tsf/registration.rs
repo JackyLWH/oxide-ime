@@ -1,9 +1,8 @@
 //! 透過 Windows COM、TSF 與登錄 API 註冊；失敗時回復新建的項目。
 use std::ptr;
-use std::sync::atomic::Ordering;
 
-use crate::ffi::{self, CategoryMgrVtbl, ComPtr, HResult, ProfileMgrVtbl, Raw};
-use crate::{CLSID, LANGUAGE, MODULE, PROFILE};
+use super::ffi::{self, CategoryMgrVtbl, ComPtr, HResult, ProfileMgrVtbl, Raw};
+use crate::{project_files, CLSID, LANGUAGE, PROFILE};
 
 const CLASS_KEY: &str = r"SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}";
 const DESCRIPTION: &str = "Rust IME（測試版）";
@@ -72,19 +71,6 @@ unsafe fn set_string(key: Raw, name: Option<&str>, value: &str) -> Result<(), HR
     } else {
         Err(win32_error(status))
     }
-}
-
-pub(crate) unsafe fn module_path() -> Result<String, HResult> {
-    let module = MODULE.load(Ordering::Relaxed);
-    if module.is_null() {
-        return Err(ffi::E_UNEXPECTED);
-    }
-    let mut path = vec![0u16; 32768];
-    let len = ffi::GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) as usize;
-    if len == 0 || len >= path.len() {
-        return Err(ffi::E_FAIL);
-    }
-    String::from_utf16(&path[..len]).map_err(|_| ffi::E_FAIL)
 }
 
 struct ComApartment(bool);
@@ -234,7 +220,7 @@ unsafe fn register_inner(path: &str) -> Result<(), HResult> {
 }
 
 pub unsafe fn register() -> HResult {
-    match module_path().and_then(|path| {
+    match project_files::dll_path().and_then(|path| {
         if cfg!(target_arch = "x86") {
             register_class_only(&path)
         } else {

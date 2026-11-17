@@ -6,19 +6,18 @@ use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::candidate_window::CandidateWindow;
-use crate::composition::{self, CompositionState};
-use crate::dictionary::Dictionary;
-use crate::dictionary_store::DictionaryStore;
-use crate::display_attribute;
-use crate::engine::{Edit, Key, Session, Switch};
-use crate::ffi::{
+use super::candidate_window::CandidateWindow;
+use super::composition::{self, CompositionState};
+use super::display_attribute;
+use super::ffi::{
     self, CompositionSinkVtbl, ContextVtbl, DisplayAttributeProviderVtbl, EditSessionVtbl, Guid,
     HResult, KeyEventSinkVtbl, KeyStrokeMgrVtbl, Raw, Rect, TextInputProcessorExVtbl, UnknownVtbl,
 };
-use crate::language_bar::LanguageBar;
-use crate::toast_element::ToastUi;
-use crate::ui_element::{Callbacks as UiCallbacks, CandidateUi};
+use super::language_bar::LanguageBar;
+use super::toast_element::ToastUi;
+use super::ui_element::{Callbacks as UiCallbacks, CandidateUi};
+use crate::dictionary::{Dictionary, DictionaryStore};
+use crate::engine::{Edit, Key, Session, Switch};
 use crate::{project_files, MODULE, OBJECTS};
 
 enum DictionarySource {

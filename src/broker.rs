@@ -10,8 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::dictionary::{Dictionary, DictionaryMatch};
-use crate::dictionary_store::DictionaryStore;
+use crate::dictionary::{Dictionary, DictionaryMatch, DictionaryStore};
 use crate::engine::preview;
 use crate::project_files;
 

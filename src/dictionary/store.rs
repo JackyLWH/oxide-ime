@@ -2,7 +2,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::dictionary::{Dictionary, DICTIONARY_FILES};
+use super::{Dictionary, DICTIONARY_FILES};
 use crate::homophone::Fuzzy;
 
 use crate::project_files::FileStamp;

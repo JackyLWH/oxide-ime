@@ -2,7 +2,7 @@
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use crate::ffi::{
+use super::ffi::{
     self, DisplayAttribute, DisplayAttributeInfoVtbl, EnumDisplayAttributeInfoVtbl, Guid, HResult,
     Raw, UnknownVtbl,
 };
@@ -258,14 +258,14 @@ unsafe extern "system" fn enum_skip(this: Raw, count: u32) -> HResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ffi::{self, DisplayAttributeProviderVtbl};
+    use crate::tsf::ffi::DisplayAttributeProviderVtbl;
 
     #[test]
     fn provider_enumerates_a_solid_underline() {
         unsafe {
             let mut provider = ptr::null_mut();
             assert_eq!(
-                crate::service::create(&ffi::IID_ITfDisplayAttributeProvider, &mut provider),
+                crate::tsf::service::create(&ffi::IID_ITfDisplayAttributeProvider, &mut provider),
                 ffi::S_OK
             );
             let provider_vtbl = ffi::vtable::<DisplayAttributeProviderVtbl>(provider);

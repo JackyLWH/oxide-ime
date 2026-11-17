@@ -1,13 +1,13 @@
 //! 使用原生 TSF composition 更新組字，並在單一編輯工作階段提交文字。
 use std::ptr;
 
-use crate::display_attribute::INPUT_ATTRIBUTE;
-use crate::engine::Edit;
-use crate::ffi::{
+use super::display_attribute::INPUT_ATTRIBUTE;
+use super::ffi::{
     self, CategoryMgrVtbl, ComPtr, CompositionVtbl, ContextCompositionVtbl, ContextFullVtbl,
     ContextViewVtbl, HResult, InsertAtSelectionVtbl, PropertyVtbl, RangeVtbl, Raw, Rect, Selection,
     Variant, VariantData,
 };
+use crate::engine::Edit;
 
 const MAX_ORIGINAL_UTF16: usize = 8 * 1024 * 1024;
 

@@ -3,7 +3,7 @@ use std::mem::offset_of;
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::ffi::{
+use crate::tsf::ffi::{
     self, ClassFactoryVtbl, ContextVtbl, EditSessionVtbl, Guid, HResult, InsertAtSelectionVtbl,
     KeyEventSinkVtbl, KeyStrokeMgrVtbl, Raw, TextInputProcessorVtbl, UnknownVtbl,
 };
@@ -236,7 +236,7 @@ fn text_service_lifecycle_and_native_tsf_manager() {
     let directory = fixture_dir("service-test");
     std::fs::write(directory.join("cangjie3.dict.yaml"), "---\n...\n日\ta\n").unwrap();
     std::fs::write(directory.join("cangjie3_custom.dict.yaml"), "---\n...\n").unwrap();
-    crate::service::set_test_dictionary(directory.clone());
+    crate::tsf::service::set_test_dictionary(directory.clone());
     unsafe {
         assert_eq!(DllCanUnloadNow(), ffi::S_OK);
         let mut factory = ptr::null_mut();

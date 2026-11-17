@@ -2,10 +2,10 @@
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::engine::Session;
-use crate::ffi::{
+use super::ffi::{
     self, CandidateUiVtbl, ContextFullVtbl, Guid, HResult, Raw, UiElementMgrVtbl, UnknownVtbl,
 };
+use crate::engine::Session;
 use crate::OBJECTS;
 
 const E_INVALIDARG: HResult = 0x80070057u32 as i32;

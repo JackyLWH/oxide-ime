@@ -3,7 +3,7 @@ use std::mem::offset_of;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use crate::ffi::{
+use super::ffi::{
     self, Guid, HResult, LangBarButtonVtbl, LangBarInfo, LangBarMgrVtbl, LangBarSinkVtbl, Raw,
     Rect, SourceVtbl, UnknownVtbl,
 };
