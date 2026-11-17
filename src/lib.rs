@@ -12,6 +12,7 @@ mod display_attribute;
 mod engine;
 mod ffi;
 mod font;
+mod homophone;
 mod language_bar;
 mod punctuation;
 mod registration;

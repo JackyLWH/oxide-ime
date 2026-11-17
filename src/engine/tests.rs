@@ -131,6 +131,23 @@ fn lookup_keeps_order_when_duplicates_come_from_different_codes_and_tables() {
 }
 
 #[test]
+fn simplified_candidates_keep_multiple_forms_and_their_original_source() {
+    let table = "---\n...\n钁\ta\n鐝\tab\n";
+    let dictionary = Dictionary::parse([("test", table)]).unwrap();
+    let matches = dictionary.lookup("a", true, true);
+    assert_eq!(
+        matches
+            .iter()
+            .map(|&item| dictionary.text(item, true))
+            .collect::<Vec<_>>(),
+        ["镢", "䦆"]
+    );
+    assert!(matches
+        .iter()
+        .all(|&item| dictionary.original(item) == "钁"));
+}
+
+#[test]
 fn f4_switches_filter_and_only_converts_in_simplified_mode() {
     let table = "---\n...\n髮\ta\n发\ta\n𠀀\ta\n";
     let dictionary = Arc::new(Dictionary::parse([("test", table)]).unwrap());
@@ -230,4 +247,103 @@ fn punctuation_candidates_and_full_width_follow_switches() {
         session.handle(Key::Symbol('.')).edit,
         Edit::Insert("．".into())
     );
+}
+
+#[test]
+fn homophone_sessions_match_rime_candidates_and_readings() {
+    let base = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("data")
+            .join(DICTIONARY_FILES[0]),
+    )
+    .unwrap();
+    let dictionary = Arc::new(Dictionary::parse([("base", base.as_str())]).unwrap());
+    let mut case = None;
+    let mut expected = Vec::<(String, String)>::new();
+    let check = |case: Option<(&str, bool, bool)>, expected: &[(String, String)]| {
+        let Some((code, restricted, simplified)) = case else {
+            return;
+        };
+        let mut session = Session::new(dictionary.clone());
+        session.ascii_mode = false;
+        session.limit_chars = restricted;
+        session.simplification = simplified;
+        for ch in code.chars() {
+            session.handle(Key::Letter(ch));
+        }
+        let actual = session
+            .matches
+            .iter()
+            .map(|item| match item {
+                Match::Homophone { text, comment, .. } => (text.to_string(), comment.to_string()),
+                _ => panic!("{code} 沒有進入同音搜尋"),
+            })
+            .collect::<Vec<_>>();
+        if expected.len() == 1 && expected[0].0 == "「輸入錯誤」" {
+            assert!(actual.is_empty(), "{code} 應為無效讀音");
+            assert_eq!(session.candidates()[0].text, "「輸入錯誤」");
+        } else {
+            assert_eq!(actual, expected, "參考碼 {code}");
+        }
+    };
+    for line in include_str!("../../tests/fixtures/homophone-rime.tsv").lines() {
+        if let Some(header) = line.strip_prefix("@\t") {
+            check(case, &expected);
+            expected.clear();
+            let mut fields = header.split('\t');
+            case = Some((
+                fields.next().unwrap(),
+                fields.next().unwrap() == "1",
+                fields.next().unwrap() == "1",
+            ));
+        } else {
+            let (text, comment) = line.split_once('\t').unwrap();
+            expected.push((text.to_owned(), comment.to_owned()));
+        }
+    }
+    check(case, &expected);
+}
+
+#[test]
+fn homophone_history_restores_highlights_and_nested_sources() {
+    let table = "---\n...\n日\ta\n曰\ta\n曰\txa\n一\tm\n";
+    let mut session = Session::new(Arc::new(Dictionary::parse([("test", table)]).unwrap()));
+    session.ascii_mode = false;
+    session.handle(Key::Letter('a'));
+    session.handle(Key::Next);
+    assert_eq!(
+        session.handle(Key::Letter('z')).edit,
+        Edit::Preedit("日 難日z".into())
+    );
+    assert!(session
+        .ui_text(0)
+        .unwrap()
+        .starts_with("曰 \"joek6, jyut6\""));
+    session.handle(Key::Backspace);
+    assert_eq!(session.ui_selection(), Some(1));
+
+    session.handle(Key::Previous);
+    session.handle(Key::Letter('z'));
+    assert_eq!(session.preedit(), "日z");
+    session.handle(Key::Next);
+    assert_eq!(session.match_text(&session.matches[session.selected]), "一");
+    session.handle(Key::Letter('z'));
+    assert_eq!(session.preedit(), "一zz");
+    assert!(session.ui_text(0).unwrap().starts_with("一 "));
+    session.handle(Key::Backspace);
+    assert_eq!(session.ui_selection(), Some(1));
+    session.handle(Key::Letter('x'));
+    assert!(session.ui_text(0).unwrap().starts_with("日 \"jat6\""));
+    session.handle(Key::Letter('x'));
+    assert!(session.ui_text(0).unwrap().starts_with("日 \"mik6\""));
+    assert_eq!(
+        session.handle(Key::Letter('x')).edit,
+        Edit::Preedit("日重難難難".into())
+    );
+    assert_eq!(session.candidates()[0].text, "「輸入錯誤」");
+    session.handle(Key::Backspace);
+    assert!(session.ui_text(0).unwrap().starts_with("日 \"mik6\""));
+    session.handle(Key::Escape);
+    assert!(!session.is_composing());
+    assert!(session.homophone_frames.is_empty());
 }

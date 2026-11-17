@@ -476,10 +476,30 @@ pub(crate) fn lookup(
 }
 
 pub(crate) fn resolve(snapshot: u64, index: u32) -> Result<String, String> {
+    resolve_form(snapshot, index, false)
+}
+
+pub(crate) fn resolve_original(snapshot: u64, index: u32) -> Result<String, String> {
+    resolve_form(snapshot, index, true)
+}
+
+pub(crate) fn reverse(text: &str) -> Result<String, String> {
+    if text.is_empty() || text.len() > MAX_PREFIX {
+        return Ok(String::new());
+    }
+    let (count, body) = request(client_pipe_name()?, 3, 0, text.as_bytes())?;
+    let mut entries = decode_response(&body, count)?;
+    if entries.len() != 1 {
+        return Err("反查字碼資料無效".into());
+    }
+    Ok(entries.remove(0).to_string())
+}
+
+fn resolve_form(snapshot: u64, index: u32, original: bool) -> Result<String, String> {
     let mut payload = [0u8; 12];
     payload[..8].copy_from_slice(&snapshot.to_le_bytes());
     payload[8..].copy_from_slice(&index.to_le_bytes());
-    let (count, body) = request(client_pipe_name()?, 1, 0, &payload)?;
+    let (count, body) = request(client_pipe_name()?, 1, u8::from(original), &payload)?;
     let mut entries = decode_response(&body, count)?;
     if entries.len() != 1 {
         return Err("選取的候選無效".into());
@@ -579,7 +599,7 @@ struct Snapshot {
     process: u32,
     created: Instant,
     dictionary: Arc<Dictionary>,
-    matches: Vec<usize>,
+    matches: Vec<crate::engine::DictionaryMatch>,
     simplified: bool,
 }
 
@@ -687,7 +707,7 @@ fn handle_client(pipe: Handle, state: Arc<BrokerState>) -> Result<(), String> {
             }
             count
         }
-        1 if flags == 0 && length == 12 => {
+        1 if flags <= 1 && length == 12 => {
             let token = u64::from_le_bytes(payload[..8].try_into().expect("八位元組"));
             let index = read_u32(&payload[8..]) as usize;
             let (dictionary, selected, simplified) = {
@@ -709,12 +729,27 @@ fn handle_client(pipe: Handle, state: Arc<BrokerState>) -> Result<(), String> {
                     snapshot.simplified,
                 )
             };
-            add_text(&mut body, &dictionary.text(selected, simplified))?;
+            let text = if flags == 1 {
+                dictionary.original(selected)
+            } else {
+                dictionary.text(selected, simplified)
+            };
+            add_text(&mut body, &text)?;
             1
         }
         2 if flags == 0 && length == 0 => {
             body.push(u8::from(state.include_custom));
             0
+        }
+        3 if flags == 0 && length > 0 => {
+            let text = std::str::from_utf8(&payload).map_err(|_| "反查文字無效")?;
+            let dictionary = state
+                .dictionary
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .refresh()?;
+            add_text(&mut body, &dictionary.reverse(text))?;
+            1
         }
         _ => return Err("查字要求無效".into()),
     };

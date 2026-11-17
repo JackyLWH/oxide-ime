@@ -19,6 +19,12 @@ struct Entry {
     text: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DictionaryMatch {
+    entry: usize,
+    form: usize,
+}
+
 #[derive(Debug)]
 pub(crate) struct Dictionary {
     entries: Vec<Entry>,
@@ -112,7 +118,7 @@ impl Dictionary {
         prefix: &str,
         limit_chars: bool,
         simplification: bool,
-    ) -> Vec<usize> {
+    ) -> Vec<DictionaryMatch> {
         let Some(first) = prefix.as_bytes().first().copied() else {
             return Vec::new();
         };
@@ -123,27 +129,58 @@ impl Dictionary {
         let mut result = Vec::new();
         for &index in &self.by_initial[(first - b'a') as usize] {
             let entry = &self.entries[index];
-            if entry.code.starts_with(prefix)
-                && (!limit_chars || allowed_text(&entry.text))
-                && seen.insert(self.render(index, simplification))
-            {
-                result.push(index);
+            if entry.code.starts_with(prefix) && (!limit_chars || allowed_text(&entry.text)) {
+                let forms = if simplification {
+                    crate::simplify::candidate_forms(&entry.text)
+                } else {
+                    vec![entry.text.clone()]
+                };
+                for (form, text) in forms.into_iter().enumerate() {
+                    if seen.insert(text) {
+                        result.push(DictionaryMatch { entry: index, form });
+                    }
+                }
             }
         }
         result
     }
 
-    fn render(&self, index: usize, simplification: bool) -> Cow<'_, str> {
-        let text = self.entries[index].text.as_str();
+    fn render(&self, item: DictionaryMatch, simplification: bool) -> Cow<'_, str> {
+        let text = self.entries[item.entry].text.as_str();
         if simplification {
-            Cow::Owned(crate::simplify::to_simplified(text))
+            Cow::Owned(
+                crate::simplify::candidate_forms(text)
+                    .into_iter()
+                    .nth(item.form)
+                    .expect("候選轉換索引無效"),
+            )
         } else {
             Cow::Borrowed(text)
         }
     }
 
-    pub(crate) fn text(&self, index: usize, simplification: bool) -> String {
-        decode_dictionary_text(&self.render(index, simplification))
+    pub(crate) fn text(&self, item: DictionaryMatch, simplification: bool) -> String {
+        decode_dictionary_text(&self.render(item, simplification))
+    }
+
+    pub(crate) fn original(&self, item: DictionaryMatch) -> String {
+        decode_dictionary_text(&self.entries[item.entry].text)
+    }
+
+    pub(crate) fn reverse(&self, text: &str) -> String {
+        let mut seen = HashSet::new();
+        self.entries
+            .iter()
+            .filter(|entry| {
+                entry.text == text
+                    || (entry.text.contains("\\n") && decode_dictionary_text(&entry.text) == text)
+            })
+            .filter_map(|entry| {
+                seen.insert(entry.code.as_str())
+                    .then_some(entry.code.as_str())
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -270,12 +307,32 @@ struct PunctuationState {
 
 #[derive(Clone)]
 enum Match {
-    Local(usize),
+    Local(DictionaryMatch),
     Remote {
         preview: Arc<str>,
         snapshot: u64,
         index: u32,
     },
+    Homophone {
+        original: Arc<str>,
+        text: Arc<str>,
+        comment: Arc<str>,
+    },
+}
+
+#[derive(Clone)]
+struct HomophoneAnchor {
+    source: Arc<str>,
+    reverse: Arc<str>,
+    command_start: usize,
+}
+
+#[derive(Clone, Default)]
+struct HomophoneFrame {
+    anchor: Option<Arc<HomophoneAnchor>>,
+    tone_index: usize,
+    selected: usize,
+    selected_original: Option<Arc<str>>,
 }
 
 #[derive(Clone)]
@@ -296,6 +353,7 @@ pub(crate) struct Session {
     matches: Vec<Match>,
     lookup_failed: bool,
     selected: usize,
+    homophone_frames: Vec<HomophoneFrame>,
 }
 
 impl Session {
@@ -317,6 +375,7 @@ impl Session {
             matches: Vec::new(),
             lookup_failed: false,
             selected: 0,
+            homophone_frames: Vec::new(),
         }
     }
 
@@ -356,7 +415,9 @@ impl Session {
         if self.menu_open {
             6
         } else if self.current_count() == 0 {
-            usize::from(self.is_composing() && self.raw.len() <= 6)
+            usize::from(
+                self.is_composing() && (self.raw.len() <= 6 || self.homophone_anchor().is_some()),
+            )
         } else {
             self.current_count()
         }
@@ -392,7 +453,7 @@ impl Session {
         }
         self.matches
             .get(index)
-            .map(|entry| preview(&self.match_text(entry)))
+            .map(|entry| self.match_display(entry))
     }
 
     pub(crate) fn ui_set_selection(&mut self, index: usize) -> Option<Edit> {
@@ -434,7 +495,7 @@ impl Session {
             }
         }
         if self.matches.is_empty() {
-            return if self.raw.len() <= 6 {
+            return if self.raw.len() <= 6 || self.homophone_anchor().is_some() {
                 vec![CandidateView {
                     text: self.lookup_message().to_owned(),
                     selected: true,
@@ -450,7 +511,7 @@ impl Session {
             .take(PAGE_SIZE)
             .enumerate()
             .map(|(position, entry)| CandidateView {
-                text: preview(&self.match_text(entry)),
+                text: self.match_display(entry),
                 selected: first + position == self.selected,
             })
             .collect()
@@ -586,6 +647,7 @@ impl Session {
                 if self.ascii_mode {
                     return self.insert_symbol(ch);
                 }
+                self.advance_homophone(ch);
                 self.raw.push(ch);
                 self.refresh();
                 Outcome::handled(Edit::Preedit(self.preedit()))
@@ -596,7 +658,9 @@ impl Session {
                     return Outcome::handled(Edit::Cancel);
                 }
                 self.raw.pop();
+                self.homophone_frames.pop();
                 self.refresh();
+                self.restore_homophone_selection();
                 if self.raw.is_empty() {
                     if self.punctuation.is_some() {
                         Outcome::handled(Edit::Preedit(self.preedit()))
@@ -712,7 +776,10 @@ impl Session {
 
     fn toggle_option(&mut self, index: usize) -> Outcome {
         match index {
-            0 => self.homophone_lookup_enabled = !self.homophone_lookup_enabled,
+            0 => {
+                self.homophone_lookup_enabled = !self.homophone_lookup_enabled;
+                self.homophone_frames.clear();
+            }
             1 => self.limit_chars = !self.limit_chars,
             2 => self.simplification = !self.simplification,
             3 => return self.toggle_ascii(),
@@ -720,7 +787,7 @@ impl Session {
             5 => self.ascii_punct = !self.ascii_punct,
             _ => return Outcome::handled(Edit::None),
         }
-        if self.is_composing() && matches!(index, 1 | 2) {
+        if self.is_composing() && matches!(index, 0..=2) {
             self.refresh();
             Outcome::handled(Edit::Preedit(self.preedit()))
         } else {
@@ -736,7 +803,9 @@ impl Session {
             }
         } else {
             match &self.matches[index] {
-                Match::Local(_) => text.push_str(&self.match_text(&self.matches[index])),
+                Match::Local(_) | Match::Homophone { .. } => {
+                    text.push_str(&self.match_text(&self.matches[index]))
+                }
                 Match::Remote {
                     snapshot, index, ..
                 } => match crate::broker::resolve(*snapshot, *index) {
@@ -753,14 +822,177 @@ impl Session {
         Outcome::handled(Edit::Commit(text))
     }
 
+    fn homophone_anchor(&self) -> Option<&HomophoneAnchor> {
+        self.homophone_frames.last()?.anchor.as_deref()
+    }
+
+    fn original_for_match(&self, item: &Match) -> Option<String> {
+        match item {
+            Match::Local(item) => Some(self.dictionary.original(*item)),
+            Match::Remote {
+                snapshot, index, ..
+            } => crate::broker::resolve_original(*snapshot, *index).ok(),
+            Match::Homophone { original, .. } => Some(original.to_string()),
+        }
+    }
+
+    fn remember_homophone_selection(&mut self) {
+        let selected = self.selected;
+        let original = self
+            .matches
+            .get(selected)
+            .and_then(|item| self.original_for_match(item))
+            .map(Arc::from);
+        if let Some(frame) = self.homophone_frames.last_mut() {
+            frame.selected = selected;
+            frame.selected_original = original;
+        }
+    }
+
+    fn advance_homophone(&mut self, ch: char) {
+        if !self.homophone_lookup_enabled {
+            self.homophone_frames.clear();
+            return;
+        }
+        while self.homophone_frames.len() < self.raw.len() {
+            self.homophone_frames.push(HomophoneFrame::default());
+        }
+        if !self.raw.is_empty() {
+            self.remember_homophone_selection();
+        }
+        let previous = self.homophone_frames.last().cloned();
+        let mut next = HomophoneFrame::default();
+        if self.punctuation.is_none() {
+            if let Some(previous) = previous {
+                let key = ch.to_ascii_lowercase();
+                if key == 'z'
+                    && (previous.anchor.is_some()
+                        || self
+                            .raw
+                            .bytes()
+                            .all(|byte| (b'a'..=b'y').contains(&byte.to_ascii_lowercase())))
+                {
+                    if let Some(source) = previous.selected_original.filter(|source| {
+                        !source.is_empty()
+                            && source.as_ref() != "「輸入錯誤」"
+                            && source.as_ref() != "「输入错误」"
+                    }) {
+                        let reverse = if self.dictionary.remote {
+                            crate::broker::reverse(&source).unwrap_or_default()
+                        } else {
+                            self.dictionary.reverse(&source)
+                        };
+                        let command_start = previous
+                            .anchor
+                            .as_ref()
+                            .map_or(self.raw.len(), |anchor| anchor.command_start);
+                        next.anchor = Some(Arc::new(HomophoneAnchor {
+                            source,
+                            reverse: Arc::from(reverse),
+                            command_start,
+                        }));
+                    }
+                } else if key == 'x' {
+                    if let Some(anchor) = previous.anchor {
+                        next.anchor = Some(anchor);
+                        next.tone_index = previous.tone_index.saturating_add(1);
+                    }
+                }
+            }
+        }
+        self.homophone_frames.push(next);
+    }
+
+    fn restore_homophone_selection(&mut self) {
+        let Some(frame) = self.homophone_frames.last() else {
+            return;
+        };
+        let selected = frame.selected;
+        let original = frame.selected_original.as_deref();
+        let matches_source = |item: &Match| match (item, original) {
+            (_, None) => false,
+            (Match::Local(item), Some(source)) => self.dictionary.original(*item) == source,
+            (Match::Homophone { original, .. }, Some(source)) => original.as_ref() == source,
+            (Match::Remote { preview: value, .. }, Some(source)) => {
+                let forms = if self.simplification {
+                    crate::simplify::candidate_forms(source)
+                } else {
+                    vec![source.to_owned()]
+                };
+                forms.iter().any(|form| preview(form) == value.as_ref())
+            }
+        };
+        self.selected = if original.is_none() {
+            selected.min(self.matches.len().saturating_sub(1))
+        } else if self.matches.get(selected).is_some_and(matches_source) {
+            selected
+        } else {
+            self.matches.iter().position(matches_source).unwrap_or(0)
+        };
+    }
+
+    fn homophone_matches(&self, anchor: &HomophoneAnchor, tone_index: usize) -> Vec<Match> {
+        let mut seen = HashSet::new();
+        let mut result = Vec::new();
+        for (original, comment) in crate::homophone::lookup(&anchor.source, tone_index) {
+            if original == "「輸入錯誤」" && comment.is_empty() {
+                continue;
+            }
+            if self.limit_chars && !allowed_text(&original) {
+                continue;
+            }
+            let forms = if self.simplification {
+                crate::simplify::candidate_forms(&original)
+            } else {
+                vec![original.clone()]
+            };
+            let original: Arc<str> = Arc::from(original);
+            let comment: Arc<str> = Arc::from(comment);
+            for text in forms {
+                if seen.insert(text.clone()) {
+                    result.push(Match::Homophone {
+                        original: original.clone(),
+                        text: Arc::from(text),
+                        comment: comment.clone(),
+                    });
+                }
+            }
+        }
+        result
+    }
+
+    fn match_display(&self, item: &Match) -> String {
+        let mut text = preview(&self.match_text(item));
+        if let Match::Homophone { comment, .. } = item {
+            if !comment.is_empty() {
+                text.push(' ');
+                text.push_str(comment);
+            }
+        }
+        text
+    }
+
     fn refresh(&mut self) {
         let raw = self.raw.to_ascii_lowercase();
         self.lookup_failed = false;
-        self.matches = if self.dictionary.remote {
+        self.matches = if let Some(frame) = self.homophone_frames.last() {
+            if let Some(anchor) = &frame.anchor {
+                self.homophone_matches(anchor, frame.tone_index)
+            } else {
+                self.lookup_dictionary(&raw)
+            }
+        } else {
+            self.lookup_dictionary(&raw)
+        };
+        self.selected = 0;
+    }
+
+    fn lookup_dictionary(&mut self, raw: &str) -> Vec<Match> {
+        if self.dictionary.remote {
             if raw.is_empty() {
                 Vec::new()
             } else {
-                match crate::broker::lookup(&raw, self.limit_chars, self.simplification) {
+                match crate::broker::lookup(raw, self.limit_chars, self.simplification) {
                     Ok(entries) => entries
                         .previews
                         .into_iter()
@@ -779,18 +1011,18 @@ impl Session {
             }
         } else {
             self.dictionary
-                .lookup(&raw, self.limit_chars, self.simplification)
+                .lookup(raw, self.limit_chars, self.simplification)
                 .into_iter()
                 .map(Match::Local)
                 .collect()
-        };
-        self.selected = 0;
+        }
     }
 
     fn match_text<'a>(&self, entry: &'a Match) -> Cow<'a, str> {
         match entry {
             Match::Local(index) => Cow::Owned(self.dictionary.text(*index, self.simplification)),
             Match::Remote { preview, .. } => Cow::Borrowed(preview),
+            Match::Homophone { text, .. } => Cow::Borrowed(text),
         }
     }
 
@@ -808,6 +1040,7 @@ impl Session {
         self.matches.clear();
         self.lookup_failed = false;
         self.selected = 0;
+        self.homophone_frames.clear();
     }
 
     fn preedit(&self) -> String {
@@ -815,16 +1048,30 @@ impl Session {
         if self.raw.is_empty() {
             return prefix.to_owned();
         }
+        if let Some(anchor) = self.homophone_anchor() {
+            if !self.matches.is_empty() || self.raw.len() > 6 {
+                let suffix = self.raw[anchor.command_start..].to_ascii_lowercase();
+                return format!("{prefix}{}{suffix}", radicals(&anchor.reverse));
+            }
+        }
         if self.matches.is_empty() && self.raw.len() > 6 {
             return format!("{prefix}{}", self.raw);
         }
-        let radicals: String = self
-            .raw
-            .bytes()
-            .map(|ch| RADICALS[(ch.to_ascii_lowercase() - b'a') as usize])
-            .collect();
-        format!("{prefix}{radicals}")
+        format!("{prefix}{}", radicals(&self.raw))
     }
+}
+
+fn radicals(code: &str) -> String {
+    code.bytes()
+        .map(|ch| {
+            let ch = ch.to_ascii_lowercase();
+            if ch.is_ascii_lowercase() {
+                RADICALS[(ch - b'a') as usize]
+            } else {
+                ch as char
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

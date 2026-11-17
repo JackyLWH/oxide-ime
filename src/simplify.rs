@@ -13,7 +13,8 @@ fn parse(source: &'static str) -> HashMap<&'static str, &'static str> {
         .lines()
         .filter_map(|line| {
             let (from, values) = line.split_once('\t')?;
-            Some((from, values.split_whitespace().next()?))
+            values.split_whitespace().next()?;
+            Some((from, values))
         })
         .collect()
 }
@@ -48,7 +49,10 @@ impl Converter {
                 .rev()
                 .find_map(|(index, ch)| {
                     let end = index + ch.len_utf8();
-                    self.phrases.get(&rest[..end]).map(|value| (end, *value))
+                    self.phrases
+                        .get(&rest[..end])
+                        .and_then(|value| value.split_whitespace().next())
+                        .map(|value| (end, value))
                 });
             if let Some((len, value)) = phrase {
                 out.push_str(value);
@@ -56,7 +60,12 @@ impl Converter {
             } else {
                 let len = rest.chars().next().unwrap().len_utf8();
                 let character = &rest[..len];
-                out.push_str(self.characters.get(character).copied().unwrap_or(character));
+                out.push_str(
+                    self.characters
+                        .get(character)
+                        .and_then(|value| value.split_whitespace().next())
+                        .unwrap_or(character),
+                );
                 offset += len;
             }
         }
@@ -66,6 +75,20 @@ impl Converter {
 
 pub(crate) fn to_simplified(text: &str) -> String {
     converter().convert(text)
+}
+
+/// Rime 優先將完整候選當作一個詞查表，保留該詞的所有轉換形式。
+pub(crate) fn candidate_forms(text: &str) -> Vec<String> {
+    let converter = converter();
+    if let Some(values) = converter
+        .phrases
+        .get(text)
+        .or_else(|| converter.characters.get(text))
+    {
+        values.split_whitespace().map(str::to_owned).collect()
+    } else {
+        vec![converter.convert(text)]
+    }
 }
 
 #[cfg(test)]
@@ -79,6 +102,7 @@ mod tests {
             to_simplified("頭髮與發展、老態龍鍾 😀\n繁體"),
             "头发与发展、老态龙钟 😀\n繁体"
         );
+        assert_eq!(super::candidate_forms("钁"), ["镢", "䦆"]);
     }
 
     #[test]
