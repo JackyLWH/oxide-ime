@@ -172,6 +172,13 @@ impl CandidateUi {
             (*this).id = id;
             (*this).begun = true;
             (*element).shown = show != 0;
+            if show == 0 {
+                // 由宿主繪製時，首次 Begin 後亦須送出 Update，讓宿主讀取候選內容。
+                let _ = (ffi::vtable::<UiElementMgrVtbl>((*this).manager).update)(
+                    (*this).manager,
+                    (*this).id,
+                );
+            }
         } else {
             let _ = (ffi::vtable::<UiElementMgrVtbl>((*this).manager).update)(
                 (*this).manager,
@@ -588,6 +595,7 @@ mod tests {
                 ptr::null_mut()
             ));
             assert_eq!(manager.begins, 1);
+            assert_eq!(manager.updates, 1);
             let element = manager.element;
             let table = ffi::vtable::<CandidateUiVtbl>(element);
             let mut value = 0;
@@ -614,7 +622,7 @@ mod tests {
             assert_eq!((table.show)(element, 1), ffi::S_OK);
             assert!(calls.shown && CandidateUi::show_allowed(&ui));
             assert!(CandidateUi::update(&mut ui, session, ptr::null_mut()));
-            assert_eq!(manager.updates, 1);
+            assert_eq!(manager.updates, 2);
             CandidateUi::end(&mut ui);
             assert_eq!(manager.ends, 1);
             CandidateUi::detach(&mut ui);

@@ -283,9 +283,13 @@ def worker(dll_path, ui_less=False):
             time.sleep(0.01)
         if toast_id not in ui_sink.closed:
             raise RuntimeError("中英提示未在限時後結束")
+        previous_opened = len(ui_sink.opened)
+        previous_updates = len(ui_sink.updated)
         press(0x41)
-        if not ui_sink.opened:
+        if len(ui_sink.opened) != previous_opened + 1:
             raise RuntimeError("無介面模式未通知宿主候選已開啟")
+        if ui_sink.opened[-1] not in ui_sink.updated[previous_updates:]:
+            raise RuntimeError("無介面模式未通知宿主讀取首次候選內容")
         element = t.PTR()
         t.checked("Get UI element", t.call(ui_manager, 6, [t.DWORD, t.PPTR], ui_sink.opened[-1], c.byref(element)))
         hr, behavior = t.query(element, t.guid("85fad185-58ce-497a-9460-355366b64b9a"))
@@ -313,7 +317,13 @@ def worker(dll_path, ui_less=False):
         t.release(element)
         if store.content() != "曰":
             raise RuntimeError("宿主取消候選後未清除字根")
+        previous_opened = len(ui_sink.opened)
+        previous_updates = len(ui_sink.updated)
         press(0x73)
+        if len(ui_sink.opened) != previous_opened + 1:
+            raise RuntimeError("無介面模式未通知宿主 F4 設定已開啟")
+        if ui_sink.opened[-1] not in ui_sink.updated[previous_updates:]:
+            raise RuntimeError("無介面模式未通知宿主讀取首次 F4 設定內容")
         element = t.PTR()
         t.checked("Get settings element", t.call(ui_manager, 6, [t.DWORD, t.PPTR], ui_sink.opened[-1], c.byref(element)))
         hr, behavior = t.query(element, t.guid("85fad185-58ce-497a-9460-355366b64b9a"))
