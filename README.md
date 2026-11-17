@@ -4,7 +4,7 @@
 
 目前提供倉頡查字、粵語同音搜尋、日期時間、剪貼簿候選、Google 配色候選窗、F4 設定選單及自訂長文／多行詞條。候選只顯示縮略文字，上屏時透過 TSF 一次寫入完整內容，不模擬逐字按鍵；剪貼簿候選只讀取文字，不會修改剪貼簿。
 
-目前版本為 `outputs\rust_ime_stage27.dll`（x64）及 `outputs\rust_ime_stage27_x86.dll`（x86），Windows 依程式架構載入對應的 DLL。候選窗與 Shift 中英浮標採用一致的圓角灰框、純藍色選取框及正常字重灰階平滑文字。候選框以透明分層視窗平滑外框，並以較高解析度繪製文字及選取框後縮細；無法建立分層畫面時會回退至 GDI 繪製。候選窗與字根之間留有少量間距，靠近螢幕邊緣時會自動避讓，並在組字期間固定位置。右下角中英狀態以微軟雅黑繪製透明背景字樣，依工作列淺色或深色主題使用黑字或白字。
+目前版本為 `outputs\rust_ime_stage28.dll`（x64）及 `outputs\rust_ime_stage28_x86.dll`（x86），Windows 依程式架構載入對應的 DLL。候選窗與 Shift 中英浮標採用一致的圓角灰框、純藍色選取框及正常字重灰階平滑文字。候選框以透明分層視窗平滑外框，並以較高解析度繪製文字及選取框後縮細；無法建立分層畫面時會回退至 GDI 繪製。候選窗與字根之間留有少量間距，靠近螢幕邊緣時會自動避讓，並在組字期間固定位置。右下角中英狀態以微軟雅黑繪製透明背景字樣，依工作列淺色或深色主題使用黑字或白字。
 
 組字期間會提供 TSF 實線底線屬性，提交或取消時清除。應用程式仍會自行決定如何顯示此屬性；新版在 Notepad++ 的實際底線顯示有待確認。
 
@@ -41,30 +41,31 @@
 4. 按 `a`、`b`，按 **Backspace** 應退回一碼；按 **Esc** 應取消未完成組字。再輸入 `a`，以滑鼠左鍵點候選應上屏；再輸入 `a` 並點編輯區其他位置或切換程式，未完成字根應清除。組字期間測試 Tab、Page Up／Page Down、小鍵盤數字及標點，均不應輸入。
 5. 按 `a` 後單獨按 **Shift**，應上屏原始碼 `a` 並切回英文；接著輸入英文字母應直接上屏。再次單獨按 Shift 可切回中文。
 6. 參照 `data\cangjie3_custom.dict.yaml` 中一筆含 `\n` 的自訂詞條，輸入其編碼並選字。候選窗只應顯示縮略文字，上屏後應是完整長文且有換行。可在記事本與 Notepad++ 各測一次。
-7. 按 **F4** 開啟六項設定，可按 `1`–`6` 或滑鼠點選，也可用方向鍵及空白鍵／Enter 切換；再按 F4 或 Esc 關閉。選「全字」後輸入 `mls`，首個候選應可選到「𠀀」；選「簡」後輸入 `shike` 並按空白鍵，應輸出「发」，切回「繁」後同碼選字應保留「髮」。
+7. 按 **F4** 開啟五項設定，可按 `1`–`5` 或滑鼠點選，也可用方向鍵及空白鍵／Enter 切換；再按 F4 或 Esc 關閉。選「全字」後輸入 `mls`，首個候選應可選到「𠀀」；選「簡」後輸入 `shike` 並按空白鍵，應輸出「发」，切回「繁」後同碼選字應保留「髮」。亦可按 **Ctrl+/** 切換繁簡，包括在組字途中切換。
 8. F4 將「標點」切到「。，」後，按句號應輸出「。」；將「字形」切到「全角」後，未組字時按 `1` 應輸出「１」。
 9. 完全關閉並重新開啟工作管理員，點進搜尋框，選取 Rust IME，按 Shift 切中文後輸入 `a` 並選字。確認可輸入、選字及搜尋。
 10. 在專案字典加入或修改一筆測試詞條並儲存，回到已開啟的記事本重新輸入其編碼，確認新詞條生效；不必重新開啟記事本。完成後可移除測試詞條並再次儲存。
-11. 開啟 F4「同音搜尋」，輸入 `az` 應顯示「日」及同音字，接著按 `x` 應顯示第一個完整讀音的同音字；用方向鍵選取後再按 `z` 可繼續查該字的同音，Backspace 會還原上一層。輸入 `zdate`、`ztime` 可選日期、時間。複製一段測試文字後輸入 `zv`，可選原文或簡轉繁結果；選取後應完整上屏，剪貼簿內容保持原樣。
+11. 輸入 `az` 應顯示「日」及同音字，接著按 `x` 應顯示第一個完整讀音的同音字；用方向鍵選取後再按 `z` 可繼續查該字的同音，Backspace 會還原上一層。輸入 `zdate`、`ztime` 可選日期、時間。複製一段測試文字後輸入 `zv`，可選原文或簡轉繁結果；選取後應完整上屏，剪貼簿內容保持原樣。
 
 測試後可按需要把選項切回「香港字」「繁」「半角」「．，」。
 
 如需暫時回到先前已安裝的版本，關閉測試程式，以系統管理員 PowerShell 執行以下命令，再重新開啟程式：
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\general\rust-ime-20261116-055114\scripts\update-dll.ps1" -Version stage26
+pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\general\rust-ime-20261116-055114\scripts\update-dll.ps1" -Version stage27
 ```
 
 另保留 `stage22`、`stage20`、`stage19`、`stage18`、`stage17` 和 `stage14` 的兩個架構供回退；第 22 版及之前在 Microsoft Store 搜尋框的候選視窗可能被遮擋。回退至第 19 版或之前會停用沙盒字庫服務。更新腳本也接受其他 `stage數字` 版本；第 20 版及之後的對應 DLL 和字庫程序必須先放在 `outputs/`，缺少時會停止並顯示檔名。
 
-全新安裝時，分別執行 `cargo build --release --offline` 及 `cargo build --release --offline --target i686-pc-windows-msvc`。將 `work\target\release\rust_ime.dll` 複製到 `outputs\rust_ime_stage27.dll`，`work\target\i686-pc-windows-msvc\release\rust_ime.dll` 複製到 `outputs\rust_ime_stage27_x86.dll`，以及 `work\target\release\rust-ime-broker.exe` 複製到 `outputs\rust_ime_broker_stage27.exe`，再以系統管理員執行 `scripts\register.ps1`。如 Windows 選單尚未出現此輸入法，至「設定 → 時間與語言 → 語言與地區」的繁體中文語言選項新增鍵盤，必要時登出再登入。
+全新安裝時，分別執行 `cargo build --release --offline` 及 `cargo build --release --offline --target i686-pc-windows-msvc`。將 `work\target\release\rust_ime.dll` 複製到 `outputs\rust_ime_stage28.dll`，`work\target\i686-pc-windows-msvc\release\rust_ime.dll` 複製到 `outputs\rust_ime_stage28_x86.dll`，以及 `work\target\release\rust-ime-broker.exe` 複製到 `outputs\rust_ime_broker_stage28.exe`，再以系統管理員執行 `scripts\register.ps1`。如 Windows 選單尚未出現此輸入法，至「設定 → 時間與語言 → 語言與地區」的繁體中文語言選項新增鍵盤，必要時登出再登入。
 
 ## 按鍵
 
 | 按鍵 | 行為 |
 | --- | --- |
 | 單獨 Shift；或未組字時 Ctrl+Shift+2 | 切換中英。中文組字中切到英文時，先提交原始編碼。 |
-| F4 | 未組字時開啟或關閉六項設定；選單內可用 1–6、方向鍵及空白鍵／Enter 操作。 |
+| F4 | 未組字時開啟或關閉五項設定；選單內可用 1–5、方向鍵及空白鍵／Enter 操作。 |
+| Ctrl+/ | 切換繁簡；組字期間亦可使用，並即時更新候選。 |
 | a–z | 中文模式下輸入倉頡碼；支援現有碼表的編碼補全。 |
 | 1、2 或空白鍵 | 選取本頁第一、第二個候選，或以空白鍵選目前候選。 |
 | 左／上、右／下 | 移動目前候選。 |
@@ -72,7 +73,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\gen
 | Backspace、Esc | 刪除最後一碼、取消組字。 |
 | Enter | 提交原始編碼，保留輸入時的英文字母大小寫。 |
 
-開啟 F4「同音搜尋」後，在倉頡候選上按 `z` 查粵語同音，按 `x` 依次查來源字的完整讀音；選中其他同音字再按 `z` 可繼續查詢。退格會還原各層原本選中的候選。現時採用原 RIME 的讀音、字頻和啟用中的模糊音規則；修改原 RIME 設定不會自動同步到此專案。
+同音搜尋固定開啟：在倉頡候選上按 `z` 查粵語同音，按 `x` 依次查來源字的完整讀音；選中其他同音字再按 `z` 可繼續查詢。退格會還原各層原本選中的候選。現時採用原 RIME 的讀音、字頻和啟用中的模糊音規則；修改原 RIME 設定不會自動同步到此專案。
 
 `zdate` 輸出本機日期 `日/月/年`，`ztime` 輸出本機時間 `時:分:秒`。`zv` 第一個候選為剪貼簿原文（簡體模式則繁轉簡），第二個候選為依專案私人規則簡轉繁；文字包含換行或表情符號時亦完整提交。與原 RIME 一樣，輸入命令前綴 `z` 時若應用程式預先載入候選，便可能讀取剪貼簿；同一次組字沿用同一份快照。只會讀取 Windows 容許該宿主讀取的 Unicode 文字，不寫入或清空剪貼簿。更新簡轉繁規則的方法見 [data/clipboard_s2t/README.md](data/clipboard_s2t/README.md)。
 
@@ -136,7 +137,7 @@ cargo build --release --offline --target i686-pc-windows-msvc
 cargo test --offline candidate_window_shows_and_hides_without_activation -- --ignored --test-threads=1
 ```
 
-Rust 單元測試使用合成自訂詞條；比對倉頡候選順序時只讀取基本碼表。註冊過此輸入法且已備妥新版 DLL 後，可執行 `python .\tests\tsf_real_store_test.py`。此測試在獨立程序載入新版 DLL，以 Windows TSF 管理員、記憶體文字儲存、`work/` 內的碼表副本及合成詞條驗證輸入與重新載入；不複製或修改個人自訂字典，也不使用剪貼簿。可用 `python .\tests\tsf_privacy_test.py` 檢查建立測試資料時沒有讀取或複製個人自訂字典。另可執行 `python .\tests\tsf_mouse_test.py .\outputs\rust_ime_stage27.dll`，在不可見的獨立桌面驗證滑鼠選字、焦點取消，以及宿主自行繪製 UIElement 的情況。
+Rust 單元測試使用合成自訂詞條；比對倉頡候選順序時只讀取基本碼表。註冊過此輸入法且已備妥新版 DLL 後，可執行 `python .\tests\tsf_real_store_test.py`。此測試在獨立程序載入新版 DLL，以 Windows TSF 管理員、記憶體文字儲存、`work/` 內的碼表副本及合成詞條驗證輸入與重新載入；不複製或修改個人自訂字典，也不使用剪貼簿。可用 `python .\tests\tsf_privacy_test.py` 檢查建立測試資料時沒有讀取或複製個人自訂字典。另可執行 `python .\tests\tsf_mouse_test.py .\outputs\rust_ime_stage28.dll`，在不可見的獨立桌面驗證滑鼠選字、焦點取消，以及宿主自行繪製 UIElement 的情況。
 
 沙盒整合測試需要獨立建置只回傳合成剪貼簿內容的測試版，不會讀取或修改系統剪貼簿：
 
