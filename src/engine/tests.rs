@@ -347,3 +347,166 @@ fn homophone_history_restores_highlights_and_nested_sources() {
     assert!(!session.is_composing());
     assert!(session.homophone_frames.is_empty());
 }
+
+#[test]
+fn dynamic_commands_keep_snapshot_order_and_full_clipboard_text() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct FakeCommands(AtomicUsize);
+    impl CommandProvider for FakeCommands {
+        fn clipboard(&self) -> Option<commands::ClipboardSnapshot> {
+            let count = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+            Some(commands::ClipboardSnapshot {
+                raw: format!(
+                    "合成简体\\n字面反斜線\n第二行🙂{}第{count}次",
+                    "長".repeat(40)
+                ),
+                converted: Some(format!("合成繁體\n第二行🙂第{count}次")),
+            })
+        }
+        fn time(&self) -> String {
+            "04:05:06".into()
+        }
+        fn date(&self) -> String {
+            "07/08/2026".into()
+        }
+    }
+
+    let table = "---\n...\n其他\tz\n__rime_clipboard_raw__\tzv\n__rime_clipboard_s2t__\tzv\n__rime_time__\tztime\n__rime_date__\tzdate\n";
+    let provider = Arc::new(FakeCommands(AtomicUsize::new(0)));
+    let mut session = Session::new(Arc::new(Dictionary::parse([("test", table)]).unwrap()));
+    session.ascii_mode = false;
+    session.command_provider = provider.clone();
+    session.handle(Key::Letter('z'));
+    assert_eq!(provider.0.load(Ordering::SeqCst), 1);
+    assert_eq!(session.ui_text(0).unwrap(), "其他");
+    assert!(session.ui_text(1).unwrap().starts_with("合成简体"));
+    assert_eq!(session.ui_text(3).unwrap(), "07/08/2026 日期");
+    assert_eq!(session.ui_text(4).unwrap(), "04:05:06 時間");
+    assert!(session.ui_text(1).unwrap().ends_with('…'));
+    session.handle(Key::Letter('v'));
+    assert_eq!(provider.0.load(Ordering::SeqCst), 1);
+    assert!(session.ui_text(1).unwrap().starts_with("合成繁體"));
+    session.handle(Key::ToggleOption(2));
+    assert!(session.ui_text(0).unwrap().starts_with("合成简体"));
+    assert!(session.ui_text(1).unwrap().starts_with("合成繁體"));
+    session.handle(Key::ToggleOption(2));
+    let expected = format!("合成简体\\n字面反斜線\n第二行🙂{}第1次", "長".repeat(40));
+    assert_eq!(session.handle(Key::Space).edit, Edit::Commit(expected));
+    assert_eq!(provider.0.load(Ordering::SeqCst), 1);
+    session.handle(Key::Letter('z'));
+    session.handle(Key::Letter('v'));
+    assert_eq!(provider.0.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        session.handle(Key::Select(1)).edit,
+        Edit::Commit("合成繁體\n第二行🙂第2次".into())
+    );
+
+    for (code, expected) in [("ztime", "04:05:06"), ("zdate", "07/08/2026")] {
+        for ch in code.chars() {
+            session.handle(Key::Letter(ch));
+        }
+        assert_eq!(
+            session.handle(Key::Space).edit,
+            Edit::Commit(expected.into())
+        );
+    }
+}
+
+#[test]
+fn unavailable_or_identical_clipboard_candidates_are_handled_like_rime() {
+    struct FakeCommands(bool);
+    impl CommandProvider for FakeCommands {
+        fn clipboard(&self) -> Option<commands::ClipboardSnapshot> {
+            self.0.then(|| commands::ClipboardSnapshot {
+                raw: "合成🙂".into(),
+                converted: Some("合成🙂".into()),
+            })
+        }
+        fn time(&self) -> String {
+            String::new()
+        }
+        fn date(&self) -> String {
+            String::new()
+        }
+    }
+    let table = "---\n...\n__rime_clipboard_raw__\tzv\n__rime_clipboard_s2t__\tzv\n";
+    let dictionary = Arc::new(Dictionary::parse([("test", table)]).unwrap());
+    let mut session = Session::new(dictionary.clone());
+    session.ascii_mode = false;
+    session.command_provider = Arc::new(FakeCommands(true));
+    session.handle(Key::Letter('z'));
+    session.handle(Key::Letter('v'));
+    assert_eq!(session.ui_count(), 2);
+    assert_eq!(session.ui_text(0), session.ui_text(1));
+    assert_eq!(
+        session.handle(Key::Select(1)).edit,
+        Edit::Commit("合成🙂".into())
+    );
+
+    let mut session = Session::new(dictionary);
+    session.ascii_mode = false;
+    session.command_provider = Arc::new(FakeCommands(false));
+    session.handle(Key::Letter('z'));
+    session.handle(Key::Letter('v'));
+    assert_eq!(session.candidates()[0].text, "「輸入錯誤」");
+    assert_eq!(session.handle(Key::Space).edit, Edit::Cancel);
+}
+
+#[test]
+fn dynamic_command_order_matches_isolated_rime() {
+    struct FakeCommands;
+    impl CommandProvider for FakeCommands {
+        fn clipboard(&self) -> Option<commands::ClipboardSnapshot> {
+            Some(commands::ClipboardSnapshot {
+                raw: "合成简体\n第二行🙂".into(),
+                converted: Some("合成繁體\n第二行🙂".into()),
+            })
+        }
+        fn time(&self) -> String {
+            "04:05:06".into()
+        }
+        fn date(&self) -> String {
+            "07/08/2026".into()
+        }
+    }
+    let base = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("data")
+            .join(DICTIONARY_FILES[0]),
+    )
+    .unwrap();
+    let custom = "---\n...\n__rime_clipboard_raw__\tzv\n__rime_clipboard_s2t__\tzv\n__rime_time__\tztime\n__rime_date__\tzdate\n";
+    let dictionary =
+        Arc::new(Dictionary::parse([("base", base.as_str()), ("custom", custom)]).unwrap());
+    let mut case = None;
+    let mut expected = Vec::<String>::new();
+    let check = |case: Option<&str>, expected: &[String]| {
+        let Some(code) = case else {
+            return;
+        };
+        let mut session = Session::new(dictionary.clone());
+        session.ascii_mode = false;
+        session.command_provider = Arc::new(FakeCommands);
+        for ch in code.chars() {
+            session.handle(Key::Letter(ch));
+        }
+        let actual: Vec<_> = session
+            .matches
+            .iter()
+            .map(|item| session.match_text(item).into_owned())
+            .collect();
+        assert_eq!(actual, expected, "參考碼 {code}");
+    };
+    for line in include_str!("../../tests/fixtures/commands-rime.tsv").lines() {
+        if let Some(code) = line.strip_prefix("@\t") {
+            check(case, &expected);
+            expected.clear();
+            case = Some(code);
+        } else {
+            let (text, _) = line.split_once('\t').unwrap();
+            expected.push(decode_dictionary_text(text));
+        }
+    }
+    check(case, &expected);
+}

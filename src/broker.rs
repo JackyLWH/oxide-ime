@@ -458,7 +458,7 @@ pub(crate) fn lookup(
     }
     let (count, body) = request(
         client_pipe_name()?,
-        0,
+        4,
         u8::from(limit) | (u8::from(simplified) << 1),
         prefix.as_bytes(),
     )?;
@@ -659,7 +659,7 @@ fn handle_client(pipe: Handle, state: Arc<BrokerState>) -> Result<(), String> {
     transfer_all(&pipe, &mut payload, false, deadline)?;
     let mut body = Vec::new();
     let count = match operation {
-        0 if flags & !3 == 0 && length > 0 && payload.iter().all(u8::is_ascii_lowercase) => {
+        0 | 4 if flags & !3 == 0 && length > 0 && payload.iter().all(u8::is_ascii_lowercase) => {
             let code = std::str::from_utf8(&payload).map_err(|_| "查字編碼無效")?;
             let dictionary = state
                 .dictionary
@@ -667,7 +667,11 @@ fn handle_client(pipe: Handle, state: Arc<BrokerState>) -> Result<(), String> {
                 .unwrap_or_else(|error| error.into_inner())
                 .refresh()?;
             let simplified = flags & 2 != 0;
-            let matches = dictionary.lookup(code, flags & 1 != 0, simplified);
+            let matches: Vec<_> = dictionary
+                .lookup(code, flags & 1 != 0, simplified)
+                .into_iter()
+                .filter(|item| operation == 4 || dictionary.command(*item).is_none())
+                .collect();
             let count = matches.len();
             if count > MAX_COUNT {
                 return Err("候選數量過多".into());
@@ -683,7 +687,12 @@ fn handle_client(pipe: Handle, state: Arc<BrokerState>) -> Result<(), String> {
             }
             body.extend_from_slice(&token.to_le_bytes());
             for index in &matches {
-                add_text(&mut body, &preview(&dictionary.text(*index, simplified)))?;
+                let value = dictionary.text(*index, simplified);
+                if operation == 4 && dictionary.command(*index).is_some() {
+                    add_text(&mut body, &value)?;
+                } else {
+                    add_text(&mut body, &preview(&value))?;
+                }
             }
             if token != 0 {
                 while snapshots.len() >= MAX_SNAPSHOTS

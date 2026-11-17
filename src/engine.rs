@@ -1,4 +1,5 @@
 //! 倉頡碼表及輸入狀態；不依賴 Windows UI，方便驗證查字與長詞條。
+use crate::commands::{self, Command, CommandProvider};
 use crate::punctuation::{self, Mapping};
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -48,6 +49,11 @@ impl Dictionary {
             let content = std::fs::read_to_string(&path)
                 .map_err(|err| format!("無法讀取 {}：{err}", path.display()))?;
             tables.push((name, content));
+        }
+        // 沙盒的基本字庫不含私人自訂表；只加入公開的內建命令標記。
+        const SANDBOX_COMMANDS: &str = "---\n...\n__rime_clipboard_raw__\tzv\n__rime_clipboard_s2t__\tzv\n__rime_time__\tztime\n__rime_date__\tzdate\n";
+        if !include_custom {
+            tables.push(("sandbox-commands", SANDBOX_COMMANDS.to_owned()));
         }
         Self::parse(tables.iter().map(|(name, text)| (*name, text.as_str())))
     }
@@ -165,6 +171,10 @@ impl Dictionary {
 
     pub(crate) fn original(&self, item: DictionaryMatch) -> String {
         decode_dictionary_text(&self.entries[item.entry].text)
+    }
+
+    pub(crate) fn command(&self, item: DictionaryMatch) -> Option<Command> {
+        Command::from_marker(&self.entries[item.entry].text)
     }
 
     pub(crate) fn reverse(&self, text: &str) -> String {
@@ -318,6 +328,10 @@ enum Match {
         text: Arc<str>,
         comment: Arc<str>,
     },
+    Generated {
+        text: Arc<str>,
+        comment: &'static str,
+    },
 }
 
 #[derive(Clone)]
@@ -354,6 +368,8 @@ pub(crate) struct Session {
     lookup_failed: bool,
     selected: usize,
     homophone_frames: Vec<HomophoneFrame>,
+    command_provider: Arc<dyn CommandProvider>,
+    clipboard_snapshot: Option<Option<Arc<commands::ClipboardSnapshot>>>,
 }
 
 impl Session {
@@ -376,6 +392,8 @@ impl Session {
             lookup_failed: false,
             selected: 0,
             homophone_frames: Vec::new(),
+            command_provider: Arc::new(commands::WindowsCommands),
+            clipboard_snapshot: None,
         }
     }
 
@@ -803,7 +821,7 @@ impl Session {
             }
         } else {
             match &self.matches[index] {
-                Match::Local(_) | Match::Homophone { .. } => {
+                Match::Local(_) | Match::Homophone { .. } | Match::Generated { .. } => {
                     text.push_str(&self.match_text(&self.matches[index]))
                 }
                 Match::Remote {
@@ -833,6 +851,7 @@ impl Session {
                 snapshot, index, ..
             } => crate::broker::resolve_original(*snapshot, *index).ok(),
             Match::Homophone { original, .. } => Some(original.to_string()),
+            Match::Generated { text, .. } => Some(text.to_string()),
         }
     }
 
@@ -913,6 +932,7 @@ impl Session {
             (_, None) => false,
             (Match::Local(item), Some(source)) => self.dictionary.original(*item) == source,
             (Match::Homophone { original, .. }, Some(source)) => original.as_ref() == source,
+            (Match::Generated { text, .. }, Some(source)) => text.as_ref() == source,
             (Match::Remote { preview: value, .. }, Some(source)) => {
                 let forms = if self.simplification {
                     crate::simplify::candidate_forms(source)
@@ -963,17 +983,23 @@ impl Session {
 
     fn match_display(&self, item: &Match) -> String {
         let mut text = preview(&self.match_text(item));
-        if let Match::Homophone { comment, .. } = item {
-            if !comment.is_empty() {
-                text.push(' ');
-                text.push_str(comment);
-            }
+        let comment = match item {
+            Match::Homophone { comment, .. } => comment.as_ref(),
+            Match::Generated { comment, .. } => comment,
+            _ => "",
+        };
+        if !comment.is_empty() {
+            text.push(' ');
+            text.push_str(comment);
         }
         text
     }
 
     fn refresh(&mut self) {
         let raw = self.raw.to_ascii_lowercase();
+        if !"zv".starts_with(&raw) || raw.is_empty() || self.punctuation.is_some() {
+            self.clipboard_snapshot = None;
+        }
         self.lookup_failed = false;
         self.matches = if let Some(frame) = self.homophone_frames.last() {
             if let Some(anchor) = &frame.anchor {
@@ -993,16 +1019,23 @@ impl Session {
                 Vec::new()
             } else {
                 match crate::broker::lookup(raw, self.limit_chars, self.simplification) {
-                    Ok(entries) => entries
-                        .previews
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, preview)| Match::Remote {
-                            preview,
-                            snapshot: entries.snapshot,
-                            index: index as u32,
-                        })
-                        .collect(),
+                    Ok(entries) => {
+                        let mut result = Vec::new();
+                        for (index, preview) in entries.previews.into_iter().enumerate() {
+                            if let Some(command) = Command::from_marker(&preview) {
+                                if let Some(candidate) = self.generated_command(command, raw) {
+                                    result.push(candidate);
+                                }
+                            } else {
+                                result.push(Match::Remote {
+                                    preview,
+                                    snapshot: entries.snapshot,
+                                    index: index as u32,
+                                });
+                            }
+                        }
+                        result
+                    }
                     Err(_) => {
                         self.lookup_failed = true;
                         Vec::new()
@@ -1010,12 +1043,53 @@ impl Session {
                 }
             }
         } else {
-            self.dictionary
-                .lookup(raw, self.limit_chars, self.simplification)
-                .into_iter()
-                .map(Match::Local)
-                .collect()
+            let entries = self
+                .dictionary
+                .lookup(raw, self.limit_chars, self.simplification);
+            let mut result = Vec::new();
+            for item in entries {
+                if let Some(command) = self.dictionary.command(item) {
+                    if let Some(candidate) = self.generated_command(command, raw) {
+                        result.push(candidate);
+                    }
+                } else {
+                    result.push(Match::Local(item));
+                }
+            }
+            result
         }
+    }
+
+    fn generated_command(&mut self, command: Command, raw: &str) -> Option<Match> {
+        if raw.is_empty() || !command.code().starts_with(raw) {
+            return None;
+        }
+        let (text, comment) = match command {
+            Command::Time => (self.command_provider.time(), "時間"),
+            Command::Date => (self.command_provider.date(), "日期"),
+            Command::ClipboardRaw | Command::ClipboardConverted => {
+                if self.punctuation.is_some() {
+                    return None;
+                }
+                let snapshot = self
+                    .clipboard_snapshot
+                    .get_or_insert_with(|| self.command_provider.clipboard().map(Arc::new))
+                    .as_ref()?;
+                let text = match command {
+                    Command::ClipboardRaw if self.simplification => {
+                        crate::simplify::to_simplified(&snapshot.raw)
+                    }
+                    Command::ClipboardRaw => snapshot.raw.clone(),
+                    Command::ClipboardConverted => snapshot.converted.clone()?,
+                    _ => unreachable!(),
+                };
+                (text, "")
+            }
+        };
+        Some(Match::Generated {
+            text: Arc::from(text),
+            comment,
+        })
     }
 
     fn match_text<'a>(&self, entry: &'a Match) -> Cow<'a, str> {
@@ -1023,6 +1097,7 @@ impl Session {
             Match::Local(index) => Cow::Owned(self.dictionary.text(*index, self.simplification)),
             Match::Remote { preview, .. } => Cow::Borrowed(preview),
             Match::Homophone { text, .. } => Cow::Borrowed(text),
+            Match::Generated { text, .. } => Cow::Borrowed(text),
         }
     }
 
@@ -1041,6 +1116,7 @@ impl Session {
         self.lookup_failed = false;
         self.selected = 0;
         self.homophone_frames.clear();
+        self.clipboard_snapshot = None;
     }
 
     fn preedit(&self) -> String {

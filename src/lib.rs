@@ -6,6 +6,7 @@ compile_error!("此原型只支援 x64 或 x86 Windows。");
 mod broker;
 mod candidate_window;
 mod com;
+mod commands;
 mod composition;
 mod dictionary_store;
 mod display_attribute;
