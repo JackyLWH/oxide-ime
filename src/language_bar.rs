@@ -340,7 +340,7 @@ extern "system" {
     fn DeleteDC(dc: Raw) -> i32;
     fn CreateDIBSection(
         dc: Raw,
-        info: *const BitmapInfo,
+        info: *const std::ffi::c_void,
         usage: u32,
         bits: *mut Raw,
         section: Raw,
@@ -425,7 +425,14 @@ unsafe fn icon_from_pixels(pixels: &[u32; 256]) -> Raw {
     }
     let mut bits = ptr::null_mut();
     let info = bitmap_info();
-    let color = CreateDIBSection(dc, &info, 0, &mut bits, ptr::null_mut(), 0);
+    let color = CreateDIBSection(
+        dc,
+        (&info as *const BitmapInfo).cast(),
+        0,
+        &mut bits,
+        ptr::null_mut(),
+        0,
+    );
     if color.is_null() || bits.is_null() {
         if !color.is_null() {
             DeleteObject(color);
@@ -488,7 +495,14 @@ unsafe fn icon_pixels(ascii: bool, light: bool) -> Option<[u32; 256]> {
     }
     let info = bitmap_info();
     let mut bits = ptr::null_mut();
-    let bitmap = CreateDIBSection(dc, &info, 0, &mut bits, ptr::null_mut(), 0);
+    let bitmap = CreateDIBSection(
+        dc,
+        (&info as *const BitmapInfo).cast(),
+        0,
+        &mut bits,
+        ptr::null_mut(),
+        0,
+    );
     if bitmap.is_null() || bits.is_null() {
         if !bitmap.is_null() {
             DeleteObject(bitmap);
@@ -634,8 +648,14 @@ mod tests {
                     assert!(!icon.is_null());
                     let dc = CreateCompatibleDC(ptr::null_mut());
                     let mut bits = ptr::null_mut();
-                    let bitmap =
-                        CreateDIBSection(dc, &bitmap_info(), 0, &mut bits, ptr::null_mut(), 0);
+                    let bitmap = CreateDIBSection(
+                        dc,
+                        (&bitmap_info() as *const BitmapInfo).cast(),
+                        0,
+                        &mut bits,
+                        ptr::null_mut(),
+                        0,
+                    );
                     assert!(!dc.is_null() && !bitmap.is_null() && !bits.is_null());
                     let previous = SelectObject(dc, bitmap);
                     let result = std::slice::from_raw_parts_mut(bits.cast::<u32>(), 256);

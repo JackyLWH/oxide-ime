@@ -12,6 +12,7 @@ const SS_NOTIFY: u32 = 0x00000100;
 const WS_EX_TOOLWINDOW: u32 = 0x00000080;
 const WS_EX_TOPMOST: u32 = 0x00000008;
 const WS_EX_NOACTIVATE: u32 = 0x08000000;
+const WS_EX_LAYERED: u32 = 0x00080000;
 const WM_SETFONT: u32 = 0x0030;
 const WM_SETTEXT: u32 = 0x000c;
 const SW_HIDE: i32 = 0;
@@ -21,6 +22,7 @@ const LOGPIXELSY: i32 = 90;
 const GWLP_WNDPROC: i32 = -4;
 const GWLP_HWNDPARENT: i32 = -8;
 const GWLP_USERDATA: i32 = -21;
+const GWL_EXSTYLE: i32 = -20;
 const WM_PAINT: u32 = 0x000f;
 const WM_ERASEBKGND: u32 = 0x0014;
 const WM_MOUSEACTIVATE: u32 = 0x0021;
@@ -34,6 +36,7 @@ const COLOR_HIGHLIGHT: u32 = 0x00ce_7539; // Weasel 的 BGR 色碼。
 const COLOR_TEXT: u32 = 0;
 const COLOR_PAGE: u32 = 0x0090_9090;
 const SRCCOPY: u32 = 0x00cc_0020;
+const SUPERSAMPLE: i32 = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -113,7 +116,7 @@ struct PaintModel {
     border_width: i32,
     corner_diameter: i32,
     selection_corner_diameter: i32,
-    gdiplus_token: usize,
+    layered: bool,
     strengthen_text: bool,
     clickable_count: usize,
     click_owner: Raw,
@@ -150,11 +153,33 @@ struct MonitorInfo {
 }
 
 #[repr(C)]
-struct GdiplusStartupInput {
-    version: u32,
-    debug_callback: Raw,
-    suppress_background_thread: i32,
-    suppress_external_codecs: i32,
+#[derive(Default)]
+struct BitmapInfoHeader {
+    size: u32,
+    width: i32,
+    height: i32,
+    planes: u16,
+    bit_count: u16,
+    compression: u32,
+    image_size: u32,
+    x_pixels_per_meter: i32,
+    y_pixels_per_meter: i32,
+    colors_used: u32,
+    colors_important: u32,
+}
+
+#[repr(C)]
+struct BitmapInfo {
+    header: BitmapInfoHeader,
+    color: u32,
+}
+
+#[repr(C)]
+struct BlendFunction {
+    operation: u8,
+    flags: u8,
+    alpha: u8,
+    alpha_format: u8,
 }
 
 #[link(name = "user32")]
@@ -184,6 +209,17 @@ extern "system" {
     fn SendMessageW(window: Raw, message: u32, wparam: usize, lparam: isize) -> isize;
     fn SetWindowPos(window: Raw, after: Raw, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
     fn SetWindowRgn(window: Raw, region: Raw, redraw: i32) -> i32;
+    fn UpdateLayeredWindow(
+        window: Raw,
+        dest_dc: Raw,
+        dest: *const Point,
+        size: *const Size,
+        source_dc: Raw,
+        source: *const Point,
+        color_key: u32,
+        blend: *const BlendFunction,
+        flags: u32,
+    ) -> i32;
     fn GetDC(window: Raw) -> Raw;
     fn ReleaseDC(window: Raw, dc: Raw) -> i32;
     fn GetGUIThreadInfo(thread: u32, info: *mut GuiThreadInfo) -> i32;
@@ -240,6 +276,7 @@ extern "system" {
     fn AddFontMemResourceEx(data: Raw, size: u32, reserved: Raw, count: *mut u32) -> Raw;
     fn RemoveFontMemResourceEx(handle: Raw) -> i32;
     fn CreatePen(style: i32, width: i32, color: u32) -> Raw;
+    fn GetStockObject(index: i32) -> Raw;
     fn CreateRoundRectRgn(
         left: i32,
         top: i32,
@@ -251,6 +288,17 @@ extern "system" {
     fn CreateCompatibleDC(dc: Raw) -> Raw;
     fn DeleteDC(dc: Raw) -> i32;
     fn CreateCompatibleBitmap(dc: Raw, width: i32, height: i32) -> Raw;
+    fn CreateDIBSection(
+        dc: Raw,
+        info: *const std::ffi::c_void,
+        usage: u32,
+        bits: *mut Raw,
+        section: Raw,
+        offset: u32,
+    ) -> Raw;
+    fn SetMapMode(dc: Raw, mode: i32) -> i32;
+    fn SetWindowExtEx(dc: Raw, x: i32, y: i32, old: *mut Size) -> i32;
+    fn SetViewportExtEx(dc: Raw, x: i32, y: i32, old: *mut Size) -> i32;
     fn BitBlt(
         dest: Raw,
         x: i32,
@@ -274,30 +322,6 @@ extern "system" {
         width: i32,
         height: i32,
     ) -> i32;
-}
-
-#[link(name = "gdiplus")]
-extern "system" {
-    fn GdiplusStartup(token: *mut usize, input: *const GdiplusStartupInput, output: Raw) -> i32;
-    fn GdiplusShutdown(token: usize);
-    fn GdipCreateFromHDC(dc: Raw, graphics: *mut Raw) -> i32;
-    fn GdipDeleteGraphics(graphics: Raw) -> i32;
-    fn GdipSetSmoothingMode(graphics: Raw, mode: i32) -> i32;
-    fn GdipCreatePath(mode: i32, path: *mut Raw) -> i32;
-    fn GdipDeletePath(path: Raw) -> i32;
-    fn GdipAddPathArcI(
-        path: Raw,
-        x: i32,
-        y: i32,
-        width: i32,
-        height: i32,
-        start: f32,
-        sweep: f32,
-    ) -> i32;
-    fn GdipClosePathFigure(path: Raw) -> i32;
-    fn GdipCreateSolidFill(color: u32, brush: *mut Raw) -> i32;
-    fn GdipDeleteBrush(brush: Raw) -> i32;
-    fn GdipFillPath(graphics: Raw, brush: Raw, path: Raw) -> i32;
 }
 
 #[link(name = "kernel32")]
@@ -339,13 +363,10 @@ fn label(candidates: &[CandidateView], page: usize) -> String {
 
 unsafe fn fill_round_rect(dc: Raw, rect: &Rect, radius: i32, color: u32) {
     let brush = CreateSolidBrush(color);
-    let pen = CreatePen(0, 1, color);
+    let pen = GetStockObject(8); // NULL_PEN：不要讓筆畫伸出選取區。
     if brush.is_null() || pen.is_null() {
         if !brush.is_null() {
             DeleteObject(brush);
-        }
-        if !pen.is_null() {
-            DeleteObject(pen);
         }
         return;
     }
@@ -362,50 +383,7 @@ unsafe fn fill_round_rect(dc: Raw, rect: &Rect, radius: i32, color: u32) {
     );
     SelectObject(dc, old_pen);
     SelectObject(dc, old_brush);
-    DeleteObject(pen);
     DeleteObject(brush);
-}
-
-unsafe fn fill_smooth_round_rect(dc: Raw, rect: &Rect, diameter: i32, color: u32) -> bool {
-    let diameter = diameter
-        .min(rect.right - rect.left)
-        .min(rect.bottom - rect.top);
-    if diameter <= 0 {
-        return false;
-    }
-    let mut graphics = ptr::null_mut();
-    let mut path = ptr::null_mut();
-    let mut brush = ptr::null_mut();
-    // 先完成 GDI 背景，再交由 GDI+ 繪製邊緣；填色本身仍是純色。
-    GdiFlush();
-    let ok = GdipCreateFromHDC(dc, &mut graphics) == 0
-        && GdipSetSmoothingMode(graphics, 4) == 0 // SmoothingModeAntiAlias
-        && GdipCreatePath(0, &mut path) == 0 // FillModeAlternate
-        && [
-            (rect.left, rect.top, 180.0),
-            (rect.right - diameter, rect.top, 270.0),
-            (rect.right - diameter, rect.bottom - diameter, 0.0),
-            (rect.left, rect.bottom - diameter, 90.0),
-        ]
-        .into_iter()
-        .all(|(x, y, start)| GdipAddPathArcI(path, x, y, diameter, diameter, start, 90.0) == 0)
-        && GdipClosePathFigure(path) == 0
-        // GDI COLORREF 是 BGR，GDI+ ARGB 則使用 RGB。
-        && GdipCreateSolidFill(
-            0xff00_0000 | ((color & 0xff) << 16) | (color & 0x0000_ff00) | ((color >> 16) & 0xff),
-            &mut brush,
-        ) == 0
-        && GdipFillPath(graphics, brush, path) == 0;
-    if !brush.is_null() {
-        GdipDeleteBrush(brush);
-    }
-    if !path.is_null() {
-        GdipDeletePath(path);
-    }
-    if !graphics.is_null() {
-        GdipDeleteGraphics(graphics);
-    }
-    ok
 }
 
 unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
@@ -440,21 +418,12 @@ unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
     }
     // 先畫選取底色，避免後一項的底色蓋住前一項的文字。
     for item in model.items.iter().filter(|item| item.selected) {
-        if model.gdiplus_token == 0
-            || !fill_smooth_round_rect(
-                dc,
-                &item.rect,
-                model.selection_corner_diameter,
-                COLOR_HIGHLIGHT,
-            )
-        {
-            fill_round_rect(
-                dc,
-                &item.rect,
-                model.selection_corner_diameter,
-                COLOR_HIGHLIGHT,
-            );
-        }
+        fill_round_rect(
+            dc,
+            &item.rect,
+            model.selection_corner_diameter,
+            COLOR_HIGHLIGHT,
+        );
     }
     let mut old_font = if model.font.is_null() {
         ptr::null_mut()
@@ -558,6 +527,170 @@ unsafe fn paint_buffered(dc: Raw, model: &PaintModel) {
     }
 }
 
+struct BitmapSurface {
+    dc: Raw,
+    bitmap: Raw,
+    previous: Raw,
+    bits: *mut u32,
+}
+
+impl BitmapSurface {
+    unsafe fn new(width: i32, height: i32) -> Option<Self> {
+        if width <= 0 || height <= 0 || (width as i64) * (height as i64) > 32_000_000 {
+            return None;
+        }
+        let dc = CreateCompatibleDC(ptr::null_mut());
+        if dc.is_null() {
+            return None;
+        }
+        let info = BitmapInfo {
+            header: BitmapInfoHeader {
+                size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                width,
+                height: -height,
+                planes: 1,
+                bit_count: 32,
+                ..Default::default()
+            },
+            color: 0,
+        };
+        let mut bits = ptr::null_mut();
+        let bitmap = CreateDIBSection(
+            dc,
+            (&info as *const BitmapInfo).cast(),
+            0,
+            &mut bits,
+            ptr::null_mut(),
+            0,
+        );
+        if bitmap.is_null() || bits.is_null() {
+            if !bitmap.is_null() {
+                DeleteObject(bitmap);
+            }
+            DeleteDC(dc);
+            return None;
+        }
+        let previous = SelectObject(dc, bitmap);
+        if previous.is_null() || previous as isize == -1 {
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+            return None;
+        }
+        Some(Self {
+            dc,
+            bitmap,
+            previous,
+            bits: bits.cast(),
+        })
+    }
+}
+
+impl Drop for BitmapSurface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.previous);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.dc);
+        }
+    }
+}
+
+fn inside_round_rect(x: i32, y: i32, width: i32, height: i32, radius: i32) -> bool {
+    if radius <= 0 {
+        return true;
+    }
+    let x = x * 2 + 1;
+    let y = y * 2 + 1;
+    let radius = radius * 2;
+    let dx = if x < radius {
+        radius - x
+    } else {
+        (x - (width * 2 - radius)).max(0)
+    };
+    let dy = if y < radius {
+        radius - y
+    } else {
+        (y - (height * 2 - radius)).max(0)
+    };
+    (dx as i64) * (dx as i64) + (dy as i64) * (dy as i64) <= (radius as i64) * (radius as i64)
+}
+
+unsafe fn render_surface(model: &PaintModel) -> Option<BitmapSurface> {
+    let width = model.width.checked_mul(SUPERSAMPLE)?;
+    let height = model.height.checked_mul(SUPERSAMPLE)?;
+    let source = BitmapSurface::new(width, height)?;
+    if SetMapMode(source.dc, 8) == 0 // MM_ANISOTROPIC
+        || SetWindowExtEx(source.dc, 1, 1, ptr::null_mut()) == 0
+        || SetViewportExtEx(source.dc, SUPERSAMPLE, SUPERSAMPLE, ptr::null_mut()) == 0
+    {
+        return None;
+    }
+    paint_contents(source.dc, model);
+    GdiFlush();
+    let output = BitmapSurface::new(model.width, model.height)?;
+    let source_pixels = std::slice::from_raw_parts(source.bits, (width * height) as usize);
+    let output_pixels =
+        std::slice::from_raw_parts_mut(output.bits, (model.width * model.height) as usize);
+    let radius = (model.corner_diameter * SUPERSAMPLE / 2)
+        .min(width / 2)
+        .min(height / 2);
+    let samples = (SUPERSAMPLE * SUPERSAMPLE) as u32;
+    for y in 0..model.height {
+        for x in 0..model.width {
+            let (mut alpha, mut red, mut green, mut blue) = (0u32, 0u32, 0u32, 0u32);
+            for sy in 0..SUPERSAMPLE {
+                for sx in 0..SUPERSAMPLE {
+                    let px = x * SUPERSAMPLE + sx;
+                    let py = y * SUPERSAMPLE + sy;
+                    if !inside_round_rect(px, py, width, height, radius) {
+                        continue;
+                    }
+                    let color = source_pixels[(py * width + px) as usize];
+                    alpha += 255;
+                    red += (color >> 16) & 255;
+                    green += (color >> 8) & 255;
+                    blue += color & 255;
+                }
+            }
+            // UpdateLayeredWindow 要求各色彩預乘 alpha；透明區域不混入白色背景。
+            output_pixels[(y * model.width + x) as usize] = ((alpha / samples) << 24)
+                | ((red / samples) << 16)
+                | ((green / samples) << 8)
+                | (blue / samples);
+        }
+    }
+    Some(output)
+}
+
+unsafe fn paint_layered(window: Raw, model: &PaintModel, x: i32, y: i32) -> bool {
+    let Some(surface) = render_surface(model) else {
+        return false;
+    };
+    let dest = Point { x, y };
+    let size = Size {
+        cx: model.width,
+        cy: model.height,
+    };
+    let source = Point { x: 0, y: 0 };
+    let blend = BlendFunction {
+        operation: 0,
+        flags: 0,
+        alpha: 255,
+        alpha_format: 1,
+    };
+    UpdateLayeredWindow(
+        window,
+        ptr::null_mut(),
+        &dest,
+        &size,
+        surface.dc,
+        &source,
+        0,
+        &blend,
+        2,
+    ) != 0
+}
+
 unsafe extern "system" fn window_proc(
     window: Raw,
     message: u32,
@@ -626,7 +759,7 @@ unsafe extern "system" fn window_proc(
             (*model).paint_events.set((*model).paint_events.get() + 1);
             let mut paint: PaintStruct = std::mem::zeroed();
             let dc = BeginPaint(window, &mut paint);
-            if !dc.is_null() {
+            if !dc.is_null() && !(*model).layered {
                 paint_buffered(dc, &*model);
             }
             EndPaint(window, &paint);
@@ -685,7 +818,7 @@ impl CandidateWindow {
                 border_width: 1,
                 corner_diameter: 0,
                 selection_corner_diameter: 4,
-                gdiplus_token: 0,
+                layered: true,
                 strengthen_text: false,
                 clickable_count: 0,
                 click_owner: ptr::null_mut(),
@@ -994,7 +1127,14 @@ impl CandidateWindow {
             let resized = !exists
                 || current.right - current.left != width
                 || current.bottom - current.top != height;
-            if !exists || current.left != x || current.top != y || resized {
+            let moved = !exists || current.left != x || current.top != y || resized;
+            if self.model.layered && !paint_layered(self.window, &self.model, x, y) {
+                // 分層視窗不可用時退回原本的 GDI 繪圖，避免候選框消失。
+                let style = GetWindowLongPtrW(self.window, GWL_EXSTYLE);
+                SetWindowLongPtrW(self.window, GWL_EXSTYLE, style & !(WS_EX_LAYERED as isize));
+                self.model.layered = false;
+            }
+            if !self.model.layered && moved {
                 SetWindowPos(
                     self.window,
                     (-1isize) as Raw,
@@ -1004,11 +1144,11 @@ impl CandidateWindow {
                     height,
                     SWP_NOACTIVATE,
                 );
-                if IsWindowVisible(self.window) != 0 {
-                    NotifyWinEvent(0x8029, self.window, -4, 0);
-                }
             }
-            if resized || rounded != self.rounded {
+            if moved && IsWindowVisible(self.window) != 0 {
+                NotifyWinEvent(0x8029, self.window, -4, 0);
+            }
+            if !self.model.layered && (resized || rounded != self.rounded) {
                 let region = if rounded {
                     CreateRoundRectRgn(
                         0,
@@ -1036,7 +1176,7 @@ impl CandidateWindow {
                 ShowWindow(self.window, SW_SHOWNOACTIVATE);
                 NotifyWinEvent(0x8027, self.window, -4, 0);
             }
-            // 立刻一次過呈現完整的雙緩衝畫面，縮短尺寸改變後等待 WM_PAINT 的時間。
+            // 分層視窗已一次提交完整像素；備援模式使用雙緩衝 WM_PAINT。
             UpdateWindow(self.window);
         }
     }
@@ -1115,7 +1255,7 @@ impl CandidateWindow {
             return true;
         }
         self.window = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED,
             wide("STATIC").as_ptr(),
             wide("").as_ptr(),
             // STATIC 預設將滑鼠命中視為透明，必須開啟 SS_NOTIFY 才會收到實際點擊。
@@ -1131,15 +1271,6 @@ impl CandidateWindow {
         );
         if self.window.is_null() {
             return false;
-        }
-        let input = GdiplusStartupInput {
-            version: 1,
-            debug_callback: ptr::null_mut(),
-            suppress_background_thread: 0,
-            suppress_external_codecs: 0,
-        };
-        if GdiplusStartup(&mut self.model.gdiplus_token, &input, ptr::null_mut()) != 0 {
-            self.model.gdiplus_token = 0;
         }
         SetWindowLongPtrW(
             self.window,
@@ -1223,9 +1354,6 @@ impl Drop for CandidateWindow {
             }
             if !self.cjk_resource.is_null() {
                 RemoveFontMemResourceEx(self.cjk_resource);
-            }
-            if self.model.gdiplus_token != 0 {
-                GdiplusShutdown(self.model.gdiplus_token);
             }
         }
     }
@@ -1389,7 +1517,6 @@ mod tests {
         fn UpdateWindow(window: Raw) -> i32;
         fn GetUpdateRect(window: Raw, rect: *mut Rect, erase: i32) -> i32;
         fn GetWindowRect(window: Raw, rect: *mut Rect) -> i32;
-        fn GetWindowRgn(window: Raw, region: Raw) -> i32;
         fn GetGuiResources(process: Raw, flags: u32) -> u32;
         fn PeekMessageW(message: *mut Message, window: Raw, min: u32, max: u32, remove: u32)
             -> i32;
@@ -1398,8 +1525,6 @@ mod tests {
     #[link(name = "gdi32")]
     extern "system" {
         fn GetPixel(dc: Raw, x: i32, y: i32) -> u32;
-        fn CreateRectRgn(left: i32, top: i32, right: i32, bottom: i32) -> Raw;
-        fn PtInRegion(region: Raw, x: i32, y: i32) -> i32;
         fn GetTextFaceW(dc: Raw, capacity: i32, text: *mut u16) -> i32;
         fn GetObjectW(object: Raw, size: i32, data: Raw) -> i32;
     }
@@ -1429,17 +1554,18 @@ mod tests {
         bytes[22..26].copy_from_slice(&height.to_le_bytes());
         bytes[26..28].copy_from_slice(&1u16.to_le_bytes());
         bytes[28..30].copy_from_slice(&24u16.to_le_bytes());
-        let dc = GetDC(window.window);
+        let surface = render_surface(&window.model).expect("無法建立測試畫面");
+        let pixels = std::slice::from_raw_parts(surface.bits, (width * height) as usize);
         for y in 0..height {
             for x in 0..width {
-                let color = GetPixel(dc, x as i32, (height - 1 - y) as i32);
+                let color = pixels[((height - 1 - y) * width + x) as usize];
+                let background = 255 - (color >> 24);
                 let index = (54 + y * stride + x * 3) as usize;
-                bytes[index] = (color >> 16) as u8;
-                bytes[index + 1] = (color >> 8) as u8;
-                bytes[index + 2] = color as u8;
+                bytes[index] = ((color & 255) + background) as u8;
+                bytes[index + 1] = (((color >> 8) & 255) + background) as u8;
+                bytes[index + 2] = (((color >> 16) & 255) + background) as u8;
             }
         }
-        ReleaseDC(window.window, dc);
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("work");
         std::fs::write(root.join(name), bytes).unwrap();
     }
@@ -1575,7 +1701,7 @@ mod tests {
             assert!(page.rect.bottom - page.rect.top < candidate_rect.bottom - candidate_rect.top);
             let dc = GetDC(window.window);
             assert!(!dc.is_null());
-            assert_ne!(window.model.gdiplus_token, 0, "應啟用圓角平滑繪製");
+            assert!(window.model.layered, "應啟用透明圓角繪製");
             assert!(!window.latin_resource.is_null() && !window.cjk_resource.is_null());
             for (face, requested, expected) in [
                 (window.latin_font, "TeXGyreTermes", "TeXGyreTermes"),
@@ -1633,6 +1759,23 @@ mod tests {
             assert_eq!(runs.len(), 2);
             assert_eq!(runs[0].font, window.latin_font);
             assert_eq!(runs[1].font, window.cjk_font);
+            ReleaseDC(window.window, dc);
+            let surface = render_surface(&window.model).expect("無法繪製測試畫面");
+            let dc = surface.dc;
+            let pixels = std::slice::from_raw_parts(
+                surface.bits,
+                (window.model.width * window.model.height) as usize,
+            );
+            let mut transparent = false;
+            let mut partial = false;
+            for y in 0..window.model.corner_diameter {
+                for x in 0..window.model.corner_diameter {
+                    let alpha = pixels[(y * window.model.width + x) as usize] >> 24;
+                    transparent |= alpha == 0;
+                    partial |= alpha > 0 && alpha < 255;
+                }
+            }
+            assert!(transparent && partial, "外框圓角應包含透明及平滑邊緣");
             assert_eq!(GetPixel(dc, window.model.width / 2, 1), COLOR_BORDER);
             let selected = &window.model.items[0].rect;
             assert_eq!(
@@ -1683,13 +1826,6 @@ mod tests {
                 }
             }
             assert!(has_smoothed_text, "候選文字應保留灰階平滑邊緣");
-            ReleaseDC(window.window, dc);
-            let region = CreateRectRgn(0, 0, 0, 0);
-            assert!(!region.is_null());
-            assert_ne!(GetWindowRgn(window.window, region), 0);
-            assert_eq!(PtInRegion(region, 0, 0), 0);
-            assert_ne!(PtInRegion(region, window.model.width / 2, 1), 0);
-            DeleteObject(region);
             let mut initial_rect = Rect::default();
             assert_ne!(GetWindowRect(window.window, &mut initial_rect), 0);
             let dc = GetDC(window.window);
@@ -1736,7 +1872,7 @@ mod tests {
                 (moved_rect.left, moved_rect.top)
             );
             window.update(&candidates, 0, None);
-            capture_if_requested(&window, "stage17-candidates.bmp");
+            capture_if_requested(&window, "stage18-candidates.bmp");
             if std::env::var_os("RUST_IME_CAPTURE").is_some() {
                 let sample = [
                     CandidateView {
@@ -1749,7 +1885,7 @@ mod tests {
                     },
                 ];
                 window.update(&sample, 0, None);
-                capture_if_requested(&window, "stage17-sample.bmp");
+                capture_if_requested(&window, "stage18-sample.bmp");
                 window.update(&candidates, 0, None);
             }
             let initial_show_events = window.model.show_events.get();
@@ -1851,7 +1987,7 @@ mod tests {
             let position = ((second.top + 2) as isize) << 16 | (second.left + 2) as isize;
             SendMessageW(window.window, WM_LBUTTONDOWN, 0, position);
             assert_eq!(clicked.load(std::sync::atomic::Ordering::SeqCst), 2);
-            capture_if_requested(&window, "stage17-options.bmp");
+            capture_if_requested(&window, "stage18-options.bmp");
             window.show_mode(
                 false,
                 Some(Rect {
@@ -1865,7 +2001,7 @@ mod tests {
             assert_eq!(String::from_utf16_lossy(&text[..len as usize]), "中");
             assert!(window.model.corner_diameter > 0);
             assert_eq!(window.model.items[0].runs[0].font, window.cjk_font);
-            capture_if_requested(&window, "stage17-toast.bmp");
+            capture_if_requested(&window, "stage18-toast.bmp");
             let mut toast_rect = Rect::default();
             assert_ne!(GetWindowRect(window.window, &mut toast_rect), 0);
             assert!(toast_rect.left >= 101 && toast_rect.bottom <= 100);
