@@ -11,7 +11,7 @@ ole.CoInitializeEx.argtypes=[t.PTR,t.DWORD]; ole.CoInitializeEx.restype=t.HR
 ole.CoCreateInstance.argtypes=[c.POINTER(t.Guid),t.PTR,t.DWORD,c.POINTER(t.Guid),t.PPTR]; ole.CoCreateInstance.restype=t.HR
 ole.CoRegisterClassObject.argtypes=[c.POINTER(t.Guid),t.PTR,t.DWORD,t.DWORD,c.POINTER(t.DWORD)]; ole.CoRegisterClassObject.restype=t.HR
 t.checked('CoInitializeEx',ole.CoInitializeEx(None,2))
-default_dll = Path(__file__).resolve().parent.parent / 'outputs' / 'rust_ime_stage15.dll'
+default_dll = Path(__file__).resolve().parent.parent / 'outputs' / 'rust_ime_stage17.dll'
 dll=c.WinDLL(str(Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else default_dll))
 dll.DllGetClassObject.argtypes=[c.POINTER(t.Guid),c.POINTER(t.Guid),t.PPTR]; dll.DllGetClassObject.restype=t.HR
 factory=t.PTR(); t.checked('Factory',dll.DllGetClassObject(c.byref(t.OUR_CLSID),c.byref(t.ICLASSFACTORY),c.byref(factory)))

@@ -50,6 +50,31 @@ struct Size {
 }
 
 #[repr(C)]
+#[derive(Default)]
+struct TextMetric {
+    height: i32,
+    ascent: i32,
+    descent: i32,
+    internal_leading: i32,
+    external_leading: i32,
+    average_width: i32,
+    max_width: i32,
+    weight: i32,
+    overhang: i32,
+    digitized_aspect_x: i32,
+    digitized_aspect_y: i32,
+    first_char: u16,
+    last_char: u16,
+    default_char: u16,
+    break_char: u16,
+    italic: u8,
+    underlined: u8,
+    struck_out: u8,
+    pitch_and_family: u8,
+    charset: u8,
+}
+
+#[repr(C)]
 struct PaintStruct {
     dc: Raw,
     erase: i32,
@@ -88,6 +113,8 @@ struct PaintModel {
     border_width: i32,
     corner_diameter: i32,
     selection_corner_diameter: i32,
+    gdiplus_token: usize,
+    strengthen_text: bool,
     clickable_count: usize,
     click_owner: Raw,
     click_handler: Option<unsafe fn(Raw, usize)>,
@@ -120,6 +147,14 @@ struct MonitorInfo {
     monitor: Rect,
     work: Rect,
     flags: u32,
+}
+
+#[repr(C)]
+struct GdiplusStartupInput {
+    version: u32,
+    debug_callback: Raw,
+    suppress_background_thread: i32,
+    suppress_external_codecs: i32,
 }
 
 #[link(name = "user32")]
@@ -200,6 +235,7 @@ extern "system" {
     fn SelectObject(dc: Raw, object: Raw) -> Raw;
     fn GetDeviceCaps(dc: Raw, index: i32) -> i32;
     fn GetTextExtentPoint32W(dc: Raw, text: *const u16, count: i32, size: *mut Size) -> i32;
+    fn GetTextMetricsW(dc: Raw, metrics: *mut TextMetric) -> i32;
     fn CreateSolidBrush(color: u32) -> Raw;
     fn AddFontMemResourceEx(data: Raw, size: u32, reserved: Raw, count: *mut u32) -> Raw;
     fn RemoveFontMemResourceEx(handle: Raw) -> i32;
@@ -228,6 +264,7 @@ extern "system" {
     ) -> i32;
     fn SetTextColor(dc: Raw, color: u32) -> u32;
     fn SetBkMode(dc: Raw, mode: i32) -> i32;
+    fn GdiFlush() -> i32;
     fn RoundRect(
         dc: Raw,
         left: i32,
@@ -237,6 +274,30 @@ extern "system" {
         width: i32,
         height: i32,
     ) -> i32;
+}
+
+#[link(name = "gdiplus")]
+extern "system" {
+    fn GdiplusStartup(token: *mut usize, input: *const GdiplusStartupInput, output: Raw) -> i32;
+    fn GdiplusShutdown(token: usize);
+    fn GdipCreateFromHDC(dc: Raw, graphics: *mut Raw) -> i32;
+    fn GdipDeleteGraphics(graphics: Raw) -> i32;
+    fn GdipSetSmoothingMode(graphics: Raw, mode: i32) -> i32;
+    fn GdipCreatePath(mode: i32, path: *mut Raw) -> i32;
+    fn GdipDeletePath(path: Raw) -> i32;
+    fn GdipAddPathArcI(
+        path: Raw,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        start: f32,
+        sweep: f32,
+    ) -> i32;
+    fn GdipClosePathFigure(path: Raw) -> i32;
+    fn GdipCreateSolidFill(color: u32, brush: *mut Raw) -> i32;
+    fn GdipDeleteBrush(brush: Raw) -> i32;
+    fn GdipFillPath(graphics: Raw, brush: Raw, path: Raw) -> i32;
 }
 
 #[link(name = "kernel32")]
@@ -305,6 +366,48 @@ unsafe fn fill_round_rect(dc: Raw, rect: &Rect, radius: i32, color: u32) {
     DeleteObject(brush);
 }
 
+unsafe fn fill_smooth_round_rect(dc: Raw, rect: &Rect, diameter: i32, color: u32) -> bool {
+    let diameter = diameter
+        .min(rect.right - rect.left)
+        .min(rect.bottom - rect.top);
+    if diameter <= 0 {
+        return false;
+    }
+    let mut graphics = ptr::null_mut();
+    let mut path = ptr::null_mut();
+    let mut brush = ptr::null_mut();
+    // 先完成 GDI 背景，再交由 GDI+ 繪製邊緣；填色本身仍是純色。
+    GdiFlush();
+    let ok = GdipCreateFromHDC(dc, &mut graphics) == 0
+        && GdipSetSmoothingMode(graphics, 4) == 0 // SmoothingModeAntiAlias
+        && GdipCreatePath(0, &mut path) == 0 // FillModeAlternate
+        && [
+            (rect.left, rect.top, 180.0),
+            (rect.right - diameter, rect.top, 270.0),
+            (rect.right - diameter, rect.bottom - diameter, 0.0),
+            (rect.left, rect.bottom - diameter, 90.0),
+        ]
+        .into_iter()
+        .all(|(x, y, start)| GdipAddPathArcI(path, x, y, diameter, diameter, start, 90.0) == 0)
+        && GdipClosePathFigure(path) == 0
+        // GDI COLORREF 是 BGR，GDI+ ARGB 則使用 RGB。
+        && GdipCreateSolidFill(
+            0xff00_0000 | ((color & 0xff) << 16) | (color & 0x0000_ff00) | ((color >> 16) & 0xff),
+            &mut brush,
+        ) == 0
+        && GdipFillPath(graphics, brush, path) == 0;
+    if !brush.is_null() {
+        GdipDeleteBrush(brush);
+    }
+    if !path.is_null() {
+        GdipDeletePath(path);
+    }
+    if !graphics.is_null() {
+        GdipDeleteGraphics(graphics);
+    }
+    ok
+}
+
 unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
     let bounds = Rect {
         left: 0,
@@ -337,12 +440,21 @@ unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
     }
     // 先畫選取底色，避免後一項的底色蓋住前一項的文字。
     for item in model.items.iter().filter(|item| item.selected) {
-        fill_round_rect(
-            dc,
-            &item.rect,
-            model.selection_corner_diameter,
-            COLOR_HIGHLIGHT,
-        );
+        if model.gdiplus_token == 0
+            || !fill_smooth_round_rect(
+                dc,
+                &item.rect,
+                model.selection_corner_diameter,
+                COLOR_HIGHLIGHT,
+            )
+        {
+            fill_round_rect(
+                dc,
+                &item.rect,
+                model.selection_corner_diameter,
+                COLOR_HIGHLIGHT,
+            );
+        }
     }
     let mut old_font = if model.font.is_null() {
         ptr::null_mut()
@@ -380,6 +492,16 @@ unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
                 &mut text_rect,
                 0x0000_0020 | 0x0000_0004 | 0x0000_0800,
             );
+            if model.strengthen_text {
+                // 重疊灰階邊緣，溫和加深筆畫；不合成整像素粗體。
+                DrawTextW(
+                    dc,
+                    run.text.as_ptr(),
+                    (run.text.len() - 1) as i32,
+                    &mut text_rect,
+                    0x0000_0020 | 0x0000_0004 | 0x0000_0800,
+                );
+            }
             x += run.width;
         }
     }
@@ -563,6 +685,8 @@ impl CandidateWindow {
                 border_width: 1,
                 corner_diameter: 0,
                 selection_corner_diameter: 4,
+                gdiplus_token: 0,
+                strengthen_text: false,
                 clickable_count: 0,
                 click_owner: ptr::null_mut(),
                 click_handler: None,
@@ -710,7 +834,7 @@ impl CandidateWindow {
             let dpi = GetDeviceCaps(dc, LOGPIXELSY).max(1);
             let styled = matches!(content, WindowContent::Candidates(_) | WindowContent::Mode);
             if styled {
-                self.ensure_candidate_fonts(dpi);
+                self.ensure_candidate_fonts(dc, dpi);
             }
             let scale = |n: i32| (n * dpi + 48) / 96;
             let margin_x = scale(if compact { 9 } else { 12 }).max(1);
@@ -832,6 +956,7 @@ impl CandidateWindow {
             self.model.width = width;
             self.model.height = height;
             self.model.padding = padding;
+            self.model.strengthen_text = styled;
             let rounded = styled;
             self.model.border_width = scale(if rounded { 3 } else { 2 }).max(1);
             self.model.corner_diameter = if rounded { scale(10).max(2) } else { 0 };
@@ -854,7 +979,12 @@ impl CandidateWindow {
             } else if compact {
                 fit_above_right(rect, width, height)
             } else {
-                fit_to_monitor(rect, width, height)
+                let gap = if matches!(content, WindowContent::Candidates(_)) {
+                    scale(6).max(1)
+                } else {
+                    0
+                };
+                fit_to_monitor(rect, width, height, gap)
             };
             if matches!(content, WindowContent::Candidates(_)) && self.candidate_origin.is_none() {
                 self.candidate_origin = Some(Point { x, y });
@@ -911,7 +1041,7 @@ impl CandidateWindow {
         }
     }
 
-    unsafe fn ensure_candidate_fonts(&mut self, dpi: i32) {
+    unsafe fn ensure_candidate_fonts(&mut self, dc: Raw, dpi: i32) {
         if self.candidate_fonts_loaded {
             return;
         }
@@ -931,10 +1061,10 @@ impl CandidateWindow {
             &mut count,
         );
         let height = -((18 * dpi.max(1) + 36) / 72);
-        let create = |face: &str| {
+        let create = |face: &str, width| {
             CreateFontW(
                 height,
-                0,
+                width,
                 0,
                 0,
                 400,
@@ -949,11 +1079,34 @@ impl CandidateWindow {
                 wide(face).as_ptr(),
             )
         };
+        let create_wider = |face: &str| {
+            let normal = create(face, 0);
+            if normal.is_null() {
+                return normal;
+            }
+            let old = SelectObject(dc, normal);
+            if old.is_null() || old as isize == -1 {
+                return normal;
+            }
+            let mut metrics = TextMetric::default();
+            let measured = GetTextMetricsW(dc, &mut metrics) != 0;
+            SelectObject(dc, old);
+            if !measured || metrics.average_width <= 0 {
+                return normal;
+            }
+            let width = (metrics.average_width * 110 + 50) / 100;
+            let wider = create(face, width);
+            if wider.is_null() {
+                return normal;
+            }
+            DeleteObject(normal);
+            wider
+        };
         if !self.latin_resource.is_null() {
-            self.latin_font = create("TeXGyreTermes");
+            self.latin_font = create_wider("TeXGyreTermes");
         }
         if !self.cjk_resource.is_null() {
-            self.cjk_font = create("TW-Kai");
+            self.cjk_font = create_wider("TW-Kai");
         }
     }
 
@@ -978,6 +1131,15 @@ impl CandidateWindow {
         );
         if self.window.is_null() {
             return false;
+        }
+        let input = GdiplusStartupInput {
+            version: 1,
+            debug_callback: ptr::null_mut(),
+            suppress_background_thread: 0,
+            suppress_external_codecs: 0,
+        };
+        if GdiplusStartup(&mut self.model.gdiplus_token, &input, ptr::null_mut()) != 0 {
+            self.model.gdiplus_token = 0;
         }
         SetWindowLongPtrW(
             self.window,
@@ -1062,6 +1224,9 @@ impl Drop for CandidateWindow {
             if !self.cjk_resource.is_null() {
                 RemoveFontMemResourceEx(self.cjk_resource);
             }
+            if self.model.gdiplus_token != 0 {
+                GdiplusShutdown(self.model.gdiplus_token);
+            }
         }
     }
 }
@@ -1117,7 +1282,20 @@ unsafe fn fallback_rect() -> Option<Rect> {
     })
 }
 
-unsafe fn fit_to_monitor(anchor: Rect, width: i32, height: i32) -> (i32, i32) {
+fn fit_vertical(anchor: Rect, height: i32, gap: i32, work: Rect) -> i32 {
+    let below = anchor.bottom.saturating_add(gap);
+    let above = anchor.top.saturating_sub(height).saturating_sub(gap);
+    let max_top = (work.bottom - height).max(work.top);
+    if below >= work.top && below <= max_top {
+        below
+    } else if above >= work.top && above <= max_top {
+        above
+    } else {
+        below.clamp(work.top, max_top)
+    }
+}
+
+unsafe fn fit_to_monitor(anchor: Rect, width: i32, height: i32, gap: i32) -> (i32, i32) {
     let point = Point {
         x: anchor.left,
         y: anchor.bottom,
@@ -1130,17 +1308,13 @@ unsafe fn fit_to_monitor(anchor: Rect, width: i32, height: i32) -> (i32, i32) {
         flags: 0,
     };
     if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
-        return (point.x, point.y);
+        return (point.x, point.y.saturating_add(gap));
     }
     let x = point.x.clamp(
         info.work.left,
         (info.work.right - width).max(info.work.left),
     );
-    let y = if point.y + height <= info.work.bottom {
-        point.y
-    } else {
-        (anchor.top - height).max(info.work.top)
-    };
+    let y = fit_vertical(anchor, height, gap, info.work);
     (x, y)
 }
 
@@ -1286,6 +1460,37 @@ mod tests {
     }
 
     #[test]
+    fn candidate_gap_respects_screen_edges() {
+        let work = Rect {
+            left: 0,
+            top: 0,
+            right: 500,
+            bottom: 300,
+        };
+        let anchor = Rect {
+            left: 40,
+            top: 40,
+            right: 41,
+            bottom: 60,
+        };
+        assert_eq!(fit_vertical(anchor, 40, 6, work), 66);
+        let near_bottom = Rect {
+            left: 40,
+            top: 270,
+            right: 41,
+            bottom: 290,
+        };
+        assert_eq!(fit_vertical(near_bottom, 40, 6, work), 224);
+        let cramped = Rect {
+            left: 40,
+            top: 30,
+            right: 41,
+            bottom: 270,
+        };
+        assert_eq!(fit_vertical(cramped, 80, 6, work), 220);
+    }
+
+    #[test]
     #[ignore = "需要 Windows 互動工作站；只在獨立且不可見的測試桌面建立視窗"]
     fn candidate_window_shows_and_hides_without_activation() {
         unsafe fn record_click(owner: Raw, index: usize) {
@@ -1370,10 +1575,11 @@ mod tests {
             assert!(page.rect.bottom - page.rect.top < candidate_rect.bottom - candidate_rect.top);
             let dc = GetDC(window.window);
             assert!(!dc.is_null());
+            assert_ne!(window.model.gdiplus_token, 0, "應啟用圓角平滑繪製");
             assert!(!window.latin_resource.is_null() && !window.cjk_resource.is_null());
-            for (face, expected) in [
-                (window.latin_font, "TeXGyreTermes"),
-                (window.cjk_font, "全字庫正楷體"),
+            for (face, requested, expected) in [
+                (window.latin_font, "TeXGyreTermes", "TeXGyreTermes"),
+                (window.cjk_font, "TW-Kai", "全字庫正楷體"),
             ] {
                 assert!(!face.is_null());
                 let mut logical: LogFont = std::mem::zeroed();
@@ -1390,10 +1596,39 @@ mod tests {
                 let old = SelectObject(dc, face);
                 let mut name = [0u16; 128];
                 let length = GetTextFaceW(dc, name.len() as i32, name.as_mut_ptr());
+                let mut wider_metrics = TextMetric::default();
+                assert_ne!(GetTextMetricsW(dc, &mut wider_metrics), 0);
                 SelectObject(dc, old);
                 let actual = String::from_utf16_lossy(&name[..length.saturating_sub(1) as usize]);
                 assert_eq!(actual, expected);
+                let normal = CreateFontW(
+                    logical.height,
+                    0,
+                    0,
+                    0,
+                    400,
+                    0,
+                    0,
+                    0,
+                    1,
+                    0,
+                    0,
+                    4,
+                    0,
+                    wide(requested).as_ptr(),
+                );
+                assert!(!normal.is_null());
+                let old = SelectObject(dc, normal);
+                let mut normal_metrics = TextMetric::default();
+                assert_ne!(GetTextMetricsW(dc, &mut normal_metrics), 0);
+                SelectObject(dc, old);
+                DeleteObject(normal);
+                assert!(
+                    wider_metrics.average_width > normal_metrics.average_width,
+                    "候選字體應比原來稍闊"
+                );
             }
+            assert!(window.model.strengthen_text, "候選文字應溫和加深");
             let runs = &window.model.items[0].runs;
             assert_eq!(runs.len(), 2);
             assert_eq!(runs[0].font, window.latin_font);
@@ -1407,6 +1642,32 @@ mod tests {
             let center = (selected.left + selected.right) / 2;
             assert_eq!(GetPixel(dc, center, selected.top - 1), COLOR_BACKGROUND);
             assert_eq!(GetPixel(dc, center, selected.top - 2), COLOR_BACKGROUND);
+            let corner_size = (window.model.selection_corner_diameter + 1) / 2;
+            for (right, bottom) in [(false, false), (true, false), (true, true), (false, true)] {
+                let mut smoothed = false;
+                for dy in 0..corner_size {
+                    for dx in 0..corner_size {
+                        let x = if right {
+                            selected.right - 1 - dx
+                        } else {
+                            selected.left + dx
+                        };
+                        let y = if bottom {
+                            selected.bottom - 1 - dy
+                        } else {
+                            selected.top + dy
+                        };
+                        let pixel = GetPixel(dc, x, y);
+                        let (r, g, b) = (pixel & 255, (pixel >> 8) & 255, (pixel >> 16) & 255);
+                        smoothed |=
+                            r > 0x39 && r < 255 && g > 0x75 && g < 255 && b > 0xce && b < 255;
+                    }
+                }
+                assert!(
+                    smoothed,
+                    "選取框四角應有平滑邊緣：right={right}, bottom={bottom}"
+                );
+            }
             assert_eq!(
                 window.model.selection_corner_diameter,
                 window.model.corner_diameter
@@ -1431,6 +1692,10 @@ mod tests {
             DeleteObject(region);
             let mut initial_rect = Rect::default();
             assert_ne!(GetWindowRect(window.window, &mut initial_rect), 0);
+            let dc = GetDC(window.window);
+            let dpi = GetDeviceCaps(dc, LOGPIXELSY).max(1);
+            ReleaseDC(window.window, dc);
+            assert_eq!(initial_rect.top, 120 + ((6 * dpi + 48) / 96).max(1));
             let item = window.model.items[0].rect;
             let screen_x = initial_rect.left + (item.left + item.right) / 2;
             let screen_y = initial_rect.top + (item.top + item.bottom) / 2;
@@ -1471,7 +1736,22 @@ mod tests {
                 (moved_rect.left, moved_rect.top)
             );
             window.update(&candidates, 0, None);
-            capture_if_requested(&window, "stage13-candidates.bmp");
+            capture_if_requested(&window, "stage17-candidates.bmp");
+            if std::env::var_os("RUST_IME_CAPTURE").is_some() {
+                let sample = [
+                    CandidateView {
+                        text: "你".into(),
+                        selected: false,
+                    },
+                    CandidateView {
+                        text: "氣".into(),
+                        selected: true,
+                    },
+                ];
+                window.update(&sample, 0, None);
+                capture_if_requested(&window, "stage17-sample.bmp");
+                window.update(&candidates, 0, None);
+            }
             let initial_show_events = window.model.show_events.get();
             let initial_hide_events = window.model.hide_events.get();
             for index in 0..20 {
@@ -1571,7 +1851,7 @@ mod tests {
             let position = ((second.top + 2) as isize) << 16 | (second.left + 2) as isize;
             SendMessageW(window.window, WM_LBUTTONDOWN, 0, position);
             assert_eq!(clicked.load(std::sync::atomic::Ordering::SeqCst), 2);
-            capture_if_requested(&window, "stage13-options.bmp");
+            capture_if_requested(&window, "stage17-options.bmp");
             window.show_mode(
                 false,
                 Some(Rect {
@@ -1585,7 +1865,7 @@ mod tests {
             assert_eq!(String::from_utf16_lossy(&text[..len as usize]), "中");
             assert!(window.model.corner_diameter > 0);
             assert_eq!(window.model.items[0].runs[0].font, window.cjk_font);
-            capture_if_requested(&window, "stage13-toast.bmp");
+            capture_if_requested(&window, "stage17-toast.bmp");
             let mut toast_rect = Rect::default();
             assert_ne!(GetWindowRect(window.window, &mut toast_rect), 0);
             assert!(toast_rect.left >= 101 && toast_rect.bottom <= 100);

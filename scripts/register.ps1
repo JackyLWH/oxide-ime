@@ -2,8 +2,8 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'x86-registry.ps1')
 $outputs = Join-Path (Split-Path $PSScriptRoot -Parent) 'outputs'
-$dll = Join-Path $outputs 'rust_ime_stage15.dll'
-$dllX86 = Join-Path $outputs 'rust_ime_stage15_x86.dll'
+$dll = Join-Path $outputs 'rust_ime_stage17.dll'
+$dllX86 = Join-Path $outputs 'rust_ime_stage17_x86.dll'
 foreach ($file in @($dll, $dllX86)) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
         throw "找不到 $file；請先依 README 建置並複製兩個 DLL。"
