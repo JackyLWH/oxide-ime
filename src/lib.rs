@@ -1,7 +1,7 @@
 //! Windows TSF 原型。
 
-#[cfg(not(all(windows, target_arch = "x86_64")))]
-compile_error!("此原型只支援 x64 Windows。");
+#[cfg(not(all(windows, any(target_arch = "x86_64", target_arch = "x86"))))]
+compile_error!("此原型只支援 x64 或 x86 Windows。");
 
 mod candidate_window;
 mod com;

@@ -155,7 +155,9 @@ extern "system" {
     fn ClientToScreen(window: Raw, point: *mut Point) -> i32;
     fn MonitorFromPoint(point: Point, flags: u32) -> Raw;
     fn GetMonitorInfoW(monitor: Raw, info: *mut MonitorInfo) -> i32;
+    #[cfg_attr(target_arch = "x86", link_name = "GetWindowLongW")]
     fn GetWindowLongPtrW(window: Raw, index: i32) -> isize;
+    #[cfg_attr(target_arch = "x86", link_name = "SetWindowLongW")]
     fn SetWindowLongPtrW(window: Raw, index: i32, value: isize) -> isize;
     fn CallWindowProcW(
         proc: isize,
@@ -1208,6 +1210,7 @@ mod tests {
         fn CloseDesktop(desktop: Raw) -> i32;
         fn IsWindowVisible(window: Raw) -> i32;
         fn GetWindowTextW(window: Raw, text: *mut u16, capacity: i32) -> i32;
+        #[cfg_attr(target_arch = "x86", link_name = "GetWindowLongW")]
         fn GetWindowLongPtrW(window: Raw, index: i32) -> isize;
         fn UpdateWindow(window: Raw) -> i32;
         fn GetUpdateRect(window: Raw, rect: *mut Rect, erase: i32) -> i32;

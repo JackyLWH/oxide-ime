@@ -7,7 +7,12 @@ use crate::{CLSID, LANGUAGE, MODULE, PROFILE};
 
 const CLASS_KEY: &str = r"SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}";
 const DESCRIPTION: &str = "Rust IME（測試版）";
-const KEY_WRITE_64: u32 = 0x20006 | 0x100;
+const KEY_WRITE_VIEW: u32 = 0x20006
+    | if cfg!(target_arch = "x86") {
+        0x200
+    } else {
+        0x100
+    };
 const HKEY_LOCAL_MACHINE: Raw = 0x80000002u32 as i32 as isize as Raw;
 
 fn wide(value: &str) -> Vec<u16> {
@@ -39,7 +44,7 @@ unsafe fn create_key(parent: Raw, path: &str) -> Result<(RegistryKey, u32), HRes
         0,
         ptr::null_mut(),
         0,
-        KEY_WRITE_64,
+        KEY_WRITE_VIEW,
         ptr::null_mut(),
         &mut key,
         &mut disposition,
@@ -113,6 +118,34 @@ unsafe fn profiles() -> Result<ComPtr, HResult> {
 }
 unsafe fn categories() -> Result<ComPtr, HResult> {
     ffi::create_instance(&ffi::CLSID_TF_CategoryMgr, &ffi::IID_ITfCategoryMgr)
+}
+
+// x86 與 x64 共用 TSF 設定檔，只需在 32 位元 COM 登錄檢視註冊各自的 DLL。
+unsafe fn register_class_only(path: &str) -> Result<(), HResult> {
+    let (class, class_disposition) = create_key(HKEY_LOCAL_MACHINE, CLASS_KEY)?;
+    let mut server_created = false;
+    let result = (|| {
+        if class_disposition == 1 {
+            set_string(class.0, None, DESCRIPTION)?;
+        }
+        let (server, disposition) = create_key(class.0, "InprocServer32")?;
+        if disposition != 1 {
+            return Err(win32_error(183));
+        }
+        server_created = true;
+        set_string(server.0, None, path)?;
+        set_string(server.0, Some("ThreadingModel"), "Apartment")
+    })();
+    if result.is_err() {
+        drop(class);
+        if class_disposition == 1 {
+            let _ = ffi::RegDeleteTreeW(HKEY_LOCAL_MACHINE, wide(CLASS_KEY).as_ptr());
+        } else if server_created {
+            let server = wide(&format!(r"{CLASS_KEY}\InprocServer32"));
+            let _ = ffi::RegDeleteKeyExW(HKEY_LOCAL_MACHINE, server.as_ptr(), 0x200, 0);
+        }
+    }
+    result
 }
 
 unsafe fn register_inner(path: &str) -> Result<(), HResult> {
@@ -200,14 +233,31 @@ unsafe fn register_inner(path: &str) -> Result<(), HResult> {
 }
 
 pub unsafe fn register() -> HResult {
-    match module_path().and_then(|path| register_inner(&path)) {
+    match module_path().and_then(|path| {
+        if cfg!(target_arch = "x86") {
+            register_class_only(&path)
+        } else {
+            register_inner(&path)
+        }
+    }) {
         Ok(()) => ffi::S_OK,
         Err(hr) => hr,
     }
 }
 
 pub unsafe fn unregister() -> HResult {
-    match unregister_inner() {
+    let result = if cfg!(target_arch = "x86") {
+        let server = wide(&format!(r"{CLASS_KEY}\InprocServer32"));
+        let status = ffi::RegDeleteKeyExW(HKEY_LOCAL_MACHINE, server.as_ptr(), 0x200, 0);
+        if status == 0 || status == 2 {
+            Ok(())
+        } else {
+            Err(win32_error(status))
+        }
+    } else {
+        unregister_inner()
+    };
+    match result {
         Ok(()) => ffi::S_OK,
         Err(hr) => hr,
     }

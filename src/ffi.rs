@@ -374,6 +374,7 @@ extern "system" {
         size: u32,
     ) -> i32;
     pub fn RegCloseKey(key: Raw) -> i32;
+    pub fn RegDeleteKeyExW(key: Raw, subkey: *const u16, access: u32, reserved: u32) -> i32;
     pub fn RegDeleteTreeW(key: Raw, subkey: *const u16) -> i32;
 }
 

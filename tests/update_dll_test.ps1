@@ -2,11 +2,14 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $fixture = Join-Path $root 'work\update-fixture'
 New-Item -ItemType Directory -Force -Path (Join-Path $fixture 'outputs'), (Join-Path $fixture 'scripts') | Out-Null
-foreach ($name in @('rust_ime_current.dll', 'rust_ime_stage2.dll', 'rust_ime_stage3.dll', 'rust_ime_stage4.dll', 'rust_ime_stage5.dll', 'rust_ime_stage6.dll', 'rust_ime_stage7.dll', 'rust_ime_stage8.dll', 'rust_ime_stage9.dll', 'rust_ime_stage10.dll', 'rust_ime_stage11.dll', 'rust_ime_stage12.dll', 'rust_ime_stage13.dll')) {
+foreach ($name in @('rust_ime_current.dll', 'rust_ime_stage2.dll', 'rust_ime_stage3.dll', 'rust_ime_stage4.dll', 'rust_ime_stage5.dll', 'rust_ime_stage6.dll', 'rust_ime_stage7.dll', 'rust_ime_stage8.dll', 'rust_ime_stage9.dll', 'rust_ime_stage10.dll', 'rust_ime_stage11.dll', 'rust_ime_stage12.dll', 'rust_ime_stage13.dll', 'rust_ime_stage14.dll', 'rust_ime_stage14_x86.dll', 'rust_ime_stage15.dll', 'rust_ime_stage15_x86.dll')) {
     Set-Content -LiteralPath (Join-Path $fixture "outputs\$name") -Value 'test' -Encoding utf8
 }
 $global:fakeOld = Join-Path $fixture 'outputs\rust_ime_stage2.dll'
-$global:fakeNew = Join-Path $fixture 'outputs\rust_ime_stage13.dll'
+$global:fakeNew = Join-Path $fixture 'outputs\rust_ime_stage15.dll'
+$global:fakeNewX86 = Join-Path $fixture 'outputs\rust_ime_stage15_x86.dll'
+$global:fakeX86 = $null
+$global:x86FailuresRemaining = 0
 $global:fakeStage7 = Join-Path $fixture 'outputs\rust_ime_stage7.dll'
 $global:fakePrevious = Join-Path $fixture 'outputs\rust_ime_stage6.dll'
 $global:fakeServer = $global:fakeOld
@@ -88,16 +91,31 @@ function Remove-Item {
 
 $script = Get-Content -Raw -LiteralPath (Join-Path $root 'scripts\update-dll.ps1')
 $script = $script -replace '(?m)^#requires.*\r?\n', ''
+$fakeX86Module = @'
+function Get-ImeX86Server($Root, $ClassPath) { return $global:fakeX86 }
+function Set-ImeX86Server($Root, $ClassPath, $Dll) {
+    $global:fakeX86 = if ($Dll) { $Dll } else { $null }
+    if ($global:x86FailuresRemaining -gt 0) { $global:x86FailuresRemaining--; throw 'simulated x86 failure' }
+}
+'@
+Set-Content -LiteralPath (Join-Path $fixture 'scripts\x86-registry.ps1') -Value $fakeX86Module -Encoding utf8
 $copy = Join-Path (Join-Path $fixture 'scripts') 'test-update-dll.ps1'
 Set-Content -LiteralPath $copy -Value $script -Encoding utf8
 & $copy
 if ($global:fakeServer -ne $global:fakeNew -or $global:fakeIcon -ne $global:fakeNew) {
     throw '成功路徑未更新兩個指向。'
 }
+if ($global:fakeX86 -ne $global:fakeNewX86) { throw '成功路徑未更新 32 位元 COM 指向。' }
 if ($global:fakeUserExists) { throw '成功路徑未清理舊版使用者覆寫。' }
 if (-not $global:fakeTrayExists) { throw '更新後未啟用輸入指示器類別。' }
 if (-not $global:fakeUiExists) { throw '更新後未啟用 UIElement 類別。' }
 if (-not $global:fakeImmersiveExists) { throw '更新後未啟用沉浸式類別。' }
+& $copy -Version stage14
+if ($global:fakeX86 -ne (Join-Path $fixture 'outputs\rust_ime_stage14_x86.dll')) { throw '回退時未同步更新 32 位元 DLL。' }
+& $copy -Version stage13
+if ($global:fakeX86) { throw '回退至沒有 32 位元 DLL 的版本時應移除 32 位元指向。' }
+& $copy
+if ($global:fakeX86 -ne $global:fakeNewX86) { throw '重新更新後未還原 32 位元指向。' }
 & $copy -Version stage7
 if ($global:fakeServer -ne $global:fakeStage7 -or $global:fakeIcon -ne $global:fakeStage7 -or
     -not $global:fakeTrayExists -or -not $global:fakeUiExists -or -not $global:fakeImmersiveExists) {
@@ -158,6 +176,18 @@ catch { if ($_.Exception.Message -notmatch 'tray 類別失敗') { throw } }
 if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld -or $global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists) {
     throw '類別更新失敗時不應改變原有設定。'
 }
+$global:x86FailuresRemaining = 1
+try { & $copy; throw '模擬 32 位元更新失敗未被回報。' }
+catch { if ($_.Exception.Message -ne 'simulated x86 failure') { throw } }
+if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld -or $global:fakeX86 -or $global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists) {
+    throw '32 位元更新失敗後未還原兩個架構及原有類別。'
+}
+$global:x86FailuresRemaining = 2
+try { & $copy; throw '模擬 32 位元回復失敗未被回報。' }
+catch { if ($_.Exception.Message -notmatch '部分設定未能回復：32 位元') { throw } }
+if ($global:fakeServer -ne $global:fakeOld -or $global:fakeIcon -ne $global:fakeOld -or $global:fakeTrayExists -or $global:fakeUiExists -or $global:fakeImmersiveExists) {
+    throw '32 位元回復失敗仍須嘗試還原 64 位元及原有類別。'
+}
 $global:rejectLegacyHelpers = $true
 & $copy
 if ($global:fakeServer -ne $global:fakeNew -or -not $global:fakeTrayExists -or -not $global:fakeUiExists -or -not $global:fakeImmersiveExists) {
@@ -170,5 +200,12 @@ try { & $copy; throw '不屬於專案的舊 DLL 未被拒絕。' }
 catch { if ($_.Exception.Message -notmatch '不在此專案') { throw } }
 if ($global:fakeServer -ne 'C:\Windows\unrelated.dll' -or $global:fakeIcon -ne $global:fakeOld) {
     throw '拒絕外部路徑時不應寫入設定。'
+}
+$global:fakeServer = $global:fakeOld
+$global:fakeX86 = 'C:\Windows\unrelated.dll'
+try { & $copy; throw '不屬於專案的 32 位元 DLL 未被拒絕。' }
+catch { if ($_.Exception.Message -notmatch '32 位元 DLL 不在此專案') { throw } }
+if ($global:fakeServer -ne $global:fakeOld -or $global:fakeX86 -ne 'C:\Windows\unrelated.dll') {
+    throw '拒絕外部 32 位元 DLL 時不應寫入設定。'
 }
 'DLL update success and rollback: OK'

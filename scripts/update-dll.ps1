@@ -1,14 +1,31 @@
 #requires -RunAsAdministrator
 param(
-    [ValidateSet('stage13', 'stage12', 'stage11', 'stage10', 'stage9', 'stage8', 'stage7', 'stage6', 'stage5', 'stage4', 'stage3', 'stage2', 'current')]
-    [string]$Version = 'stage13'
+    [ValidateSet('stage15', 'stage14', 'stage13', 'stage12', 'stage11', 'stage10', 'stage9', 'stage8', 'stage7', 'stage6', 'stage5', 'stage4', 'stage3', 'stage2', 'current')]
+    [string]$Version = 'stage15'
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'x86-registry.ps1')
 $project = Split-Path $PSScriptRoot -Parent
 $outputs = [IO.Path]::GetFullPath((Join-Path $project 'outputs')) + [IO.Path]::DirectorySeparatorChar
 $filename = "rust_ime_$Version.dll"
 $stage = if ($Version -eq 'current') { 0 } else { [int]$Version.Substring(5) }
 $newDll = (Resolve-Path -LiteralPath (Join-Path $outputs $filename)).Path
+$newX86 = if ($stage -ge 14) {
+    (Resolve-Path -LiteralPath (Join-Path $outputs "rust_ime_${Version}_x86.dll")).Path
+} else { $null }
+$x86Class = 'SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}'
+function Get-X86Path {
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry32)
+    try { Get-ImeX86Server $base $x86Class } finally { $base.Dispose() }
+}
+function Set-X86Path([string]$Dll) {
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry32)
+    try { Set-ImeX86Server $base $x86Class $Dll } finally { $base.Dispose() }
+}
+$oldX86 = Get-X86Path
+if ($oldX86 -and -not [IO.Path]::GetFullPath($oldX86).StartsWith($outputs, [StringComparison]::OrdinalIgnoreCase)) {
+    throw '目前 32 位元 DLL 不在此專案的 outputs 目錄，停止更新。'
+}
 $server = 'HKLM:\SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\InprocServer32'
 $profile = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\LanguageProfile\0x00000404\{21A75529-20A1-4CF2-B7D8-1BB94267E1C9}'
 $trayCategory = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\Category\Category\{25504FB4-7BAB-4BC1-9C69-CF81890F0EF5}\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}'
@@ -30,11 +47,12 @@ $oldImmersive = Test-Path -LiteralPath $immersiveCategory
 $newImmersive = $stage -ge 7
 # 目前版本支援全部類別，更新或回退時不必依賴其他歷史 DLL。
 $capabilityDll = if ($oldTray -ne $newTray -or $oldUi -ne $newUi -or $oldImmersive -ne $newImmersive) {
-    (Resolve-Path -LiteralPath (Join-Path $outputs 'rust_ime_stage13.dll')).Path
+    (Resolve-Path -LiteralPath (Join-Path $outputs 'rust_ime_stage15.dll')).Path
 } else { $null }
 $trayChanged = $false
 $uiChanged = $false
 $immersiveChanged = $false
+$x86Changed = $false
 function Set-Capability([bool]$Enabled, [string]$Name, [string]$Dll) {
     $argsList = @('/s', '/n')
     if (-not $Enabled) { $argsList += '/u' }
@@ -58,13 +76,32 @@ try {
     }
     Set-Item -LiteralPath $server -Value $newDll
     Set-ItemProperty -LiteralPath $profile -Name IconFile -Value $newDll
+    if ($oldX86 -ne $newX86) {
+        # 寫入失敗時亦須回復可能已部分更新的 32 位元登錄。
+        $x86Changed = $true
+        Set-X86Path $newX86
+    }
 } catch {
-    Set-Item -LiteralPath $server -Value $oldDll
-    Set-ItemProperty -LiteralPath $profile -Name IconFile -Value $oldIcon
-    if ($immersiveChanged) { Set-Capability $oldImmersive 'immersive' $capabilityDll }
-    if ($uiChanged) { Set-Capability $oldUi 'uielement' $capabilityDll }
-    if ($trayChanged) { Set-Capability $oldTray 'tray' $capabilityDll }
-    throw
+    $failure = $_
+    $rollbackErrors = [Collections.Generic.List[string]]::new()
+    if ($x86Changed) {
+        try { Set-X86Path $oldX86 } catch { $rollbackErrors.Add("32 位元：$($_.Exception.Message)") }
+    }
+    try { Set-Item -LiteralPath $server -Value $oldDll } catch { $rollbackErrors.Add("64 位元：$($_.Exception.Message)") }
+    try { Set-ItemProperty -LiteralPath $profile -Name IconFile -Value $oldIcon } catch { $rollbackErrors.Add("圖標：$($_.Exception.Message)") }
+    if ($immersiveChanged) {
+        try { Set-Capability $oldImmersive 'immersive' $capabilityDll } catch { $rollbackErrors.Add("沉浸式：$($_.Exception.Message)") }
+    }
+    if ($uiChanged) {
+        try { Set-Capability $oldUi 'uielement' $capabilityDll } catch { $rollbackErrors.Add("候選介面：$($_.Exception.Message)") }
+    }
+    if ($trayChanged) {
+        try { Set-Capability $oldTray 'tray' $capabilityDll } catch { $rollbackErrors.Add("系統匣：$($_.Exception.Message)") }
+    }
+    if ($rollbackErrors.Count) {
+        throw "更新失敗：$($failure.Exception.Message)；部分設定未能回復：$($rollbackErrors -join '；')"
+    }
+    throw $failure
 }
 $userClass = 'HKCU:\Software\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}'
 $userServer = Join-Path $userClass 'InprocServer32'
@@ -78,4 +115,5 @@ if (Test-Path -LiteralPath $userServer) {
     }
 }
 Write-Host "已更新 rust-ime DLL：$newDll"
+if ($newX86) { Write-Host "已更新 32 位元 DLL：$newX86" }
 Write-Host '請重新開啟要測試的程式；已開啟的程式可能仍載入舊版。'

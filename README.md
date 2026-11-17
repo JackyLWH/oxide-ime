@@ -1,10 +1,10 @@
 # rust-ime
 
-以 Rust 和 Windows 原生 Text Services Framework（TSF）製作的 x64 個人倉頡三代輸入法。倉頡碼表、自訂詞條、按鍵與候選顯示參考本機原有 RIME 設定；原 RIME 目錄只作唯讀參考。
+以 Rust 和 Windows 原生 Text Services Framework（TSF）製作的個人倉頡三代輸入法，提供 x64 及 x86 文字服務。倉頡碼表、自訂詞條、按鍵與候選顯示參考本機原有 RIME 設定；原 RIME 目錄只作唯讀參考。
 
 目前已完成倉頡查字、Google 配色候選窗、選字與翻頁、退格、取消、中英切換、F4 設定選單及自訂長文／多行詞條。候選只顯示縮略文字，上屏時透過 TSF 一次寫入完整內容，不模擬逐字按鍵，也不使用剪貼簿。
 
-目前電腦已安裝 `outputs\rust_ime_stage13.dll`。候選窗與 Shift 中英浮標採用一致的圓角灰框、純藍色選取框及較大的正常字重灰階平滑文字。候選窗更新時即時完成雙緩衝重繪。右下角中英狀態以微軟雅黑繪製透明背景字樣，依工作列淺色或深色主題使用黑字或白字。舊版 DLL 留作回退之用。
+目前電腦已安裝 `outputs\rust_ime_stage15.dll`（x64）及 `outputs\rust_ime_stage15_x86.dll`（x86），Windows 依程式架構載入對應的 DLL。候選窗與 Shift 中英浮標採用一致的圓角灰框、純藍色選取框及較大的正常字重灰階平滑文字。候選窗更新時即時完成雙緩衝重繪。右下角中英狀態以微軟雅黑繪製透明背景字樣，依工作列淺色或深色主題使用黑字或白字。舊版 DLL 留作回退之用。
 
 先前版本已修正候選視窗的滑鼠命中及搶焦點問題，並登記工作管理員使用的沉浸式 TSF 能力。已在 Windows 記事本以滑鼠實測選字與點擊其他位置取消，亦已由使用者確認工作管理員搜尋框能輸入中文，以及放大後的輸入法圖標大小合適。新版的實際外觀和間歇閃爍改善情況仍待使用者於日常輸入時確認。
 
@@ -48,10 +48,10 @@
 如需暫時回到原本已安裝的版本，關閉測試程式，以系統管理員 PowerShell 執行以下命令，再重新開啟程式：
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\general\rust-ime-20261116-055114\scripts\update-dll.ps1" -Version stage12
+pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\general\rust-ime-20261116-055114\scripts\update-dll.ps1" -Version stage14
 ```
 
-全新安裝時，可先執行 `cargo build --release --offline`，將 `work\target\release\rust_ime.dll` 複製到 `outputs\rust_ime_stage13.dll`，再以系統管理員執行 `scripts\register.ps1`。如 Windows 選單尚未出現此輸入法，至「設定 → 時間與語言 → 語言與地區」的繁體中文語言選項新增鍵盤，必要時登出再登入。
+全新安裝時，分別執行 `cargo build --release --offline` 及 `cargo build --release --offline --target i686-pc-windows-msvc`，將 `work\target\release\rust_ime.dll` 複製到 `outputs\rust_ime_stage15.dll`，並將 `work\target\i686-pc-windows-msvc\release\rust_ime.dll` 複製到 `outputs\rust_ime_stage15_x86.dll`，再以系統管理員執行 `scripts\register.ps1`。如 Windows 選單尚未出現此輸入法，至「設定 → 時間與語言 → 語言與地區」的繁體中文語言選項新增鍵盤，必要時登出再登入。
 
 ## 按鍵
 
@@ -66,11 +66,17 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\gen
 | Backspace、Esc | 刪除最後一碼、取消組字。 |
 | Enter | 提交原始編碼，保留輸入時的英文字母大小寫。 |
 
-中英模式依參考設定預設為英文。右下角由 Windows 原生輸入指示器顯示「中／英」；Windows 要求模式狀態以圖標提供，因此輸入法用微軟雅黑動態繪製透明背景字樣。按 Shift 時，插入點右上方另有短暫提示。一般候選窗位於文字插入點附近；若應用程式沒有提供文字位置，會嘗試使用系統插入點或該控制項的角落。32 位元程式、應用程式容器、特殊保護欄位，以及尚未列出的 RIME 擴充功能不在此原型的保證範圍。
+中英模式依參考設定預設為英文。右下角由 Windows 原生輸入指示器顯示「中／英」；Windows 要求模式狀態以圖標提供，因此輸入法用微軟雅黑動態繪製透明背景字樣。按 Shift 時，插入點右上方另有短暫提示。一般候選窗位於文字插入點附近；若應用程式沒有提供文字位置，會嘗試使用系統插入點或該控制項的角落。應用程式容器、特殊保護欄位，以及尚未列出的 RIME 擴充功能不在此原型的保證範圍。
 
 沉浸式類別亦會令 Windows 將輸入法視為支援商店應用程式；但目前 DLL 和字典位於使用者文件夾，受 AppContainer 限制的應用程式無法讀取，因而仍未支援。為保護自訂詞條，安裝程序沒有給其他應用程式容器新增字典讀取權限。
 
+目前已登記鍵盤文字服務、系統匣、UIElement 及沉浸式能力；x86 和 x64 的獨立 XAML 測試均已驗證實際載入與輸入。登入／安全桌面需要另外實作和驗證安全模式；未經驗證前不宣告支援。部分程式可能自行處理鍵盤而不使用標準文字輸入介面，不能單靠登記保證相容。
+
+小狼毫 0.17.4 使用獨立的 [WeaselServer](https://github.com/rime/weasel/blob/0.17.4/WeaselServer/WeaselServerApp.cpp) 處理 Rime 請求，並透過[本機具名管道](https://github.com/rime/weasel/blob/0.17.4/WeaselIPC/PipeChannel.cpp)通訊。這可作為 AppContainer 相容設計的參考；但接收查詢結果的程式仍可能取得相關候選，因此不能把中介程序當作絕對的詞典保密保證。目前尚未加入中介程序或改動私人字典的權限。
+
 候選窗使用內建的 TeX Gyre Termes 和 TW-Kai 字型，並使用灰階平滑以減少彩色子像素造成的彩邊；文字區的倉頡字根字型由宿主程式決定。應用程式可透過 TSF 決定自行繪製候選介面；此時候選外觀由該程式控制。
+
+TW-Kai 字型檔約 35 MiB，編譯時內嵌在 DLL 中，佔各 DLL 體積的絕大部分。x86 及 x64 分別包含字型副本，以維持兩個架構一致的候選顯示。
 
 「香港字」依原 RIME 規則保留基本多文種平面及 U+1F000–U+1FFFF 的字元；「全字」解除此過濾。「簡」只將原文繁轉簡；「繁」直接輸出原文，不進行簡轉繁。全角及標點依原有設定轉換，部分中文標點會提供候選。
 
@@ -86,7 +92,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\Documents\Codex\gen
 
 ## 建置與自動驗證
 
-開發環境已確認：Windows x64、rustup 1.29.3、rustc 1.100.0、Cargo 1.100.0、`x86_64-pc-windows-msvc` 目標、MSVC 14.52.37025 的 x64 建置工具及 Windows SDK 10.0.26100.0。缺少項目：**無**；也不需下載 Rust 套件。建置及驗證的原始輸出放在 `work/`。
+開發環境已確認：Windows x64、rustup 1.29.3、rustc 1.100.0、Cargo 1.100.0、`x86_64-pc-windows-msvc` 和 `i686-pc-windows-msvc` 目標、MSVC 14.52.37025 的 x64／x86 建置工具及 Windows SDK 10.0.26100.0。建置及驗證的原始輸出放在 `work/`。
 
 開發時曾以 Scoop 安裝 OpenCC 1.4.2，將原 RIME 繁簡字典唯讀轉出供 Rust 內建；輸入法執行時不依賴 OpenCC 程式或 DLL。
 
@@ -103,11 +109,13 @@ cargo build --release --offline
 cargo test --offline candidate_window_shows_and_hides_without_activation -- --ignored --test-threads=1
 ```
 
-註冊過此輸入法且已備妥新版 DLL 後，可執行 `python .\tests\tsf_real_store_test.py`。此測試在獨立程序載入新版 DLL，以 Windows TSF 管理員、記憶體文字儲存、`work/` 內的碼表副本及合成詞條驗證輸入與重新載入；不複製或修改個人自訂字典，也不使用剪貼簿。可用 `python .\tests\tsf_privacy_test.py` 檢查建立測試資料時沒有讀取或複製個人自訂字典。另可執行 `python .\tests\tsf_mouse_test.py .\outputs\rust_ime_stage13.dll`，在不可見的獨立桌面驗證滑鼠選字、焦點取消，以及宿主自行繪製 UIElement 的情況。
+註冊過此輸入法且已備妥新版 DLL 後，可執行 `python .\tests\tsf_real_store_test.py`。此測試在獨立程序載入新版 DLL，以 Windows TSF 管理員、記憶體文字儲存、`work/` 內的碼表副本及合成詞條驗證輸入與重新載入；不複製或修改個人自訂字典，也不使用剪貼簿。可用 `python .\tests\tsf_privacy_test.py` 檢查建立測試資料時沒有讀取或複製個人自訂字典。另可執行 `python .\tests\tsf_mouse_test.py .\outputs\rust_ime_stage15.dll`，在不可見的獨立桌面驗證滑鼠選字、焦點取消，以及宿主自行繪製 UIElement 的情況。
 
 新版已註冊後，可執行 `python .\tests\tsf_uiless_activation_test.py`，驗證 Windows 在只接受 UIElement 的 TSF 執行緒啟用輸入法並處理中文組字。
 
 可執行 `pwsh -NoProfile -File .\tests\tsf_xaml_test.ps1`，以 MSVC 和 Windows SDK 建置隔離的 XAML 測試宿主，驗證已註冊的 DLL 能在沉浸式執行緒載入；另用 `work/` 內的測試字庫，透過 TSF 介面驗證 XAML 文字框的組字、選字及取消。此測試不操作使用者視窗，也不修改個人詞條。
+
+可執行 `pwsh -NoProfile -File .\tests\tsf_x86_test.ps1`，以 32 位元 XAML 宿主驗證 Windows 載入已註冊的 x86 DLL，以及合成字典的組字、選字、取消與隔離 COM 登錄。`pwsh -NoProfile -File .\tests\x86_registry_test.ps1` 則驗證 32 位元登錄更新及對額外資料的保護。
 
 自動測試不能取代上面的實機鍵盤與候選窗測試。發行版連結時目前會出現 MSVC 的 LNK4104 匯出符號警告，但 DLL 建置與自動測試均成功。
 
