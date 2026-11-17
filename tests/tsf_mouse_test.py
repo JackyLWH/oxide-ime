@@ -281,8 +281,19 @@ def worker(dll_path, ui_less=False):
         hr, behavior = t.query(element, t.guid("85fad185-58ce-497a-9460-355366b64b9a"))
         t.checked("Query settings behavior", hr)
         t.checked("Get setting count", t.call(behavior, 9, [c.POINTER(t.DWORD)], c.byref(count)))
-        if count.value != 6:
-            raise RuntimeError("宿主未收到六項 F4 設定")
+        if count.value != 5:
+            raise RuntimeError("宿主未收到五項 F4 設定")
+        oleauto = c.WinDLL("oleaut32")
+        oleauto.SysStringLen.argtypes = [t.PTR]
+        oleauto.SysStringLen.restype = t.ULONG
+        oleauto.SysFreeString.argtypes = [t.PTR]
+        for index, name in enumerate(("字集", "繁簡", "中英", "字形", "標點")):
+            value = t.PTR()
+            t.checked("Get setting", t.call(behavior, 11, [t.DWORD, t.PPTR], index, c.byref(value)))
+            text = c.wstring_at(value, oleauto.SysStringLen(value))
+            oleauto.SysFreeString(value)
+            if not text.startswith(name + "　"):
+                raise RuntimeError("F4 設定項目或次序不正確")
         t.checked("Select setting", t.call(behavior, 15, [t.DWORD], 1))
         t.checked("Toggle setting", t.call(behavior, 16, []))
         document_from_element = t.PTR()

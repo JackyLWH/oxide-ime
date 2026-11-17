@@ -164,11 +164,20 @@ fn f4_switches_filter_and_only_converts_in_simplified_mode() {
     );
     session.handle(Key::Menu);
     assert!(session.menu_open);
-    assert_eq!(session.switch_items().len(), 6);
-    session.handle(Key::Select(2)); // 繁 → 簡；重複的「发」合併。
+    assert_eq!(
+        session
+            .switch_items()
+            .iter()
+            .map(|item| item.name)
+            .collect::<Vec<_>>(),
+        ["字集", "繁簡", "中英", "字形", "標點"]
+    );
+    assert_eq!(session.ui_count(), 5);
+    assert!(session.ui_set_selection(5).is_none());
+    session.handle(Key::Select(1)); // 繁 → 簡；重複的「发」合併。
     assert_eq!(session.candidates()[0].text, "发");
     assert!(!session.has_next_page());
-    session.handle(Key::Select(1)); // 香港字 → 全字。
+    session.handle(Key::Select(0)); // 香港字 → 全字。
     assert_eq!(
         session
             .candidates()
@@ -177,7 +186,7 @@ fn f4_switches_filter_and_only_converts_in_simplified_mode() {
             .collect::<Vec<_>>(),
         ["发", "𠀀"]
     );
-    session.handle(Key::Select(2)); // 回到繁體時原文直出，無簡轉繁。
+    session.handle(Key::Select(1)); // 回到繁體時原文直出，無簡轉繁。
     assert_eq!(
         session
             .candidates()
@@ -195,10 +204,35 @@ fn f4_switches_filter_and_only_converts_in_simplified_mode() {
 }
 
 #[test]
+fn simplification_shortcut_preserves_composition_and_homophone_source() {
+    let table = "---\n...\n國\ta\n";
+    let dictionary = Arc::new(Dictionary::parse([("test", table)]).unwrap());
+    let mut session = Session::new(dictionary);
+    session.handle(Key::ToggleMode);
+    session.handle(Key::Letter('a'));
+    session.handle(Key::Letter('z'));
+    assert!(session.ui_text(0).unwrap().starts_with("國 "));
+    assert_eq!(
+        session
+            .handle(Key::ToggleOption(Switch::Simplification))
+            .edit,
+        Edit::Preedit("日z".into())
+    );
+    assert_eq!(session.raw_text(), "az");
+    assert!(session.ui_text(0).unwrap().starts_with("国 "));
+    session.handle(Key::ToggleOption(Switch::Simplification));
+    assert!(session.ui_text(0).unwrap().starts_with("國 "));
+    assert_eq!(session.handle(Key::Space).edit, Edit::Commit("國".into()));
+    session.handle(Key::ToggleOption(Switch::Simplification));
+    session.handle(Key::Letter('a'));
+    assert_eq!(session.handle(Key::Space).edit, Edit::Commit("国".into()));
+}
+
+#[test]
 fn punctuation_candidates_and_full_width_follow_switches() {
     let mut session = chinese();
     assert!(!session.handle(Key::Symbol('.')).handled);
-    session.handle(Key::ToggleOption(5));
+    session.handle(Key::ToggleOption(Switch::AsciiPunct));
     assert_eq!(
         session.handle(Key::Symbol('.')).edit,
         Edit::Insert("。".into())
@@ -233,7 +267,7 @@ fn punctuation_candidates_and_full_width_follow_switches() {
         Edit::Preedit("【".into())
     );
     assert_eq!(session.handle(Key::Space).edit, Edit::Commit("【".into()));
-    session.handle(Key::ToggleOption(4));
+    session.handle(Key::ToggleOption(Switch::FullShape));
     assert_eq!(
         session.handle(Key::Symbol('1')).edit,
         Edit::Insert("１".into())
@@ -387,10 +421,10 @@ fn dynamic_commands_keep_snapshot_order_and_full_clipboard_text() {
     session.handle(Key::Letter('v'));
     assert_eq!(provider.0.load(Ordering::SeqCst), 1);
     assert!(session.ui_text(1).unwrap().starts_with("合成繁體"));
-    session.handle(Key::ToggleOption(2));
+    session.handle(Key::ToggleOption(Switch::Simplification));
     assert!(session.ui_text(0).unwrap().starts_with("合成简体"));
     assert!(session.ui_text(1).unwrap().starts_with("合成繁體"));
-    session.handle(Key::ToggleOption(2));
+    session.handle(Key::ToggleOption(Switch::Simplification));
     let expected = format!("合成简体\\n字面反斜線\n第二行🙂{}第1次", "長".repeat(40));
     assert_eq!(session.handle(Key::Space).edit, Edit::Commit(expected));
     assert_eq!(provider.0.load(Ordering::SeqCst), 1);

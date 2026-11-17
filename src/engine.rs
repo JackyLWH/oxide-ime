@@ -8,6 +8,13 @@ use std::sync::Arc;
 
 const PAGE_SIZE: usize = 2;
 const PREVIEW_LIMIT: usize = 20;
+const SWITCHES: [Switch; 5] = [
+    Switch::LimitChars,
+    Switch::Simplification,
+    Switch::AsciiMode,
+    Switch::FullShape,
+    Switch::AsciiPunct,
+];
 pub(crate) const DICTIONARY_FILES: [&str; 2] = ["cangjie3.dict.yaml", "cangjie3_custom.dict.yaml"];
 const RADICALS: [char; 26] = [
     '日', '月', '金', '木', '水', '火', '土', '竹', '戈', '十', '大', '中', '一', '弓', '人', '心',
@@ -245,10 +252,19 @@ pub(crate) fn preview(text: &str) -> String {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Switch {
+    LimitChars,
+    Simplification,
+    AsciiMode,
+    FullShape,
+    AsciiPunct,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Key {
     Menu,
     ToggleMode,
-    ToggleOption(usize),
+    ToggleOption(Switch),
     Letter(char),
     Symbol(char),
     Backspace,
@@ -353,7 +369,6 @@ struct HomophoneFrame {
 pub(crate) struct Session {
     dictionary: Arc<Dictionary>,
     pub ascii_mode: bool,
-    pub homophone_lookup_enabled: bool,
     pub limit_chars: bool,
     pub simplification: bool,
     pub full_shape: bool,
@@ -377,7 +392,6 @@ impl Session {
         Self {
             dictionary,
             ascii_mode: true,
-            homophone_lookup_enabled: true,
             limit_chars: true,
             simplification: false,
             full_shape: false,
@@ -431,7 +445,7 @@ impl Session {
 
     pub(crate) fn ui_count(&self) -> usize {
         if self.menu_open {
-            6
+            SWITCHES.len()
         } else if self.current_count() == 0 {
             usize::from(
                 self.is_composing() && (self.raw.len() <= 6 || self.homophone_anchor().is_some()),
@@ -476,7 +490,7 @@ impl Session {
 
     pub(crate) fn ui_set_selection(&mut self, index: usize) -> Option<Edit> {
         if self.menu_open {
-            if index >= 6 {
+            if index >= SWITCHES.len() {
                 return None;
             }
             self.menu_selected = index;
@@ -570,36 +584,33 @@ impl Session {
     }
 
     pub(crate) fn switch_items(&self) -> Vec<SwitchView> {
-        [
-            (
-                "同音搜尋",
-                if self.homophone_lookup_enabled {
-                    "開啟同音"
-                } else {
-                    "關閉同音"
-                },
-            ),
-            (
-                "字集",
-                if self.limit_chars {
-                    "香港字"
-                } else {
-                    "全字"
-                },
-            ),
-            ("繁簡", if self.simplification { "簡" } else { "繁" }),
-            ("中英", if self.ascii_mode { "英文" } else { "中文" }),
-            ("字形", if self.full_shape { "全角" } else { "半角" }),
-            ("標點", if self.ascii_punct { "．，" } else { "。，" }),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(index, (name, state))| SwitchView {
-            name,
-            state,
-            selected: index == self.menu_selected,
-        })
-        .collect()
+        SWITCHES
+            .into_iter()
+            .enumerate()
+            .map(|(index, option)| {
+                let (name, state) = match option {
+                    Switch::LimitChars => (
+                        "字集",
+                        if self.limit_chars {
+                            "香港字"
+                        } else {
+                            "全字"
+                        },
+                    ),
+                    Switch::Simplification => {
+                        ("繁簡", if self.simplification { "簡" } else { "繁" })
+                    }
+                    Switch::AsciiMode => ("中英", if self.ascii_mode { "英文" } else { "中文" }),
+                    Switch::FullShape => ("字形", if self.full_shape { "全角" } else { "半角" }),
+                    Switch::AsciiPunct => ("標點", if self.ascii_punct { "．，" } else { "。，" }),
+                };
+                SwitchView {
+                    name,
+                    state,
+                    selected: index == self.menu_selected,
+                }
+            })
+            .collect()
     }
 
     pub(crate) fn accepts(&self, key: Key) -> bool {
@@ -645,14 +656,14 @@ impl Session {
                     Outcome::handled(Edit::None)
                 }
                 Key::Next | Key::NextPage => {
-                    self.menu_selected = (self.menu_selected + 1).min(5);
+                    self.menu_selected = (self.menu_selected + 1).min(SWITCHES.len() - 1);
                     Outcome::handled(Edit::None)
                 }
-                Key::Select(index) if index < 6 => {
+                Key::Select(index) if index < SWITCHES.len() => {
                     self.menu_selected = index;
-                    self.toggle_option(index)
+                    self.toggle_option(SWITCHES[index])
                 }
-                Key::Space | Key::Enter => self.toggle_option(self.menu_selected),
+                Key::Space | Key::Enter => self.toggle_option(SWITCHES[self.menu_selected]),
                 Key::ToggleMode => self.toggle_ascii(),
                 _ => Outcome::handled(Edit::None),
             };
@@ -792,20 +803,15 @@ impl Session {
         }
     }
 
-    fn toggle_option(&mut self, index: usize) -> Outcome {
-        match index {
-            0 => {
-                self.homophone_lookup_enabled = !self.homophone_lookup_enabled;
-                self.homophone_frames.clear();
-            }
-            1 => self.limit_chars = !self.limit_chars,
-            2 => self.simplification = !self.simplification,
-            3 => return self.toggle_ascii(),
-            4 => self.full_shape = !self.full_shape,
-            5 => self.ascii_punct = !self.ascii_punct,
-            _ => return Outcome::handled(Edit::None),
+    fn toggle_option(&mut self, option: Switch) -> Outcome {
+        match option {
+            Switch::LimitChars => self.limit_chars = !self.limit_chars,
+            Switch::Simplification => self.simplification = !self.simplification,
+            Switch::AsciiMode => return self.toggle_ascii(),
+            Switch::FullShape => self.full_shape = !self.full_shape,
+            Switch::AsciiPunct => self.ascii_punct = !self.ascii_punct,
         }
-        if self.is_composing() && matches!(index, 0..=2) {
+        if self.is_composing() && matches!(option, Switch::LimitChars | Switch::Simplification) {
             self.refresh();
             Outcome::handled(Edit::Preedit(self.preedit()))
         } else {
@@ -869,10 +875,6 @@ impl Session {
     }
 
     fn advance_homophone(&mut self, ch: char) {
-        if !self.homophone_lookup_enabled {
-            self.homophone_frames.clear();
-            return;
-        }
         while self.homophone_frames.len() < self.raw.len() {
             self.homophone_frames.push(HomophoneFrame::default());
         }

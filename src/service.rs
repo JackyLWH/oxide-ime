@@ -10,7 +10,7 @@ use crate::candidate_window::CandidateWindow;
 use crate::composition::{self, CompositionState};
 use crate::dictionary_store::DictionaryStore;
 use crate::display_attribute;
-use crate::engine::{Dictionary, Edit, Key, Session};
+use crate::engine::{Dictionary, Edit, Key, Session, Switch};
 use crate::ffi::{
     self, CompositionSinkVtbl, ContextVtbl, DisplayAttributeProviderVtbl, EditSessionVtbl, Guid,
     HResult, KeyEventSinkVtbl, KeyStrokeMgrVtbl, Raw, Rect, TextInputProcessorExVtbl, UnknownVtbl,
@@ -532,6 +532,10 @@ fn translate_key(
         win,
         caps,
     } = modifiers;
+    // 繁簡快捷鍵在組字中也要先於其他組字按鍵限制處理。
+    if ctrl && !shift && !alt && !win && key == 0xbf {
+        return Some(Key::ToggleOption(Switch::Simplification));
+    }
     if composing {
         // Caps Lock 必須交給系統切換狀態；單獨 Shift 由 key sink 處理。
         if key == 0x14 || shift_key(key) {
@@ -567,13 +571,10 @@ fn translate_key(
         return Some(Key::ToggleMode);
     }
     if ctrl && shift && !alt && !win && key == 0x33 {
-        return Some(Key::ToggleOption(4));
+        return Some(Key::ToggleOption(Switch::FullShape));
     }
     if ctrl && shift && !alt && !win && key == 0x34 {
-        return Some(Key::ToggleOption(2));
-    }
-    if ctrl && !shift && !alt && !win && key == 0xbf {
-        return Some(Key::ToggleOption(2));
+        return Some(Key::ToggleOption(Switch::Simplification));
     }
     if win {
         return None;
@@ -586,8 +587,8 @@ fn translate_key(
             return None;
         }
         return Some(match key {
-            0x31..=0x36 => Key::Select(key - 0x31),
-            0x61..=0x66 => Key::Select(key - 0x61),
+            0x31..=0x35 => Key::Select(key - 0x31),
+            0x61..=0x65 => Key::Select(key - 0x61),
             0x1b => Key::Escape,
             0x0d => Key::Enter,
             0x20 => Key::Space,
@@ -1107,6 +1108,56 @@ unsafe extern "system" fn do_edit_session(this: Raw, cookie: u32) -> HResult {
 mod tests {
     use super::*;
     #[test]
+    fn control_slash_toggles_simplification_during_and_outside_composition() {
+        let control = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        for (composing, menu_open) in [(false, false), (true, false), (false, true)] {
+            assert_eq!(
+                translate_key(0xbf, control, composing, menu_open),
+                Some(Key::ToggleOption(Switch::Simplification))
+            );
+        }
+        assert_eq!(
+            translate_key(
+                0xbf,
+                Modifiers {
+                    alt: true,
+                    ..control
+                },
+                true,
+                false
+            ),
+            Some(Key::Block)
+        );
+        assert_eq!(
+            translate_key(
+                0x33,
+                Modifiers {
+                    shift: true,
+                    ..control
+                },
+                false,
+                false
+            ),
+            Some(Key::ToggleOption(Switch::FullShape))
+        );
+        assert_eq!(
+            translate_key(
+                0x34,
+                Modifiers {
+                    shift: true,
+                    ..control
+                },
+                false,
+                false
+            ),
+            Some(Key::ToggleOption(Switch::Simplification))
+        );
+    }
+
+    #[test]
     fn composing_keys_are_limited_without_changing_inactive_shortcuts() {
         assert_eq!(
             translate_key(0x41, Modifiers::default(), false, false),
@@ -1166,8 +1217,12 @@ mod tests {
             Some(Key::Menu)
         );
         assert_eq!(
+            translate_key(0x35, Modifiers::default(), false, true),
+            Some(Key::Select(4))
+        );
+        assert_eq!(
             translate_key(0x36, Modifiers::default(), false, true),
-            Some(Key::Select(5))
+            Some(Key::Block)
         );
         assert_eq!(
             translate_key(0xbf, Modifiers::default(), false, false),

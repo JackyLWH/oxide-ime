@@ -299,14 +299,14 @@ def main():
     press(0x73)
     if len(ui_sink.opened) != previous_opened + 1 or ui_sink.opened[-1] not in ui_sink.updated[previous_updates:]:
         raise RuntimeError("沙盒宿主沒有收到首次 F4 選單顯示和內容更新")
-    press(ord("3"))  # 繁 → 簡
+    press(ord("2"))  # 繁 → 簡
     press(0x73)
     press(ord("S"))
     press(ord("1"))
     if not store.content().endswith("发"):
         raise RuntimeError("沙盒內繁轉簡失敗")
     press(0x73)
-    press(ord("2"))  # 香港字 → 全字
+    press(ord("1"))  # 香港字 → 全字
     press(0x73)
     press(ord("S"))
     press(ord("X"))
@@ -351,7 +351,7 @@ def main():
     if sys.stdin.readline().strip() != "private":
         raise RuntimeError("測試未收到私人字典啟用訊號")
     press(0x73)
-    press(ord("3"))  # 簡 → 繁
+    press(ord("2"))  # 簡 → 繁
     press(0x73)
     press(ord("Z"))
     press(ord("1"))

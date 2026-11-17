@@ -491,7 +491,7 @@ def run_with_fixture(dll_path):
 
 
 def main():
-    dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/rust_ime_stage27.dll").resolve()
+    dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/rust_ime_stage28.dll").resolve()
     version = re.fullmatch(r"rust_ime_stage(\d+)\.dll", dll_path.name.lower())
     stage = int(version.group(1)) if version else 0
     stage5 = "--stage5" in sys.argv or stage >= 5
@@ -816,7 +816,7 @@ def main():
     if mode_button:
         prefix = store.content()
         press(0x73)  # F4
-        press(0x36)  # 中式標點
+        press(0x35 if stage >= 28 else 0x36)  # 中式標點
         press(0x73)
         press(0xbe)  # .
         if store.content() != prefix + "。":
@@ -828,7 +828,7 @@ def main():
         if store.content() != prefix + "。【":
             raise RuntimeError("中式標點選字不正確")
         press(0x73)
-        press(0x35)  # 全角
+        press(0x34 if stage >= 28 else 0x35)  # 全角
         press(0x73)
         press(0x31)
         if not store.content().endswith("。【１"):
@@ -843,10 +843,11 @@ def main():
         if mode_text() != "中":
             raise RuntimeError("切回中文時模式圖示未更新")
         press(0x73)
-        press(0x35)  # 半角
-        press(0x32)  # 全字
-        press(0x33)  # 簡體輸出
-        press(0x31)  # 同音選項只切換狀態
+        press(0x34 if stage >= 28 else 0x35)  # 半角
+        press(0x31 if stage >= 28 else 0x32)  # 全字
+        press(0x32 if stage >= 28 else 0x33)  # 簡體輸出
+        if stage < 28:
+            press(0x31)  # 舊版的同音選項
         press(0x73)
         for letter in "mls":
             press(ord(letter.upper()))
@@ -859,7 +860,7 @@ def main():
         if not store.content().endswith("𠀀发"):
             raise RuntimeError("簡體模式未將繁體候選轉為簡體")
         press(0x73)
-        press(0x33)  # 繁體：原文直出
+        press(0x32 if stage >= 28 else 0x33)  # 繁體：原文直出
         press(0x73)
         for letter in "shike":
             press(ord(letter.upper()))
@@ -867,10 +868,10 @@ def main():
         if not store.content().endswith("𠀀发髮"):
             raise RuntimeError("繁體模式未保留原文")
         press(0x73)
-        press(0x34)
+        press(0x33 if stage >= 28 else 0x34)
         if mode_text() != "英":
             raise RuntimeError("F4 選擇英文時，輸入模式圖示未同步")
-        press(0x34)
+        press(0x33 if stage >= 28 else 0x34)
         if mode_text() != "中":
             raise RuntimeError("F4 選擇中文時，輸入模式圖示未同步")
         press(0x73)
@@ -919,11 +920,51 @@ def main():
             raise RuntimeError("字庫修復後未重新載入")
         print("PASS: 既有 TSF 程序重新載入、保留已顯示候選及處理無效字庫。", flush=True)
 
+    if stage >= 28:
+        # SetKeyboardState 只改變本測試執行緒的鍵盤狀態，結束後立即還原。
+        user32 = c.WinDLL("user32", use_last_error=True)
+        keyboard_type = c.c_ubyte * 256
+        user32.GetKeyboardState.argtypes = [c.POINTER(c.c_ubyte)]
+        user32.SetKeyboardState.argtypes = [c.POINTER(c.c_ubyte)]
+
+        def ctrl_slash():
+            saved = keyboard_type()
+            if not user32.GetKeyboardState(saved):
+                raise c.WinError(c.get_last_error())
+            modified = keyboard_type(*saved)
+            modified[0x11] |= 0x80
+            if not user32.SetKeyboardState(modified):
+                raise c.WinError(c.get_last_error())
+            try:
+                press(0xbf)
+            finally:
+                if not user32.SetKeyboardState(saved):
+                    raise c.WinError(c.get_last_error())
+
+        before = store.content()
+        for letter in "shike":
+            press(ord(letter.upper()))
+        preedit = store.content()
+        ctrl_slash()  # 組字中繁 → 簡，不應提交或取消字碼。
+        if store.content() != preedit:
+            raise RuntimeError("組字中 Ctrl+/ 不應提交或取消字碼")
+        press(0x20)
+        if store.content() != before + "发":
+            raise RuntimeError("組字中 Ctrl+/ 沒有切換至簡體")
+        ctrl_slash()  # 無組字時簡 → 繁。
+        for letter in "shike":
+            press(ord(letter.upper()))
+        press(0x20)
+        if store.content() != before + "发髮":
+            raise RuntimeError("無組字時 Ctrl+/ 沒有切換至原文直出")
+        print("PASS: 真正 TSF 的 Ctrl+/ 可在組字中及無組字時切換繁簡。", flush=True)
+
     if "--lua-fixture" in sys.argv:
-        # 前面的 F4 測試關閉過同音；重新啟用後測試完整音的第二候選。
-        press(0x73)
-        press(0x31)
-        press(0x73)
+        if stage < 28:
+            # 舊版前面的 F4 測試關閉過同音，需重新啟用。
+            press(0x73)
+            press(0x31)
+            press(0x73)
         before = store.content()
         for letter in "azx":
             press(ord(letter.upper()))
