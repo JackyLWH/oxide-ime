@@ -1,4 +1,4 @@
-//! 令短暫中英提示遵守宿主的 TSF UIElement 顯示決定。
+//! 令短暫狀態提示遵守宿主的 TSF UIElement 顯示決定。
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -18,7 +18,7 @@ struct Element {
     refs: AtomicU32,
     owner: Raw,
     callback: unsafe fn(Raw, bool),
-    ascii: bool,
+    label: &'static str,
     shown: bool,
 }
 
@@ -67,20 +67,20 @@ impl ToastUi {
             refs: AtomicU32::new(1),
             owner,
             callback,
-            ascii: true,
+            label: "英",
             shown: false,
         }))
         .cast();
         OBJECTS.fetch_add(1, Ordering::SeqCst);
     }
 
-    pub(crate) unsafe fn begin(this: *mut Self, ascii: bool) -> bool {
+    pub(crate) unsafe fn begin(this: *mut Self, label: &'static str) -> bool {
         Self::end(this);
         if (*this).element.is_null() {
             return !(*this).require_manager;
         }
         let element = (*this).element as *mut Element;
-        (*element).ascii = ascii;
+        (*element).label = label;
         if (*this).manager.is_null() {
             (*element).shown = !(*this).require_manager;
             return (*element).shown;
@@ -172,13 +172,7 @@ unsafe extern "system" fn description(this: Raw, out: *mut Raw) -> HResult {
     if out.is_null() {
         return ffi::E_POINTER;
     }
-    let text: Vec<u16> = if (*(this as *mut Element)).ascii {
-        "英"
-    } else {
-        "中"
-    }
-    .encode_utf16()
-    .collect();
+    let text: Vec<u16> = (*(this as *mut Element)).label.encode_utf16().collect();
     *out = SysAllocStringLen(text.as_ptr(), text.len() as u32);
     if (*out).is_null() {
         ffi::E_FAIL

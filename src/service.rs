@@ -83,7 +83,7 @@ struct TextService {
     candidate_ui: CandidateUi,
     toast_ui: ToastUi,
     ui_less: bool,
-    toast_ascii: bool,
+    toast_label: &'static str,
     toast_anchor: Option<Rect>,
     mouse_hook: Raw,
     shift_pending: bool,
@@ -249,7 +249,7 @@ pub unsafe fn create(iid: *const Guid, out: *mut Raw) -> HResult {
         candidate_ui: CandidateUi::new(),
         toast_ui: ToastUi::new(),
         ui_less: false,
-        toast_ascii: true,
+        toast_label: "英",
         toast_anchor: None,
         mouse_hook: ptr::null_mut(),
         shift_pending: false,
@@ -534,7 +534,7 @@ fn translate_key(
     } = modifiers;
     // 繁簡快捷鍵在組字中也要先於其他組字按鍵限制處理。
     if ctrl && !shift && !alt && !win && key == 0xbf {
-        return Some(Key::ToggleOption(Switch::Simplification));
+        return Some(Key::ToggleSimplification);
     }
     if composing {
         // Caps Lock 必須交給系統切換狀態；單獨 Shift 由 key sink 處理。
@@ -688,6 +688,7 @@ unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool
         }
     }
     let old_ascii = next.ascii_mode;
+    let old_simplification = next.simplification;
     let old_menu = next.menu_open;
     let outcome = next.handle(key);
     if !outcome.handled {
@@ -716,6 +717,7 @@ unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool
         (*service).window.reset();
     }
     let new_ascii = next.ascii_mode;
+    let new_simplification = next.simplification;
     let composing = next.is_composing();
     (*service).session = Some(next);
     if composing {
@@ -725,18 +727,25 @@ unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool
     }
     if old_ascii != new_ascii {
         (*service).language_bar.set_ascii(new_ascii);
-        if key == Key::ToggleMode {
-            if anchor.is_none() && !context.is_null() {
-                anchor = request_edit(service, context, Edit::Inspect).flatten();
-            }
-            (*service).mode_toast.hide();
-            (*service).toast_ascii = new_ascii;
-            (*service).toast_anchor = anchor;
-            if ToastUi::begin(ptr::addr_of_mut!((*service).toast_ui), new_ascii) {
-                (*service).mode_toast.show_mode(new_ascii, anchor);
-            } else {
-                (*service).mode_toast.start_mode_timer();
-            }
+    }
+    let toast_label = if old_ascii != new_ascii && key == Key::ToggleMode {
+        Some(if new_ascii { "英" } else { "中" })
+    } else if old_simplification != new_simplification && key == Key::ToggleSimplification {
+        Some(if new_simplification { "簡" } else { "繁" })
+    } else {
+        None
+    };
+    if let Some(label) = toast_label {
+        if anchor.is_none() && !context.is_null() {
+            anchor = request_edit(service, context, Edit::Inspect).flatten();
+        }
+        (*service).mode_toast.hide();
+        (*service).toast_label = label;
+        (*service).toast_anchor = anchor;
+        if ToastUi::begin(ptr::addr_of_mut!((*service).toast_ui), label) {
+            (*service).mode_toast.show_toast(label, anchor);
+        } else {
+            (*service).mode_toast.start_mode_timer();
         }
     }
     update_window(service, anchor, context);
@@ -821,7 +830,7 @@ unsafe fn toast_show(owner: Raw, show: bool) {
     if show {
         (*service)
             .mode_toast
-            .show_mode((*service).toast_ascii, (*service).toast_anchor);
+            .show_toast((*service).toast_label, (*service).toast_anchor);
     } else {
         (*service).mode_toast.hide();
         (*service).mode_toast.start_mode_timer();
@@ -1116,7 +1125,7 @@ mod tests {
         for (composing, menu_open) in [(false, false), (true, false), (false, true)] {
             assert_eq!(
                 translate_key(0xbf, control, composing, menu_open),
-                Some(Key::ToggleOption(Switch::Simplification))
+                Some(Key::ToggleSimplification)
             );
         }
         assert_eq!(

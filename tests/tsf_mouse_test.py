@@ -29,6 +29,8 @@ u.DestroyWindow.argtypes = [t.PTR]
 u.PostMessageW.argtypes = [t.PTR, t.DWORD, c.c_size_t, c.c_ssize_t]
 u.GetWindowTextW.argtypes = [t.PTR, c.c_wchar_p, c.c_int]
 u.IsWindowVisible.argtypes = [t.PTR]
+u.GetKeyboardState.argtypes = [c.POINTER(c.c_ubyte)]
+u.SetKeyboardState.argtypes = [c.POINTER(c.c_ubyte)]
 callback_type = c.WINFUNCTYPE(c.c_int, t.PTR, c.c_ssize_t)
 u.EnumThreadWindows.argtypes = [t.DWORD, callback_type, c.c_ssize_t]
 ole.CoInitializeEx.argtypes = [t.PTR, t.DWORD]
@@ -172,6 +174,21 @@ def worker(dll_path, ui_less=False):
         if event(5, key):
             event(7, key)
 
+    def ctrl_slash():
+        keyboard_type = c.c_ubyte * 256
+        saved = keyboard_type()
+        if not u.GetKeyboardState(saved):
+            raise c.WinError(c.get_last_error())
+        modified = keyboard_type(*saved)
+        modified[0x11] |= 0x80
+        if not u.SetKeyboardState(modified):
+            raise c.WinError(c.get_last_error())
+        try:
+            press(0xbf)
+        finally:
+            if not u.SetKeyboardState(saved):
+                raise c.WinError(c.get_last_error())
+
     def click(window, x, y):
         rect = Rect()
         if not u.GetWindowRect(window, c.byref(rect)):
@@ -200,6 +217,20 @@ def worker(dll_path, ui_less=False):
         u.EnumThreadWindows(k.GetCurrentThreadId(), visit, 0)
         if len(found) != 1:
             raise RuntimeError(f"候選窗數量不正確：{len(found)}")
+        return found[0]
+
+    def visible_toast(label):
+        found = []
+        @callback_type
+        def visit(window, unused):
+            name = c.create_unicode_buffer(512)
+            u.GetWindowTextW(window, name, len(name))
+            if u.IsWindowVisible(window) and name.value == label:
+                found.append(window)
+            return 1
+        u.EnumThreadWindows(k.GetCurrentThreadId(), visit, 0)
+        if len(found) != 1:
+            raise RuntimeError(f"狀態提示 {label} 數量不正確：{len(found)}")
         return found[0]
 
     event(4, 0x10)
@@ -235,6 +266,29 @@ def worker(dll_path, ui_less=False):
             time.sleep(0.01)
         if toast_id not in ui_sink.closed:
             raise RuntimeError("中英提示未在限時後結束")
+        for expected in ("簡", "繁"):
+            previous_opened = len(ui_sink.opened)
+            ctrl_slash()
+            if len(ui_sink.opened) != previous_opened + 1:
+                raise RuntimeError("繁簡提示未與宿主協商顯示")
+            toast_id = ui_sink.opened[-1]
+            toast = t.PTR()
+            t.checked("Get simplification toast", t.call(ui_manager, 6, [t.DWORD, t.PPTR], toast_id, c.byref(toast)))
+            label = t.PTR()
+            t.checked("Get toast description", t.call(toast, 3, [t.PPTR], c.byref(label)))
+            description = c.wstring_at(label, oleauto.SysStringLen(label))
+            oleauto.SysFreeString(label)
+            t.release(toast)
+            if description != expected:
+                raise RuntimeError(f"宿主收到的繁簡提示應為 {expected}")
+        deadline = time.monotonic() + 3
+        while toast_id not in ui_sink.closed and time.monotonic() < deadline:
+            message = Message()
+            while u.PeekMessageW(c.byref(message), None, 0, 0, 1):
+                u.DispatchMessageW(c.byref(message))
+            time.sleep(0.01)
+        if toast_id not in ui_sink.closed:
+            raise RuntimeError("繁簡提示未在限時後結束")
         previous_opened = len(ui_sink.opened)
         previous_updates = len(ui_sink.updated)
         press(0x41)
@@ -305,7 +359,24 @@ def worker(dll_path, ui_less=False):
         t.release(ui_manager)
         print("PASS: 真實 TSF UIElement 管理員與無介面宿主完成選字及取消。", flush=True)
     else:
+        reference = Rect()
+        if not u.GetWindowRect(visible_toast("中"), c.byref(reference)):
+            raise OSError(c.get_last_error(), "無法取得中英提示位置")
+        for label in ("簡", "繁"):
+            ctrl_slash()
+            toast = visible_toast(label)
+            actual = Rect()
+            if not u.GetWindowRect(toast, c.byref(actual)):
+                raise OSError(c.get_last_error(), "無法取得繁簡提示位置")
+            if (actual.left, actual.top, actual.right, actual.bottom) != (reference.left, reference.top, reference.right, reference.bottom):
+                raise RuntimeError("繁簡提示位置或大小與中英提示不一致")
         press(0x41)
+        for label in ("簡", "繁"):
+            ctrl_slash()
+            visible_toast(label)
+            if store.content() != "日":
+                raise RuntimeError("組字中切換繁簡時，字碼不應提交或消失")
+            candidate_window()
         before = store.write_count
         click(candidate_window(), 16, 16)
         if store.content() != "日" or store.write_count - before != 1:

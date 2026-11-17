@@ -264,6 +264,7 @@ pub(crate) enum Switch {
 pub(crate) enum Key {
     Menu,
     ToggleMode,
+    ToggleSimplification,
     ToggleOption(Switch),
     Letter(char),
     Symbol(char),
@@ -614,7 +615,11 @@ impl Session {
     }
 
     pub(crate) fn accepts(&self, key: Key) -> bool {
-        if matches!(key, Key::ToggleMode | Key::ToggleOption(_) | Key::Menu) || self.menu_open {
+        if matches!(
+            key,
+            Key::ToggleMode | Key::ToggleSimplification | Key::ToggleOption(_) | Key::Menu
+        ) || self.menu_open
+        {
             return true;
         }
         if self.is_composing() {
@@ -641,6 +646,9 @@ impl Session {
         if key == Key::Menu {
             self.menu_open = !self.menu_open;
             return Outcome::handled(Edit::None);
+        }
+        if key == Key::ToggleSimplification {
+            return self.toggle_option(Switch::Simplification);
         }
         if let Key::ToggleOption(index) = key {
             return self.toggle_option(index);
@@ -670,6 +678,7 @@ impl Session {
         }
         match key {
             Key::ToggleMode => self.toggle_ascii(),
+            Key::ToggleSimplification => unreachable!(),
             Key::ToggleOption(_) => unreachable!(),
             Key::Menu => unreachable!(),
             Key::Letter(ch) => {

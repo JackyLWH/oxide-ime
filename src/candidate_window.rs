@@ -914,8 +914,7 @@ impl CandidateWindow {
         self.update_items(&items, WindowContent::Switches, &accessible, anchor);
     }
 
-    pub(crate) fn show_mode(&mut self, ascii: bool, anchor: Option<Rect>) {
-        let label = if ascii { "英" } else { "中" };
+    pub(crate) fn show_toast(&mut self, label: &str, anchor: Option<Rect>) {
         self.anchor = None;
         self.update_items(
             &[(label.to_owned(), true)],

@@ -532,8 +532,8 @@ fn candidate_window_shows_and_hides_without_activation() {
         SendMessageW(window.window, WM_LBUTTONDOWN, 0, position);
         assert_eq!(clicked.load(std::sync::atomic::Ordering::SeqCst), 2);
         capture_if_requested(&window, "stage18-options.bmp");
-        window.show_mode(
-            false,
+        window.show_toast(
+            "中",
             Some(Rect {
                 left: 100,
                 top: 100,
@@ -549,6 +549,24 @@ fn candidate_window_shows_and_hides_without_activation() {
         let mut toast_rect = Rect::default();
         assert_ne!(GetWindowRect(window.window, &mut toast_rect), 0);
         assert!(toast_rect.left >= 101 && toast_rect.bottom <= 100);
+        for label in ["簡", "繁"] {
+            window.show_toast(
+                label,
+                Some(Rect {
+                    left: 100,
+                    top: 100,
+                    right: 101,
+                    bottom: 120,
+                }),
+            );
+            let len = GetWindowTextW(window.window, text.as_mut_ptr(), text.len() as i32);
+            assert_eq!(String::from_utf16_lossy(&text[..len as usize]), label);
+            assert!(window.model.corner_diameter > 0);
+            assert_eq!(window.model.items[0].runs[0].font, window.cjk_font);
+            let mut rect = Rect::default();
+            assert_ne!(GetWindowRect(window.window, &mut rect), 0);
+            assert!(rect.left >= 101 && rect.bottom <= 100);
+        }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         while IsWindowVisible(window.window) != 0 && std::time::Instant::now() < deadline {
             let mut message: Message = std::mem::zeroed();

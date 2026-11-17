@@ -213,17 +213,15 @@ fn simplification_shortcut_preserves_composition_and_homophone_source() {
     session.handle(Key::Letter('z'));
     assert!(session.ui_text(0).unwrap().starts_with("國 "));
     assert_eq!(
-        session
-            .handle(Key::ToggleOption(Switch::Simplification))
-            .edit,
+        session.handle(Key::ToggleSimplification).edit,
         Edit::Preedit("日z".into())
     );
     assert_eq!(session.raw_text(), "az");
     assert!(session.ui_text(0).unwrap().starts_with("国 "));
-    session.handle(Key::ToggleOption(Switch::Simplification));
+    session.handle(Key::ToggleSimplification);
     assert!(session.ui_text(0).unwrap().starts_with("國 "));
     assert_eq!(session.handle(Key::Space).edit, Edit::Commit("國".into()));
-    session.handle(Key::ToggleOption(Switch::Simplification));
+    session.handle(Key::ToggleSimplification);
     session.handle(Key::Letter('a'));
     assert_eq!(session.handle(Key::Space).edit, Edit::Commit("国".into()));
 }
