@@ -2,8 +2,12 @@
 
 | 目錄 | 內容 |
 | --- | --- |
-| `src/engine.rs`、`src/dictionary/` | 組字、候選與選項，以及倉頡碼表的重新載入。碼表解析與查詢在 `src/dictionary.rs`。 |
-| `src/tsf/` | Windows COM、原生組字、候選窗、狀態浮標及工作列圖示。 |
+| `src/engine.rs`、`src/engine/lookup.rs` | 前者處理按鍵、組字和選取狀態。後者組合倉頡、粵拼、同音及剪貼簿候選。 |
+| `src/dictionary.rs`、`src/dictionary/store.rs` | 倉頡碼表解析、排序、索引及檔案變更後的重載。 |
+| `src/conversion.rs`、`src/simplify.rs`、`src/commands.rs` | 依字首索引比對最長詞條，供繁轉簡和剪貼簿簡轉繁共用。日期、時間及剪貼簿快照由命令模組提供。 |
+| `src/tsf/service/`、`src/tsf/composition.rs` | 按鍵轉譯、滑鼠取消、TSF 編輯工作階段、原生組字及 Notepad++ 批量提交。 |
+| `src/tsf/candidate_window/`、`src/tsf/ui_element/` | 候選窗的繪製、插入點定位、螢幕邊界，以及宿主自行顯示候選時的 TSF 協調。 |
+| `src/win32/`、`src/win32.rs` | 字庫服務和輸入法共同使用的 Windows 登錄、字串及執行緒介面。 |
 | `src/diagnostics.rs`、`assets/rust-ime-events.man` | ETW 事件供應者及 Windows 事件通道。 |
 | `src/broker/` | 沙盒字庫的客戶端、服務端、通訊格式、命名管道、共用模式及剪貼簿轉換權限。 |
 | `assets/` | 原始圖標、生成的 ICO 及 Windows 資源定義。 |
@@ -11,7 +15,7 @@
 | `scripts/`、`tests/` | 發行、安裝與 Windows 整合測試。 |
 | `tools/rime/` | 粵拼資料的原始來源、授權及可重現的重建工具。 |
 | `outputs/` | 發行用 x64／x86 DLL、字庫服務及安裝程式。 |
-| `work/`、`backups/` | 建置與驗證產物、安裝前設定備份。此兩目錄與 `outputs/` 均不納入 Git。 |
+| `work/`、`backups/` | `work/stageXX/` 存放驗證原始輸出，舊記錄歸入 `work/history/`。本機重現材料放在 `work/regression/`。安裝前的設定及原始參考備份在 `backups/`。 |
 
 `release-version.txt` 指定預設發行版本。正式建置需要 x64／x86 的 Rust MSVC 目標、MSVC 建置工具及附有 `rc.exe` 與 `mc.exe` 的 Windows SDK。已取得 Cargo 相依套件時，可加 `-Offline`。發行腳本會建立兩個 DLL 及 x64 字庫服務，均靜態連結 MSVC 執行階段。每次發行使用新的版本檔名。
 
@@ -27,7 +31,7 @@ pwsh -NoProfile -File .\scripts\build-release.ps1 -Offline
 - 香港排名沿用 manifest 的粵典、Cifu、香港外字表及中大現有資料版本。中大正式原始統計表尚未確認對應來源，該部分固定使用現有快照。
 - 公用倉頡更新使用 Cangjie3-Plus。發佈至公用快照；使用者自行替換的碼表及附加詞庫優先依 [安裝說明](installation.md) 讀取。
 
-日後發行時將 `release-version.txt` 改為下一個版本，再執行上面的建置腳本。註冊、更新與測試會自動讀取版本。若只想生成另一個名稱的正式產物，可傳入 `-Version stage46`。
+日後發行時將 `release-version.txt` 改為下一個版本，再執行建置腳本。亦可傳入 `-Version stage47` 指定產物版本。開發目錄同時有多個版本時，工作列的維護功能採用 Windows 已登記的同一專案版本。「關於」顯示該宿主實際載入的版本。
 
 ## 驗證
 
@@ -56,6 +60,8 @@ python .\tests\tsf_uiless_activation_test.py
 pwsh -NoProfile -File .\tests\tsf_xaml_test.ps1
 pwsh -NoProfile -File .\tests\tsf_x86_test.ps1
 ```
+
+測試尚未登記的新版時，可執行 `tsf_xaml_test.ps1 -FixtureOnly`，再加 `-Architecture x86` 測試 32 位元。兩個架構使用同一個 XAML 宿主及合成詞條。預設操作亦核對系統登記的 DLL。滑鼠測試在獨立子程序及測試桌面執行，程序結束後清理測試 DLL。
 
 沙盒整合測試須使用 `integration-fixtures` 生成的 DLL 及字庫服務。測試版包含合成剪貼簿及測試專用剪貼簿授權接口，切勿安裝為正式版。`--registered-dll` 額外驗證 Windows 可載入正式 DLL，以及沙盒能透過已安裝的正式文字服務輸入。
 

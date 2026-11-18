@@ -8,7 +8,7 @@
 
 ## 安裝與更新
 
-在 x64 Windows 執行 `outputs/OxideIme-Setup-stage45.exe`。安裝程式會註冊 x64 和 x86 文字服務，附帶上游 Cangjie3-Plus 公用字庫。可選擇使用者資料目錄、要自動更新的公用資料，以及要下載的缺少字型。原有安裝可直接升級。操作步驟見 [安裝及使用](docs/installation.md)。
+在 x64 Windows 執行 [OxideIme-Setup-stage46.exe](outputs/OxideIme-Setup-stage46.exe)。安裝程式會註冊 x64 和 x86 文字服務，附帶上游 Cangjie3-Plus 公用字庫。可選擇使用者資料目錄、要自動更新的公用資料，以及要下載的缺少字型。原有安裝可直接升級。操作步驟見 [安裝及使用](docs/installation.md)。
 
 ### 開發環境註冊
 

@@ -32,3 +32,19 @@ function Get-ImeProjectSuffix([string]$Project) {
     finally { $hasher.Dispose() }
     [BitConverter]::ToString($hash, 0, 8).Replace('-', '')
 }
+
+# 開發目錄可能已建置下一版。維護操作應使用 Windows 此刻登記的版本。
+function Get-ImeMaintenanceRelease {
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
+    try {
+        $key = $base.OpenSubKey('SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\InprocServer32')
+        if ($key) {
+            try { $registered = $key.GetValue('') } finally { $key.Dispose() }
+            if ($registered -and [IO.Path]::GetFileName($registered) -match '^oxide_ime_(stage[1-9][0-9]{0,2})\.dll$') {
+                $active = Get-ImeRelease $Matches[1]
+                if ($active.Dll -ieq $registered) { return $active }
+            }
+        }
+    } finally { $base.Dispose() }
+    Get-ImeRelease
+}

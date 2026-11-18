@@ -14,7 +14,7 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 . (Join-Path $PSScriptRoot 'release-info.ps1')
 . (Join-Path $PSScriptRoot 'public-updates.ps1')
-$release = Get-ImeRelease
+$release = Get-ImeMaintenanceRelease
 $root = $release.Project
 $installed = Test-Path -LiteralPath (Join-Path $root 'data\update-policy.txt') -PathType Leaf
 $config = Get-ImeUpdateConfig $root $installed

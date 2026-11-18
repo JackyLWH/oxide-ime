@@ -2,6 +2,7 @@
 import ctypes as c
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -498,10 +499,33 @@ def worker(dll_path, ui_less=False):
     u.CloseDesktop(desktop)
 
 
+def run_cases(dll):
+    failures = []
+
+    def run(ui_less):
+        try:
+            worker(dll, ui_less)
+        except BaseException as exc:
+            failures.append(exc)
+
+    for ui_less in (False, True):
+        thread = threading.Thread(target=run, args=(ui_less,))
+        thread.start()
+        thread.join(30)
+        if thread.is_alive():
+            raise RuntimeError("隔離桌面測試逾時")
+        if failures:
+            raise failures[0]
+
+
 def main():
     source = Path(sys.argv[1]).resolve()
+    if "--worker" in sys.argv:
+        run_cases(source)
+        return
     work = Path(__file__).resolve().parent.parent / "work"
-    with tempfile.TemporaryDirectory(prefix="tsf-mouse-", dir=work, ignore_cleanup_errors=True) as name:
+    work.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="tsf-mouse-", dir=work) as name:
         root = Path(name)
         (root / "data").mkdir()
         (root / "outputs").mkdir()
@@ -509,22 +533,9 @@ def main():
         (root / "data" / "cangjie3_custom.dict.yaml").write_text("---\n...\n" + "長" * 30 + "\\n第二行\tzzz\n", encoding="utf-8")
         dll = root / "outputs" / "rust_ime_fixture.dll"
         shutil.copy2(source, dll)
-        failures = []
-
-        def run(ui_less):
-            try:
-                worker(dll, ui_less)
-            except BaseException as exc:
-                failures.append(exc)
-
-        for ui_less in (False, True):
-            thread = threading.Thread(target=run, args=(ui_less,))
-            thread.start()
-            thread.join(30)
-            if thread.is_alive():
-                raise RuntimeError("隔離桌面測試逾時")
-            if failures:
-                raise failures[0]
+        # 讓宿主程序先結束，Windows 便能釋放測試 DLL，再由父程序清理目錄。
+        subprocess.run([sys.executable, str(Path(__file__).resolve()), str(dll), "--worker"],
+                       check=True, timeout=75)
 
 
 if __name__ == "__main__":

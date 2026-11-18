@@ -115,7 +115,7 @@ function Set-ImePublicUpdates($Config, [string]$Broker, [string[]]$Updates, [int
                 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
                 New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Limited
             }
-            $settings = $taskSettings = @{
+            $taskSettings = @{
                 MultipleInstances = 'IgnoreNew'; StartWhenAvailable = $true
                 AllowStartIfOnBatteries = $true; DontStopIfGoingOnBatteries = $true
                 ExecutionTimeLimit = (New-TimeSpan -Minutes 15)
