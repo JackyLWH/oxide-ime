@@ -73,6 +73,7 @@ pub(crate) enum Edit {
     Inspect,
     Preedit(String),
     Commit(String),
+    CommitClipboard(String),
     /// TSF 在獨立編輯工作階段結束預編輯，供下一個工作階段插入多行文字。
     PrepareMultiline,
     /// 多行提交失敗時，以宿主原有的 UTF-16 還原組字前的選取內容。
@@ -138,6 +139,7 @@ enum Match {
     Generated {
         text: Arc<str>,
         comment: &'static str,
+        command: Command,
     },
 }
 
@@ -714,12 +716,21 @@ impl Session {
 
     fn commit_index(&mut self, index: usize) -> Outcome {
         let mut text = self.selected_punctuation().to_owned();
+        let mut clipboard = false;
         if let Some(punctuation) = self.punctuation_candidates() {
             text = punctuation.choices[index].to_owned();
         } else {
-            match &self.matches[index] {
+            let item = &self.matches[index];
+            clipboard = matches!(
+                item,
+                Match::Generated {
+                    command: Command::ClipboardRaw | Command::ClipboardConverted,
+                    ..
+                }
+            );
+            match item {
                 Match::Local(_) | Match::Homophone { .. } | Match::Generated { .. } => {
-                    text.push_str(&self.match_text(&self.matches[index]))
+                    text.push_str(&self.match_text(item))
                 }
                 Match::Remote {
                     snapshot, index, ..
@@ -734,7 +745,11 @@ impl Session {
             }
         }
         self.clear();
-        Outcome::handled(Edit::Commit(text))
+        Outcome::handled(if clipboard {
+            Edit::CommitClipboard(text)
+        } else {
+            Edit::Commit(text)
+        })
     }
 
     fn homophone_anchor(&self) -> Option<&HomophoneAnchor> {
@@ -985,10 +1000,10 @@ impl Session {
             return None;
         }
         let (text, comment) = match command {
-            Command::Time => (self.command_provider.time(), "時間"),
-            Command::Date => (self.command_provider.date(), "日期"),
+            Command::Time => (Arc::from(self.command_provider.time()), "時間"),
+            Command::Date => (Arc::from(self.command_provider.date()), "日期"),
             Command::ClipboardRaw | Command::ClipboardConverted => {
-                if raw != command.code() || self.punctuation.is_some() {
+                if self.punctuation.is_some() {
                     return None;
                 }
                 let snapshot = self
@@ -997,7 +1012,7 @@ impl Session {
                     .as_ref()?;
                 let text = match command {
                     Command::ClipboardRaw if self.simplification => {
-                        self.converter.convert(&snapshot.raw)
+                        Arc::from(self.converter.convert(&snapshot.raw))
                     }
                     Command::ClipboardRaw => snapshot.raw.clone(),
                     Command::ClipboardConverted => snapshot.converted.clone()?,
@@ -1007,8 +1022,9 @@ impl Session {
             }
         };
         Some(Match::Generated {
-            text: Arc::from(text),
+            text,
             comment,
+            command,
         })
     }
 

@@ -7,6 +7,7 @@ use std::ffi::c_void;
 #[cfg(not(feature = "integration-fixtures"))]
 use std::ptr;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Command {
@@ -40,8 +41,8 @@ impl Command {
 }
 
 pub(crate) struct ClipboardSnapshot {
-    pub raw: String,
-    pub converted: Option<String>,
+    pub raw: Arc<str>,
+    pub converted: Option<Arc<str>>,
 }
 
 pub(crate) trait CommandProvider: Send + Sync {
@@ -88,15 +89,25 @@ extern "system" {
 
 impl CommandProvider for WindowsCommands {
     fn clipboard(&self) -> Option<ClipboardSnapshot> {
+        use crate::diagnostics::{self, Level};
+
+        let started = Instant::now();
         let Some(raw) = read_clipboard() else {
-            crate::diagnostics::event(
-                crate::diagnostics::Level::Detail,
+            let elapsed = started.elapsed();
+            diagnostics::event(
+                if elapsed.as_millis() >= 250 {
+                    Level::Warning
+                } else {
+                    Level::Detail
+                },
                 "command",
                 "clipboard_unavailable",
-                &[],
+                &[("read_ms", diagnostics::millis(elapsed))],
             );
             return None;
         };
+        let read = started.elapsed();
+        let conversion_started = Instant::now();
         let converted = if self.sandboxed {
             // 轉換規則有獨立權限，由字庫服務查核。
             crate::broker::clipboard_enabled()
@@ -105,16 +116,26 @@ impl CommandProvider for WindowsCommands {
         } else {
             convert_clipboard_text(&raw)
         };
-        crate::diagnostics::event(
-            crate::diagnostics::Level::Detail,
+        let conversion = conversion_started.elapsed();
+        diagnostics::event(
+            if (read + conversion).as_millis() >= 250 {
+                Level::Warning
+            } else {
+                Level::Detail
+            },
             "command",
             "clipboard",
             &[
                 ("sandboxed", i64::from(self.sandboxed)),
                 ("conversion_available", i64::from(converted.is_some())),
+                ("read_ms", diagnostics::millis(read)),
+                ("conversion_ms", diagnostics::millis(conversion)),
             ],
         );
-        Some(ClipboardSnapshot { raw, converted })
+        Some(ClipboardSnapshot {
+            raw: raw.into(),
+            converted: converted.map(Arc::from),
+        })
     }
 
     fn time(&self) -> String {
@@ -150,7 +171,11 @@ impl Drop for GlobalGuard {
 
 #[cfg(feature = "integration-fixtures")]
 fn read_clipboard() -> Option<String> {
-    Some("合成简体\n第二行🙂".to_owned())
+    if std::env::var_os("RUST_IME_TEST_LONG_CLIPBOARD").is_some() {
+        Some(("合成測試🙂。".repeat(64) + "\n").repeat(70) + "最後一行。")
+    } else {
+        Some("合成简体\n第二行🙂".to_owned())
+    }
 }
 
 #[cfg(not(feature = "integration-fixtures"))]

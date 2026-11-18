@@ -2,13 +2,13 @@
 
 以 Rust 和 Windows 原生 Text Services Framework（TSF）製作的個人倉頡三代輸入法，提供 x64 及 x86 文字服務。倉頡碼表、自訂詞條、按鍵與候選顯示參考本機原有 RIME 設定；原 RIME 目錄只作唯讀參考。
 
-目前提供倉頡查字、粵語同音搜尋、粵拼反查、日期時間、剪貼簿候選、Google 配色候選窗、F4 設定選單及自訂長文／多行詞條。候選只顯示縮略文字，上屏時透過 TSF 一次寫入完整內容，不模擬逐字按鍵；剪貼簿候選只讀取文字，不會修改剪貼簿。
+目前提供倉頡查字、粵語同音搜尋、粵拼反查、日期時間、剪貼簿候選、Google 配色候選窗、F4 設定選單及自訂長文／多行詞條。候選窗顯示縮略文字，選字時使用原生編輯介面提交完整內容。剪貼簿候選以唯讀方式取得文字。
 
 版本由 [release-version.txt](release-version.txt) 指定。候選窗使用圓角灰框、白底藍色選取框及細頁碼。Windows 依宿主架構載入 x64 或 x86 DLL。日誌操作見 [事件記錄及問題排查](docs/diagnostics.md)。開發、目錄結構及自動驗證方式見 [維護說明](docs/maintenance.md)。粵拼原始資料、授權及重建工具見 [RIME 資料重建](tools/rime/README.md)。
 
 ## 安裝與更新
 
-在 x64 Windows 執行 `outputs/RustIme-Setup-stage39.exe`。安裝程式會註冊 x64 和 x86 文字服務，附帶上游 Cangjie3-Plus 公用字庫。可分別選擇每週更新 OpenCC、粵拼、香港常用字及倉頡，亦可選擇下載缺少的 TeX Gyre Termes 或 TW-Kai。操作步驟見 [安裝及使用](docs/installation.md)。
+在 x64 Windows 執行 `outputs/RustIme-Setup-stage40.exe`。安裝程式會註冊 x64 和 x86 文字服務，附帶上游 Cangjie3-Plus 公用字庫。可分別選擇每週更新 OpenCC、粵拼、香港常用字及倉頡，亦可選擇下載缺少的 TeX Gyre Termes 或 TW-Kai。操作步驟見 [安裝及使用](docs/installation.md)。
 
 ### 開發環境註冊
 
@@ -56,7 +56,7 @@ pwsh -NoProfile -File .\scripts\update-dll.ps1
 
 反查以香港常用字的次序優先，再按字表的 `sort: by_weight` 使用直接數值權重。現用字表未指定預設詞頻表，百分比權重乘以零，與 librime 的行為一致。預設同音規則保留隔離 RIME 匯出的候選次序，自訂規則則由 Rust 即時建索引。
 
-`zdate` 輸出本機日期 `日/月/年`，`ztime` 輸出本機時間 `時:分:秒`。`zv` 第一個候選為剪貼簿原文（簡體模式則繁轉簡），第二個候選為依專案私人規則簡轉繁；文字包含換行或表情符號時亦完整提交。與原 RIME 一樣，輸入命令前綴 `z` 時若應用程式預先載入候選，便可能讀取剪貼簿；同一次組字沿用同一份快照。只會讀取 Windows 容許該宿主讀取的 Unicode 文字，不寫入或清空剪貼簿。更新簡轉繁規則的方法見 [data/clipboard_s2t/README.md](data/clipboard_s2t/README.md)。
+`zdate` 輸出本機日期 `日/月/年`，`ztime` 輸出本機時間 `時:分:秒`。輸入 `z` 時讀取剪貼簿並列出可用候選，接著輸入 `v` 會沿用同一份快照。`zv` 第一個候選為剪貼簿原文（簡體模式會繁轉簡），第二個候選依私人規則簡轉繁。選字會保留換行和表情符號。符合條件的 Notepad++ 編輯區會批量寫入長文剪貼簿候選，並可一次撤銷。詳見 [剪貼簿長文診斷](docs/diagnostics.md#剪貼簿長文)及 [簡轉繁規則](data/clipboard_s2t/README.md)。
 
 同一 Windows 登入工作階段內，Shift 的中英狀態及 Ctrl+/ 的繁簡狀態由各應用共用。首次登入預設為英文，可在 F4 更改下次登入的預設。右下角由 Windows 原生輸入指示器顯示「中／英」；Windows 要求模式狀態以圖標提供，因此輸入法用微軟雅黑動態繪製透明背景字樣。按 Shift 時，插入點右上方另有短暫提示。一般候選窗位於文字插入點附近；若應用程式沒有提供文字位置，會嘗試使用系統插入點或該控制項的角落。特殊保護欄位及尚未列出的 RIME 擴充功能不在此原型的保證範圍。
 

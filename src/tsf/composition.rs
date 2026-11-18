@@ -506,7 +506,7 @@ pub(crate) unsafe fn apply(
             }
             Ok(None)
         }
-        Edit::Commit(text) => {
+        Edit::Commit(text) | Edit::CommitClipboard(text) => {
             if !(*state).is_active() {
                 return Err(ffi::E_UNEXPECTED);
             }

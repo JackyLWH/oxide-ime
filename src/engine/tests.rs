@@ -400,8 +400,9 @@ fn dynamic_commands_keep_snapshot_order_and_full_clipboard_text() {
                 raw: format!(
                     "合成简体\\n字面反斜線\n第二行🙂{}第{count}次",
                     "長".repeat(40)
-                ),
-                converted: Some(format!("合成繁體\n第二行🙂第{count}次")),
+                )
+                .into(),
+                converted: Some(format!("合成繁體\n第二行🙂第{count}次").into()),
             })
         }
         fn time(&self) -> String {
@@ -418,10 +419,14 @@ fn dynamic_commands_keep_snapshot_order_and_full_clipboard_text() {
     session.ascii_mode = false;
     session.command_provider = provider.clone();
     session.handle(Key::Letter('z'));
-    assert_eq!(provider.0.load(Ordering::SeqCst), 0);
+    assert_eq!(provider.0.load(Ordering::SeqCst), 1);
     assert_eq!(session.ui_text(0).unwrap(), "其他");
-    assert_eq!(session.ui_text(1).unwrap(), "07/08/2026 日期");
-    assert_eq!(session.ui_text(2).unwrap(), "04:05:06 時間");
+    assert!(session.ui_text(1).unwrap().starts_with("合成简体"));
+    assert_eq!(session.ui_text(3).unwrap(), "07/08/2026 日期");
+    assert_eq!(session.ui_text(4).unwrap(), "04:05:06 時間");
+    assert!(session.ui_text(1).unwrap().ends_with('…'));
+    session.handle(Key::Letter('v'));
+    session.handle(Key::Backspace);
     session.handle(Key::Letter('v'));
     assert_eq!(provider.0.load(Ordering::SeqCst), 1);
     assert!(session.ui_text(1).unwrap().starts_with("合成繁體"));
@@ -430,14 +435,17 @@ fn dynamic_commands_keep_snapshot_order_and_full_clipboard_text() {
     assert!(session.ui_text(1).unwrap().starts_with("合成繁體"));
     session.handle(Key::ToggleOption(Switch::Simplification));
     let expected = format!("合成简体\\n字面反斜線\n第二行🙂{}第1次", "長".repeat(40));
-    assert_eq!(session.handle(Key::Space).edit, Edit::Commit(expected));
+    assert_eq!(
+        session.handle(Key::Space).edit,
+        Edit::CommitClipboard(expected)
+    );
     assert_eq!(provider.0.load(Ordering::SeqCst), 1);
     session.handle(Key::Letter('z'));
     session.handle(Key::Letter('v'));
     assert_eq!(provider.0.load(Ordering::SeqCst), 2);
     assert_eq!(
         session.handle(Key::Select(1)).edit,
-        Edit::Commit("合成繁體\n第二行🙂第2次".into())
+        Edit::CommitClipboard("合成繁體\n第二行🙂第2次".into())
     );
 
     for (code, expected) in [("ztime", "04:05:06"), ("zdate", "07/08/2026")] {
@@ -479,7 +487,7 @@ fn unavailable_or_identical_clipboard_candidates_are_handled_like_rime() {
     assert_eq!(session.ui_text(0), session.ui_text(1));
     assert_eq!(
         session.handle(Key::Select(1)).edit,
-        Edit::Commit("合成🙂".into())
+        Edit::CommitClipboard("合成🙂".into())
     );
 
     let mut session = Session::new(dictionary);
@@ -517,7 +525,10 @@ fn clipboard_text_can_equal_the_error_label_or_contain_supplementary_characters(
         session.command_provider = Arc::new(FakeCommands(raw));
         session.handle(Key::Letter('z'));
         session.handle(Key::Letter('v'));
-        assert_eq!(session.handle(Key::Space).edit, Edit::Commit(raw.into()));
+        assert_eq!(
+            session.handle(Key::Space).edit,
+            Edit::CommitClipboard(raw.into())
+        );
     }
 }
 
@@ -563,13 +574,6 @@ fn dynamic_command_order_matches_isolated_rime() {
             .matches
             .iter()
             .map(|item| session.match_text(item).into_owned())
-            .collect();
-        let expected: Vec<_> = expected
-            .iter()
-            .filter(|text| {
-                code != "z" || !matches!(text.as_str(), "合成简体\n第二行🙂" | "合成繁體\n第二行🙂")
-            })
-            .cloned()
             .collect();
         assert_eq!(actual, expected, "參考碼 {code}");
     };

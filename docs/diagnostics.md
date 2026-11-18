@@ -41,4 +41,10 @@ Windows 安裝程式及開發註冊腳本會登錄兩個 ETW 事件記錄通道�
 
 ## 剪貼簿長文
 
-從 stage39 起，輸入完整的 `zv` 才讀取剪貼簿。Notepad++ 的多行候選使用單次 TSF 範圍替換。任何宿主的 TSF 編輯工作階段耗時達 250 毫秒，都可在一般通道查看 `elapsed_ms`。
+stage40 在 `z` 產生剪貼簿候選時便讀取並轉換文字，續輸入 `v` 時重用快照。詳細通道的 `command/clipboard` 分別記下 `read_ms` 和 `conversion_ms`，兩者合計達 250 毫秒時也會寫入一般通道。
+
+Notepad++ 8.9.9.1 的 Scintilla 在 TSF 編輯工作階段釋放後，逐字處理 Windows 送出的 IME 結果。以 26,955 個 Unicode 字元、70 個換行的合成文字測試，stage39 在啟用自動換行時花了約 152 秒處理該結果。[Notepad++ 的 Scintilla 實作](https://github.com/notepad-plus-plus/notepad-plus-plus/blob/v8.9.9.1/scintilla/win32/ScintillaWin.cxx#L1522-L1534)
+
+stage40 在 Notepad++ 的 UTF-8 編輯區，對至少 1,024 位元組的剪貼簿候選先結束視窗式 TSF 組字，再用 `SCI_REPLACESEL` 批量寫入或取代單一選取範圍。其餘輸入情況使用 TSF 提交。詳細通道的 `edit/scintilla_replace` 記下批量寫入耗時、長度及長度檢查結果。批量寫入或 TSF 編輯工作階段耗時達 250 毫秒時，也可在一般通道查閱 `elapsed_ms`。[Scintilla 編輯介面](https://scintilla.org/ScintillaDoc.html#SCI_REPLACESEL)
+
+同一份合成文字覆蓋原文插入及轉換後取代選取文字。實測批量寫入約 10 至 25 毫秒，全文逐位元組相符，兩種操作均可用一次 `Ctrl+Z` 還原。開啟自動換行並插入至文件末尾時，視窗會跟隨游標。合成剪貼簿的測試亦確認 `z` 首次轉換約 20 至 31 毫秒，`v` 沿用同份快照。

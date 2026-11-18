@@ -1,7 +1,9 @@
 //! TSF 文字服務：按鍵、組字生命週期及原生候選窗。
 mod keys;
+mod scintilla;
 
 use std::cell::Cell;
+use std::ffi::CString;
 use std::mem::offset_of;
 use std::path::PathBuf;
 use std::ptr;
@@ -991,48 +993,97 @@ unsafe fn request_edit(
     context: Raw,
     edit: Edit,
 ) -> Option<Option<Rect>> {
-    if let Edit::Commit(text) = edit {
-        if text.contains(['\n', '\r'])
-            && !is_notepad_plus_plus()
-            && (*service).composition.context() == context
-            && !context.is_null()
-        {
-            let original = (*service).composition.original()?;
-            let _context = ffi::ComPtr::retain(context);
-            let focus_epoch = (*service).focus_epoch;
-            // 結束組字後再整段插入。富文字網頁的 DOM 在 IME compositionend 期間
-            // 重新整理多個段落時，可能把換行前的字元移到文字末尾。
-            if request_edit_session(service, context, Edit::PrepareMultiline).is_some() {
-                let same_focus = focus_epoch == (*service).focus_epoch;
-                if same_focus {
-                    if let Some(anchor) = request_edit_session(service, context, Edit::Insert(text))
-                    {
-                        return Some(anchor);
-                    }
-                }
-                let restored = original.is_empty()
-                    || request_edit_session(service, context, Edit::RestoreSelection(original))
-                        .is_some();
-                diagnostics::event(
-                    if restored {
-                        Level::Warning
-                    } else {
-                        Level::Error
-                    },
-                    "edit",
-                    "multiline_interrupted",
-                    &[
-                        ("same_focus", i64::from(same_focus)),
-                        ("restored", i64::from(restored)),
-                    ],
-                );
-                // 準備階段已離開組字。吸收選字按鍵，避免數字漏入文件。
+    let text = match edit {
+        Edit::Commit(text) => text,
+        Edit::CommitClipboard(text) => {
+            if text.len() >= scintilla::MIN_CLIPBOARD_BYTES
+                && replace_clipboard_in_notepad_plus_plus(service, context, &text)
+            {
                 return Some(None);
             }
+            text
         }
-        return request_edit_session(service, context, Edit::Commit(text));
+        edit => return request_edit_session(service, context, edit),
+    };
+    if text.contains(['\n', '\r'])
+        && !is_notepad_plus_plus()
+        && (*service).composition.context() == context
+        && !context.is_null()
+    {
+        let original = (*service).composition.original()?;
+        let _context = ffi::ComPtr::retain(context);
+        let focus_epoch = (*service).focus_epoch;
+        // 結束組字後再整段插入。富文字網頁的 DOM 在 IME compositionend 期間
+        // 重新整理多個段落時，可能把換行前的字元移到文字末尾。
+        if request_edit_session(service, context, Edit::PrepareMultiline).is_some() {
+            let same_focus = focus_epoch == (*service).focus_epoch;
+            if same_focus {
+                if let Some(anchor) = request_edit_session(service, context, Edit::Insert(text)) {
+                    return Some(anchor);
+                }
+            }
+            let restored = original.is_empty()
+                || request_edit_session(service, context, Edit::RestoreSelection(original))
+                    .is_some();
+            diagnostics::event(
+                if restored {
+                    Level::Warning
+                } else {
+                    Level::Error
+                },
+                "edit",
+                "multiline_interrupted",
+                &[
+                    ("same_focus", i64::from(same_focus)),
+                    ("restored", i64::from(restored)),
+                ],
+            );
+            // 準備階段已離開組字。吸收選字按鍵，避免數字漏入文件。
+            return Some(None);
+        }
     }
-    request_edit_session(service, context, edit)
+    request_edit_session(service, context, Edit::Commit(text))
+}
+
+unsafe fn replace_clipboard_in_notepad_plus_plus(
+    service: *mut TextService,
+    context: Raw,
+    text: &str,
+) -> bool {
+    let composition = &(*service).composition;
+    if composition.context() != context
+        || !composition.original().is_some_and(|text| text.is_empty())
+    {
+        return false;
+    }
+    let Some(target) = scintilla::Selection::focused() else {
+        return false;
+    };
+    let Ok(text) = CString::new(text) else {
+        return false;
+    };
+    let focus_epoch = (*service).focus_epoch;
+    let prepared = request_edit_session(service, context, Edit::Cancel).is_some();
+    let same_focus = focus_epoch == (*service).focus_epoch;
+    let same_target = scintilla::Selection::focused() == Some(target);
+    if !prepared && same_focus && same_target && (*service).composition.context() == context {
+        return false; // 原組字仍可使用一般 TSF 提交。
+    }
+    if prepared && same_focus && same_target {
+        target.replace(&text);
+    } else {
+        diagnostics::event(
+            Level::Warning,
+            "edit",
+            "scintilla_interrupted",
+            &[
+                ("prepared", i64::from(prepared)),
+                ("same_focus", i64::from(same_focus)),
+                ("same_target", i64::from(same_target)),
+            ],
+        );
+    }
+    true
 }
 
 // Scintilla 可原樣替換組字範圍；單次編輯避免額外的文字更新。
@@ -1062,7 +1113,7 @@ unsafe fn request_edit_session(
         Edit::Inspect => "inspect",
         Edit::Preedit(_) => "preedit",
         Edit::Insert(_) => "insert",
-        Edit::Commit(_) => "commit",
+        Edit::Commit(_) | Edit::CommitClipboard(_) => "commit",
         Edit::PrepareMultiline => "prepare_multiline",
         Edit::RestoreSelection(_) => "restore_selection",
         Edit::Cancel => "cancel",
