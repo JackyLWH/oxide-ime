@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use super::modes::{ModeAction, ModeStore};
 use super::permissions;
 use super::pipe::{
     client_process, connect, create_pipe, make_security, open_anchor, pipe_name, project_id,
@@ -15,6 +16,7 @@ use super::protocol::{add_text, read_u32, Operation, MAGIC, MAX_BODY, MAX_COUNT,
 use crate::dictionary::{Dictionary, DictionaryMatch, DictionaryStore};
 use crate::engine::preview;
 use crate::project_files;
+use crate::simplify::{self, Converter};
 
 const MAX_CLIENTS: usize = 8;
 const MAX_SNAPSHOTS: usize = 512;
@@ -30,7 +32,6 @@ extern "system" {
 struct Client {
     process: u32,
     sid: Option<String>,
-    include_custom: bool,
 }
 
 struct Snapshot {
@@ -39,14 +40,20 @@ struct Snapshot {
     created: Instant,
     dictionary: Arc<Dictionary>,
     matches: Vec<DictionaryMatch>,
-    simplified: bool,
+    converter: Option<Arc<Converter>>,
+}
+
+struct Selection {
+    dictionary: Arc<Dictionary>,
+    entry: DictionaryMatch,
+    converter: Option<Arc<Converter>>,
 }
 
 struct BrokerState {
-    base: Mutex<DictionaryStore>,
-    private: Mutex<DictionaryStore>,
+    dictionary: Mutex<DictionaryStore>,
     snapshots: Mutex<VecDeque<Snapshot>>,
     permissions: permissions::Permissions,
+    modes: Mutex<ModeStore>,
 }
 
 impl Snapshot {
@@ -55,21 +62,13 @@ impl Snapshot {
     }
 
     fn available_to(&self, client: &Client) -> bool {
-        self.client.process == client.process
-            && self.client.sid == client.sid
-            && (!self.client.include_custom || client.include_custom)
-            && self.active()
+        self.client.process == client.process && self.client.sid == client.sid && self.active()
     }
 }
 
 impl BrokerState {
-    fn dictionary(&self, client: &Client) -> Result<Arc<Dictionary>, String> {
-        let store = if client.include_custom {
-            &self.private
-        } else {
-            &self.base
-        };
-        store
+    fn dictionary(&self) -> Result<Arc<Dictionary>, String> {
+        self.dictionary
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .refresh()
@@ -83,9 +82,9 @@ impl BrokerState {
         with_commands: bool,
         body: &mut Vec<u8>,
     ) -> Result<usize, String> {
-        let dictionary = self.dictionary(client)?;
-        let simplified = flags & 2 != 0;
-        let mut matches = dictionary.lookup(code, flags & 1 != 0, simplified);
+        let dictionary = self.dictionary()?;
+        let converter = (flags & 2 != 0).then(simplify::current);
+        let mut matches = dictionary.lookup(code, flags & 1 != 0, converter.as_deref());
         if !with_commands {
             // RI01 的舊操作只回傳詞條；新版客戶端在宿主內產生命令結果。
             matches.retain(|item| dictionary.command(*item).is_none());
@@ -96,7 +95,7 @@ impl BrokerState {
         }
         body.extend_from_slice(&0u64.to_le_bytes());
         for &item in &matches {
-            let value = dictionary.text(item, simplified);
+            let value = dictionary.text(item, converter.as_deref());
             if dictionary.command(item).is_some() {
                 add_text(body, &value)?;
             } else {
@@ -130,19 +129,14 @@ impl BrokerState {
                 created: Instant::now(),
                 dictionary,
                 matches,
-                simplified,
+                converter,
             });
             body[..8].copy_from_slice(&token.to_le_bytes());
         }
         Ok(count)
     }
 
-    fn selected(
-        &self,
-        client: &Client,
-        token: u64,
-        index: usize,
-    ) -> Result<(Arc<Dictionary>, DictionaryMatch, bool), String> {
+    fn selected(&self, client: &Client, token: u64, index: usize) -> Result<Selection, String> {
         let snapshots = self
             .snapshots
             .lock()
@@ -151,8 +145,12 @@ impl BrokerState {
             .iter()
             .find(|entry| entry.token == token && entry.available_to(client))
             .ok_or("候選快照已過期")?;
-        let selected = *snapshot.matches.get(index).ok_or("候選編號無效")?;
-        Ok((snapshot.dictionary.clone(), selected, snapshot.simplified))
+        let entry = *snapshot.matches.get(index).ok_or("候選編號無效")?;
+        Ok(Selection {
+            dictionary: snapshot.dictionary.clone(),
+            entry,
+            converter: snapshot.converter.clone(),
+        })
     }
 }
 
@@ -204,16 +202,8 @@ fn handle_client(pipe: Handle, state: Arc<BrokerState>) -> Result<(), String> {
     let mut payload = vec![0; length];
     read_all(&pipe, &mut payload, deadline)?;
     let sid = permissions::client_sid(&pipe)?;
-    let include_custom = sid
-        .as_deref()
-        .is_some_and(|sid| state.permissions.enabled(sid));
-    let client = Client {
-        process,
-        sid,
-        include_custom,
-    };
+    let client = Client { process, sid };
     let mut body = Vec::new();
-    let mut prompt = false;
     let count = match operation {
         LegacyLookup | Lookup
             if flags & !3 == 0 && length > 0 && payload.iter().all(u8::is_ascii_lowercase) =>
@@ -226,36 +216,58 @@ fn handle_client(pipe: Handle, state: Arc<BrokerState>) -> Result<(), String> {
         {
             let token = u64::from_le_bytes(payload[..8].try_into().expect("八位元組"));
             let index = read_u32(&payload[8..]) as usize;
-            let (dictionary, selected, simplified) = state.selected(&client, token, index)?;
+            let Selection {
+                dictionary,
+                entry,
+                converter,
+            } = state.selected(&client, token, index)?;
             let text = if operation == ReverseMatch {
-                Cow::Owned(dictionary.reverse(&dictionary.original(selected)))
+                Cow::Owned(dictionary.reverse(&dictionary.original(entry)))
             } else if flags == 1 {
-                dictionary.original(selected)
+                dictionary.original(entry)
             } else {
-                dictionary.text(selected, simplified)
+                dictionary.text(entry, converter.as_deref())
             };
             add_text(&mut body, &text)?;
             1
         }
         PermissionStatus if flags == 0 && length == 0 => {
-            body.push(u8::from(include_custom));
+            // 舊版探測仍可用。詞典查詢不再依賴此值。
+            body.push(u8::from(
+                client
+                    .sid
+                    .as_deref()
+                    .is_some_and(|sid| state.permissions.enabled(sid)),
+            ));
             0
         }
         Reverse if flags == 0 && length > 0 => {
             let text = std::str::from_utf8(&payload).map_err(|_| "反查文字無效")?;
-            let dictionary = state.dictionary(&client)?;
+            let dictionary = state.dictionary()?;
             add_text(&mut body, &dictionary.reverse(text))?;
             1
         }
-        ConvertClipboard if flags == 0 && length > 0 && client.include_custom => {
+        ConvertClipboard
+            if flags == 0
+                && length > 0
+                && client
+                    .sid
+                    .as_deref()
+                    .is_some_and(|sid| state.permissions.enabled(sid)) =>
+        {
             let text = std::str::from_utf8(&payload).map_err(|_| "轉換文字編碼無效")?;
             let converted =
                 crate::commands::convert_clipboard_text(text).ok_or("無法讀取私人轉換規則")?;
             add_text(&mut body, &converted)?;
             1
         }
-        ChangePermission if flags == 0 && length == 0 && client.sid.is_some() => {
-            prompt = true;
+        Modes if length == 0 => {
+            let value = state
+                .modes
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .apply(ModeAction::try_from(flags)?)?;
+            body.push(value.bits() as u8);
             0
         }
         Jyutping | Homophones if length > 0 => {
@@ -268,7 +280,7 @@ fn handle_client(pipe: Handle, state: Arc<BrokerState>) -> Result<(), String> {
                 0
             } else {
                 let fuzzy = state
-                    .base
+                    .dictionary
                     .lock()
                     .unwrap_or_else(|err| err.into_inner())
                     .fuzzy();
@@ -293,12 +305,6 @@ fn handle_client(pipe: Handle, state: Arc<BrokerState>) -> Result<(), String> {
     response[12..].copy_from_slice(&(body.len() as u32).to_le_bytes());
     write_all(&pipe, &response, deadline)?;
     write_all(&pipe, &body, deadline)?;
-    drop(pipe);
-    if prompt {
-        state
-            .permissions
-            .ask(client.process, client.sid.as_deref().expect("沙盒 SID"))?;
-    }
     Ok(())
 }
 
@@ -320,17 +326,13 @@ pub(crate) fn serve() -> Result<(), String> {
     let anchor = create_pipe(&name, &security, true)?;
     let _anchor_client = open_anchor(&name)?;
     connect(&anchor)?;
+    let id = project_id(&root);
     let state = Arc::new(BrokerState {
-        base: Mutex::new(DictionaryStore::with_custom(root.join("data"), false)),
-        private: Mutex::new(DictionaryStore::new(root.join("data"))),
+        dictionary: Mutex::new(DictionaryStore::for_root(&root)?),
         snapshots: Mutex::new(VecDeque::new()),
-        permissions: permissions::Permissions::new(project_id(&root)),
+        permissions: permissions::Permissions::new(id),
+        modes: Mutex::new(ModeStore::new(id)?),
     });
-    state
-        .base
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .refresh()?;
     let clients = Arc::new(AtomicUsize::new(0));
     loop {
         let pipe = match create_pipe(&name, &security, false) {

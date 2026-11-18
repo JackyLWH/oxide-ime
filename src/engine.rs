@@ -11,7 +11,7 @@ const PREVIEW_LIMIT: usize = 20;
 const SWITCHES: [Switch; 5] = [
     Switch::LimitChars,
     Switch::Simplification,
-    Switch::AsciiMode,
+    Switch::StartupMode,
     Switch::FullShape,
     Switch::AsciiPunct,
 ];
@@ -40,10 +40,9 @@ pub(crate) fn preview(text: &str) -> String {
 pub(crate) enum Switch {
     LimitChars,
     Simplification,
-    AsciiMode,
+    StartupMode,
     FullShape,
     AsciiPunct,
-    SandboxPrivate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,6 +155,7 @@ struct HomophoneFrame {
 #[derive(Clone)]
 pub(crate) struct Session {
     dictionary: Option<Arc<Dictionary>>,
+    converter: Arc<crate::simplify::Converter>,
     pub ascii_mode: bool,
     pub limit_chars: bool,
     pub simplification: bool,
@@ -163,7 +163,7 @@ pub(crate) struct Session {
     pub ascii_punct: bool,
     pub menu_open: bool,
     menu_selected: usize,
-    private_enabled: bool,
+    pub startup_ascii: bool,
     reverse_exact: Option<bool>,
     fuzzy: Option<Arc<crate::homophone::Fuzzy>>,
     punctuation: Option<PunctuationState>,
@@ -191,6 +191,7 @@ impl Session {
         let sandboxed = dictionary.is_none();
         Self {
             dictionary,
+            converter: crate::simplify::current(),
             ascii_mode: true,
             limit_chars: true,
             simplification: false,
@@ -198,7 +199,7 @@ impl Session {
             ascii_punct: true,
             menu_open: false,
             menu_selected: 0,
-            private_enabled: false,
+            startup_ascii: true,
             reverse_exact: None,
             fuzzy: None,
             punctuation: None,
@@ -231,6 +232,14 @@ impl Session {
         self.dictionary.is_none()
     }
 
+    pub(crate) fn refresh_converter(&mut self) {
+        self.converter = crate::simplify::current();
+    }
+
+    fn converter(&self) -> Option<&crate::simplify::Converter> {
+        self.simplification.then_some(self.converter.as_ref())
+    }
+
     fn local_dictionary(&self) -> &Dictionary {
         self.dictionary.as_deref().expect("本機候選需要本機字庫")
     }
@@ -250,14 +259,15 @@ impl Session {
         self.fuzzy = Some(fuzzy);
     }
 
-    fn switches(&self) -> impl Iterator<Item = Switch> {
-        SWITCHES
-            .into_iter()
-            .chain(self.is_sandboxed().then_some(Switch::SandboxPrivate))
-    }
-
-    fn switch_count(&self) -> usize {
-        SWITCHES.len() + usize::from(self.is_sandboxed())
+    pub(crate) fn set_modes(&mut self, modes: crate::broker::Modes) {
+        self.ascii_mode = modes.ascii;
+        self.startup_ascii = modes.startup_ascii;
+        if self.simplification != modes.simplified {
+            self.simplification = modes.simplified;
+            if self.is_composing() {
+                self.refresh();
+            }
+        }
     }
 
     pub(crate) fn is_composing(&self) -> bool {
@@ -284,7 +294,7 @@ impl Session {
 
     pub(crate) fn ui_count(&self) -> usize {
         if self.menu_open {
-            self.switch_count()
+            SWITCHES.len()
         } else if self.shows_lookup_message() {
             1
         } else {
@@ -304,7 +314,7 @@ impl Session {
 
     pub(crate) fn ui_text(&self, index: usize) -> Option<String> {
         if self.menu_open {
-            let (name, state) = self.switch_labels(self.switches().nth(index)?);
+            let (name, state) = self.switch_labels(*SWITCHES.get(index)?);
             return Some(format!("{name}　{state}"));
         }
         if index == 0 && self.shows_lookup_message() {
@@ -315,7 +325,7 @@ impl Session {
 
     pub(crate) fn ui_set_selection(&mut self, index: usize) -> Option<Edit> {
         if self.menu_open {
-            if index >= self.switch_count() {
+            if index >= SWITCHES.len() {
                 return None;
             }
             self.menu_selected = index;
@@ -406,7 +416,8 @@ impl Session {
     }
 
     pub(crate) fn switch_items(&self) -> Vec<SwitchView> {
-        self.switches()
+        SWITCHES
+            .into_iter()
             .enumerate()
             .map(|(index, option)| {
                 let (name, state) = self.switch_labels(option);
@@ -430,9 +441,15 @@ impl Session {
                 },
             ),
             Switch::Simplification => ("繁簡", if self.simplification { "簡" } else { "繁" }),
-            Switch::AsciiMode => ("中英", if self.ascii_mode { "英文" } else { "中文" }),
+            Switch::StartupMode => (
+                "預設輸入模式",
+                if self.startup_ascii {
+                    "英文"
+                } else {
+                    "中文"
+                },
+            ),
             Switch::FullShape => ("字形", if self.full_shape { "全角" } else { "半角" }),
-            Switch::SandboxPrivate => ("私人詞典", if self.private_enabled { "開" } else { "關" }),
             Switch::AsciiPunct => ("標點", if self.ascii_punct { "．，" } else { "。，" }),
         }
     }
@@ -477,9 +494,6 @@ impl Session {
         }
         if key == Key::Menu {
             self.menu_open = !self.menu_open;
-            if self.menu_open && self.is_sandboxed() {
-                self.private_enabled = crate::broker::private_enabled().unwrap_or(false);
-            }
             return Outcome::handled(Edit::None);
         }
         if key == Key::ToggleSimplification {
@@ -499,10 +513,10 @@ impl Session {
                     Outcome::handled(Edit::None)
                 }
                 Key::Next | Key::NextPage => {
-                    self.menu_selected = (self.menu_selected + 1).min(self.switch_count() - 1);
+                    self.menu_selected = (self.menu_selected + 1).min(SWITCHES.len() - 1);
                     Outcome::handled(Edit::None)
                 }
-                Key::Select(index) if index < self.switch_count() => {
+                Key::Select(index) if index < SWITCHES.len() => {
                     self.menu_selected = index;
                     self.toggle_menu(index)
                 }
@@ -675,21 +689,16 @@ impl Session {
     }
 
     fn toggle_menu(&mut self, index: usize) -> Outcome {
-        let option = self.switches().nth(index).expect("選單項目無效");
-        self.toggle_option(option)
+        self.toggle_option(SWITCHES[index])
     }
 
     fn toggle_option(&mut self, option: Switch) -> Outcome {
         match option {
             Switch::LimitChars => self.limit_chars = !self.limit_chars,
             Switch::Simplification => self.simplification = !self.simplification,
-            Switch::AsciiMode => return self.toggle_ascii(),
+            Switch::StartupMode => self.startup_ascii = !self.startup_ascii,
             Switch::FullShape => self.full_shape = !self.full_shape,
             Switch::AsciiPunct => self.ascii_punct = !self.ascii_punct,
-            Switch::SandboxPrivate => {
-                let _ = crate::broker::request_private_change();
-                self.menu_open = false;
-            }
         }
         if self.is_composing() && matches!(option, Switch::LimitChars | Switch::Simplification) {
             self.refresh();
@@ -822,7 +831,7 @@ impl Session {
             (Match::Generated { text, .. }, Some(source)) => text.as_ref() == source,
             (Match::Remote { preview: value, .. }, Some(source)) => {
                 let forms = if self.simplification {
-                    crate::simplify::candidate_forms(source)
+                    self.converter.candidate_forms(source)
                 } else {
                     vec![source.to_owned()]
                 };
@@ -862,7 +871,7 @@ impl Session {
                 continue;
             }
             let forms = if self.simplification {
-                crate::simplify::candidate_forms(&original)
+                self.converter.candidate_forms(&original)
             } else {
                 vec![original.clone()]
             };
@@ -939,7 +948,7 @@ impl Session {
             return Vec::new();
         }
         if let Some(dictionary) = &self.dictionary {
-            let entries = dictionary.lookup(raw, self.limit_chars, self.simplification);
+            let entries = dictionary.lookup(raw, self.limit_chars, self.converter());
             return entries
                 .into_iter()
                 .filter_map(|item| match self.local_dictionary().command(item) {
@@ -984,7 +993,7 @@ impl Session {
                     .as_ref()?;
                 let text = match command {
                     Command::ClipboardRaw if self.simplification => {
-                        crate::simplify::to_simplified(&snapshot.raw)
+                        self.converter.convert(&snapshot.raw)
                     }
                     Command::ClipboardRaw => snapshot.raw.clone(),
                     Command::ClipboardConverted => snapshot.converted.clone()?,
@@ -1001,7 +1010,7 @@ impl Session {
 
     fn match_text<'a>(&'a self, entry: &'a Match) -> Cow<'a, str> {
         match entry {
-            Match::Local(index) => self.local_dictionary().text(*index, self.simplification),
+            Match::Local(index) => self.local_dictionary().text(*index, self.converter()),
             Match::Remote { preview, .. } => Cow::Borrowed(preview),
             Match::Homophone { text, .. } => Cow::Borrowed(text),
             Match::Generated { text, .. } => Cow::Borrowed(text),

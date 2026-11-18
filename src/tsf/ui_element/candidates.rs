@@ -508,7 +508,9 @@ mod tests {
         )
         .unwrap();
         std::fs::write(root.join("cangjie3_custom.dict.yaml"), "---\n...\n").unwrap();
-        let mut session = Session::new(Arc::new(Dictionary::load(&root, true).unwrap()));
+        let mut session = Session::new(Arc::new(
+            Dictionary::load(&root.join("cangjie3.dict.yaml"), None, false).unwrap(),
+        ));
         session.handle(Key::ToggleMode);
         session.handle(Key::Letter('a'));
         let mut calls = Calls::default();

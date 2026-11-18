@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 #[cfg(not(feature = "integration-fixtures"))]
 use std::ptr;
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -91,12 +90,10 @@ impl CommandProvider for WindowsCommands {
     fn clipboard(&self) -> Option<ClipboardSnapshot> {
         let raw = read_clipboard()?;
         let converted = if self.sandboxed {
-            // 由字庫服務核實沙盒授權並套用規則，沙盒宿主不開啟私人規則檔。
-            if crate::broker::private_enabled().unwrap_or(false) {
-                crate::broker::convert_clipboard(&raw).ok()
-            } else {
-                None
-            }
+            // 轉換規則有獨立權限，由字庫服務查核。
+            crate::broker::clipboard_enabled()
+                .then(|| crate::broker::convert_clipboard(&raw).ok())
+                .flatten()
         } else {
             convert_clipboard_text(&raw)
         };
@@ -221,12 +218,8 @@ fn converter() -> Option<Arc<Converter>> {
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     let reload = || {
-        let root = if crate::MODULE.load(Ordering::Relaxed).is_null() {
-            project_files::executable_root().ok()?
-        } else {
-            project_files::dll_root().ok()?
-        };
-        let dir = root.join("data").join("clipboard_s2t");
+        let root = project_files::runtime_root()?;
+        let dir = project_files::user_data(root).ok()?.join("clipboard_s2t");
         let paths = [dir.join("custom.txt"), dir.join("standard.txt")];
         let before = [
             FileStamp::read(&paths[0]).ok()?,

@@ -131,12 +131,6 @@ extern "system" {
     fn WaitNamedPipeW(name: *const u16, timeout: u32) -> i32;
     fn GetNamedPipeClientSessionId(pipe: Raw, session: *mut u32) -> i32;
     fn GetNamedPipeClientProcessId(pipe: Raw, process: *mut u32) -> i32;
-    fn GetNamedPipeServerProcessId(pipe: Raw, process: *mut u32) -> i32;
-}
-
-#[link(name = "user32")]
-extern "system" {
-    fn AllowSetForegroundWindow(process: u32) -> i32;
 }
 
 #[link(name = "advapi32")]
@@ -236,7 +230,7 @@ fn current_user_sid() -> Result<String, String> {
     sid_string(unsafe { (*(info.as_ptr() as *const SidAndAttributes)).sid })
 }
 
-fn current_logon_sid() -> Result<String, String> {
+pub(super) fn current_logon_sid() -> Result<String, String> {
     let token = token()?;
     let info = token_information(&token, 2)?;
     let groups = info.as_ptr() as *const TokenGroups;
@@ -427,12 +421,8 @@ pub(super) fn connect(pipe: &Handle) -> Result<(), String> {
     }
 }
 
-pub(super) fn open_client(
-    name: &[u16],
-    deadline: Instant,
-    allow_foreground: bool,
-) -> Result<Handle, String> {
-    let pipe = loop {
+pub(super) fn open_client(name: &[u16], deadline: Instant) -> Result<Handle, String> {
+    loop {
         let raw = unsafe {
             CreateFileW(
                 name.as_ptr(),
@@ -445,20 +435,13 @@ pub(super) fn open_client(
             )
         };
         if raw != INVALID {
-            break Handle::new(raw)?;
+            return Handle::new(raw);
         }
         if unsafe { GetLastError() } != ERROR_PIPE_BUSY || deadline_ms(deadline) == 0 {
             return Err(last_error());
         }
         unsafe { WaitNamedPipeW(name.as_ptr(), deadline_ms(deadline).min(30)) };
-    };
-    if allow_foreground {
-        let mut pid = 0;
-        if unsafe { GetNamedPipeServerProcessId(pipe.0, &mut pid) } != 0 {
-            unsafe { AllowSetForegroundWindow(pid) };
-        }
     }
-    Ok(pipe)
 }
 
 pub(super) fn open_anchor(name: &[u16]) -> Result<Handle, String> {

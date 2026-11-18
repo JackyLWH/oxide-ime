@@ -17,9 +17,9 @@ pub(super) enum Operation {
     Lookup = 4,
     ConvertClipboard = 5,
     ReverseMatch = 6,
-    ChangePermission = 7,
     Jyutping = 8,
     Homophones = 9,
+    Modes = 10,
 }
 
 impl TryFrom<u8> for Operation {
@@ -34,9 +34,9 @@ impl TryFrom<u8> for Operation {
             4 => Self::Lookup,
             5 => Self::ConvertClipboard,
             6 => Self::ReverseMatch,
-            7 => Self::ChangePermission,
             8 => Self::Jyutping,
             9 => Self::Homophones,
+            10 => Self::Modes,
             _ => return Err("查字要求無效".into()),
         };
         Ok(operation)

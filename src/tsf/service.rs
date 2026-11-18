@@ -17,49 +17,42 @@ use super::ffi::{
 };
 use super::language_bar::{mode_label, LanguageBar};
 use super::ui_element::{Callbacks as UiCallbacks, CandidateUi, ToastUi};
+use crate::broker::{self, ModeAction};
 use crate::dictionary::{Dictionary, DictionaryStore};
 use crate::engine::{Edit, Key, Session, PAGE_SIZE};
 use crate::{project_files, MODULE, OBJECTS};
 use keys::{modifiers, shift_key, translate_key};
 
-enum DictionarySource {
-    Local(Mutex<DictionaryStore>),
-    Sandboxed,
-}
-
-static DICTIONARY: OnceLock<Result<DictionarySource, String>> = OnceLock::new();
+// AppContainer 透過字庫服務操作字典。一般宿主持有本機字庫快取。
+static DICTIONARY: OnceLock<Result<Option<Mutex<DictionaryStore>>, String>> = OnceLock::new();
 
 #[cfg(test)]
 pub(crate) fn set_test_dictionary(directory: PathBuf) {
     assert!(DICTIONARY
-        .set(Ok(DictionarySource::Local(Mutex::new(
-            DictionaryStore::new(directory)
-        ))))
+        .set(Ok(Some(Mutex::new(DictionaryStore::new(directory)))))
         .is_ok());
 }
 
 fn dictionary() -> Result<Option<Arc<Dictionary>>, HResult> {
     let loaded = DICTIONARY.get_or_init(|| {
         if crate::broker::is_appcontainer()? {
-            return Ok(DictionarySource::Sandboxed);
+            return Ok(None);
         }
         let root = if MODULE.load(Ordering::Relaxed).is_null() {
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         } else {
             project_files::dll_root()?
         };
-        Ok(DictionarySource::Local(Mutex::new(DictionaryStore::new(
-            root.join("data"),
-        ))))
+        Ok(Some(Mutex::new(DictionaryStore::for_root(&root)?)))
     });
     match loaded.as_ref().map_err(|_| ffi::E_FAIL)? {
-        DictionarySource::Local(cache) => cache
+        Some(cache) => cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .refresh()
             .map(Some)
             .map_err(|_| ffi::E_FAIL),
-        DictionarySource::Sandboxed => Ok(None),
+        None => Ok(None),
     }
 }
 
@@ -392,6 +385,7 @@ unsafe fn activate_with_flags(this: Raw, manager: Raw, client_id: u32, flags: u3
         Err(hr) => return hr,
     };
     (*service).session = Some(dict.map_or_else(Session::sandboxed, Session::new));
+    let ascii = synchronize_modes(service);
     (*service).key_mgr = key_mgr;
     (*service).client_id = client_id;
     let sink = ptr::addr_of_mut!((*service).key_sink_vtbl).cast();
@@ -428,7 +422,7 @@ unsafe fn activate_with_flags(this: Raw, manager: Raw, client_id: u32, flags: u3
             .attach(manager, service.cast(), toast_show, ui_less);
         (*service)
             .language_bar
-            .attach(manager, service.cast(), mode_icon_clicked, true);
+            .attach(manager, service.cast(), mode_icon_clicked, ascii);
     }
     hr
 }
@@ -528,9 +522,15 @@ unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool
     {
         return false;
     }
+    if key == Key::ToggleMode {
+        synchronize_modes(service);
+    }
     let Some(mut next) = (*service).session.clone() else {
         return false;
     };
+    if !next.is_composing() {
+        next.refresh_converter();
+    }
     // 選字時先提交使用者已看見的候選；下一次輸入再採用新版字庫。
     if !next.is_composing() || !matches!(key, Key::Select(_) | Key::Space) {
         if let Ok(Some(updated)) = dictionary() {
@@ -538,7 +538,7 @@ unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool
         }
     }
     if next.needs_local_phonetics(key) {
-        if let Some(Ok(DictionarySource::Local(store))) = DICTIONARY.get() {
+        if let Some(Ok(Some(store))) = DICTIONARY.get() {
             next.set_fuzzy(
                 store
                     .lock()
@@ -550,13 +550,12 @@ unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool
     let old_reverse = next.reverse_exact();
     let old_ascii = next.ascii_mode;
     let old_simplification = next.simplification;
+    let old_startup = next.startup_ascii;
     let old_menu = next.menu_open;
     let outcome = next.handle(key);
     if !outcome.handled {
         return false;
     }
-    let reverse = next.reverse_exact();
-    let returned_to_cangjie = old_reverse.is_some() && reverse.is_none() && !next.ascii_mode;
     let was_composing = (*service).composition.is_active();
     let mut anchor = if outcome.edit == Edit::None {
         if next.menu_open && !context.is_null() {
@@ -579,6 +578,22 @@ unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool
     if !old_menu && next.menu_open {
         (*service).window.reset();
     }
+    let shared_change = if old_ascii != next.ascii_mode {
+        Some(ModeAction::ToggleAscii)
+    } else if old_simplification != next.simplification {
+        Some(ModeAction::ToggleSimplification)
+    } else if old_startup != next.startup_ascii {
+        Some(ModeAction::ToggleStartup)
+    } else {
+        None
+    };
+    if let Some(action) = shared_change {
+        if let Ok(modes) = broker::modes(action) {
+            next.set_modes(modes);
+        }
+    }
+    let reverse = next.reverse_exact();
+    let returned_to_cangjie = old_reverse.is_some() && reverse.is_none() && !next.ascii_mode;
     let new_ascii = next.ascii_mode;
     let new_simplification = next.simplification;
     let sandbox_hint =
@@ -729,8 +744,8 @@ unsafe fn toast_expired(owner: Raw) {
 }
 
 unsafe extern "system" fn on_set_focus(this: Raw, foreground: i32) -> HResult {
+    let service = key_owner(this);
     if foreground == 0 {
-        let service = key_owner(this);
         cancel_pending(service, false);
         CandidateUi::end(ptr::addr_of_mut!((*service).candidate_ui));
         ToastUi::end(ptr::addr_of_mut!((*service).toast_ui));
@@ -742,8 +757,25 @@ unsafe extern "system" fn on_set_focus(this: Raw, foreground: i32) -> HResult {
         (*service).shift_pending = false;
         (*service).sandbox_hint_shown = false;
         (*service).eaten_keys.fill(false);
+    } else {
+        synchronize_modes(service);
     }
     ffi::S_OK
+}
+
+unsafe fn synchronize_modes(service: *mut TextService) -> bool {
+    let Some(session) = (*service).session.as_mut() else {
+        return true;
+    };
+    // 已顯示的候選跟組字保留一組模式。新焦點及下一次組字採用共用狀態。
+    if !session.is_composing() {
+        if let Ok(modes) = broker::modes(ModeAction::Read) {
+            session.set_modes(modes);
+        }
+    }
+    let ascii = session.ascii_mode;
+    (*service).language_bar.set_ascii(ascii);
+    ascii
 }
 
 unsafe extern "system" fn on_test_key_down(
@@ -819,6 +851,7 @@ unsafe fn observe_key_down(service: *mut TextService, key: usize) -> Option<Key>
         return None;
     }
     (*service).shift_pending = false;
+    synchronize_modes(service);
     let session = (*service).session.as_ref()?;
     translate_key(
         key,

@@ -8,7 +8,6 @@ use super::{PaintModel, Point, Raw, Rect, Size};
 
 pub(super) const COLOR_BACKGROUND: u32 = 0x00ff_ffff;
 pub(super) const COLOR_BORDER: u32 = 0x00e2_e2e2;
-const COLOR_SWITCH_BORDER: u32 = 0x00c4_c4c4;
 pub(super) const COLOR_HIGHLIGHT: u32 = 0x00ce_7539; // Weasel 的 BGR 色碼。
 const COLOR_TEXT: u32 = 0;
 const COLOR_PAGE: u32 = 0x0090_9090;
@@ -37,7 +36,6 @@ extern "system" {
         flags: u32,
     ) -> i32;
     fn FillRect(dc: Raw, rect: *const Rect, brush: Raw) -> i32;
-    fn FrameRect(dc: Raw, rect: *const Rect, brush: Raw) -> i32;
     fn DrawTextW(dc: Raw, text: *const u16, len: i32, rect: *mut Rect, format: u32) -> i32;
 }
 
@@ -107,28 +105,23 @@ unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
         bottom: model.height,
     };
     let background = CreateSolidBrush(COLOR_BACKGROUND);
-    let border = CreateSolidBrush(COLOR_SWITCH_BORDER);
     FillRect(dc, &bounds, background);
-    if model.corner_diameter > 0 {
-        let outline = CreatePen(0, model.border_width, COLOR_BORDER);
-        let old_pen = SelectObject(dc, outline);
-        let old_brush = SelectObject(dc, background);
-        let inset = model.border_width / 2;
-        RoundRect(
-            dc,
-            inset,
-            inset,
-            model.width - inset,
-            model.height - inset,
-            model.corner_diameter,
-            model.corner_diameter,
-        );
-        SelectObject(dc, old_brush);
-        SelectObject(dc, old_pen);
-        DeleteObject(outline);
-    } else {
-        FrameRect(dc, &bounds, border);
-    }
+    let outline = CreatePen(0, model.border_width, COLOR_BORDER);
+    let old_pen = SelectObject(dc, outline);
+    let old_brush = SelectObject(dc, background);
+    let inset = model.border_width / 2;
+    RoundRect(
+        dc,
+        inset,
+        inset,
+        model.width - inset,
+        model.height - inset,
+        model.corner_diameter,
+        model.corner_diameter,
+    );
+    SelectObject(dc, old_brush);
+    SelectObject(dc, old_pen);
+    DeleteObject(outline);
     // 先畫選取底色，避免後一項的底色蓋住前一項的文字。
     for item in model.items.iter().filter(|item| item.selected) {
         fill_round_rect(
@@ -201,7 +194,6 @@ unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
     if !old_font.is_null() {
         SelectObject(dc, old_font);
     }
-    DeleteObject(border);
     DeleteObject(background);
 }
 

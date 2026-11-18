@@ -6,6 +6,7 @@ use super::pipe::{client_pipe_name, open_client, pipe_name, read_all, write_all}
 use super::protocol::{
     decode_response, decode_single, read_u32, Operation, MAGIC, MAX_BODY, MAX_PREFIX, TIMEOUT,
 };
+use super::{ModeAction, Modes};
 use crate::project_files;
 
 fn request(
@@ -19,12 +20,18 @@ fn request(
         return Err("查字要求過長".into());
     }
     let deadline = Instant::now()
-        + if clipboard {
+        + if operation == Operation::Modes {
+            if flags == 0 {
+                Duration::from_millis(30)
+            } else {
+                Duration::from_millis(150)
+            }
+        } else if clipboard {
             Duration::from_secs(5)
         } else {
             TIMEOUT
         };
-    let pipe = open_client(name, deadline, operation == Operation::ChangePermission)?;
+    let pipe = open_client(name, deadline)?;
     let extended = clipboard && payload.len() > u16::MAX as usize;
     let mut request = Vec::with_capacity(12 + payload.len());
     request.extend_from_slice(MAGIC);
@@ -112,16 +119,22 @@ pub(crate) fn reverse_match(snapshot: u64, index: u32) -> Result<String, String>
     snapshot_text(Operation::ReverseMatch, snapshot, index, 0)
 }
 
-pub(crate) fn private_enabled() -> Result<bool, String> {
-    let (count, body) = request(client_pipe_name()?, Operation::PermissionStatus, 0, &[])?;
-    if count != 0 || body.len() != 1 || body[0] > 1 {
-        return Err("字庫服務狀態無效".into());
-    }
-    Ok(body[0] == 1)
+pub(crate) fn modes(action: ModeAction) -> Result<Modes, String> {
+    mode_request(client_pipe_name()?, action)
 }
 
-pub(crate) fn request_private_change() -> Result<(), String> {
-    request(client_pipe_name()?, Operation::ChangePermission, 0, &[]).map(|_| ())
+pub(crate) fn clipboard_enabled() -> bool {
+    client_pipe_name()
+        .and_then(|name| request(name, Operation::PermissionStatus, 0, &[]))
+        .is_ok_and(|(count, body)| count == 0 && body == [1])
+}
+
+fn mode_request(name: &[u16], action: ModeAction) -> Result<Modes, String> {
+    let (count, body) = request(name, Operation::Modes, action as u8, &[])?;
+    match body.as_slice() {
+        [bits @ 0..=7] if count == 0 => Ok(Modes::from_bits(u32::from(*bits))),
+        _ => Err("輸入模式狀態無效".into()),
+    }
 }
 
 fn phonetic_request(
@@ -184,9 +197,5 @@ fn snapshot_text(
 
 pub(crate) fn check() -> Result<(), String> {
     let name = pipe_name(&project_files::executable_root()?)?;
-    let (count, body) = request(&name, Operation::PermissionStatus, 0, &[])?;
-    if count != 0 || body != [0] {
-        return Err("字庫服務檢查失敗".into());
-    }
-    Ok(())
+    mode_request(&name, ModeAction::Read).map(|_| ())
 }

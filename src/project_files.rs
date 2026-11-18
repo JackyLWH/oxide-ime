@@ -1,6 +1,7 @@
 //! 已安裝的 DLL、字庫服務及資料目錄共用的路徑規則。
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::OnceLock;
 use std::time::SystemTime;
 
 use crate::tsf::ffi::{self, HResult};
@@ -35,6 +36,34 @@ pub(crate) fn dll_root() -> Result<PathBuf, String> {
 pub(crate) fn executable_root() -> Result<PathBuf, String> {
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     root_from_binary(&executable)
+}
+
+pub(crate) fn runtime_root() -> Option<&'static Path> {
+    static ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        if MODULE.load(Ordering::Relaxed).is_null() {
+            executable_root().ok()
+        } else {
+            dll_root().ok()
+        }
+    })
+    .as_deref()
+}
+
+pub(crate) fn installed(root: &Path) -> bool {
+    root.join("data/update-policy.txt").is_file()
+}
+
+pub(crate) fn user_data(root: &Path) -> Result<PathBuf, String> {
+    if !installed(root) {
+        return Ok(root.join("data"));
+    }
+    // 使用實際登入者的本機目錄，與 Program Files 的公用資料分開。
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .map(|path| path.join("RustIme/data"))
+        .ok_or_else(|| "找不到使用者資料目錄".into())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

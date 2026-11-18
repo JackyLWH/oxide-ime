@@ -56,21 +56,6 @@ def main():
         raise RuntimeError("AppContainer 不應直接讀取私人測試字典")
     if c.get_last_error() != 5:
         raise RuntimeError("私人測試字典沒有以拒絕存取的方式隔離")
-    if len(sys.argv) > 7:
-        installed_private = kernel.CreateFileW(sys.argv[7], 0x80000000, 7, None, 3, 0, None)
-        if installed_private != invalid:
-            kernel.CloseHandle(installed_private)
-            raise RuntimeError("AppContainer 不應直接讀取實際私人字典")
-        if c.get_last_error() != 5:
-            raise RuntimeError("實際私人字典沒有以拒絕存取的方式隔離")
-        conversion_root = Path(sys.argv[7]).parent / "clipboard_s2t"
-        for name in ("custom.txt", "standard.txt", "source/custom.json"):
-            private_rules = kernel.CreateFileW(str(conversion_root / name), 0x80000000, 7, None, 3, 0, None)
-            if private_rules != invalid:
-                kernel.CloseHandle(private_rules)
-                raise RuntimeError("AppContainer 不應直接讀取實際私人轉換規則")
-            if c.get_last_error() != 5:
-                raise RuntimeError("實際私人轉換規則沒有以拒絕存取的方式隔離")
     spoof = kernel.CreateNamedPipeW(pipe_name, 0x40000003, 8, 12, 4096, 4096, 0, None)
     if spoof != invalid:
         kernel.CloseHandle(spoof)
@@ -108,12 +93,12 @@ def main():
                 header = read_exact(16)
                 if len(header) != 16:
                     if allowed:
-                        raise RuntimeError("已啟用私人字典時，未收到轉換結果")
+                        raise RuntimeError("已有剪貼簿轉換權限時，未收到轉換結果")
                     return
                 magic, status, count, length = struct.unpack("<4sIII", header)
                 body = read_exact(length)
                 if not allowed:
-                    raise RuntimeError("基本碼表模式不應提供私人轉換規則")
+                    raise RuntimeError("沒有剪貼簿轉換權限時，不應套用私人轉換規則")
                 if magic != b"RI01" or status or count != 1 or len(body) != length:
                     raise RuntimeError("私人轉換回應無效")
                 text_length = struct.unpack_from("<I", body)[0]
@@ -130,10 +115,6 @@ def main():
     print("READY_INITIAL_GRANT", flush=True)
     assert sys.stdin.readline().strip() == "other allowed"
     convert("简体", False)
-    print("READY_THIS_GRANT", flush=True)
-    assert sys.stdin.readline().strip() == "this allowed"
-    # 請求包含超過 64 KiB 的合成內容，驗證完整回應和延長封包。
-    convert("简体" * 12000, True)
 
     user32 = c.WinDLL("user32", use_last_error=True)
     user32.CreateWindowExW.argtypes = [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD, c.c_int, c.c_int, c.c_int, c.c_int, t.PTR, t.PTR, t.PTR, t.PTR]
@@ -317,12 +298,28 @@ def main():
     press(0x73)
     if len(ui_sink.opened) != previous_opened + 1 or ui_sink.opened[-1] not in ui_sink.updated[previous_updates:]:
         raise RuntimeError("沙盒宿主沒有收到首次 F4 選單顯示和內容更新")
-    press(ord("2"))  # 繁 → 簡
+    press(ord("3"))  # 設定下次登入預設中文，當前組字行為維持。
     press(0x73)
+    keyboard = (c.c_byte * 256)()
+    if not user32.GetKeyboardState(c.byref(keyboard)):
+        raise c.WinError(c.get_last_error())
+    saved = bytes(keyboard)
+    keyboard[0x11] = -128
+    if not user32.SetKeyboardState(c.byref(keyboard)):
+        raise c.WinError(c.get_last_error())
+    try:
+        press(0xBF)  # Ctrl+/ 將整個登入工作階段切為簡體。
+    finally:
+        user32.SetKeyboardState(c.byref((c.c_byte * 256).from_buffer_copy(saved)))
     press(ord("S"))
     press(ord("1"))
     if not store.content().endswith("发"):
         raise RuntimeError("沙盒內繁轉簡失敗")
+    print("READY_SHARED", flush=True)
+    if sys.stdin.readline().strip() != "shared" or event(4, ord("A")) != 0:
+        raise RuntimeError("沙盒沒有繼承桌面宿主切換的英文模式。")
+    event(4, 0x10)
+    event(7, 0x10)
     press(0x73)
     press(ord("1"))  # 香港字 → 全字
     press(0x73)
@@ -348,14 +345,11 @@ def main():
         raise RuntimeError("測試未收到重啟訊號")
     convert("简体", False)
     press(ord("Z"))
-    press(ord("Q"))
-    base_only_preedit = store.content()
     press(ord("1"))
-    if store.content() != base_only_preedit:
-        raise RuntimeError("只使用基本碼表時不應取得私人詞條")
-    press(0x1B)
-    # 沙盒預設可用合成剪貼簿原文，沒有私人簡轉繁候選。
-    def check_private_menu(expected):
+    if not store.content().endswith("即时更新词条"):
+        raise RuntimeError("重啟後私人詞條應可直接選取，亦應保留簡體模式")
+
+    def check_menu():
         press(0x73)
         element = t.PTR()
         check("F4 UI element", t.call(ui_manager, 6, [t.DWORD, t.PPTR], ui_sink.opened[-1], c.byref(element)))
@@ -363,33 +357,35 @@ def main():
         check("F4 menu list", hr)
         count = t.DWORD()
         check("F4 option count", t.call(candidates, 9, [c.POINTER(t.DWORD)], c.byref(count)))
-        if count.value != 6:
-            raise RuntimeError("沙盒 F4 應顯示第六項私人詞典")
+        if count.value != 5:
+            raise RuntimeError("沙盒 F4 應與一般宿主顯示同樣五項設定")
         value = t.PTR()
-        check("F4 private state", t.call(candidates, 11, [t.DWORD, t.PPTR], 5, c.byref(value)))
+        check("F4 startup state", t.call(candidates, 11, [t.DWORD, t.PPTR], 2, c.byref(value)))
         actual = c.wstring_at(value, oleauto.SysStringLen(value))
         oleauto.SysFreeString(value)
         t.release(candidates)
         t.release(element)
-        if actual != "私人詞典　" + expected:
-            raise RuntimeError("沙盒 F4 私人詞典狀態與服務授權不一致")
+        if actual != "預設輸入模式　中文":
+            raise RuntimeError("字庫服務重啟後遺失 F4 保存的預設輸入模式")
         press(0x1B)
 
-    check_private_menu("關")
+    check_menu()
     before_clipboard = store.content()
     press(ord("Z"))
     press(ord("V"))
     raw_preedit = store.content()
     press(ord("2"))
     if store.content() != raw_preedit:
-        raise RuntimeError("基本碼表模式不應提供私人簡轉繁候選")
+        raise RuntimeError("字庫開放後，仍須檢查私人剪貼簿轉換權限")
     press(ord("1"))
     if store.content() != before_clipboard + "合成简体\n第二行🙂":
         raise RuntimeError("沙盒合成剪貼簿原文未完整上屏")
-    print("READY_PRIVATE", flush=True)
-    if sys.stdin.readline().strip() != "private":
-        raise RuntimeError("測試未收到私人字典啟用訊號")
-    check_private_menu("開")
+    print("READY_CLIPBOARD", flush=True)
+    if sys.stdin.readline().strip() != "clipboard":
+        raise RuntimeError("測試未收到剪貼簿轉換啟用訊號")
+    # 請求包含超過 64 KiB 的合成內容，驗證完整回應和延長封包。
+    convert("简体" * 12000, True)
+    check_menu()
     press(0x73)
     press(ord("2"))  # 簡 → 繁
     press(0x73)
@@ -403,7 +399,7 @@ def main():
     press(ord("V"))
     press(ord("2"))
     if store.content() != before_clipboard + "合成繁體\n第二行🙂":
-        raise RuntimeError("已啟用私人字典時，沙盒簡轉繁候選未完整上屏")
+        raise RuntimeError("有剪貼簿權限時，沙盒簡轉繁候選未完整上屏")
 
     t.release(sink)
     check("unfocus", t.call(manager, 8, [t.PTR], None))
@@ -466,7 +462,7 @@ def main():
         t.release(system_factory)
         print("PASS: 沙盒可透過 Windows COM 登錄載入正式 DLL、使用實際字庫服務輸入；私人字典仍不能直接讀取。", flush=True)
     ole.CoUninitialize()
-    print("PASS: AppContainer TSF、候選選取、多行、字典重載、私人字典預設隔離及斷線恢復。", flush=True)
+    print("PASS: AppContainer TSF、私人詞條與多行、檔案隔離、共用狀態、字典重載及斷線恢復。", flush=True)
 
 
 if __name__ == "__main__":

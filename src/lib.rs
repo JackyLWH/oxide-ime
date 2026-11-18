@@ -10,9 +10,21 @@ mod dictionary;
 mod engine;
 mod homophone;
 mod project_files;
+mod public_data;
 mod punctuation;
 mod simplify;
 mod tsf;
+mod update;
+
+#[doc(hidden)]
+pub fn update_public_data() -> Result<(), String> {
+    update::run(&project_files::executable_root()?)
+}
+
+#[doc(hidden)]
+pub fn stage_public_cangjie(destination: &std::path::Path) -> Result<(), String> {
+    update::stage_cangjie(destination)
+}
 
 #[cfg(test)]
 mod tests;

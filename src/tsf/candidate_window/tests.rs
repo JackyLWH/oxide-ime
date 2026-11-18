@@ -487,10 +487,13 @@ fn candidate_window_shows_and_hides_without_activation() {
         assert!(wide.left < narrow.left && wide.left >= work.left && wide.right <= work.right);
         assert_eq!(wide.top, narrow.top);
         window.reset();
+        let border_width = window.model.border_width;
+        let corner_diameter = window.model.corner_diameter;
+        let selection_corner = window.model.selection_corner_diameter;
         let switches = [
             SwitchView {
-                name: "同音搜尋",
-                state: "開啟同音",
+                name: "繁簡",
+                state: "繁",
                 selected: false,
             },
             SwitchView {
@@ -499,12 +502,7 @@ fn candidate_window_shows_and_hides_without_activation() {
                 selected: true,
             },
             SwitchView {
-                name: "繁簡",
-                state: "繁",
-                selected: false,
-            },
-            SwitchView {
-                name: "中英",
+                name: "預設輸入模式",
                 state: "中文",
                 selected: false,
             },
@@ -520,6 +518,9 @@ fn candidate_window_shows_and_hides_without_activation() {
             },
         ];
         window.update_switches(&switches, None);
+        assert_eq!(window.model.border_width, border_width);
+        assert_eq!(window.model.corner_diameter, corner_diameter);
+        assert_eq!(window.model.selection_corner_diameter, selection_corner);
         let len = GetWindowTextW(window.window, text.as_mut_ptr(), text.len() as i32);
         assert!(String::from_utf16_lossy(&text[..len as usize]).contains("香港字"));
         assert!(window.model.items[1].rect.top > window.model.items[0].rect.top);

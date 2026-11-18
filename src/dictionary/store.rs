@@ -1,71 +1,117 @@
 //! 各宿主程序按專案字典的檔案狀態重新載入，失敗時保留上一份有效字庫。
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::{Dictionary, DICTIONARY_FILES};
 use crate::homophone::Fuzzy;
 
-use crate::project_files::FileStamp;
+use crate::project_files::{self, FileStamp};
+use crate::public_data;
+
+#[derive(PartialEq, Eq)]
+struct Tables {
+    base: (PathBuf, FileStamp),
+    custom: Option<FileStamp>,
+}
 
 pub(crate) struct DictionaryStore {
     directory: PathBuf,
-    include_custom: bool,
-    attempted: Option<[Option<FileStamp>; 2]>,
+    baseline: PathBuf,
+    published: Option<PathBuf>,
+    attempted: Option<Tables>,
     current: Option<Arc<Dictionary>>,
     fuzzy_stamp: Option<FileStamp>,
     fuzzy: Option<Arc<Fuzzy>>,
+    fuzzy_config: Option<String>,
 }
 
 impl DictionaryStore {
+    #[cfg(test)]
     pub(crate) fn new(directory: PathBuf) -> Self {
-        Self::with_custom(directory, true)
+        Self::with_paths(directory.join(DICTIONARY_FILES[0]), directory, None)
     }
 
-    pub(crate) fn with_custom(directory: PathBuf, include_custom: bool) -> Self {
+    pub(crate) fn for_root(root: &Path) -> Result<Self, String> {
+        let directory = project_files::user_data(root)?;
+        let baseline = root.join("data").join(DICTIONARY_FILES[0]);
+        let published = project_files::installed(root)
+            .then(|| root.join(public_data::DIRECTORY).join(public_data::CANGJIE));
+        Ok(Self::with_paths(baseline, directory, published))
+    }
+
+    fn with_paths(baseline: PathBuf, directory: PathBuf, published: Option<PathBuf>) -> Self {
         Self {
             directory,
-            include_custom,
+            baseline,
+            published,
             attempted: None,
             current: None,
             fuzzy_stamp: None,
             fuzzy: None,
+            fuzzy_config: None,
         }
     }
 
-    fn stamps(&self) -> Result<[Option<FileStamp>; 2], String> {
-        let stamp = |name| {
-            FileStamp::read(&self.directory.join(name))
-                .map_err(|error| format!("無法讀取 {name} 的檔案狀態：{error}"))
+    fn stamps(&self, custom: &Path) -> Result<Tables, String> {
+        let user_base = self.directory.join(DICTIONARY_FILES[0]);
+        let override_base = self.published.as_ref().and_then(|published| {
+            [&user_base, published].into_iter().find_map(|path| {
+                FileStamp::read(path)
+                    .ok()
+                    .map(|stamp| (path.clone(), stamp))
+            })
+        });
+        let base = match override_base {
+            Some(base) => base,
+            None => {
+                let stamp = FileStamp::read(&self.baseline)
+                    .map_err(|error| format!("無法讀取公用字庫：{error}"))?;
+                (self.baseline.clone(), stamp)
+            }
         };
-        Ok([
-            Some(stamp(DICTIONARY_FILES[0])?),
-            self.include_custom
-                .then(|| stamp(DICTIONARY_FILES[1]))
-                .transpose()?,
-        ])
+        let custom = match FileStamp::read(custom) {
+            Ok(stamp) => Some(stamp),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(format!("無法讀取私人詞庫：{error}")),
+        };
+        Ok(Tables { base, custom })
     }
 
     pub(crate) fn fuzzy(&mut self) -> Arc<Fuzzy> {
         let path = self.directory.join("homophone.fuzzy.yaml");
-        let stamp = match FileStamp::read(&path) {
-            Ok(stamp) => stamp,
-            Err(_) => return self.fuzzy.clone().unwrap_or_else(Fuzzy::standard),
-        };
-        if self.fuzzy_stamp.as_ref() != Some(&stamp) && stamp.size <= 64 * 1024 {
-            if let Ok(source) = std::fs::read_to_string(&path) {
-                if FileStamp::read(&path).ok().as_ref() == Some(&stamp) {
-                    self.fuzzy_stamp = Some(stamp);
-                    if let Ok(fuzzy) = Fuzzy::from_config(&source) {
+        let data = crate::homophone::current();
+        let stamp = FileStamp::read(&path)
+            .ok()
+            .filter(|stamp| stamp.size <= 64 * 1024);
+        if self.fuzzy_stamp != stamp {
+            let source = stamp
+                .as_ref()
+                .and_then(|_| std::fs::read_to_string(&path).ok());
+            if let Some(source) = source {
+                if FileStamp::read(&path).ok() == stamp {
+                    self.fuzzy_stamp = stamp;
+                    if let Ok(fuzzy) = Fuzzy::for_data(&source, data.clone()) {
+                        self.fuzzy_config = Some(source);
                         self.fuzzy = Some(fuzzy);
                     }
                 }
             }
         }
-        self.fuzzy.clone().unwrap_or_else(Fuzzy::standard)
+        if let Some(value) = self.fuzzy.as_ref().filter(|value| value.uses(&data)) {
+            return value.clone();
+        }
+        let fuzzy = self
+            .fuzzy_config
+            .as_ref()
+            .and_then(|source| Fuzzy::for_data(source, data.clone()).ok())
+            .unwrap_or_else(|| Fuzzy::standard_for(data));
+        self.fuzzy = Some(fuzzy.clone());
+        fuzzy
     }
 
     pub(crate) fn refresh(&mut self) -> Result<Arc<Dictionary>, String> {
-        let before = match self.stamps() {
+        let custom = self.directory.join(DICTIONARY_FILES[1]);
+        let before = match self.stamps(&custom) {
             Ok(stamps) => stamps,
             Err(error) => return self.current.clone().ok_or(error),
         };
@@ -74,9 +120,16 @@ impl DictionaryStore {
                 return Ok(current.clone());
             }
         }
-        let loaded = Dictionary::load(&self.directory, self.include_custom);
+        let defaults = self.published.is_some();
+        let custom_path = before.custom.as_ref().map(|_| custom.as_path());
+        let mut loaded = Dictionary::load(&before.base.0, custom_path, defaults);
+        if loaded.is_err() && self.current.is_none() && defaults {
+            // 首次啟動若外部檔案無效，仍可使用安裝時的公用字庫。
+            loaded = Dictionary::load(&self.baseline, custom_path, defaults)
+                .or_else(|_| Dictionary::load(&self.baseline, None, defaults));
+        }
         // 編輯器可能正在覆寫或替換檔案；不要發佈讀取期間改變的半成品。
-        if self.stamps().ok().as_ref() != Some(&before) {
+        if self.stamps(&custom).ok().as_ref() != Some(&before) {
             return self
                 .current
                 .clone()
@@ -125,10 +178,10 @@ mod tests {
     }
 
     #[test]
-    fn base_only_store_never_requires_or_reloads_custom_dictionary() {
-        let dir = crate::tests::fixture_dir("dictionary-base-only");
+    fn custom_dictionary_can_be_added_after_initial_load() {
+        let dir = crate::tests::fixture_dir("dictionary-custom-optional");
         std::fs::write(dir.join(DICTIONARY_FILES[0]), "---\n...\n日\ta\n").unwrap();
-        let mut store = DictionaryStore::with_custom(dir.clone(), false);
+        let mut store = DictionaryStore::new(dir.clone());
         let first = store.refresh().unwrap();
         let mut session = Session::new(first.clone());
         session.handle(Key::ToggleMode);
@@ -136,6 +189,37 @@ mod tests {
         assert_eq!(session.candidates()[0].text, "日");
         std::fs::write(dir.join(DICTIONARY_FILES[1]), "這不是有效字典").unwrap();
         assert!(Arc::ptr_eq(&first, &store.refresh().unwrap()));
+        std::fs::write(dir.join(DICTIONARY_FILES[1]), "---\n...\n詞\ta\n").unwrap();
+        assert!(!Arc::ptr_eq(&first, &store.refresh().unwrap()));
         crate::tests::remove_fixture(&dir);
+    }
+
+    #[test]
+    fn full_user_table_takes_priority_over_a_new_public_update() {
+        let dir = crate::tests::fixture_dir("dictionary-user-override");
+        let user = dir.join("user");
+        std::fs::create_dir(&user).unwrap();
+        let baseline = dir.join("installed.yaml");
+        let published = dir.join("published.yaml");
+        let replacement = user.join(DICTIONARY_FILES[0]);
+        std::fs::write(&baseline, "---\n...\n初\ta\n").unwrap();
+        std::fs::write(&published, "---\n...\n新\ta\n").unwrap();
+        let mut store = DictionaryStore::with_paths(baseline, user, Some(published.clone()));
+        let get = |store: &mut DictionaryStore| {
+            let dictionary = store.refresh().unwrap();
+            let candidate = dictionary.lookup("a", true, None)[0];
+            dictionary.text(candidate, None).into_owned()
+        };
+        assert_eq!(get(&mut store), "新");
+        std::fs::write(&replacement, "---\n...\n自訂\ta\n").unwrap();
+        assert_eq!(get(&mut store), "自訂");
+        std::fs::write(&published, "---\n...\n再更新\ta\n").unwrap();
+        assert_eq!(get(&mut store), "自訂");
+        std::fs::remove_file(replacement).unwrap();
+        assert_eq!(get(&mut store), "再更新");
+        std::fs::remove_file(dir.join("installed.yaml")).unwrap();
+        std::fs::remove_file(published).unwrap();
+        std::fs::remove_dir(dir.join("user")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }

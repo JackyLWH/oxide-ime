@@ -28,7 +28,7 @@ def run_isolated(source, project):
         ], check=True)
 
 
-def verify(dll_path):
+def verify(dll_path, shared=False):
     ole = c.WinDLL("ole32")
     ole.CoInitializeEx.argtypes = [t.PTR, t.DWORD]
     ole.CoInitializeEx.restype = t.HR
@@ -79,11 +79,24 @@ def verify(dll_path):
         t.checked(f"Key event {slot}", status)
         return eaten.value
 
-    key(4, 0x10)
-    key(5, 0x10)
-    key(7, 0x10)
-    if key(4, 0x41) != 1 or key(6, 0x41) != 1 or store.content() != "日":
-        raise RuntimeError("UIElement 專用執行緒未能處理中文組字。")
+    def shift():
+        key(4, 0x10)
+        key(5, 0x10)
+        key(7, 0x10)
+
+    if shared:
+        for value in (ord("S"), 0x20):
+            if key(4, value) != 1 or key(6, value) != 1:
+                raise RuntimeError("桌面宿主未繼承由沙盒切換的中文模式。")
+        if store.content() != "发":
+            raise RuntimeError("桌面宿主未繼承由沙盒切換的簡體模式。")
+        shift()
+        if key(4, ord("A")) != 0:
+            raise RuntimeError("桌面宿主無法切回英文模式。")
+    else:
+        shift()
+        if key(4, 0x41) != 1 or key(6, 0x41) != 1 or store.content() != "日":
+            raise RuntimeError("UIElement 專用執行緒未能處理中文組字。")
     t.release(sink)
     t.checked("Clear focus", t.call(manager, 8, [t.PTR], None))
     t.checked("Pop", t.call(document, 5, [t.DWORD], 1))
@@ -96,13 +109,13 @@ def verify(dll_path):
     ole.CoRevokeClassObject(registration.value)
     t.release(factory)
     ole.CoUninitialize()
-    print("PASS: 真正 TSF 的 UIElement 專用執行緒可以啟用中文組字。")
+    print("PASS: 共用中英及繁簡模式。" if shared else "PASS: 真正 TSF 的 UIElement 專用執行緒可以啟用中文組字。")
 
 
 def main():
     dll = Path(sys.argv[1] if len(sys.argv) > 1 else t.release_dll()).resolve()
     if "--test-fixture" in sys.argv:
-        verify(dll)
+        verify(dll, "--test-shared" in sys.argv)
     else:
         run_isolated(dll, Path(__file__).resolve().parent.parent)
 

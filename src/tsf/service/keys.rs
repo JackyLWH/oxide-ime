@@ -146,8 +146,8 @@ pub(super) fn translate_key(
             return None;
         }
         return Some(match key {
-            0x31..=0x36 => Key::Select(key - 0x31),
-            0x61..=0x66 => Key::Select(key - 0x61),
+            0x31..=0x35 => Key::Select(key - 0x31),
+            0x61..=0x65 => Key::Select(key - 0x61),
             0x1b => Key::Escape,
             0x0d => Key::Enter,
             0x20 => Key::Space,
@@ -286,7 +286,7 @@ mod tests {
         );
         assert_eq!(
             translate_key(0x36, Modifiers::default(), false, true),
-            Some(Key::Select(5))
+            Some(Key::Block)
         );
         assert_eq!(
             translate_key(0xbf, Modifiers::default(), false, false),

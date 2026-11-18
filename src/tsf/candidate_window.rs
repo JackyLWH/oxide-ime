@@ -537,10 +537,8 @@ impl CandidateWindow {
                 SelectObject(dc, self.model.font)
             };
             let dpi = GetDeviceCaps(dc, LOGPIXELSY).max(1);
-            let styled = matches!(content, WindowContent::Candidates(_) | WindowContent::Mode);
-            if styled {
-                self.ensure_styled_fonts(dc, dpi, compact);
-            }
+            self.ensure_styled_fonts(dc, dpi, compact);
+            let (_, fonts) = self.styled_fonts.as_ref().expect("字型已初始化");
             let scale = |n: i32| (n * dpi + 48) / 96;
             let margin_x = scale(if compact { 9 } else { 12 }).max(1);
             let margin_y = scale(if compact { 9 } else { 12 }).max(1);
@@ -552,12 +550,7 @@ impl CandidateWindow {
             let mut max_width = 0;
             let mut max_height = 0;
             for (value, selected) in items {
-                let groups = if styled {
-                    let (_, fonts) = self.styled_fonts.as_ref().expect("字型已初始化");
-                    candidate_runs(value, fonts, self.model.font)
-                } else {
-                    vec![(value.clone(), self.model.font)]
-                };
+                let groups = candidate_runs(value, fonts, self.model.font);
                 let mut runs = Vec::with_capacity(groups.len());
                 let (mut text_width, mut text_height) = (0, 0);
                 for (value, face) in groups {
@@ -667,15 +660,10 @@ impl CandidateWindow {
             self.model.width = width;
             self.model.height = height;
             self.model.padding = padding;
-            self.model.strengthen_text = styled;
-            let rounded = styled;
-            self.model.border_width = scale(if rounded { 3 } else { 2 }).max(1);
-            self.model.corner_diameter = if rounded { scale(10).max(2) } else { 0 };
-            self.model.selection_corner_diameter = if rounded {
-                self.model.corner_diameter
-            } else {
-                scale(4).max(2)
-            };
+            self.model.strengthen_text = true;
+            self.model.border_width = scale(3).max(1);
+            self.model.corner_diameter = scale(10).max(2);
+            self.model.selection_corner_diameter = self.model.corner_diameter;
             let (x, y) = if compact {
                 fit_above_right(rect, width, height)
             } else {
@@ -719,23 +707,19 @@ impl CandidateWindow {
             if moved && IsWindowVisible(self.window) != 0 {
                 NotifyWinEvent(0x8029, self.window, -4, 0);
             }
-            if !self.model.layered && (resized || rounded != self.rounded) {
-                let region = if rounded {
-                    CreateRoundRectRgn(
-                        0,
-                        0,
-                        width + 1,
-                        height + 1,
-                        self.model.corner_diameter,
-                        self.model.corner_diameter,
-                    )
-                } else {
-                    ptr::null_mut()
-                };
-                if !rounded || !region.is_null() {
+            if !self.model.layered && (resized || !self.rounded) {
+                let region = CreateRoundRectRgn(
+                    0,
+                    0,
+                    width + 1,
+                    height + 1,
+                    self.model.corner_diameter,
+                    self.model.corner_diameter,
+                );
+                if !region.is_null() {
                     if SetWindowRgn(self.window, region, 0) != 0 {
-                        self.rounded = rounded;
-                    } else if !region.is_null() {
+                        self.rounded = true;
+                    } else {
                         DeleteObject(region);
                     }
                 }

@@ -172,7 +172,7 @@ def set_permission(broker, setting, sid):
     subprocess.run([str(broker), setting, sid], creationflags=subprocess.CREATE_NO_WINDOW, check=True, timeout=5)
 
 
-def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture, lpac, registered, server_ref, broker):
+def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture, lpac, registered, server_ref, broker, desktop_dll):
     security = SecurityAttributes(c.sizeof(SecurityAttributes), None, 1)
     input_read, input_write, output_read, output_write = PTR(), PTR(), PTR(), PTR()
     handles = [input_read, input_write, output_read, output_write]
@@ -210,7 +210,7 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
         startup.attributes = c.cast(attributes, PTR)
         arguments = [str(executable), "-u", str(script), str(dll), str(private), pipe_name, "lpac" if lpac else "appcontainer", str(fixture / "ordinary-only.txt")]
         if registered:
-            arguments.extend([str(registered), str(ROOT / "data/cangjie3_custom.dict.yaml")])
+            arguments.append(str(registered))
         command = c.create_unicode_buffer(subprocess.list2cmdline(arguments))
         if not kernel.CreateProcessW(str(executable), command, None, None, True, 0x00080000 | 0x08000000,
                                      None, str(fixture), c.byref(startup.base), c.byref(process)):
@@ -224,7 +224,8 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
         snapshot_checked = False
         offline_checked = False
         restarted = False
-        private_restarted = False
+        clipboard_checked = False
+        shared_checked = False
         sent = set()
         deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
@@ -244,13 +245,15 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
                 if not kernel.WriteFile(input_write, c.create_string_buffer(reply), len(reply), c.byref(written), None):
                     raise c.WinError(c.get_last_error())
                 sent.add(b"INITIAL_GRANT")
-            if b"READY_THIS_GRANT" in output and b"THIS_GRANT" not in sent:
-                set_permission(broker, "--test-allow", sid_text(kernel, sid))
-                reply = b"this allowed\n"
+            if not shared_checked and b"READY_SHARED" in output:
+                desktop = [sys.executable, str(ROOT / "tests/tsf_uiless_activation_test.py"),
+                           str(desktop_dll), "--test-fixture", "--test-shared"]
+                subprocess.run(desktop, check=True, timeout=12)
+                reply = b"shared\n"
                 written = w.DWORD()
                 if not kernel.WriteFile(input_write, c.create_string_buffer(reply), len(reply), c.byref(written), None):
                     raise c.WinError(c.get_last_error())
-                sent.add(b"THIS_GRANT")
+                shared_checked = True
             if not reloaded and b"READY_FOR_RELOAD" in output:
                 private.write_text("---\n...\n即時更新詞條\tz\n" + COMMAND_MARKERS, encoding="utf-8")
                 data = c.create_string_buffer(b"continue\n")
@@ -286,23 +289,18 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
                 if not kernel.WriteFile(input_write, data, 10, c.byref(written), None) or written.value != 10:
                     raise c.WinError(c.get_last_error())
                 restarted = True
-            if restarted and not private_restarted and b"READY_PRIVATE" in output:
-                server_ref[0].terminate()
-                server_ref[0].wait(timeout=5)
+            if restarted and not clipboard_checked and b"READY_CLIPBOARD" in output:
                 set_permission(broker, "--test-allow", sid_text(kernel, sid))
-                server_ref[0] = subprocess.Popen([str(broker)], creationflags=subprocess.CREATE_NO_WINDOW, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                time.sleep(0.5)
-                if server_ref[0].poll() is not None:
-                    raise RuntimeError("測試私人字庫程序重啟失敗")
-                data = c.create_string_buffer(b"private\n")
+                reply = b"clipboard\n"
                 written = w.DWORD()
-                if not kernel.WriteFile(input_write, data, 8, c.byref(written), None) or written.value != 8:
+                if not kernel.WriteFile(input_write, c.create_string_buffer(reply), len(reply), c.byref(written), None):
                     raise c.WinError(c.get_last_error())
-                private_restarted = True
+                clipboard_checked = True
             if kernel.WaitForSingleObject(process.process, 0) == 0:
                 break
             time.sleep(0.01)
         else:
+            print(output.decode("utf-8", errors="replace"), end="")
             raise TimeoutError("AppContainer 測試逾時")
         while True:
             available = w.DWORD()
@@ -316,7 +314,7 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
         kernel.GetExitCodeProcess(process.process, c.byref(status))
         text = output.decode("utf-8", errors="replace")
         print(re.sub(r"SNAPSHOT_TEST \d+", "候選快照已驗證程序隔離", text), end="")
-        if status.value != 0 or not reloaded or not snapshot_checked or not offline_checked or not restarted or not private_restarted or "PASS: AppContainer TSF" not in text:
+        if status.value != 0 or not all((reloaded, snapshot_checked, offline_checked, restarted, clipboard_checked, shared_checked)) or "PASS: AppContainer TSF" not in text:
             raise RuntimeError(f"AppContainer 測試失敗，結束碼 {status.value}")
     finally:
         if process.process:
@@ -341,6 +339,7 @@ def main():
     parser.add_argument("--lpac", action="store_true")
     parser.add_argument("--python-root", type=Path, default=Path(sys.base_prefix))
     parser.add_argument("--registered-dll", type=Path)
+    parser.add_argument("--desktop-dll", type=Path, help="可指定另一架構的 DLL 驗證同一登入工作階段的共用狀態")
     args = parser.parse_args()
     dll = Path(args.dll).resolve()
     broker_source = Path(args.broker).resolve()
@@ -364,6 +363,10 @@ def main():
             test_dll = outputs / "rust_ime_sandbox_fixture.dll"
             broker = outputs / "rust-ime-broker.exe"
             shutil.copy2(dll, test_dll)
+            desktop_dll = test_dll
+            if args.desktop_dll:
+                desktop_dll = outputs / "rust_ime_desktop_fixture.dll"
+                shutil.copy2(args.desktop_dll, desktop_dll)
             shutil.copy2(broker_source, broker)
             (data / "cangjie3.dict.yaml").write_text("---\n...\n日\ta\n曰\ta\n昌\taa\n髮\ts\n𠀀\tsx\n", encoding="utf-8")
             private = data / "cangjie3_custom.dict.yaml"
@@ -379,20 +382,29 @@ def main():
             grant_read(tests, True)
             grant_read(test_dll)
             server_ref = [subprocess.Popen([str(broker)], creationflags=subprocess.CREATE_NO_WINDOW, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
-            registry_key = "Software\\RustIme\\" + get_pipe_name(kernel, fixture).rsplit("-", 1)[-1] + r"\SandboxDictionaries"
+            registry_key = "Software\\RustIme\\" + get_pipe_name(kernel, fixture).rsplit("-", 1)[-1]
             try:
                 time.sleep(0.5)
                 if server_ref[0].poll() is not None:
                     raise RuntimeError(f"測試字庫程序啟動失敗：{server_ref[0].returncode}")
-                run_child(kernel, sid, runtime / "python.exe", tests / "appcontainer_tsf_child.py", test_dll, private, get_pipe_name(kernel, fixture), fixture, args.lpac, args.registered_dll, server_ref, broker)
+                run_child(kernel, sid, runtime / "python.exe", tests / "appcontainer_tsf_child.py", test_dll, private, get_pipe_name(kernel, fixture), fixture, args.lpac, args.registered_dll, server_ref, broker, desktop_dll)
             finally:
                 if server_ref[0].poll() is None:
                     server_ref[0].terminate()
                     server_ref[0].wait(timeout=5)
+                logons = registry_key + r"\Logons"
                 try:
-                    winreg.DeleteKey(winreg.HKEY_CURRENT_USER, registry_key)
+                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, logons) as key:
+                        names = [winreg.EnumKey(key, i) for i in range(winreg.QueryInfoKey(key)[0])]
+                    for name in names:
+                        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, logons + "\\" + name)
                 except FileNotFoundError:
                     pass
+                for key in (registry_key + r"\SandboxDictionaries", logons, registry_key):
+                    try:
+                        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
+                    except FileNotFoundError:
+                        pass
     finally:
         advapi.FreeSid(sid)
         if userenv.DeleteAppContainerProfile(name) != 0:

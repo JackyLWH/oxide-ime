@@ -2,13 +2,15 @@
 mod store;
 
 use crate::commands::Command;
+use crate::public_data::CANGJIE;
+use crate::simplify::Converter;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 pub(crate) use store::DictionaryStore;
 
-pub(crate) const DICTIONARY_FILES: [&str; 2] = ["cangjie3.dict.yaml", "cangjie3_custom.dict.yaml"];
+pub(crate) const DICTIONARY_FILES: [&str; 2] = [CANGJIE, "cangjie3_custom.dict.yaml"];
 
 #[derive(Debug)]
 struct Entry {
@@ -30,31 +32,32 @@ pub(crate) struct Dictionary {
 }
 
 impl Dictionary {
-    pub(crate) fn load(data_dir: &Path, include_custom: bool) -> Result<Self, String> {
+    pub(crate) fn load(base: &Path, custom: Option<&Path>, defaults: bool) -> Result<Self, String> {
         let mut tables = Vec::new();
-        for name in DICTIONARY_FILES
-            .into_iter()
-            .take(if include_custom { 2 } else { 1 })
-        {
-            let path = data_dir.join(name);
-            let content = std::fs::read_to_string(&path)
+        for path in std::iter::once(base).chain(custom) {
+            let content = std::fs::read_to_string(path)
                 .map_err(|err| format!("無法讀取 {}：{err}", path.display()))?;
-            tables.push((name, content));
+            tables.push((path.to_string_lossy(), content));
         }
-        let mut entries =
-            Self::parse_entries(tables.iter().map(|(name, text)| (*name, text.as_str())))?;
-        if !include_custom {
-            // 沙盒的基本字庫不讀取私人詞表；仍保留公開命令及其原有次序。
-            entries.extend(Command::MARKERS.map(|(marker, command)| Entry {
-                code: command.code().to_owned(),
-                text: marker.to_owned(),
-                allowed_in_hong_kong: true,
-            }));
+        let mut entries = Self::parse_entries(
+            tables
+                .iter()
+                .map(|(name, text)| (name.as_ref(), text.as_str())),
+        )?;
+        if defaults {
+            for (marker, command) in Command::MARKERS {
+                if !entries.iter().any(|entry| entry.text == marker) {
+                    entries.push(Entry {
+                        code: command.code().to_owned(),
+                        text: marker.to_owned(),
+                        allowed_in_hong_kong: true,
+                    });
+                }
+            }
         }
         Ok(Self::index(entries))
     }
 
-    #[cfg(test)]
     pub(crate) fn parse<'a>(
         tables: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> Result<Self, String> {
@@ -128,7 +131,7 @@ impl Dictionary {
         &self,
         prefix: &str,
         limit_chars: bool,
-        simplification: bool,
+        converter: Option<&Converter>,
     ) -> Vec<DictionaryMatch> {
         let Some(first) = prefix.as_bytes().first().copied() else {
             return Vec::new();
@@ -150,8 +153,9 @@ impl Dictionary {
                 if limit_chars && !entry.allowed_in_hong_kong {
                     continue;
                 }
-                if simplification {
-                    for (form, text) in crate::simplify::candidate_forms(&entry.text)
+                if let Some(converter) = converter {
+                    for (form, text) in converter
+                        .candidate_forms(&entry.text)
                         .into_iter()
                         .enumerate()
                     {
@@ -170,11 +174,12 @@ impl Dictionary {
         result
     }
 
-    fn render(&self, item: DictionaryMatch, simplification: bool) -> Cow<'_, str> {
+    fn render(&self, item: DictionaryMatch, converter: Option<&Converter>) -> Cow<'_, str> {
         let text = self.entries[item.entry].text.as_str();
-        if simplification {
+        if let Some(converter) = converter {
             Cow::Owned(
-                crate::simplify::candidate_forms(text)
+                converter
+                    .candidate_forms(text)
                     .into_iter()
                     .nth(item.form)
                     .expect("候選轉換索引無效"),
@@ -184,8 +189,12 @@ impl Dictionary {
         }
     }
 
-    pub(crate) fn text(&self, item: DictionaryMatch, simplification: bool) -> Cow<'_, str> {
-        decode_dictionary_text(self.render(item, simplification))
+    pub(crate) fn text(
+        &self,
+        item: DictionaryMatch,
+        converter: Option<&Converter>,
+    ) -> Cow<'_, str> {
+        decode_dictionary_text(self.render(item, converter))
     }
 
     pub(crate) fn original(&self, item: DictionaryMatch) -> Cow<'_, str> {

@@ -47,9 +47,9 @@ fn original_order_completion_filter_and_paging() {
     assert!(!session.is_composing());
     assert!(!session
         .local_dictionary()
-        .lookup("ac", true, false)
+        .lookup("ac", true, None)
         .iter()
-        .any(|&i| session.local_dictionary().text(i, false) == "𠀀"));
+        .any(|&i| session.local_dictionary().text(i, None) == "𠀀"));
 }
 
 #[test]
@@ -107,10 +107,10 @@ fn real_dictionary_matches_observed_rime_candidates() {
     ]);
     for (code, texts) in expected {
         let found = dictionary
-            .lookup(code, true, false)
+            .lookup(code, true, None)
             .iter()
             .take(2)
-            .map(|&i| dictionary.text(i, false))
+            .map(|&i| dictionary.text(i, None))
             .collect::<Vec<_>>();
         assert_eq!(found, texts);
     }
@@ -121,7 +121,9 @@ fn lookup_keeps_order_when_duplicates_come_from_different_codes_and_tables() {
     let base = "---\n...\n甲\ta\n乙\tab\n甲\tac\n髮\tad\n发\tae\n";
     let custom = "---\n...\n乙\ta\n";
     let dictionary = Dictionary::parse([("base", base), ("custom", custom)]).unwrap();
-    let results = |simplified| {
+    let converter = crate::simplify::current();
+    let results = |simplified: bool| {
+        let simplified = simplified.then_some(converter.as_ref());
         dictionary
             .lookup("a", true, simplified)
             .into_iter()
@@ -136,11 +138,12 @@ fn lookup_keeps_order_when_duplicates_come_from_different_codes_and_tables() {
 fn simplified_candidates_keep_multiple_forms_and_their_original_source() {
     let table = "---\n...\n钁\ta\n鐝\tab\n";
     let dictionary = Dictionary::parse([("test", table)]).unwrap();
-    let matches = dictionary.lookup("a", true, true);
+    let converter = crate::simplify::current();
+    let matches = dictionary.lookup("a", true, Some(&converter));
     assert_eq!(
         matches
             .iter()
-            .map(|&item| dictionary.text(item, true))
+            .map(|&item| dictionary.text(item, Some(&converter)))
             .collect::<Vec<_>>(),
         ["镢", "䦆"]
     );
@@ -172,10 +175,13 @@ fn f4_switches_filter_and_only_converts_in_simplified_mode() {
             .iter()
             .map(|item| item.name)
             .collect::<Vec<_>>(),
-        ["字集", "繁簡", "中英", "字形", "標點"]
+        ["字集", "繁簡", "預設輸入模式", "字形", "標點"]
     );
     assert_eq!(session.ui_count(), 5);
     assert!(session.ui_set_selection(5).is_none());
+    session.handle(Key::Select(2));
+    assert!(!session.startup_ascii);
+    assert!(!session.ascii_mode);
     session.handle(Key::Select(1)); // 繁 → 簡；重複的「发」合併。
     assert_eq!(session.candidates()[0].text, "发");
     assert!(!session.has_next_page());
