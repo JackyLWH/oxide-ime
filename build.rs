@@ -30,6 +30,7 @@ fn sdk_resource_compiler() -> Option<PathBuf> {
 fn main() {
     println!("cargo:rerun-if-changed=assets/rust-ime.rc");
     println!("cargo:rerun-if-changed=assets/rust-ime.ico");
+    println!("cargo:rerun-if-changed=assets/rust-ime.def");
     let rc = sdk_resource_compiler().expect("找不到 Windows SDK x64 rc.exe");
     let output = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("rust-ime.res");
     let status = Command::new(rc)
@@ -40,4 +41,10 @@ fn main() {
         .expect("無法執行 Windows SDK 資源編譯器");
     assert!(status.success(), "編譯輸入法圖示資源失敗");
     println!("cargo:rustc-link-arg-cdylib={}", output.display());
+    // COM 入口只供動態載入，毋須產生匯入程式庫。
+    println!("cargo:rustc-link-arg-cdylib=/NOIMPLIB");
+    let exports = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("assets")
+        .join("rust-ime.def");
+    println!("cargo:rustc-link-arg-cdylib=/DEF:{}", exports.display());
 }
