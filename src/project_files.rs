@@ -56,7 +56,7 @@ pub(crate) fn runtime_root() -> Option<&'static Path> {
 }
 
 pub(crate) fn installed(root: &Path) -> bool {
-    root.join("data/update-policy.txt").is_file()
+    root.join("update-policy.txt").is_file()
 }
 
 pub(crate) fn user_data(root: &Path) -> Result<PathBuf, String> {
@@ -70,16 +70,7 @@ pub(crate) fn user_data(root: &Path) -> Result<PathBuf, String> {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
-        .map(|app_data| {
-            let current = app_data.join("OxideIme/data");
-            let legacy = app_data.join("RustIme/data");
-            // 其他登入者可能尚未執行新版安裝程式的資料遷移。
-            if !current.is_dir() && legacy.is_dir() {
-                legacy
-            } else {
-                current
-            }
-        })
+        .map(|path| path.join("OxideIme/data"))
         .ok_or_else(|| "找不到使用者資料目錄".into())
 }
 
@@ -109,14 +100,18 @@ fn configured_data_directory() -> Option<PathBuf> {
 }
 
 pub(crate) fn update_settings(root: &Path) -> PathBuf {
-    root.join(if installed(root) { "data" } else { "work" })
+    if installed(root) {
+        root.to_owned()
+    } else {
+        root.join("work")
+    }
 }
 
-pub(crate) fn public_updates(root: &Path) -> PathBuf {
+pub(crate) fn public_data_directory(root: &Path) -> PathBuf {
     if installed(root) {
-        root.join(crate::public_data::DIRECTORY)
+        root.join("data")
     } else {
-        root.join("work").join(crate::public_data::DIRECTORY)
+        root.join("work/public-updates")
     }
 }
 

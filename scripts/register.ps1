@@ -1,8 +1,12 @@
 #requires -RunAsAdministrator
+param(
+    [ValidatePattern('^stage[1-9][0-9]{0,2}$')]
+    [string]$Version
+)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'x86-registry.ps1')
 . (Join-Path $PSScriptRoot 'release-info.ps1')
-$release = Get-ImeRelease
+$release = Get-ImeRelease $Version
 $dll = $release.Dll
 $dllX86 = $release.DllX86
 foreach ($file in @($dll, $dllX86)) {

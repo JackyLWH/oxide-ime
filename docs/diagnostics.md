@@ -27,7 +27,7 @@ Windows 安裝程式及開發註冊腳本會登錄兩個 ETW 事件記錄通道�
 
 相同 PID、TID 及 `edit_id` 可對照 `set_text`／`insert_at_selection`、`readback` 與編輯工作階段結果。`request_hr` 是請求編輯工作階段的 HRESULT，`session_hr` 是工作階段工作結果。兩者均為無號數值，`0` 代表成功。`readback.exact=1` 代表 TSF 寫入範圍當時與輸入法的 UTF-16 完全一致，宿主讀取並更新自己的文件模型可能在工作階段釋放後發生。
 
-字庫服務的 `phase` 依次為參數、連線、送出請求、讀取回應標頭及讀取回應內容（0 至 4）。字庫 `invalid_table.table` 為公用碼表（0）或附加詞庫（1）。表格行號從 1 開始，標頭結束標記缺失時以 0 表示。可用事件時間對照 `public-updates/last-update.txt` 的公開來源、修訂及下載細節。
+字庫服務的 `phase` 依次為參數、連線、送出請求、讀取回應標頭及讀取回應內容（0 至 4）。字庫 `invalid_table.table` 為主碼表（0）或附加詞庫（1）。表格行號從 1 開始，標頭結束標記缺失時以 0 表示。可用事件時間對照正式安裝目錄的 `data/last-update.txt`，查看公開來源、修訂及下載細節。
 
 本機一般 AppContainer 可以寫入事件。更受限的 LPAC 測試宿主在註冊 ETW 時收到 Windows 錯誤 5。這類宿主可用詳細通道中的字庫服務事件及 `client_pid` 追查查詢。
 

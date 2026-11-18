@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use crate::diagnostics::{self, Level};
 use crate::project_files::{self, FileStamp};
 
-pub(crate) const DIRECTORY: &str = "public-updates";
 pub(crate) const OPENCC: &str = "opencc.json";
 pub(crate) const JYUTPING: &str = "jyutping.json";
 pub(crate) const RANKING: &str = "common-rank.txt";
@@ -31,7 +30,7 @@ pub(crate) fn current_directory() -> Option<&'static Path> {
     use std::sync::OnceLock;
     static DIRECTORY_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
     DIRECTORY_PATH
-        .get_or_init(|| project_files::runtime_root().map(project_files::public_updates))
+        .get_or_init(|| project_files::runtime_root().map(project_files::public_data_directory))
         .as_deref()
 }
 

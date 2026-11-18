@@ -8,7 +8,6 @@ use crate::diagnostics::{self, Level, WarningLimit};
 use crate::homophone::Fuzzy;
 
 use crate::project_files::{self, FileStamp};
-use crate::public_data;
 
 #[derive(PartialEq, Eq)]
 struct Tables {
@@ -18,8 +17,8 @@ struct Tables {
 
 pub(crate) struct DictionaryStore {
     directory: PathBuf,
-    baseline: PathBuf,
-    published: Option<PathBuf>,
+    public_table: PathBuf,
+    installed: bool,
     attempted: Option<Tables>,
     current: Option<Arc<Dictionary>>,
     fuzzy_stamp: Option<FileStamp>,
@@ -30,22 +29,24 @@ pub(crate) struct DictionaryStore {
 impl DictionaryStore {
     #[cfg(test)]
     pub(crate) fn new(directory: PathBuf) -> Self {
-        Self::with_paths(directory.join(DICTIONARY_FILES[0]), directory, None)
+        Self::with_paths(directory.join(DICTIONARY_FILES[0]), directory, false)
     }
 
     pub(crate) fn for_root(root: &Path) -> Result<Self, String> {
         let directory = project_files::user_data(root)?;
-        let baseline = root.join("data").join(DICTIONARY_FILES[0]);
-        let published = project_files::installed(root)
-            .then(|| root.join(public_data::DIRECTORY).join(public_data::CANGJIE));
-        Ok(Self::with_paths(baseline, directory, published))
+        let public_table = root.join("data").join(DICTIONARY_FILES[0]);
+        Ok(Self::with_paths(
+            public_table,
+            directory,
+            project_files::installed(root),
+        ))
     }
 
-    fn with_paths(baseline: PathBuf, directory: PathBuf, published: Option<PathBuf>) -> Self {
+    fn with_paths(public_table: PathBuf, directory: PathBuf, installed: bool) -> Self {
         Self {
             directory,
-            baseline,
-            published,
+            public_table,
+            installed,
             attempted: None,
             current: None,
             fuzzy_stamp: None,
@@ -56,20 +57,12 @@ impl DictionaryStore {
 
     fn stamps(&self, custom: &Path) -> Result<Tables, String> {
         let user_base = self.directory.join(DICTIONARY_FILES[0]);
-        let override_base = self.published.as_ref().and_then(|published| {
-            [&user_base, published].into_iter().find_map(|path| {
-                FileStamp::read(path)
-                    .ok()
-                    .map(|stamp| (path.clone(), stamp))
-            })
-        });
-        let base = match override_base {
-            Some(base) => base,
-            None => {
-                let stamp = FileStamp::read(&self.baseline)
-                    .map_err(|error| format!("無法讀取公用字庫：{error}"))?;
-                (self.baseline.clone(), stamp)
-            }
+        let base = if let Ok(stamp) = FileStamp::read(&user_base) {
+            (user_base, stamp)
+        } else {
+            let stamp = FileStamp::read(&self.public_table)
+                .map_err(|error| format!("無法讀取公用字庫：{error}"))?;
+            (self.public_table.clone(), stamp)
         };
         let custom = match FileStamp::read(custom) {
             Ok(stamp) => Some(stamp),
@@ -139,15 +132,17 @@ impl DictionaryStore {
                 return Ok(current.clone());
             }
         }
-        let defaults = self.published.is_some();
         let custom_path = before.custom.as_ref().map(|_| custom.as_path());
         let started = Instant::now();
-        let mut loaded = Dictionary::load(&before.base.0, custom_path, defaults);
-        if loaded.is_err() && self.current.is_none() && defaults {
-            // 首次啟動若外部檔案無效，仍可使用安裝時的公用字庫。
-            diagnostics::event(Level::Warning, "dictionary", "use_bundled_table", &[]);
-            loaded = Dictionary::load(&self.baseline, custom_path, defaults)
-                .or_else(|_| Dictionary::load(&self.baseline, None, defaults));
+        let mut loaded = Dictionary::load(&before.base.0, custom_path, self.installed);
+        if loaded.is_err() && self.current.is_none() && self.installed {
+            if before.base.0 != self.public_table {
+                diagnostics::event(Level::Warning, "dictionary", "use_public_table", &[]);
+                loaded = Dictionary::load(&self.public_table, custom_path, true);
+            }
+            if loaded.is_err() && custom_path.is_some() {
+                loaded = Dictionary::load(&self.public_table, None, true);
+            }
         }
         // 編輯器可能正在覆寫或替換檔案；不要發佈讀取期間改變的半成品。
         if self.stamps(&custom).ok().as_ref() != Some(&before) {
@@ -157,10 +152,8 @@ impl DictionaryStore {
                 .clone()
                 .ok_or_else(|| "字庫正在更新，請再試一次".into());
         }
-        let source = if before.base.0 == self.baseline {
+        let source = if before.base.0 == self.public_table {
             0
-        } else if self.published.as_ref() == Some(&before.base.0) {
-            1
         } else {
             2
         };
@@ -250,26 +243,25 @@ mod tests {
         let dir = crate::tests::fixture_dir("dictionary-user-override");
         let user = dir.join("user");
         std::fs::create_dir(&user).unwrap();
-        let baseline = dir.join("installed.yaml");
-        let published = dir.join("published.yaml");
+        let public_table = dir.join(DICTIONARY_FILES[0]);
         let replacement = user.join(DICTIONARY_FILES[0]);
-        std::fs::write(&baseline, "---\n...\n初\ta\n").unwrap();
-        std::fs::write(&published, "---\n...\n新\ta\n").unwrap();
-        let mut store = DictionaryStore::with_paths(baseline, user, Some(published.clone()));
+        std::fs::write(&public_table, "---\n...\n初\ta\n").unwrap();
+        let mut store = DictionaryStore::with_paths(public_table.clone(), user, true);
         let get = |store: &mut DictionaryStore| {
             let dictionary = store.refresh().unwrap();
             let candidate = dictionary.lookup("a", true, None)[0];
             dictionary.text(candidate, None).into_owned()
         };
-        assert_eq!(get(&mut store), "新");
+        assert_eq!(get(&mut store), "初");
+        std::fs::write(&public_table, "---\n...\n更新\ta\n").unwrap();
+        assert_eq!(get(&mut store), "更新");
         std::fs::write(&replacement, "---\n...\n自訂\ta\n").unwrap();
         assert_eq!(get(&mut store), "自訂");
-        std::fs::write(&published, "---\n...\n再更新\ta\n").unwrap();
+        std::fs::write(&public_table, "---\n...\n再更新\ta\n").unwrap();
         assert_eq!(get(&mut store), "自訂");
         std::fs::remove_file(replacement).unwrap();
         assert_eq!(get(&mut store), "再更新");
-        std::fs::remove_file(dir.join("installed.yaml")).unwrap();
-        std::fs::remove_file(published).unwrap();
+        std::fs::remove_file(public_table).unwrap();
         std::fs::remove_dir(dir.join("user")).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }

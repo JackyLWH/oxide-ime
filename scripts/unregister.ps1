@@ -44,9 +44,8 @@ try { & (Join-Path $PSScriptRoot 'sandbox-broker.ps1') -Action Disable }
 catch { throw "輸入法已解除註冊，但沙盒服務未能停用：$($_.Exception.Message)" }
 $updateScript = Join-Path $PSScriptRoot 'public-updates.ps1'
 $root = Split-Path $PSScriptRoot -Parent
-if ((Test-Path -LiteralPath $updateScript -PathType Leaf) -and
-    -not (Test-Path -LiteralPath (Join-Path $root 'data\update-policy.txt') -PathType Leaf)) {
-    . (Join-Path $PSScriptRoot 'release-info.ps1')
+. (Join-Path $PSScriptRoot 'release-info.ps1')
+if ((Test-Path -LiteralPath $updateScript -PathType Leaf) -and -not (Test-ImeInstalled $root)) {
     . $updateScript
     Remove-ImeUpdateTask (Get-ImeUpdateConfig $root $false)
 }

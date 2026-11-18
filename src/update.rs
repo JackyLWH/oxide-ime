@@ -163,6 +163,27 @@ fn exclusive(folder: &Path) -> Result<File, String> {
         .map_err(|error| format!("無法取得公用資料更新鎖：{error}"))
 }
 
+#[cfg(test)]
+#[test]
+fn public_table_replacement_preserves_the_current_file_if_it_fails() {
+    let folder = crate::tests::fixture_dir("public-table-publication");
+    let table = folder.join(public_data::CANGJIE);
+    assert!(publish(&folder, public_data::CANGJIE, b"old table").unwrap());
+    let reader = OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&table)
+        .unwrap();
+    assert!(publish(&folder, public_data::CANGJIE, b"new table").is_err());
+    drop(reader);
+    assert_eq!(fs::read(&table).unwrap(), b"old table");
+    assert!(!folder.join(".publish").exists());
+    assert!(publish(&folder, public_data::CANGJIE, b"new table").unwrap());
+    assert_eq!(fs::read(&table).unwrap(), b"new table");
+    fs::remove_file(table).unwrap();
+    fs::remove_dir(folder).unwrap();
+}
+
 fn opencc(download: &Download) -> Result<String, String> {
     let source = download.latest(OPENCC, "master")?;
     let bundle = OpenCc {
@@ -322,7 +343,7 @@ pub(super) fn run(root: &Path) -> Result<(), String> {
     {
         return Err("公用資料更新選項無效".into());
     }
-    let folder = crate::project_files::public_updates(root);
+    let folder = crate::project_files::public_data_directory(root);
     let _lock = exclusive(&folder)?;
     let download = Download::new(&folder)?;
     let timestamp = SystemTime::now()

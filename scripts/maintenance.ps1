@@ -16,7 +16,7 @@ Add-Type -AssemblyName System.Drawing
 . (Join-Path $PSScriptRoot 'public-updates.ps1')
 $release = Get-ImeMaintenanceRelease
 $root = $release.Project
-$installed = Test-Path -LiteralPath (Join-Path $root 'data\update-policy.txt') -PathType Leaf
+$installed = Test-ImeInstalled $root
 $config = Get-ImeUpdateConfig $root $installed
 $dataKey = 'HKCU:\Software\RustIme'
 $logScript = Join-Path $PSScriptRoot 'diagnostics.ps1'
@@ -30,7 +30,7 @@ function Show-Result([string]$Message, [switch]$ErrorIcon) {
 
 function Invoke-Elevated([string]$Operation, [string[]]$Options = @()) {
     $programs = [Environment]::GetFolderPath('ProgramFiles')
-    if ($root -inotin @((Join-Path $programs 'Oxide IME'), (Join-Path $programs 'Rust IME'))) {
+    if ($root -ine (Join-Path $programs 'OxideIME')) {
         throw '安裝版選項需要位於 Program Files 的維護工具。'
     }
     $ps = Join-Path $PSHOME 'powershell.exe'
@@ -40,30 +40,13 @@ function Invoke-Elevated([string]$Operation, [string[]]$Options = @()) {
     Start-Process @start
 }
 
-function Get-ConfiguredDataDirectory {
+function Get-DataDirectory {
+    if (-not $installed) { return (Join-Path $root 'data') }
     $setting = Get-ItemProperty -LiteralPath $dataKey -Name DataDirectory -ErrorAction SilentlyContinue
     if ($setting -and $setting.DataDirectory -match '^(?:[a-zA-Z]:[\\/]|\\\\)') {
         return $setting.DataDirectory
     }
-}
-
-function Get-DefaultDataDirectories {
-    $local = [Environment]::GetFolderPath('LocalApplicationData')
-    [pscustomobject]@{
-        Current = Join-Path $local 'OxideIme\data'
-        Legacy = Join-Path $local 'RustIme\data'
-    }
-}
-
-function Get-DataDirectory {
-    if (-not $installed) { return (Join-Path $root 'data') }
-    $configured = Get-ConfiguredDataDirectory
-    if ($configured) { return $configured }
-    $paths = Get-DefaultDataDirectories
-    if (-not [IO.Directory]::Exists($paths.Current) -and [IO.Directory]::Exists($paths.Legacy)) {
-        return $paths.Legacy
-    }
-    $paths.Current
+    Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'OxideIme\data'
 }
 
 function Copy-UserDataFiles([string]$Source, [string]$Target) {
@@ -78,30 +61,6 @@ function Copy-UserDataFiles([string]$Source, [string]$Target) {
     }
 }
 
-function Initialize-DataDirectory {
-    # 以登入者的權限處理私人資料。
-    if (-not $installed -or $elevated -or (Get-ConfiguredDataDirectory)) { return }
-    $paths = Get-DefaultDataDirectories
-    if ([IO.Directory]::Exists($paths.Current)) { return }
-    if (-not [IO.Directory]::Exists($paths.Legacy)) {
-        [void][IO.Directory]::CreateDirectory($paths.Current)
-        return
-    }
-
-    # 確認完整複製後才切換到新版預設路徑。失敗時繼續讀取舊目錄。
-    $staged = Join-Path (Split-Path -Parent $paths.Current) ('migrate-' + [guid]::NewGuid())
-    [void][IO.Directory]::CreateDirectory($staged)
-    try {
-        Copy-UserDataFiles $paths.Legacy $staged
-        try { [IO.Directory]::Move($staged, $paths.Current) }
-        catch [IO.IOException] {
-            if (-not [IO.Directory]::Exists($paths.Current)) { throw }
-        }
-    } finally {
-        if ([IO.Directory]::Exists($staged)) { [IO.Directory]::Delete($staged, $true) }
-    }
-}
-
 function Select-DataDirectory {
     $previous = Get-DataDirectory
     $picker = [Windows.Forms.FolderBrowserDialog]::new()
@@ -111,6 +70,9 @@ function Select-DataDirectory {
         if ($picker.ShowDialog() -ne 'OK') { return }
         $target = [IO.Path]::GetFullPath($picker.SelectedPath)
     } finally { $picker.Dispose() }
+    if ($installed -and ($target -ieq $root -or $target.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase))) {
+        throw '請在程式安裝目錄以外選擇私人資料位置。'
+    }
     if ($target -ieq $previous) { return }
     [void][IO.Directory]::CreateDirectory($target)
     # 新位置已經有檔案時直接沿用該份。複製舊檔時保留原本的副本。
@@ -252,14 +214,16 @@ try {
             Invoke-Item -LiteralPath $directory
         }
         SelectData { Select-DataDirectory }
-        InitializeData { Initialize-DataDirectory }
+        InitializeData {
+            if ($installed -and -not $elevated) { [void][IO.Directory]::CreateDirectory((Get-DataDirectory)) }
+        }
         CheckUpdates {
             if (-not @(Get-ImeSelectedUpdates $config).Count) {
                 Show-Result '請先在定期更新設定選擇要檢查的公用資料。'
             } elseif ($installed -and -not $elevated) {
                 Invoke-Elevated 'CheckUpdates'
             } else {
-                $report = Join-Path $config.Cache 'last-update.txt'
+                $report = Join-Path $config.Data 'last-update.txt'
                 $start = [datetime]::UtcNow
                 $update = Start-Process -FilePath $release.Broker -ArgumentList '--update-public' -WindowStyle Hidden -Wait -PassThru
                 if ([IO.File]::Exists($report) -and [IO.File]::GetLastWriteTimeUtc($report) -ge $start) {

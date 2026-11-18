@@ -1,4 +1,4 @@
-﻿# 建置、註冊與測試共用發行版本及檔名。
+# 建置、註冊與測試共用發行版本及檔名。
 function Get-ImeRelease([string]$Version) {
     $project = Split-Path -Parent $PSScriptRoot
     $outputs = Join-Path $project 'outputs'
@@ -23,6 +23,10 @@ function Get-ImeRelease([string]$Version) {
         DllX86 = Join-Path $outputs "${prefix}_${Version}_x86.dll"
         Broker = Join-Path $outputs "${prefix}_broker_$Version.exe"
     }
+}
+
+function Test-ImeInstalled([string]$Root) {
+    Test-Path -LiteralPath (Join-Path $Root 'update-policy.txt') -PathType Leaf
 }
 
 function Get-ImeProjectSuffix([string]$Project) {

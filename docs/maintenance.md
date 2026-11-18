@@ -25,11 +25,11 @@ pwsh -NoProfile -File .\scripts\build-release.ps1 -Offline
 
 安裝程式使用 Inno Setup 7.1 或以上。可用 `scoop install extras/inno-setup` 安裝建置工具，然後執行 `pwsh -NoProfile -File .\scripts\build-installer.ps1`。建置使用上游 Cangjie3-Plus 的同一 Git 提交取得 `cj3.txt` 與授權，轉成輸入引擎的 Tab 字典格式。來源修訂寫在資料檔頭。
 
-正式安裝預設每星期日 04:00 由 Windows 工作排程器以 LocalService 執行 `oxide_ime_broker_stageXX.exe --update-public`。它只寫入 `public-updates`。更新週期儲存在 data/update-interval.txt，更新選項儲存在 `data/update-policy.txt`。更新分組各有一份發佈檔案，驗證後以同一磁碟區的重新命名套用。失敗的分組沿用上一版，其他分組可正常更新。GitHub 來源先取得修訂編號，同一來源的所有檔案均從該修訂下載。
+正式安裝預設每星期日 04:00 由 Windows 工作排程器以 LocalService 執行 `oxide_ime_broker_stageXX.exe --update-public`。公用資料及更新結果寫入安裝目錄的 `data/`。更新週期與選項存於安裝根目錄的 `update-interval.txt` 和 `update-policy.txt`。每組資料驗證後原子替換該組的公用檔案，失敗時沿用現有檔案。GitHub 來源先取得修訂編號，同一來源的檔案從同一修訂下載。開發版的公用更新輸出位於 `work/public-updates/`。
 
 - 粵拼更新核對 Rime 字典和 CanCLID 讀音的所有字音配對，處理直接數值權重。字典維持原修訂時可用既有 librime 同音排序，有新字典時依讀音分類、常用排名、權重及字典次序排序。
 - 香港排名沿用 manifest 的粵典、Cifu、香港外字表及中大現有資料版本。中大正式原始統計表尚未確認對應來源，該部分固定使用現有快照。
-- 公用倉頡更新使用 Cangjie3-Plus。發佈至公用快照；使用者自行替換的碼表及附加詞庫優先依 [安裝說明](installation.md) 讀取。
+- 公用倉頡更新使用 Cangjie3-Plus，驗證後替換 `data/cangjie3.dict.yaml`。私人碼表與附加詞庫由登入者的資料目錄讀取。 [安裝說明](installation.md)
 
 日後發行時將 `release-version.txt` 改為下一個版本，再執行建置腳本。亦可傳入 `-Version stage47` 指定產物版本。開發目錄同時有多個版本時，工作列的維護功能採用 Windows 已登記的同一專案版本。「關於」顯示該宿主實際載入的版本。
 
@@ -75,4 +75,4 @@ python .\tests\appcontainer_test.py .\work\fixture-target\release\oxide_ime.dll 
 可加 `-- --skip real_dictionary_matches_observed_rime_candidates` 執行略過專案碼表的 Rust 單元測試。AppContainer 測試使用合成詞條驗證讀取隔離、候選快照及跨程序模式。剪貼簿轉換字典更新方式見 [資料說明](../data/clipboard_s2t/README.md)。舊版內嵌的字型可從 Git 歷史找回，現用版本從 Windows 讀取字型。圖標可執行 `scripts/build-icon.ps1` 重建。
 
 
-沿用 COM 類別、TSF 設定檔、安裝程式 AppId 及 RustIme 事件通道。程式檔安裝在 Program Files 下的 Oxide IME 目錄，升級沿用原有安裝路徑。自訂的私人資料目錄記錄在 `HKCU\Software\RustIme` 的 `DataDirectory`。預設私人資料位於 `%LOCALAPPDATA%\OxideIme\data`。安裝程式以登入者權限複製舊預設位置的自訂詞庫和規則，輸入法也能讀取尚未遷移的舊目錄。
+程式檔安裝在 Program Files 下的 `OxideIME` 目錄，Windows 顯示名稱為 Oxide IME。自訂的私人資料目錄記錄在 `HKCU\Software\RustIme` 的 `DataDirectory`。預設私人資料位於 `%LOCALAPPDATA%\OxideIme\data`。

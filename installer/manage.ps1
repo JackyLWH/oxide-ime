@@ -16,7 +16,7 @@ Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsof
 Import-Module (Join-Path $PSHOME 'Modules\ScheduledTasks\ScheduledTasks.psd1')
 $root = Split-Path -Parent $PSScriptRoot
 $programFiles = [Environment]::GetFolderPath('ProgramFiles')
-if ($root -inotin @((Join-Path $programFiles 'Oxide IME'), (Join-Path $programFiles 'Rust IME'))) {
+if ($root -ine (Join-Path $programFiles 'OxideIME')) {
     throw '找不到有效的 Oxide IME 安裝目錄。'
 }
 $scripts = Join-Path $root 'scripts'
@@ -60,6 +60,6 @@ $enabled = @($Updates.Split(',') | Where-Object { $_ -ne '-' })
 $days = Get-ImeUpdateInterval $config
 Set-ImePublicUpdates $config $release.Broker $enabled $days {
     if ($currentDll) { & (Join-Path $scripts 'update-dll.ps1') -Version $Version }
-    else { & (Join-Path $scripts 'register.ps1') }
+    else { & (Join-Path $scripts 'register.ps1') -Version $Version }
 }
 Stop-ImeBroker

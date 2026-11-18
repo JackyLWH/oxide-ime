@@ -22,7 +22,7 @@ function Allow-SandboxDll([string]$Dll) {
     Set-Acl -LiteralPath $Dll -AclObject $acl
 }
 
-if (Test-Path -LiteralPath (Join-Path $project 'data\update-policy.txt') -PathType Leaf) {
+if (Test-ImeInstalled $project) {
     # 正式安裝用 HKLM Run，讓每個登入者以自己的權限啟動服務。
     $runKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
     $valueName = 'RustImeDictionaryBroker'

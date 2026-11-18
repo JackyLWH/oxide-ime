@@ -1,4 +1,4 @@
-﻿# 公用資料更新的預設值、排程及設定檔，由安裝與維護共用。
+# 公用資料更新的預設值、排程及設定檔，由安裝與維護共用。
 $ImeUpdateGroups = [ordered]@{
     opencc = 'OpenCC 繁轉簡字詞表'
     jyutping = 'Rime Cantonese 粵拼及 CanCLID 讀音'
@@ -15,18 +15,18 @@ $ImeUpdateIntervals = [ordered]@{
 
 function Get-ImeUpdateConfig([string]$Root, [bool]$Installed) {
     $root = [IO.Path]::GetFullPath($Root).TrimEnd('\')
-    $settings = Join-Path $root 'data'
-    $cache = Join-Path $root 'public-updates'
+    $settings = $root
+    $data = Join-Path $root 'data'
     $task = 'RustImePublicData'
     if (-not $Installed) {
         $settings = Join-Path $root 'work'
-        $cache = Join-Path $settings 'public-updates'
+        $data = Join-Path $settings 'public-updates'
         $task += '-' + (Get-ImeProjectSuffix $root)
     }
     [pscustomobject]@{
         Installed = $Installed
         Settings = $settings
-        Cache = $cache
+        Data = $data
         Task = $task
         Outputs = (Join-Path $root 'outputs') + '\'
         Policy = Join-Path $settings 'update-policy.txt'
@@ -90,16 +90,21 @@ function Set-ImePublicUpdates($Config, [string]$Broker, [string[]]$Updates, [int
         [IO.File]::WriteAllText($Config.Policy, ($Updates -join [char]10), [Text.Encoding]::ASCII)
         [IO.File]::WriteAllText($Config.Interval, [string]$Days, [Text.Encoding]::ASCII)
         if ($Config.Installed -and $Updates.Count) {
-            [void][IO.Directory]::CreateDirectory($Config.Cache)
-            $acl = Get-Acl -LiteralPath $Config.Cache
-            foreach ($sid in @('S-1-5-19', 'S-1-15-2-1', 'S-1-15-2-2')) {
-                $rights = if ($sid -eq 'S-1-5-19') { 'Modify' } else { 'ReadAndExecute' }
+            [void][IO.Directory]::CreateDirectory($Config.Data)
+            $acl = Get-Acl -LiteralPath $Config.Data
+            # LocalService 可建立暫存及替換公用檔案。安裝目錄和排程設定不在此 ACL 範圍。
+            $service = [Security.Principal.SecurityIdentifier]::new('S-1-5-19')
+            $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+                $service, 'ReadAndExecute, CreateFiles', 'None', 'None', 'Allow'))
+            $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+                $service, 'Modify', 'ObjectInherit', 'InheritOnly, NoPropagateInherit', 'Allow'))
+            foreach ($sid in @('S-1-15-2-1', 'S-1-15-2-2')) {
                 $rule = [Security.AccessControl.FileSystemAccessRule]::new(
-                    [Security.Principal.SecurityIdentifier]::new($sid), $rights,
+                    [Security.Principal.SecurityIdentifier]::new($sid), 'ReadAndExecute',
                     'ContainerInherit, ObjectInherit', 'None', 'Allow')
                 $acl.SetAccessRule($rule)
             }
-            Set-Acl -LiteralPath $Config.Cache -AclObject $acl
+            Set-Acl -LiteralPath $Config.Data -AclObject $acl
         }
         if ($Updates.Count -and $Days) {
             $action = New-ScheduledTaskAction -Execute $Broker -Argument '--update-public'

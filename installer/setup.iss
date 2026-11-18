@@ -7,8 +7,8 @@ AppId={{D80BB84C-CB47-4AAB-A65D-CE3B93CD1AD3}
 AppName={#AppName}
 AppVersion=0.1.{#Stage}
 VersionInfoVersion=0.1.{#Stage}.0
-DefaultDirName={autopf}\{#AppName}
-UsePreviousAppDir=yes
+DefaultDirName={autopf}\OxideIME
+UsePreviousAppDir=no
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
@@ -31,9 +31,6 @@ ArchiveExtraction=full
 [Languages]
 Name: "zhTW"; MessagesFile: "compiler:Languages\ChineseTraditional.isl"
 
-[Dirs]
-Name: "{app}\public-updates"
-
 [Files]
 Source: "{#Payload}\outputs\{#ArtifactPrefix}_{#Release}.dll"; DestDir: "{app}\outputs"; Flags: onlyifdoesntexist uninsrestartdelete
 Source: "{#Payload}\outputs\{#ArtifactPrefix}_{#Release}_x86.dll"; DestDir: "{app}\outputs"; Flags: onlyifdoesntexist uninsrestartdelete
@@ -49,16 +46,16 @@ Source: "{tmp}\texgyretermes-regular.otf"; DestDir: "{autofonts}"; FontInstall: 
 Source: "{tmp}\TW-Kai.ttf"; DestDir: "{autofonts}"; FontInstall: "全字庫正楷體"; Flags: external skipifsourcedoesntexist onlyifdoesntexist uninsneveruninstall; Check: InstallKai
 
 [UninstallDelete]
-Type: files; Name: "{app}\data\update-policy.txt"
-Type: files; Name: "{app}\data\update-interval.txt"
-Type: files; Name: "{app}\public-updates\opencc.json"
-Type: files; Name: "{app}\public-updates\jyutping.json"
-Type: files; Name: "{app}\public-updates\common-rank.txt"
-Type: files; Name: "{app}\public-updates\cangjie3.dict.yaml"
-Type: files; Name: "{app}\public-updates\last-update.txt"
-Type: files; Name: "{app}\public-updates\.update-lock"
-Type: files; Name: "{app}\public-updates\.publish"
-Type: files; Name: "{app}\public-updates\.download"
+Type: files; Name: "{app}\update-policy.txt"
+Type: files; Name: "{app}\update-interval.txt"
+Type: files; Name: "{app}\data\opencc.json"
+Type: files; Name: "{app}\data\jyutping.json"
+Type: files; Name: "{app}\data\common-rank.txt"
+Type: files; Name: "{app}\data\last-update.txt"
+Type: files; Name: "{app}\data\.update-lock"
+Type: files; Name: "{app}\data\.publish"
+Type: files; Name: "{app}\data\.download"
+Type: dirifempty; Name: "{app}\data"
 
 [Messages]
 FinishedLabel=已完成 Oxide IME 安裝。重新開啟要輸入的程式，按 Win+Space 選 Oxide IME。如未列出，請到 Windows 繁體中文語言選項新增鍵盤。
@@ -96,7 +93,7 @@ var
 begin
   DataPage := CreateInputOptionPage(wpWelcome, '使用者資料目錄',
     '選擇詞庫及模糊音設定的存放位置',
-    '預設儲存於 %LOCALAPPDATA%\OxideIme\data。升級會沿用自訂位置，或複製舊預設目錄的詞庫及規則。勾選後可另選資料夾。',
+    '預設儲存於 %LOCALAPPDATA%\OxideIme\data。勾選後可另選資料夾。',
     False, False);
   DataPage.Add('選擇其他資料目錄');
   SetArrayLength(Keys, 4);
@@ -112,7 +109,7 @@ begin
   UpdatesPage.Add('Rime Cantonese 粵拼及 CanCLID 讀音');
   UpdatesPage.Add('香港常用字及字頻');
   UpdatesPage.Add('Cangjie3-Plus 公用倉頡字庫');
-  if LoadStringsFromFile(AddBackslash(WizardDirValue) + 'data\update-policy.txt', Existing) then begin
+  if LoadStringsFromFile(AddBackslash(WizardDirValue) + 'update-policy.txt', Existing) then begin
     for I := 0 to 3 do
       for J := 0 to GetArrayLength(Existing) - 1 do
         if Trim(Existing[J]) = Keys[I] then UpdatesPage.Values[I] := True;
@@ -206,9 +203,8 @@ var
 begin
   Result := '';
   AppDir := ExpandConstant('{app}');
-  if (CompareText(AppDir, ExpandConstant('{autopf}\Oxide IME')) <> 0) and
-    (CompareText(AppDir, ExpandConstant('{autopf}\Rust IME')) <> 0) then begin
-    Result := '請使用 Program Files 下的 Oxide IME 或原有安裝目錄。';
+  if CompareText(AppDir, ExpandConstant('{autopf}\OxideIME')) <> 0 then begin
+    Result := '請使用 Program Files 下的 OxideIME 安裝目錄。';
     exit;
   end;
   Prefix := AppDir + '\outputs\';
@@ -277,11 +273,11 @@ begin
       SuppressibleMsgBox(InstallError, mbError, MB_OK, IDOK);
       exit;
     end;
-    if not RunUserDataAction('InitializeData') then
-      Log('未能初始化新的預設資料目錄，輸入法會沿用可用的資料位置。');
     if (not WizardSilent) and DataPage.Values[0] then
       if not RunUserDataAction('SelectData') then
         SuppressibleMsgBox('未能套用新資料目錄，會沿用目前的資料目錄。', mbInformation, MB_OK, IDOK);
+    if not RunUserDataAction('InitializeData') then
+      Log('未能建立私人資料目錄。');
     if not ExecAsOriginalUser(ExpandConstant('{app}\outputs\{#Broker}'), '',
       ExpandConstant('{app}'), SW_HIDE, ewNoWait, Code) then
       Log('字庫服務會在下一次登入時啟動。');
