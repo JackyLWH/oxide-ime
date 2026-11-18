@@ -186,7 +186,7 @@ struct Converter {
 
 struct Rules {
     entries: HashMap<String, String>,
-    max_chars: usize,
+    max_chars: HashMap<char, usize>,
 }
 
 impl Converter {
@@ -200,11 +200,14 @@ impl Converter {
                     }
                 }
             }
-            let max_chars = entries
-                .keys()
-                .map(|key| key.chars().count())
-                .max()
-                .unwrap_or(0);
+            let mut max_chars = HashMap::<char, usize>::new();
+            for key in entries.keys() {
+                let mut chars = key.chars();
+                let first = chars.next().expect("詞條必須有字首");
+                let length = chars.count() + 1;
+                let maximum = max_chars.entry(first).or_default();
+                *maximum = (*maximum).max(length);
+            }
             Rules { entries, max_chars }
         });
         Self { groups }
@@ -213,8 +216,10 @@ impl Converter {
     fn convert(&self, text: &str) -> String {
         replace_prefixes(text, |rest| {
             // 私人詞表優先；當中相符的短詞也優先於標準詞表的長詞。
+            let first = rest.chars().next()?;
             self.groups.iter().find_map(|group| {
-                longest_prefix(rest, group.max_chars, |prefix| {
+                let max_chars = *group.max_chars.get(&first)?;
+                longest_prefix(rest, max_chars, |prefix| {
                     group.entries.get(prefix).map(String::as_str)
                 })
             })

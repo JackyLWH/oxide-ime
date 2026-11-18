@@ -38,3 +38,7 @@ Windows 安裝程式及開發註冊腳本會登錄兩個 ETW 事件記錄通道�
 相容性修正在第一個 TSF 編輯工作階段清除並結束字根組字，再以 `InsertTextAtSelection` 整段插入原本的選字內容，並指定 `TF_IAS_NO_DEFAULT_COMPOSITION`。這讓 Chromium 以普通文字插入傳遞多行文字。每次選字只提交一次完整內容。補充平面字元、原有換行及標點皆沿用原字串。測試亦覆蓋宿主拒絕寫入時還原原先選取的文字。
 
 介面參考可查閱 [Microsoft TSF 的插入旗標](https://learn.microsoft.com/en-us/windows/win32/tsf/tf-ias--constants)、[Chromium 的 TSF 文字儲存實作](https://chromium.googlesource.com/chromium/src/+/HEAD/ui/base/ime/win/tsf_text_store.cc) 及 [ProseMirror 的 DOM 變更處理](https://github.com/ProseMirror/prosemirror-view/blob/master/src/domchange.ts)。
+
+## 剪貼簿長文
+
+從 stage39 起，輸入完整的 `zv` 才讀取剪貼簿。Notepad++ 的多行候選使用單次 TSF 範圍替換。任何宿主的 TSF 編輯工作階段耗時達 250 毫秒，都可在一般通道查看 `elapsed_ms`。

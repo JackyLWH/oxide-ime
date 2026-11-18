@@ -993,6 +993,7 @@ unsafe fn request_edit(
 ) -> Option<Option<Rect>> {
     if let Edit::Commit(text) = edit {
         if text.contains(['\n', '\r'])
+            && !is_notepad_plus_plus()
             && (*service).composition.context() == context
             && !context.is_null()
         {
@@ -1032,6 +1033,17 @@ unsafe fn request_edit(
         return request_edit_session(service, context, Edit::Commit(text));
     }
     request_edit_session(service, context, edit)
+}
+
+// Scintilla 可原樣替換組字範圍；單次編輯避免額外的文字更新。
+fn is_notepad_plus_plus() -> bool {
+    static MATCHES: OnceLock<bool> = OnceLock::new();
+    *MATCHES.get_or_init(|| {
+        std::env::current_exe().ok().is_some_and(|path| {
+            path.file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("notepad++.exe"))
+        })
+    })
 }
 
 unsafe fn request_edit_session(
@@ -1085,9 +1097,15 @@ unsafe fn request_edit_session(
     let anchor = (*session).anchor;
     ffi::release(session.cast());
     let ok = hr >= 0 && result >= 0;
+    let elapsed = started.elapsed();
+    let slow = elapsed.as_millis() >= 250;
     if ok || FAILED_EDIT.ready() {
         diagnostics::event(
-            if ok { Level::Detail } else { Level::Warning },
+            if ok && !slow {
+                Level::Detail
+            } else {
+                Level::Warning
+            },
             "edit",
             operation,
             &[
@@ -1095,7 +1113,7 @@ unsafe fn request_edit_session(
                 ("request_hr", diagnostics::hresult(hr)),
                 ("session_hr", diagnostics::hresult(result)),
                 ("anchor", i64::from(anchor.is_some())),
-                ("elapsed_ms", diagnostics::millis(started.elapsed())),
+                ("elapsed_ms", diagnostics::millis(elapsed)),
             ],
         );
     }

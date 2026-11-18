@@ -988,7 +988,7 @@ impl Session {
             Command::Time => (self.command_provider.time(), "時間"),
             Command::Date => (self.command_provider.date(), "日期"),
             Command::ClipboardRaw | Command::ClipboardConverted => {
-                if self.punctuation.is_some() {
+                if raw != command.code() || self.punctuation.is_some() {
                     return None;
                 }
                 let snapshot = self

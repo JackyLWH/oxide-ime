@@ -8,7 +8,7 @@
 
 ## 安裝與更新
 
-在 x64 Windows 執行 `outputs/RustIme-Setup-stage38.exe`。安裝程式會註冊 x64 和 x86 文字服務，附帶上游 Cangjie3-Plus 公用字庫。可分別選擇每週更新 OpenCC、粵拼、香港常用字及倉頡，亦可選擇下載缺少的 TeX Gyre Termes 或 TW-Kai。操作步驟見 [安裝及使用](docs/installation.md)。
+在 x64 Windows 執行 `outputs/RustIme-Setup-stage39.exe`。安裝程式會註冊 x64 和 x86 文字服務，附帶上游 Cangjie3-Plus 公用字庫。可分別選擇每週更新 OpenCC、粵拼、香港常用字及倉頡，亦可選擇下載缺少的 TeX Gyre Termes 或 TW-Kai。操作步驟見 [安裝及使用](docs/installation.md)。
 
 ### 開發環境註冊
 
