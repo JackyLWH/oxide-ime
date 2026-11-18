@@ -10,6 +10,38 @@ $ErrorActionPreference = 'Stop'
 $release = Get-ImeRelease $Version
 $project = [IO.Path]::GetFullPath($release.Project).TrimEnd('\')
 $outputs = $release.Outputs
+function Allow-SandboxDll([string]$Dll) {
+    $acl = Get-Acl -LiteralPath $Dll
+    foreach ($sid in @('S-1-15-2-1', 'S-1-15-2-2')) {
+        $rule = [Security.AccessControl.FileSystemAccessRule]::new(
+            [Security.Principal.SecurityIdentifier]::new($sid),
+            [Security.AccessControl.FileSystemRights]::ReadAndExecute,
+            [Security.AccessControl.AccessControlType]::Allow)
+        $acl.SetAccessRule($rule)
+    }
+    Set-Acl -LiteralPath $Dll -AclObject $acl
+}
+
+if (Test-Path -LiteralPath (Join-Path $project 'data\update-policy.txt') -PathType Leaf) {
+    # 正式安裝用 HKLM Run，讓每個登入者以自己的權限啟動服務。
+    $runKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
+    $valueName = 'RustImeDictionaryBroker'
+    $current = (Get-Item -LiteralPath $runKey).GetValue($valueName)
+    $pattern = '^"' + [regex]::Escape($outputs + '\') + 'rust_ime_broker_stage[1-9][0-9]{0,2}\.exe"$'
+    if ($current -and $current -notmatch $pattern) {
+        throw '現有 Rust IME 登入項目位於其他目錄。'
+    }
+    if ($Action -eq 'Disable') {
+        if ($current) { Remove-ItemProperty -LiteralPath $runKey -Name $valueName }
+    } else {
+        if (-not (Test-Path -LiteralPath $release.Broker -PathType Leaf)) { throw '找不到字庫服務。' }
+        Allow-SandboxDll $release.Dll
+        Allow-SandboxDll $release.DllX86
+        New-ItemProperty -LiteralPath $runKey -Name $valueName -PropertyType String -Value ('"{0}"' -f $release.Broker) -Force | Out-Null
+    }
+    return
+}
+
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $hasher = [Security.Cryptography.SHA256]::Create()
 try {
@@ -68,7 +100,7 @@ if ($Action -eq 'Disable') {
 
 $dlls = @($release.Dll, $release.DllX86)
 $broker = $release.Broker
-foreach ($file in @($dlls + $broker + (Join-Path $project 'data\cangjie3.dict.yaml') + (Join-Path $project 'data\cangjie3_custom.dict.yaml'))) {
+foreach ($file in @($dlls + $broker)) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "缺少所需檔案：$file" }
 }
 
@@ -86,15 +118,7 @@ function Wait-Broker([string]$Executable, [bool]$WithPrivate) {
 try {
     foreach ($dll in $dlls) {
         $oldAcls[$dll] = Get-Acl -LiteralPath $dll
-        $acl = Get-Acl -LiteralPath $dll
-        foreach ($sid in @('S-1-15-2-1', 'S-1-15-2-2')) {
-            $rule = [Security.AccessControl.FileSystemAccessRule]::new(
-                [Security.Principal.SecurityIdentifier]::new($sid),
-                [Security.AccessControl.FileSystemRights]::ReadAndExecute,
-                [Security.AccessControl.AccessControlType]::Allow)
-            $acl.AddAccessRule($rule)
-        }
-        Set-Acl -LiteralPath $dll -AclObject $acl
+        Allow-SandboxDll $dll
     }
     if ($oldWasRunning) {
         Stop-ScheduledTask -TaskName $taskName
@@ -140,4 +164,4 @@ try {
     if ($rollbackErrors.Count) { throw "設定失敗：$($failure.Exception.Message)；回復失敗：$($rollbackErrors -join '；')" }
     throw $failure
 }
-Write-Host '已設定沙盒 DLL 讀取權限及登入後啟動的字庫服務。新版由各沙盒應用個別授權。'
+Write-Host '已設定沙盒 DLL 讀取權限及登入後啟動的字庫服務。'
