@@ -1,4 +1,4 @@
-# Rust IME 事件記錄及問題排查
+# Oxide IME 事件記錄及問題排查
 
 Windows 安裝程式及開發註冊腳本會登錄兩個 ETW 事件記錄通道。每個通道可循環保留最多 4 MiB。輸入法透過 Windows API 發送本機事件，適用於不同程序內載入的 x64／x86 DLL、字庫服務與排程更新程序。可在事件檢視器的「應用程式及服務記錄」開啟，也可用下方指令讀取。
 
@@ -37,6 +37,8 @@ Windows 安裝程式及開發註冊腳本會登錄兩個 ETW 事件記錄通道�
 
 相容性修正在第一個 TSF 編輯工作階段清除並結束字根組字，再以 `InsertTextAtSelection` 整段插入原本的選字內容，並指定 `TF_IAS_NO_DEFAULT_COMPOSITION`。這讓 Chromium 以普通文字插入傳遞多行文字。每次選字只提交一次完整內容。補充平面字元、原有換行及標點皆沿用原字串。測試亦覆蓋宿主拒絕寫入時還原原先選取的文字。
 
+stage42 在多行文字提交後以另一個 TSF 編輯工作階段核對游標。若宿主在釋放前一個編輯鎖後將游標放回剛插入的範圍，輸入法會再次將游標置於該範圍的末端。事件 edit/confirm_inserted_caret 記錄 Windows 的結果碼。
+
 介面參考可查閱 [Microsoft TSF 的插入旗標](https://learn.microsoft.com/en-us/windows/win32/tsf/tf-ias--constants)、[Chromium 的 TSF 文字儲存實作](https://chromium.googlesource.com/chromium/src/+/HEAD/ui/base/ime/win/tsf_text_store.cc) 及 [ProseMirror 的 DOM 變更處理](https://github.com/ProseMirror/prosemirror-view/blob/master/src/domchange.ts)。
 
 ## 剪貼簿長文
@@ -45,7 +47,7 @@ stage40 在 `z` 產生剪貼簿候選時便讀取並轉換文字，續輸入 `v`
 
 Notepad++ 8.9.9.1 的 Scintilla 在 TSF 編輯工作階段釋放後，逐字處理 Windows 送出的 IME 結果。以 26,955 個 Unicode 字元、70 個換行的合成文字測試，stage39 在啟用自動換行時花了約 152 秒處理該結果。[Notepad++ 的 Scintilla 實作](https://github.com/notepad-plus-plus/notepad-plus-plus/blob/v8.9.9.1/scintilla/win32/ScintillaWin.cxx#L1522-L1534)
 
-自 stage40 起，長文批量寫入只適用於頂層視窗類別為 `Notepad++`、當前執行緒焦點為 `Scintilla` 的編輯區，且須符合 UTF-8、視窗式 IME、單一一般選取範圍等條件。至少 1,024 位元組的剪貼簿候選會先結束 TSF 組字，再由 `SCI_REPLACESEL` 寫入或取代選取範圍。其他宿主及編輯情況使用 TSF。詳細通道的 `edit/scintilla_replace` 記下批量寫入耗時、長度及長度檢查結果。批量寫入或 TSF 編輯工作階段耗時達 250 毫秒時，也可在一般通道查閱 `elapsed_ms`。[Scintilla 編輯介面](https://scintilla.org/ScintillaDoc.html#SCI_REPLACESEL)
+長文批量寫入適用於頂層視窗類別為 `Notepad++`、當前執行緒焦點為 `Scintilla` 的編輯區，且須符合 UTF-8、視窗式 IME、單一一般選取範圍等條件。至少 1,024 個 UTF-8 位元組的剪貼簿及自訂字庫候選會先結束 TSF 組字，再由 `SCI_REPLACESEL` 寫入或取代選取範圍。其他宿主及編輯情況使用 TSF。詳細通道的 `edit/scintilla_replace` 記下批量寫入耗時、長度及長度檢查結果。批量寫入或 TSF 編輯工作階段耗時達 250 毫秒時，也可在一般通道查閱 `elapsed_ms`。[Scintilla 編輯介面](https://scintilla.org/ScintillaDoc.html#SCI_REPLACESEL)
 
 同一份合成文字覆蓋原文插入及轉換後取代選取文字。實測批量寫入約 10 至 25 毫秒，全文逐位元組相符，兩種操作均可用一次 `Ctrl+Z` 還原。合成剪貼簿的測試亦確認 `z` 首次轉換約 20 至 31 毫秒，`v` 沿用同份快照。
 

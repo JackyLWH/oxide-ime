@@ -18,6 +18,7 @@ struct Entry {
     code: String,
     text: String,
     allowed_in_hong_kong: bool,
+    custom: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +63,7 @@ impl Dictionary {
                         code: command.code().to_owned(),
                         text: marker.to_owned(),
                         allowed_in_hong_kong: true,
+                        custom: false,
                     });
                 }
             }
@@ -106,6 +108,7 @@ impl Dictionary {
                     code: code.to_owned(),
                     text: text.to_owned(),
                     allowed_in_hong_kong: allowed_text(text),
+                    custom: table > 0,
                 });
             }
             if !in_body {
@@ -217,6 +220,10 @@ impl Dictionary {
 
     pub(crate) fn command(&self, item: DictionaryMatch) -> Option<Command> {
         Command::from_marker(&self.entries[item.entry].text)
+    }
+
+    pub(crate) fn is_custom(&self, item: DictionaryMatch) -> bool {
+        self.entries[item.entry].custom
     }
 
     pub(crate) fn reverse(&self, text: &str) -> String {

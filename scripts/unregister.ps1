@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'x86-registry.ps1')
 $server = 'HKLM:\SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\InprocServer32'
-if (-not (Test-Path -LiteralPath $server)) { throw '找不到 rust-ime 的 COM 註冊。' }
+if (-not (Test-Path -LiteralPath $server)) { throw '找不到 Oxide IME 的 COM 註冊。' }
 $dll = (Get-Item -LiteralPath $server).GetValue('')
 $outputs = [IO.Path]::GetFullPath((Join-Path (Split-Path $PSScriptRoot -Parent) 'outputs')) + [IO.Path]::DirectorySeparatorChar
 if (-not $dll -or -not [IO.Path]::GetFullPath($dll).StartsWith($outputs, [StringComparison]::OrdinalIgnoreCase)) {
@@ -42,4 +42,12 @@ if (Test-Path -LiteralPath $userServer) {
 }
 try { & (Join-Path $PSScriptRoot 'sandbox-broker.ps1') -Action Disable }
 catch { throw "輸入法已解除註冊，但沙盒服務未能停用：$($_.Exception.Message)" }
+$updateScript = Join-Path $PSScriptRoot 'public-updates.ps1'
+$root = Split-Path $PSScriptRoot -Parent
+if ((Test-Path -LiteralPath $updateScript -PathType Leaf) -and
+    -not (Test-Path -LiteralPath (Join-Path $root 'data\update-policy.txt') -PathType Leaf)) {
+    . (Join-Path $PSScriptRoot 'release-info.ps1')
+    . $updateScript
+    Remove-ImeUpdateTask (Get-ImeUpdateConfig $root $false)
+}
 Write-Host '解除註冊成功；關閉使用過輸入法的應用程式後，Windows 才會釋放 DLL。'

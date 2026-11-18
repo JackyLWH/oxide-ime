@@ -23,6 +23,7 @@ struct ActiveComposition {
 
 pub(crate) struct CompositionState {
     active: Option<ActiveComposition>,
+    inserted: Option<ComPtr>,
     display_atom: u32,
 }
 
@@ -30,6 +31,7 @@ impl CompositionState {
     pub(crate) fn new() -> Self {
         Self {
             active: None,
+            inserted: None,
             display_atom: 0,
         }
     }
@@ -46,6 +48,10 @@ impl CompositionState {
 
     pub(crate) fn original(&self) -> Option<Arc<[u16]>> {
         self.active.as_ref().map(|active| active.original.clone())
+    }
+
+    pub(crate) fn forget_inserted_range(&mut self) {
+        self.inserted.take();
     }
 
     fn object(&self) -> Raw {
@@ -199,7 +205,7 @@ unsafe fn insert_at_selection(
     encoded: &[u16],
     flags: u32,
     trace: Option<u32>,
-) -> Result<Option<Rect>, HResult> {
+) -> Result<Option<ComPtr>, HResult> {
     let insert = ComPtr::query(context, &ffi::IID_ITfInsertAtSelection)?;
     let length = i32::try_from(encoded.len()).map_err(|_| ffi::E_FAIL)?;
     let mut range = ptr::null_mut();
@@ -218,15 +224,19 @@ unsafe fn insert_at_selection(
         return Err(hr);
     }
     // 寫入已成功；後續調整插入點失敗時不能把按鍵交回應用程式再輸入一次。
-    if let Ok(range) = ComPtr::from_out(hr, range) {
+    let range = ComPtr::from_out(hr, range).ok();
+    if let Some(range) = range.as_ref() {
         if let Some(edit_id) = trace {
             inspect_write(range.as_raw(), cookie, encoded, edit_id);
         }
         if let Some(caret) = caret_at_end(range.as_raw(), cookie) {
-            set_caret(context, cookie, caret.as_raw());
+            let hr = set_caret(context, cookie, caret.as_raw());
+            if hr < 0 {
+                diagnostics::result("edit", "set_inserted_caret", hr);
+            }
         }
     }
-    Ok(None)
+    Ok(range)
 }
 
 unsafe fn attribute_property(context: Raw) -> Result<ComPtr, HResult> {
@@ -307,13 +317,41 @@ unsafe fn caret_at_end(range: Raw, cookie: u32) -> Option<ComPtr> {
     (hr >= 0).then_some(caret)
 }
 
-unsafe fn set_caret(context: Raw, cookie: u32, caret: Raw) {
+unsafe fn set_caret(context: Raw, cookie: u32, caret: Raw) -> HResult {
     let selection = Selection {
         range: caret,
         active_end: 0,
         interim: 0,
     };
-    let _ = (ffi::vtable::<ContextFullVtbl>(context).set_selection)(context, cookie, 1, &selection);
+    (ffi::vtable::<ContextFullVtbl>(context).set_selection)(context, cookie, 1, &selection)
+}
+
+unsafe fn confirm_multiline_caret(context: Raw, cookie: u32, inserted: Raw) -> Result<(), HResult> {
+    let selection = selection_range(context, cookie)?;
+    let raw = selection.as_raw();
+    let vtbl = ffi::vtable::<RangeVtbl>(raw);
+    let mut collapsed = 0;
+    let mut start = 0;
+    let mut end = 0;
+    if (vtbl.is_empty)(raw, cookie, &mut collapsed) < 0
+        || collapsed == 0
+        || (vtbl.compare_start)(raw, cookie, inserted, 0, &mut start) < 0
+        || (vtbl.compare_start)(raw, cookie, inserted, 1, &mut end) < 0
+        || start < 0
+        || end >= 0
+    {
+        return Ok(());
+    }
+    // 有些宿主在前一次編輯鎖釋放後才更新游標。只修正仍在本次
+    // 插入範圍內的單一插入點，保留宿主在範圍之外的新選取。
+    let caret = caret_at_end(inserted, cookie).ok_or(ffi::E_FAIL)?;
+    let hr = set_caret(context, cookie, caret.as_raw());
+    diagnostics::result("edit", "confirm_inserted_caret", hr);
+    if hr < 0 {
+        Err(hr)
+    } else {
+        Ok(())
+    }
 }
 
 unsafe fn text_anchor(context: Raw, cookie: u32, caret: Raw) -> Option<Rect> {
@@ -454,13 +492,23 @@ pub(crate) unsafe fn apply(
             } else {
                 0
             };
-            insert_at_selection(
+            let inserted = insert_at_selection(
                 context,
                 cookie,
                 &encoded,
                 flags,
                 diagnostics::detailed().then_some(trace_id),
-            )
+            )?;
+            if flags == ffi::TF_IAS_NO_DEFAULT_COMPOSITION && !(*state).is_active() {
+                (*state).inserted = inserted;
+            }
+            Ok(None)
+        }
+        Edit::ConfirmMultilineCaret => {
+            if let Some(inserted) = (*state).inserted.take().filter(|_| !(*state).is_active()) {
+                confirm_multiline_caret(context, cookie, inserted.as_raw())?;
+            }
+            Ok(None)
         }
         Edit::RestoreSelection(original) => {
             if (*state).is_active() {
@@ -473,6 +521,7 @@ pub(crate) unsafe fn apply(
                 ffi::TF_IAS_NO_DEFAULT_COMPOSITION,
                 None,
             )
+            .map(|_| None)
         }
         Edit::Preedit(text) => {
             let fresh = !(*state).is_active();
@@ -506,7 +555,7 @@ pub(crate) unsafe fn apply(
             }
             Ok(None)
         }
-        Edit::Commit(text) | Edit::CommitClipboard(text) => {
+        Edit::Commit(text) | Edit::CommitCandidate(text) => {
             if !(*state).is_active() {
                 return Err(ffi::E_UNEXPECTED);
             }

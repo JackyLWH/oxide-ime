@@ -27,9 +27,9 @@ if (Test-Path -LiteralPath (Join-Path $project 'data\update-policy.txt') -PathTy
     $runKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
     $valueName = 'RustImeDictionaryBroker'
     $current = (Get-Item -LiteralPath $runKey).GetValue($valueName)
-    $pattern = '^"' + [regex]::Escape($outputs + '\') + 'rust_ime_broker_stage[1-9][0-9]{0,2}\.exe"$'
+    $pattern = '^"' + [regex]::Escape($outputs + '\') + '(?:rust|oxide)_ime_broker_stage[1-9][0-9]{0,2}\.exe"$'
     if ($current -and $current -notmatch $pattern) {
-        throw '現有 Rust IME 登入項目位於其他目錄。'
+        throw '現有 Oxide IME 登入項目位於其他目錄。'
     }
     if ($Action -eq 'Disable') {
         if ($current) { Remove-ItemProperty -LiteralPath $runKey -Name $valueName }
@@ -43,11 +43,7 @@ if (Test-Path -LiteralPath (Join-Path $project 'data\update-policy.txt') -PathTy
 }
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-$hasher = [Security.Cryptography.SHA256]::Create()
-try {
-    $hash = $hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($project.ToLowerInvariant()))
-} finally { $hasher.Dispose() }
-$taskName = 'RustIME-' + [BitConverter]::ToString($hash, 0, 8).Replace('-', '')
+$taskName = 'RustIME-' + (Get-ImeProjectSuffix $project)
 $oldTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
 $oldWasRunning = $oldTask -and $oldTask.State -eq 'Running'
 $oldXml = $null
@@ -56,7 +52,7 @@ if ($oldTask) {
     $expectedRoot = [IO.Path]::GetFullPath($outputs) + [IO.Path]::DirectorySeparatorChar
     if ($actions.Count -ne 1 -or -not $actions[0].Execute -or
         -not [IO.Path]::GetFullPath($actions[0].Execute).StartsWith($expectedRoot, [StringComparison]::OrdinalIgnoreCase) -or
-        [IO.Path]::GetFileName($actions[0].Execute) -notmatch '^rust_ime_broker_stage[1-9][0-9]{0,2}\.exe$' -or
+        [IO.Path]::GetFileName($actions[0].Execute) -notmatch '^(?:rust|oxide)_ime_broker_stage[1-9][0-9]{0,2}\.exe$' -or
         ($actions[0].Arguments -and $actions[0].Arguments -ne '--include-private')) {
         throw '同名排程不屬於此專案，未更改。'
     }
@@ -132,7 +128,7 @@ try {
         -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
     $registered = $true
     Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger $trigger `
-        -Principal $principal -Settings $settings -Description 'Rust IME 本機沙盒查字服務' -Force | Out-Null
+        -Principal $principal -Settings $settings -Description 'Oxide IME 本機沙盒查字服務' -Force | Out-Null
     Start-ScheduledTask -TaskName $taskName
     if (-not (Wait-Broker $broker $false)) { throw '字庫服務未能啟動或回應。' }
 } catch {

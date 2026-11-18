@@ -4,20 +4,21 @@ $root = Split-Path $PSScriptRoot -Parent
 $release = Get-ImeRelease
 $fixture = Join-Path $root 'work\update-fixture'
 New-Item -ItemType Directory -Force -Path (Join-Path $fixture 'outputs'), (Join-Path $fixture 'scripts') | Out-Null
-foreach ($name in @('rust_ime_stage99.dll', 'rust_ime_stage99_x86.dll')) {
+foreach ($name in @('oxide_ime_stage99.dll', 'oxide_ime_stage99_x86.dll')) {
     $path = Join-Path $fixture "outputs\$name"
     if (Test-Path -LiteralPath $path) { Microsoft.PowerShell.Management\Remove-Item -LiteralPath $path -Force }
 }
 Set-Content -LiteralPath (Join-Path $fixture 'outputs\rust_ime_current.dll') -Value 'test' -Encoding utf8
 foreach ($stage in 2..$release.Stage) {
-    Set-Content -LiteralPath (Join-Path $fixture "outputs\rust_ime_stage$stage.dll") -Value 'test' -Encoding utf8
+    $version = Get-ImeRelease "stage$stage"
+    Set-Content -LiteralPath (Join-Path $fixture "outputs\$([IO.Path]::GetFileName($version.Dll))") -Value 'test' -Encoding utf8
     if ($stage -ge 14) {
-        Set-Content -LiteralPath (Join-Path $fixture "outputs\rust_ime_stage${stage}_x86.dll") -Value 'test' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $fixture "outputs\$([IO.Path]::GetFileName($version.DllX86))") -Value 'test' -Encoding utf8
     }
 }
 $global:fakeOld = Join-Path $fixture 'outputs\rust_ime_stage2.dll'
-$global:fakeNew = Join-Path $fixture "outputs\rust_ime_$($release.Version).dll"
-$global:fakeNewX86 = Join-Path $fixture "outputs\rust_ime_$($release.Version)_x86.dll"
+$global:fakeNew = Join-Path $fixture "outputs\$([IO.Path]::GetFileName($release.Dll))"
+$global:fakeNewX86 = Join-Path $fixture "outputs\$([IO.Path]::GetFileName($release.DllX86))"
 $global:fakeSandbox = $null
 $global:failSandbox = $false
 $global:fakeX86 = $null
@@ -26,6 +27,7 @@ $global:fakeStage7 = Join-Path $fixture 'outputs\rust_ime_stage7.dll'
 $global:fakePrevious = Join-Path $fixture 'outputs\rust_ime_stage6.dll'
 $global:fakeServer = $global:fakeOld
 $global:fakeIcon = $global:fakeOld
+$global:fakeDescription = (Get-ImeRelease stage41).Name
 $global:failIconOnce = $false
 $global:failTrayOnce = $false
 $global:failUiOnce = $false
@@ -69,7 +71,7 @@ function Resolve-Path {
 }
 function Get-ItemProperty {
     param($LiteralPath, $Name)
-    [pscustomobject]@{ IconFile = $global:fakeIcon }
+    [pscustomobject]@{ IconFile = $global:fakeIcon; Description = $global:fakeDescription }
 }
 function Set-Item {
     param($LiteralPath, $Value)
@@ -77,6 +79,7 @@ function Set-Item {
 }
 function Set-ItemProperty {
     param($LiteralPath, $Name, $Value)
+    if ($Name -eq 'Description') { $global:fakeDescription = $Value; return }
     if ($global:failIconOnce) { $global:failIconOnce = $false; throw 'simulated write failure' }
     $global:fakeIcon = $Value
 }
@@ -132,6 +135,7 @@ if ($global:fakeServer -ne $global:fakeNew -or $global:fakeIcon -ne $global:fake
     throw '成功路徑未更新兩個指向。'
 }
 if ($global:fakeX86 -ne $global:fakeNewX86) { throw '成功路徑未更新 32 位元 COM 指向。' }
+if ($global:fakeDescription -cne $release.Name) { throw '成功路徑未更新 Windows 輸入法名稱。' }
 if ($global:fakeUserExists) { throw '成功路徑未清理舊版使用者覆寫。' }
 if (-not $global:fakeTrayExists) { throw '更新後未啟用輸入指示器類別。' }
 if (-not $global:fakeUiExists) { throw '更新後未啟用 UIElement 類別。' }
@@ -143,19 +147,20 @@ catch { if ($_.Exception.Message -notmatch '找不到版本檔案') { throw } }
 if ($global:fakeServer -ne $global:fakeNew -or $global:fakeX86 -ne $global:fakeNewX86) {
     throw '缺少版本檔案時不應更改登錄。'
 }
-Set-Content -LiteralPath (Join-Path $fixture 'outputs\rust_ime_stage99.dll') -Value 'test' -Encoding utf8
+Set-Content -LiteralPath (Join-Path $fixture 'outputs\oxide_ime_stage99.dll') -Value 'test' -Encoding utf8
 try { & $copy -Version stage99; throw '缺少 32 位元版本檔案未被拒絕。' }
-catch { if ($_.Exception.Message -notmatch 'rust_ime_stage99_x86.dll') { throw } }
+catch { if ($_.Exception.Message -notmatch 'oxide_ime_stage99_x86.dll') { throw } }
 if ($global:fakeServer -ne $global:fakeNew -or $global:fakeX86 -ne $global:fakeNewX86) {
     throw '缺少 32 位元版本檔案時不應更改登錄。'
 }
-Set-Content -LiteralPath (Join-Path $fixture 'outputs\rust_ime_stage99_x86.dll') -Value 'test' -Encoding utf8
+Set-Content -LiteralPath (Join-Path $fixture 'outputs\oxide_ime_stage99_x86.dll') -Value 'test' -Encoding utf8
 & $copy -Version stage99
-if ($global:fakeX86 -ne (Join-Path $fixture 'outputs\rust_ime_stage99_x86.dll') -or $global:fakeSandbox -ne 'stage99') {
+if ($global:fakeX86 -ne (Join-Path $fixture 'outputs\oxide_ime_stage99_x86.dll') -or $global:fakeSandbox -ne 'stage99') {
     throw '提供新版本檔案後應支援切換 32 位元 DLL。'
 }
 & $copy
 & $copy -Version stage18
+if ($global:fakeDescription -cne (Get-ImeRelease stage18).Name) { throw '回退時未恢復舊名稱。' }
 if (-not $global:fakeDisplayExists -or $global:fakeX86 -ne (Join-Path $fixture 'outputs\rust_ime_stage18_x86.dll') -or $global:fakeSandbox) { throw '回退 stage18 時應停用沙盒服務、保留顯示屬性並更新 32 位元 DLL。' }
 & $copy
 $global:failIconOnce = $true

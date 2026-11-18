@@ -7,6 +7,7 @@ pub(crate) mod ffi;
 mod font;
 mod gdi;
 mod language_bar;
+mod maintenance;
 pub(crate) mod registration;
 pub(crate) mod service;
 mod ui_element;

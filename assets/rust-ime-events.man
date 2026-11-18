@@ -47,12 +47,12 @@
   <localization>
     <resources culture="en-US">
       <stringTable>
-        <string id="EventMessage" value="Rust IME %1 (%2), %3.%4, %5" />
+        <string id="EventMessage" value="Oxide IME %1 (%2), %3.%4, %5" />
       </stringTable>
     </resources>
     <resources culture="zh-TW">
       <stringTable>
-        <string id="EventMessage" value="Rust IME %1（%2） %3.%4 %5" />
+        <string id="EventMessage" value="Oxide IME %1（%2） %3.%4 %5" />
       </stringTable>
     </resources>
   </localization>

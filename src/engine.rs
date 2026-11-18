@@ -73,9 +73,10 @@ pub(crate) enum Edit {
     Inspect,
     Preedit(String),
     Commit(String),
-    CommitClipboard(String),
+    CommitCandidate(String),
     /// TSF 在獨立編輯工作階段結束預編輯，供下一個工作階段插入多行文字。
     PrepareMultiline,
+    ConfirmMultilineCaret,
     /// 多行提交失敗時，以宿主原有的 UTF-16 還原組字前的選取內容。
     RestoreSelection(Arc<[u16]>),
     Insert(String),
@@ -716,18 +717,19 @@ impl Session {
 
     fn commit_index(&mut self, index: usize) -> Outcome {
         let mut text = self.selected_punctuation().to_owned();
-        let mut clipboard = false;
+        let mut batch_candidate = false;
         if let Some(punctuation) = self.punctuation_candidates() {
             text = punctuation.choices[index].to_owned();
         } else {
             let item = &self.matches[index];
-            clipboard = matches!(
-                item,
+            batch_candidate = match item {
+                Match::Local(item) => self.local_dictionary().is_custom(*item),
                 Match::Generated {
                     command: Command::ClipboardRaw | Command::ClipboardConverted,
                     ..
-                }
-            );
+                } => true,
+                _ => false,
+            };
             match item {
                 Match::Local(_) | Match::Homophone { .. } | Match::Generated { .. } => {
                     text.push_str(&self.match_text(item))
@@ -745,8 +747,8 @@ impl Session {
             }
         }
         self.clear();
-        Outcome::handled(if clipboard {
-            Edit::CommitClipboard(text)
+        Outcome::handled(if batch_candidate {
+            Edit::CommitCandidate(text)
         } else {
             Edit::Commit(text)
         })

@@ -303,7 +303,18 @@ pub(super) fn run(root: &Path) -> Result<(), String> {
         ("ranking", "常用字及字頻", ranking::update),
         ("cangjie", "倉頡", cangjie),
     ];
-    let config = fs::read_to_string(root.join("data/update-policy.txt")).map_err(message)?;
+    let config = match fs::read_to_string(
+        crate::project_files::update_settings(root).join("update-policy.txt"),
+    ) {
+        Ok(config) => config,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && !crate::project_files::installed(root) =>
+        {
+            "opencc\njyutping\nranking".into()
+        }
+        Err(error) => return Err(message(error)),
+    };
     let active: HashSet<&str> = config.split_ascii_whitespace().collect();
     if !active
         .iter()
@@ -311,7 +322,7 @@ pub(super) fn run(root: &Path) -> Result<(), String> {
     {
         return Err("公用資料更新選項無效".into());
     }
-    let folder = root.join(public_data::DIRECTORY);
+    let folder = crate::project_files::public_updates(root);
     let _lock = exclusive(&folder)?;
     let download = Download::new(&folder)?;
     let timestamp = SystemTime::now()

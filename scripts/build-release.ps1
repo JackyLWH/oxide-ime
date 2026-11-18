@@ -8,9 +8,9 @@ $ErrorActionPreference = 'Stop'
 $release = Get-ImeRelease $Version
 $target = Join-Path $release.Project 'work\target'
 $artifacts = [ordered]@{
-    'x86_64-pc-windows-msvc\release\rust_ime.dll' = $release.Dll
-    'i686-pc-windows-msvc\release\rust_ime.dll' = $release.DllX86
-    'x86_64-pc-windows-msvc\release\rust-ime-broker.exe' = $release.Broker
+    'x86_64-pc-windows-msvc\release\oxide_ime.dll' = $release.Dll
+    'i686-pc-windows-msvc\release\oxide_ime.dll' = $release.DllX86
+    'x86_64-pc-windows-msvc\release\oxide-ime-broker.exe' = $release.Broker
 }
 
 foreach ($file in $artifacts.Values) {
@@ -24,7 +24,7 @@ $previousRelease = $env:RUST_IME_RELEASE
 $env:RUST_IME_RELEASE = $release.Version
 Push-Location -LiteralPath $release.Project
 try {
-    & cargo @cargoArgs --target x86_64-pc-windows-msvc --lib --bin rust-ime-broker
+    & cargo @cargoArgs --target x86_64-pc-windows-msvc --lib --bin oxide-ime-broker
     if ($LASTEXITCODE -ne 0) { throw 'x64 版本建置失敗。' }
     & cargo @cargoArgs --target i686-pc-windows-msvc --lib
     if ($LASTEXITCODE -ne 0) { throw 'x86 版本建置失敗。' }

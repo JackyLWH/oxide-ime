@@ -1,4 +1,4 @@
-# 維護 Rust IME
+# 維護 Oxide IME
 
 | 目錄 | 內容 |
 | --- | --- |
@@ -21,13 +21,13 @@ pwsh -NoProfile -File .\scripts\build-release.ps1 -Offline
 
 安裝程式使用 Inno Setup 7.1 或以上。可用 `scoop install extras/inno-setup` 安裝建置工具，然後執行 `pwsh -NoProfile -File .\scripts\build-installer.ps1`。建置使用上游 Cangjie3-Plus 的同一 Git 提交取得 `cj3.txt` 與授權，轉成輸入引擎的 Tab 字典格式。來源修訂寫在資料檔頭。
 
-正式安裝每星期日 04:00 由 Windows 工作排程器以 LocalService 執行 `rust_ime_broker_stageXX.exe --update-public`。它只寫入 `public-updates`。安裝選項儲存在 `data/update-policy.txt`。更新分組各有一份發佈檔案，驗證後以同一磁碟區的重新命名套用。失敗的分組沿用上一版，其他分組可正常更新。GitHub 來源先取得修訂編號，同一來源的所有檔案均從該修訂下載。
+正式安裝預設每星期日 04:00 由 Windows 工作排程器以 LocalService 執行 `oxide_ime_broker_stageXX.exe --update-public`。它只寫入 `public-updates`。更新週期儲存在 data/update-interval.txt，更新選項儲存在 `data/update-policy.txt`。更新分組各有一份發佈檔案，驗證後以同一磁碟區的重新命名套用。失敗的分組沿用上一版，其他分組可正常更新。GitHub 來源先取得修訂編號，同一來源的所有檔案均從該修訂下載。
 
 - 粵拼更新核對 Rime 字典和 CanCLID 讀音的所有字音配對，處理直接數值權重。字典維持原修訂時可用既有 librime 同音排序，有新字典時依讀音分類、常用排名、權重及字典次序排序。
 - 香港排名沿用 manifest 的粵典、Cifu、香港外字表及中大現有資料版本。中大正式原始統計表尚未確認對應來源，該部分固定使用現有快照。
 - 公用倉頡更新使用 Cangjie3-Plus。發佈至公用快照；使用者自行替換的碼表及附加詞庫優先依 [安裝說明](installation.md) 讀取。
 
-日後發行時將 `release-version.txt` 改為下一個版本，再執行上面的建置腳本。註冊、更新與測試會自動讀取版本。若只想生成另一個名稱的正式產物，可傳入 `-Version stage35`。
+日後發行時將 `release-version.txt` 改為下一個版本，再執行上面的建置腳本。註冊、更新與測試會自動讀取版本。若只想生成另一個名稱的正式產物，可傳入 `-Version stage46`。
 
 ## 驗證
 
@@ -61,9 +61,12 @@ pwsh -NoProfile -File .\tests\tsf_x86_test.ps1
 
 ```powershell
 cargo build --release --offline --features integration-fixtures --target-dir work/fixture-target
-python .\tests\appcontainer_test.py .\work\fixture-target\release\rust_ime.dll .\work\fixture-target\release\rust-ime-broker.exe --registered-dll $release.Dll
+python .\tests\appcontainer_test.py .\work\fixture-target\release\oxide_ime.dll .\work\fixture-target\release\oxide-ime-broker.exe --registered-dll $release.Dll
 ```
 
 測試 x86 LPAC 時另加 `--target i686-pc-windows-msvc --lib` 建置 x86 測試 DLL。用 x64 測試版字庫服務，並傳入 `--lpac --python-root <32 位元 Python 的安裝目錄>`。本機現有測試執行環境放在 `work/toolchain/python-x86/`。
 
 可加 `-- --skip real_dictionary_matches_observed_rime_candidates` 執行略過專案碼表的 Rust 單元測試。AppContainer 測試使用合成詞條驗證讀取隔離、候選快照及跨程序模式。剪貼簿轉換字典更新方式見 [資料說明](../data/clipboard_s2t/README.md)。舊版內嵌的字型可從 Git 歷史找回，現用版本從 Windows 讀取字型。圖標可執行 `scripts/build-icon.ps1` 重建。
+
+
+沿用 COM 類別、TSF 設定檔、安裝程式 AppId 及 RustIme 事件通道。原有安裝保留 Program Files 下的舊路徑，首次安裝使用 Oxide IME 目錄。使用者選擇的資料目錄存於 HKCU\Software\RustIme 的 DataDirectory，預設使用 %LOCALAPPDATA%\RustIme\data。

@@ -1,5 +1,5 @@
-#define AppName "Rust IME"
-#define Broker "rust_ime_broker_" + Release + ".exe"
+#define AppName "Oxide IME"
+#define Broker ArtifactPrefix + "_broker_" + Release + ".exe"
 #define PS "{sys}\WindowsPowerShell\v1.0\powershell.exe"
 
 [Setup]
@@ -8,7 +8,7 @@ AppName={#AppName}
 AppVersion=0.1.{#Stage}
 VersionInfoVersion=0.1.{#Stage}.0
 DefaultDirName={autopf}\{#AppName}
-UsePreviousAppDir=no
+UsePreviousAppDir=yes
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
@@ -19,10 +19,10 @@ MinVersion=10.0.19041
 CloseApplications=no
 RestartApplications=no
 SetupIconFile=..\assets\rust-ime.ico
-UninstallDisplayIcon={app}\outputs\rust_ime_{#Release}.dll
+UninstallDisplayIcon={app}\outputs\{#ArtifactPrefix}_{#Release}.dll
 WizardStyle=modern
 OutputDir={#OutputFolder}
-OutputBaseFilename=RustIme-Setup-{#Release}
+OutputBaseFilename=OxideIme-Setup-{#Release}
 Compression=lzma2
 SolidCompression=yes
 SetupLogging=yes
@@ -35,8 +35,8 @@ Name: "zhTW"; MessagesFile: "compiler:Languages\ChineseTraditional.isl"
 Name: "{app}\public-updates"
 
 [Files]
-Source: "{#Payload}\outputs\rust_ime_{#Release}.dll"; DestDir: "{app}\outputs"; Flags: onlyifdoesntexist uninsrestartdelete
-Source: "{#Payload}\outputs\rust_ime_{#Release}_x86.dll"; DestDir: "{app}\outputs"; Flags: onlyifdoesntexist uninsrestartdelete
+Source: "{#Payload}\outputs\{#ArtifactPrefix}_{#Release}.dll"; DestDir: "{app}\outputs"; Flags: onlyifdoesntexist uninsrestartdelete
+Source: "{#Payload}\outputs\{#ArtifactPrefix}_{#Release}_x86.dll"; DestDir: "{app}\outputs"; Flags: onlyifdoesntexist uninsrestartdelete
 Source: "{#Payload}\outputs\{#Broker}"; DestDir: "{app}\outputs"; Flags: onlyifdoesntexist uninsrestartdelete
 Source: "{#Payload}\scripts\*.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "{#Payload}\assets\rust-ime-events.man"; DestDir: "{app}\assets"; Flags: ignoreversion
@@ -50,6 +50,7 @@ Source: "{tmp}\TW-Kai.ttf"; DestDir: "{autofonts}"; FontInstall: "全字庫正�
 
 [UninstallDelete]
 Type: files; Name: "{app}\data\update-policy.txt"
+Type: files; Name: "{app}\data\update-interval.txt"
 Type: files; Name: "{app}\public-updates\opencc.json"
 Type: files; Name: "{app}\public-updates\jyutping.json"
 Type: files; Name: "{app}\public-updates\common-rank.txt"
@@ -60,7 +61,7 @@ Type: files; Name: "{app}\public-updates\.publish"
 Type: files; Name: "{app}\public-updates\.download"
 
 [Messages]
-FinishedLabel=已完成 Rust IME 安裝。重新開啟要輸入的程式，按 Win+Space 選 Rust IME（測試版）。如未列出，請到 Windows 繁體中文語言選項新增鍵盤。
+FinishedLabel=已完成 Oxide IME 安裝。重新開啟要輸入的程式，按 Win+Space 選 Oxide IME。如未列出，請到 Windows 繁體中文語言選項新增鍵盤。
 
 [Code]
 const
@@ -71,7 +72,7 @@ const
   KaiHash = 'c602f1518f496252184ffd38f3cc8dc0a2d50fef4815e9340edda71dd501920f';
 
 var
-  UpdatesPage, FontsPage: TInputOptionWizardPage;
+  UpdatesPage, FontsPage, DataPage: TInputOptionWizardPage;
   DownloadPage: TOutputProgressWizardPage;
   Keys: TArrayOfString;
   TermesIndex, KaiIndex: Integer;
@@ -93,20 +94,25 @@ var
   Existing: TArrayOfString;
   I, J: Integer;
 begin
+  DataPage := CreateInputOptionPage(wpWelcome, '使用者資料目錄',
+    '選擇詞庫及模糊音設定的存放位置',
+    '首次安裝預設使用 %LOCALAPPDATA%\RustIme\data。升級會沿用目前位置。勾選後，安裝時可另選資料夾。',
+    False, False);
+  DataPage.Add('選擇其他資料目錄');
   SetArrayLength(Keys, 4);
   Keys[0] := 'opencc';
   Keys[1] := 'jyutping';
   Keys[2] := 'ranking';
   Keys[3] := 'cangjie';
-  UpdatesPage := CreateInputOptionPage(wpWelcome, '公用資料更新',
-    '選擇每週自動更新的資料',
+  UpdatesPage := CreateInputOptionPage(DataPage.ID, '公用資料更新',
+    '選擇要自動更新的資料',
     '取消勾選的項目會保留現有版本。所有自訂倉頡檔案由使用者自行管理。',
     False, False);
   UpdatesPage.Add('OpenCC 繁轉簡字詞表');
   UpdatesPage.Add('Rime Cantonese 粵拼及 CanCLID 讀音');
   UpdatesPage.Add('香港常用字及字頻');
   UpdatesPage.Add('Cangjie3-Plus 公用倉頡字庫');
-  if LoadStringsFromFile(ExpandConstant('{autopf}\Rust IME\data\update-policy.txt'), Existing) then begin
+  if LoadStringsFromFile(AddBackslash(WizardDirValue) + 'data\update-policy.txt', Existing) then begin
     for I := 0 to 3 do
       for J := 0 to GetArrayLength(Existing) - 1 do
         if Trim(Existing[J]) = Keys[I] then UpdatesPage.Values[I] := True;
@@ -199,15 +205,16 @@ var
   AppDir, Prefix, Path: String;
 begin
   Result := '';
-  AppDir := ExpandConstant('{autopf}\Rust IME');
-  if CompareText(ExpandConstant('{app}'), AppDir) <> 0 then begin
-    Result := '請使用 Program Files 下的 Rust IME 安裝目錄。';
+  AppDir := ExpandConstant('{app}');
+  if (CompareText(AppDir, ExpandConstant('{autopf}\Oxide IME')) <> 0) and
+    (CompareText(AppDir, ExpandConstant('{autopf}\Rust IME')) <> 0) then begin
+    Result := '請使用 Program Files 下的 Oxide IME 或原有安裝目錄。';
     exit;
   end;
   Prefix := AppDir + '\outputs\';
   if RegQueryStringValue(HKLM64, ClassKey, '', Path) then
     if CompareText(Copy(Path, 1, Length(Prefix)), Prefix) <> 0 then begin
-      Result := '已有經開發腳本註冊的 Rust IME。請先解除舊登錄後再執行安裝程式。';
+      Result := '已有經開發腳本註冊的輸入法。請先解除開發版登錄後再執行安裝程式。';
       exit;
     end;
   if not WizardSilent then RequestFonts;
@@ -260,6 +267,12 @@ begin
       SuppressibleMsgBox(InstallError, mbError, MB_OK, IDOK);
       exit;
     end;
+    if (not WizardSilent) and DataPage.Values[0] then
+      if (not ExecAsOriginalUser(ExpandConstant('{#PS}'),
+        '-NoProfile -STA -ExecutionPolicy Bypass -File "' +
+        ExpandConstant('{app}\scripts\maintenance.ps1') + '" -Action SelectData',
+        ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code)) or (Code <> 0) then
+        SuppressibleMsgBox('未能套用新資料目錄，會沿用目前的資料目錄。', mbInformation, MB_OK, IDOK);
     if not ExecAsOriginalUser(ExpandConstant('{app}\outputs\{#Broker}'), '',
       ExpandConstant('{app}'), SW_HIDE, ewNoWait, Code) then
       Log('字庫服務會在下一次登入時啟動。');

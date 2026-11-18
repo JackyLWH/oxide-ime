@@ -1,6 +1,6 @@
 # RIME 資料重建
 
-這裏保留原 RIME 維護工作所用的公開來源、授權及重建方法。Rust IME 執行時使用 `data/homophone/` 的資料，無需 Python、Lua 或 librime。此處工具的輸出集中在 `work/rime/`，只在人工比對後才更新正式資料。
+這裏保留原 RIME 維護工作所用的公開來源、授權及重建方法。Oxide IME 執行時使用 `data/homophone/` 的資料，無需 Python、Lua 或 librime。此處工具的輸出集中在 `work/rime/`，只在人工比對後才更新正式資料。
 
 | 重建項目 | 固定輸入及算法 |
 | --- | --- |

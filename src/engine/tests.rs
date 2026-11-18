@@ -77,7 +77,7 @@ fn backspace_escape_and_ascii_transition_preserve_raw_case() {
 fn multiline_is_not_truncated_when_selected() {
     let long = format!("{}\\n第二行", "長".repeat(2000));
     let table = format!("---\n...\n{long}\tzz\n");
-    let dictionary = Arc::new(Dictionary::parse([("custom", table.as_str())]).unwrap());
+    let dictionary = Arc::new(Dictionary::parse([("base", "...\n"), ("custom", &table)]).unwrap());
     let mut session = Session::new(dictionary);
     session.handle(Key::ToggleMode);
     session.handle(Key::Letter('z'));
@@ -87,7 +87,7 @@ fn multiline_is_not_truncated_when_selected() {
     assert!(view[0].text.ends_with('…'));
     assert_eq!(
         session.handle(Key::Space).edit,
-        Edit::Commit(format!("{}\n第二行", "長".repeat(2000)))
+        Edit::CommitCandidate(format!("{}\n第二行", "長".repeat(2000)))
     );
     assert_eq!(decode_dictionary_text(r"a\\nb\nc".into()), "a\\nb\nc");
 }
@@ -437,7 +437,7 @@ fn dynamic_commands_keep_snapshot_order_and_full_clipboard_text() {
     let expected = format!("合成简体\\n字面反斜線\n第二行🙂{}第1次", "長".repeat(40));
     assert_eq!(
         session.handle(Key::Space).edit,
-        Edit::CommitClipboard(expected)
+        Edit::CommitCandidate(expected)
     );
     assert_eq!(provider.0.load(Ordering::SeqCst), 1);
     session.handle(Key::Letter('z'));
@@ -445,7 +445,7 @@ fn dynamic_commands_keep_snapshot_order_and_full_clipboard_text() {
     assert_eq!(provider.0.load(Ordering::SeqCst), 2);
     assert_eq!(
         session.handle(Key::Select(1)).edit,
-        Edit::CommitClipboard("合成繁體\n第二行🙂第2次".into())
+        Edit::CommitCandidate("合成繁體\n第二行🙂第2次".into())
     );
 
     for (code, expected) in [("ztime", "04:05:06"), ("zdate", "07/08/2026")] {
@@ -487,7 +487,7 @@ fn unavailable_or_identical_clipboard_candidates_are_handled_like_rime() {
     assert_eq!(session.ui_text(0), session.ui_text(1));
     assert_eq!(
         session.handle(Key::Select(1)).edit,
-        Edit::CommitClipboard("合成🙂".into())
+        Edit::CommitCandidate("合成🙂".into())
     );
 
     let mut session = Session::new(dictionary);
@@ -527,7 +527,7 @@ fn clipboard_text_can_equal_the_error_label_or_contain_supplementary_characters(
         session.handle(Key::Letter('v'));
         assert_eq!(
             session.handle(Key::Space).edit,
-            Edit::CommitClipboard(raw.into())
+            Edit::CommitCandidate(raw.into())
         );
     }
 }

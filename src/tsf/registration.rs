@@ -1,11 +1,11 @@
 //! 透過 Windows COM、TSF 與登錄 API 註冊；失敗時回復新建的項目。
 use std::ptr;
 
-use super::ffi::{self, CategoryMgrVtbl, ComPtr, HResult, ProfileMgrVtbl, Raw};
+use super::ffi::{self, CategoryMgrVtbl, ComPtr, HResult, ProfileMgrVtbl, Raw, ThreadManagerVtbl};
 use crate::{project_files, CLSID, LANGUAGE, PROFILE};
 
 const CLASS_KEY: &str = r"SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}";
-const DESCRIPTION: &str = "Rust IME（測試版）";
+const DESCRIPTION: &str = crate::PRODUCT_NAME;
 const KEY_WRITE_VIEW: u32 = 0x20006
     | if cfg!(target_arch = "x86") {
         0x200
@@ -101,6 +101,68 @@ unsafe fn profiles() -> Result<ComPtr, HResult> {
         &ffi::CLSID_TF_InputProcessorProfiles,
         &ffi::IID_ITfInputProcessorProfileMgr,
     )
+}
+
+pub(crate) fn change_profile(activate: bool) -> Result<(), HResult> {
+    const INPUT_PROCESSOR: u32 = 1;
+    const FOR_SESSION: u32 = 0x2000_0000;
+    const ENABLE_PROFILE: u32 = 1;
+    const IGNORE_INPUT_LANGUAGE: u32 = 4;
+    const FREE_UNUSED_LIBRARIES: u32 = 1;
+    unsafe {
+        let _apartment = ComApartment::enter()?;
+        let thread = ffi::create_instance(&ffi::CLSID_TF_ThreadMgr, &ffi::IID_ITfThreadMgr)?;
+        let thread_vtbl = ffi::vtable::<ThreadManagerVtbl>(thread.as_raw());
+        let mut client = 0;
+        // 背景程序也必須先啟用自己的 TSF 執行緒，才能切換桌面的輸入法。
+        let hr = (thread_vtbl.activate)(thread.as_raw(), &mut client);
+        if hr < 0 {
+            return Err(hr);
+        }
+        let manager = match profiles() {
+            Ok(manager) => manager,
+            Err(hr) => {
+                (thread_vtbl.deactivate)(thread.as_raw());
+                return Err(hr);
+            }
+        };
+        let raw = manager.as_raw();
+        let vtbl = ffi::vtable::<ProfileMgrVtbl>(raw);
+        let result = if activate {
+            let hr = (vtbl.activate_profile)(
+                raw,
+                INPUT_PROCESSOR,
+                LANGUAGE,
+                &CLSID,
+                &PROFILE,
+                ptr::null_mut(),
+                FOR_SESSION | ENABLE_PROFILE | IGNORE_INPUT_LANGUAGE,
+            );
+            crate::diagnostics::result("profile", "restart_activate", hr);
+            hr
+        } else {
+            let hr = (vtbl.deactivate_profile)(
+                raw,
+                INPUT_PROCESSOR,
+                LANGUAGE,
+                &CLSID,
+                &PROFILE,
+                ptr::null_mut(),
+                FOR_SESSION,
+            );
+            crate::diagnostics::result("profile", "restart_deactivate", hr);
+            // 讓 TSF 放開已停用的服務。由另一個程序重新啟用，讓 COM 重建介面。
+            let released = (vtbl.release_processor)(raw, &CLSID, FREE_UNUSED_LIBRARIES);
+            crate::diagnostics::result("profile", "restart_release", released);
+            released
+        };
+        (thread_vtbl.deactivate)(thread.as_raw());
+        if result < 0 {
+            Err(result)
+        } else {
+            Ok(())
+        }
+    }
 }
 unsafe fn categories() -> Result<ComPtr, HResult> {
     ffi::create_instance(&ffi::CLSID_TF_CategoryMgr, &ffi::IID_ITfCategoryMgr)

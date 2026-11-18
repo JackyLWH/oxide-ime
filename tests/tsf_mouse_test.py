@@ -426,6 +426,28 @@ def worker(dll_path, ui_less=False):
             raise RuntimeError("滑鼠選取長文時未以一次寫入完整上屏")
         print("PASS: 滑鼠點擊候選與框外取消；長文多行一次完整寫入。", flush=True)
 
+        before = store.write_count
+        press(0x73)  # F4
+        menu = candidate_window()
+        label = c.create_unicode_buffer(512)
+        u.GetWindowTextW(menu, label, len(label))
+        original_label = label.value
+        click(menu, 16, 16)
+        u.GetWindowTextW(menu, label, len(label))
+        if not u.IsWindowVisible(menu) or label.value == original_label:
+            raise RuntimeError("點擊 F4 選單內的選項應切換設定並保留選單")
+        click(menu, 16, 16)  # 還原字集選項
+        click(hwnd, 5, 5)
+        if u.IsWindowVisible(menu) or store.write_count != before:
+            raise RuntimeError("點擊 F4 選單外應關閉選單且不寫入文字")
+        press(0x73)
+        menu = candidate_window()
+        t.checked("F4 focus loss", t.call(sink, 3, [t.LONG], 0))
+        if u.IsWindowVisible(menu):
+            raise RuntimeError("F4 選單失去焦點後仍顯示")
+        t.checked("Return to the test control", t.call(sink, 3, [t.LONG], 1))
+        print("PASS: F4 點擊內部切換，點擊外部或失去焦點即關閉。", flush=True)
+
         def enter_jyutping():
             press(0xC0)
             visible_toast("粵拼模式")

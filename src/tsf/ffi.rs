@@ -129,6 +129,15 @@ pub struct KeyStrokeMgrVtbl {
 }
 
 #[repr(C)]
+pub struct ThreadManagerVtbl {
+    pub base: UnknownVtbl,
+    pub activate: unsafe extern "system" fn(Raw, *mut u32) -> HResult,
+    pub deactivate: unsafe extern "system" fn(Raw) -> HResult,
+    pub before_focus: [usize; 2],
+    pub get_focus: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
+}
+
+#[repr(C)]
 pub struct ContextVtbl {
     pub base: UnknownVtbl,
     pub request_edit_session:
@@ -274,9 +283,12 @@ pub struct RangeVtbl {
     pub base: UnknownVtbl,
     pub get_text: unsafe extern "system" fn(Raw, u32, u32, *mut u16, u32, *mut u32) -> HResult,
     pub set_text: unsafe extern "system" fn(Raw, u32, u32, *const u16, i32) -> HResult,
-    pub before_collapse: [usize; 10],
+    pub before_is_empty: [usize; 9],
+    pub is_empty: unsafe extern "system" fn(Raw, u32, *mut i32) -> HResult,
     pub collapse: unsafe extern "system" fn(Raw, u32, i32) -> HResult,
-    pub before_clone: [usize; 7],
+    pub before_compare_start: [usize; 2],
+    pub compare_start: unsafe extern "system" fn(Raw, u32, Raw, i32, *mut i32) -> HResult,
+    pub before_clone: [usize; 4],
     pub clone_range: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
 }
 
@@ -340,11 +352,13 @@ pub struct LangBarSinkVtbl {
 #[repr(C)]
 pub struct ProfileMgrVtbl {
     pub base: UnknownVtbl,
-    pub activate_profile: usize,
-    pub deactivate_profile: usize,
+    pub activate_profile:
+        unsafe extern "system" fn(Raw, u32, u16, *const Guid, *const Guid, Raw, u32) -> HResult,
+    pub deactivate_profile:
+        unsafe extern "system" fn(Raw, u32, u16, *const Guid, *const Guid, Raw, u32) -> HResult,
     pub get_profile: usize,
     pub enum_profiles: usize,
-    pub release_processor: usize,
+    pub release_processor: unsafe extern "system" fn(Raw, *const Guid, u32) -> HResult,
     pub register_profile: unsafe extern "system" fn(
         Raw,
         *const Guid,
@@ -390,6 +404,8 @@ extern "system" {
     pub static IID_ITfInputProcessorProfileMgr: Guid;
     pub static IID_ITfCategoryMgr: Guid;
     pub static CLSID_TF_InputProcessorProfiles: Guid;
+    pub static CLSID_TF_ThreadMgr: Guid;
+    pub static IID_ITfThreadMgr: Guid;
     pub static CLSID_TF_CategoryMgr: Guid;
     pub static GUID_TFCAT_TIP_KEYBOARD: Guid;
     pub static GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT: Guid;

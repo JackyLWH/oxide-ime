@@ -6,7 +6,7 @@ use std::time::Instant;
 use super::ffi::Raw;
 use crate::diagnostics::{self, Level};
 
-pub(super) const MIN_CLIPBOARD_BYTES: usize = 1024;
+pub(super) const MIN_BATCH_BYTES: usize = 1024;
 
 const SCI_GETLENGTH: u32 = 2006;
 const SCI_GETCURRENTPOS: u32 = 2008;

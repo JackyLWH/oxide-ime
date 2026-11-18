@@ -1,11 +1,11 @@
 [package]
-name = "rust-ime"
+name = "oxide-ime"
 version = "0.1.0"
 edition = "2021"
 publish = false
 
 [lib]
-name = "rust_ime"
+name = "oxide_ime"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]

@@ -1,4 +1,4 @@
-param(
+﻿param(
     [ValidateSet('Read', 'Enable', 'Disable', 'Register', 'Unregister')]
     [string]$Action = 'Read',
     [string]$Dll,

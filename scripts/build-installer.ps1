@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'release-info.ps1')
 $release = Get-ImeRelease $Version
 $compiler = (Get-Command ISCC.exe -ErrorAction Stop).Source
-$setup = Join-Path $release.Outputs "RustIme-Setup-$($release.Version).exe"
+$setup = Join-Path $release.Outputs "OxideIme-Setup-$($release.Version).exe"
 if (Test-Path -LiteralPath $setup) { throw "此版本已有安裝程式：$setup" }
 $work = Join-Path $release.Project "work\installer-$($release.Version)"
 $payload = Join-Path $work 'payload'
@@ -47,7 +47,7 @@ foreach ($relative in $licenses.Keys) {
 $scriptFiles = @(
     'scripts/register.ps1', 'scripts/update-dll.ps1', 'scripts/unregister.ps1',
     'scripts/sandbox-broker.ps1', 'scripts/x86-registry.ps1', 'scripts/release-info.ps1',
-    'scripts/diagnostics.ps1',
+    'scripts/diagnostics.ps1', 'scripts/maintenance.ps1', 'scripts/public-updates.ps1',
     'installer/manage.ps1'
 )
 foreach ($relative in $scriptFiles) {
@@ -60,6 +60,7 @@ Copy-Item -LiteralPath (Join-Path $release.Project 'assets/rust-ime-events.man')
 Copy-Item -LiteralPath (Join-Path $release.Project 'docs/installation.md') -Destination (Join-Path $payload '安裝及使用.md')
 $compilerArgs = @(
     "/DRelease=$($release.Version)", "/DStage=$($release.Stage)", "/DPayload=$payload",
+    "/DArtifactPrefix=$($release.Prefix)",
     "/DOutputFolder=$($release.Outputs)", (Join-Path $release.Project 'installer/setup.iss')
 )
 & $compiler @compilerArgs

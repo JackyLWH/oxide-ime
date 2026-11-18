@@ -56,6 +56,13 @@ pub fn check_dictionary_broker() -> Result<(), String> {
 }
 
 #[doc(hidden)]
+pub fn change_input_profile(activate: bool) -> Result<(), String> {
+    let operation = if activate { "啟用" } else { "釋放" };
+    registration::change_profile(activate)
+        .map_err(|hr| format!("無法{operation}輸入法（0x{:08X}）", hr as u32))
+}
+
+#[doc(hidden)]
 #[cfg(feature = "integration-fixtures")]
 pub fn set_test_sandbox_permission(sid: &str, enabled: bool) -> Result<(), String> {
     broker::set_test_permission(sid, enabled)
@@ -75,6 +82,7 @@ use tsf::{com, registration};
 
 pub(crate) static MODULE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) static OBJECTS: AtomicIsize = AtomicIsize::new(0);
+pub(crate) const PRODUCT_NAME: &str = "Oxide IME";
 
 pub(crate) const CLSID: Guid = Guid::new(
     0x4bd0700e,

@@ -1,4 +1,4 @@
-# 建置、註冊與測試共用發行版本及檔名。
+﻿# 建置、註冊與測試共用發行版本及檔名。
 function Get-ImeRelease([string]$Version) {
     $project = Split-Path -Parent $PSScriptRoot
     $outputs = Join-Path $project 'outputs'
@@ -10,13 +10,25 @@ function Get-ImeRelease([string]$Version) {
     } elseif ($Version -cnotmatch '^(current|stage[1-9][0-9]{0,2})$') {
         throw "無效的發行版本：$Version"
     }
+    $stage = if ($Version -eq 'current') { 0 } else { [int]$Version.Substring(5) }
+    $prefix = if ($stage -ge 42) { 'oxide_ime' } else { 'rust_ime' }
     [pscustomobject]@{
         Version = $Version
-        Stage = if ($Version -eq 'current') { 0 } else { [int]$Version.Substring(5) }
+        Stage = $stage
+        Prefix = $prefix
+        Name = if ($stage -ge 42) { 'Oxide IME' } else { 'Rust IME（測試版）' }
         Project = $project
         Outputs = $outputs
-        Dll = Join-Path $outputs "rust_ime_$Version.dll"
-        DllX86 = Join-Path $outputs "rust_ime_$($Version)_x86.dll"
-        Broker = Join-Path $outputs "rust_ime_broker_$Version.exe"
+        Dll = Join-Path $outputs "${prefix}_$Version.dll"
+        DllX86 = Join-Path $outputs "${prefix}_${Version}_x86.dll"
+        Broker = Join-Path $outputs "${prefix}_broker_$Version.exe"
     }
+}
+
+function Get-ImeProjectSuffix([string]$Project) {
+    $path = [IO.Path]::GetFullPath($Project).TrimEnd('\').ToLowerInvariant()
+    $hasher = [Security.Cryptography.SHA256]::Create()
+    try { $hash = $hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($path)) }
+    finally { $hasher.Dispose() }
+    [BitConverter]::ToString($hash, 0, 8).Replace('-', '')
 }

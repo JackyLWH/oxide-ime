@@ -15,7 +15,7 @@ const PROVIDER: Guid = Guid::new(
     0x4e78,
     [0xb6, 0x11, 0x4e, 0xa7, 0x4c, 0xa5, 0x06, 0xea],
 );
-const RELEASE: &str = match option_env!("RUST_IME_RELEASE") {
+pub(crate) const RELEASE: &str = match option_env!("RUST_IME_RELEASE") {
     Some(value) => value,
     None => include_str!("../release-version.txt"),
 };

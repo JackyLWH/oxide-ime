@@ -227,7 +227,7 @@ unsafe extern "system" fn release(this: Raw) -> u32 {
 }
 
 unsafe extern "system" fn description(_: Raw, out: *mut Raw) -> HResult {
-    ffi::write_bstr("Rust IME 候選", out)
+    ffi::write_bstr("Oxide IME 候選", out)
 }
 unsafe extern "system" fn guid(_: Raw, out: *mut Guid) -> HResult {
     if out.is_null() {

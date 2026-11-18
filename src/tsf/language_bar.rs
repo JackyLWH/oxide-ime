@@ -30,6 +30,7 @@ struct Button {
     refs: AtomicU32,
     ascii: AtomicBool,
     owner: Raw,
+    thread_manager: Raw,
     toggle: unsafe fn(Raw),
     sink: Raw,
 }
@@ -43,7 +44,7 @@ static BUTTON_VTBL: LangBarButtonVtbl = LangBarButtonVtbl {
     get_info,
     get_status,
     show,
-    get_tooltip: get_text,
+    get_tooltip,
     on_click,
     init_menu,
     menu_select,
@@ -101,6 +102,7 @@ impl LanguageBar {
             refs: AtomicU32::new(1),
             ascii: AtomicBool::new(ascii),
             owner,
+            thread_manager,
             toggle,
             sink: ptr::null_mut(),
         }));
@@ -216,7 +218,10 @@ unsafe extern "system" fn get_info(_this: Raw, info: *mut LangBarInfo) -> HResul
         return ffi::E_POINTER;
     }
     let mut description = [0u16; 32];
-    for (slot, ch) in description.iter_mut().zip("Rust IME 中英文".encode_utf16()) {
+    for (slot, ch) in description
+        .iter_mut()
+        .zip("Oxide IME 中英文".encode_utf16())
+    {
         *slot = ch;
     }
     *info = LangBarInfo {
@@ -241,20 +246,30 @@ unsafe extern "system" fn show(_this: Raw, _show: i32) -> HResult {
 unsafe extern "system" fn on_click(
     this: Raw,
     click: i32,
-    _point: i64,
+    point: i64,
     _rect: *const Rect,
 ) -> HResult {
     let button = this as *mut Button;
-    if click == 2 && !(*button).owner.is_null() {
-        ((*button).toggle)((*button).owner);
+    if (*button).owner.is_null() {
+        return ffi::S_OK;
     }
-    ffi::S_OK
+    match click {
+        1 => super::maintenance::popup(point, (*button).thread_manager), // TF_LBI_CLK_RIGHT
+        2 => {
+            ((*button).toggle)((*button).owner);
+            ffi::S_OK
+        }
+        _ => ffi::S_OK,
+    }
 }
-unsafe extern "system" fn init_menu(_this: Raw, _menu: Raw) -> HResult {
-    ffi::E_NOTIMPL
+unsafe extern "system" fn init_menu(_this: Raw, menu: Raw) -> HResult {
+    super::maintenance::initialize(menu)
 }
-unsafe extern "system" fn menu_select(_this: Raw, _id: u32) -> HResult {
-    ffi::E_NOTIMPL
+unsafe extern "system" fn menu_select(_this: Raw, id: u32) -> HResult {
+    super::maintenance::select(id)
+}
+unsafe extern "system" fn get_tooltip(_this: Raw, result: *mut Raw) -> HResult {
+    ffi::write_bstr("Oxide IME　左鍵切換中英，右鍵開啟選單", result)
 }
 unsafe extern "system" fn get_icon(this: Raw, icon: *mut Raw) -> HResult {
     if icon.is_null() {
@@ -578,6 +593,7 @@ mod tests {
                 refs: AtomicU32::new(1),
                 ascii: AtomicBool::new(true),
                 owner: ptr::null_mut(),
+                thread_manager: ptr::null_mut(),
                 toggle: noop,
                 sink: ptr::null_mut(),
             }));

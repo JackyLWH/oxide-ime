@@ -319,6 +319,10 @@ class MemoryTextStore:
         self.lock_id += 1
         session[0] = call(self.sink, 8, [DWORD], flags)
         self.locked = 0
+        if getattr(self, "rewind_to", None) is not None:
+            self.start = self.end = self.rewind_to
+            self.rewind_to = None
+            checked("Host updates caret after lock", call(self.sink, 4, []))
         return S_OK
 
     def status(self, this, result):
@@ -366,6 +370,9 @@ class MemoryTextStore:
         self.start = self.end = start + len(chars)
         self.write_count += 1
         self.writes.append((self.lock_id, len(chars)))
+        if getattr(self, "rewind_multiline", False) and 10 in chars:
+            self.rewind_multiline = False
+            self.rewind_to = start
         if change:
             change[0] = Change(start, end, start + len(chars))
 
@@ -493,6 +500,11 @@ def run_with_fixture(dll_path):
         shutil.copy2(data_dir / "cangjie3.dict.yaml", fixture / "data")
         copied_custom = fixture / "data" / "cangjie3_custom.dict.yaml"
         long_text = ("測" * 140 + "。\\n") * 6 + "😀" + "試" * 32 + "。"
+        code = "z" * 20
+        if "--long-text" in sys.argv:
+            source = Path(sys.argv[sys.argv.index("--long-text") + 1]).read_text(encoding="utf-8").rstrip("\n")
+            long_text = source.replace("\\", "\\\\").replace("\n", "\\n")
+            code = "zs"
         markers = ""
         if "--lua-fixture" in sys.argv:
             if b"RustImeSyntheticClipboardFixture" not in dll_path.read_bytes():
@@ -503,7 +515,7 @@ def run_with_fixture(dll_path):
             conversion.mkdir()
             (conversion / "custom.txt").write_text("简体\t繁體\n", encoding="utf-8")
             (conversion / "standard.txt").write_text("简\t簡\n体\t體\n", encoding="utf-8")
-        copied_custom.write_text("---\n...\n" + long_text + "\t" + "z" * 20 + "\n" + markers, encoding="utf-8")
+        copied_custom.write_text("---\n...\n" + long_text + "\t" + code + "\n" + markers, encoding="utf-8")
         copied_dll = fixture / "outputs" / dll_path.name
         shutil.copy2(dll_path, copied_dll)
         print("使用 work 內的隔離碼表及合成詞條進行測試。", flush=True)
@@ -515,12 +527,13 @@ def release_dll():
     version = (root / "release-version.txt").read_text(encoding="utf-8").strip()
     if not re.fullmatch(r"stage[1-9][0-9]{0,2}", version):
         raise ValueError("release-version.txt 的發行版本無效")
-    return root / "outputs" / f"rust_ime_{version}.dll"
+    prefix = "oxide_ime" if int(version[5:]) >= 42 else "rust_ime"
+    return root / "outputs" / f"{prefix}_{version}.dll"
 
 
 def main():
     dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else release_dll()).resolve()
-    version = re.fullmatch(r"rust_ime_stage(\d+)\.dll", dll_path.name.lower())
+    version = re.fullmatch(r"(?:rust|oxide)_ime_stage(\d+)\.dll", dll_path.name.lower())
     stage = int(version.group(1)) if version else 0
     stage5 = "--stage5" in sys.argv or stage >= 5
     stage3 = stage5 or "--stage3" in sys.argv or stage >= 3
@@ -770,6 +783,30 @@ def main():
     if not store.wrote_payload_once(before_write, expected):
         raise RuntimeError("提交長文未使用單次文字寫入")
     print(f"長文檢查：{len(expected)} 字元、{expected.count(chr(10))} 個換行，已完整以一次寫入提交。")
+    if stage >= 42:
+        original = store.text[:]
+        original_text = store.content()
+        store.start = store.end = 1
+        checked("Select insertion point with following text", call(store.sink, 4, []))
+        for letter in long_code:
+            press(ord(letter.upper()))
+        for _ in range(index // 2):
+            press(0x27)
+            press(0x27)
+        store.rewind_multiline = True
+        before_write = store.write_count
+        press(0x31 + index % 2)
+        end = 1 + len(expected.encode("utf-16-le")) // 2
+        if store.content() != original_text[:1] + expected + original_text[1:]:
+            raise RuntimeError("多行插入後，原有後文或候選文字有改動")
+        if store.rewind_multiline or (store.start, store.end) != (end, end):
+            raise RuntimeError(f"插入點未恢復到多行候選末端，實際 {(store.start, store.end)}，預期 {end}")
+        if not store.wrote_payload_once(before_write, expected):
+            raise RuntimeError("游標修正不應再次寫入候選文字")
+        store.text = original
+        store.start = store.end = len(original)
+        checked("Restore isolated test document", call(store.sink, 4, []))
+        print("PASS: 宿主釋放編輯鎖後重設游標，輸入法將游標放回候選末端並保留原文。")
     surrogate = next((i for i, unit in enumerate(store.text) if 0xD800 <= unit <= 0xDBFF), None)
     if surrogate is not None:
         full_text = store.content()

@@ -38,13 +38,15 @@ $uiCategory = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D
 $immersiveCategory = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\Category\Category\{13A016DF-560B-46CD-947A-4C3AF1E0E35D}\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}'
 $displayCategory = 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\Category\Category\{046B8C80-1647-40F7-9B21-B93B81AABC1B}\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}'
 if (-not (Test-Path -LiteralPath $server) -or -not (Test-Path -LiteralPath $profile)) {
-    throw '找不到 rust-ime 原本的 COM 或 TSF 註冊。'
+    throw '找不到 Oxide IME 原本的 COM 或 TSF 註冊。'
 }
 $oldDll = (Get-Item -LiteralPath $server).GetValue('')
 if (-not $oldDll -or -not [IO.Path]::GetFullPath($oldDll).StartsWith($outputs, [StringComparison]::OrdinalIgnoreCase)) {
     throw '目前註冊的 DLL 不在此專案的 outputs 目錄，停止更新。'
 }
-$oldIcon = (Get-ItemProperty -LiteralPath $profile -Name IconFile).IconFile
+$oldProfile = Get-ItemProperty -LiteralPath $profile -Name IconFile, Description
+$oldIcon = $oldProfile.IconFile
+$oldDescription = $oldProfile.Description
 $oldTray = Test-Path -LiteralPath $trayCategory
 $newTray = $stage -ge 3
 $oldUi = Test-Path -LiteralPath $uiCategory
@@ -57,7 +59,7 @@ $newDisplay = $stage -ge 18
 $capabilityDll = if ($oldTray -ne $newTray -or $oldUi -ne $newUi -or $oldImmersive -ne $newImmersive -or $oldDisplay -ne $newDisplay) {
     Resolve-Release (Get-ImeRelease).Dll
 } else { $null }
-$oldVersion = if ([IO.Path]::GetFileName($oldDll) -match '^rust_ime_(stage([1-9][0-9]{0,2}))\.dll$') { $Matches[1] } else { $null }
+$oldVersion = if ([IO.Path]::GetFileName($oldDll) -match '^(?:rust|oxide)_ime_(stage[1-9][0-9]{0,2})\.dll$') { $Matches[1] } else { $null }
 $oldStage = if ($oldVersion) { [int]$oldVersion.Substring(5) } else { 0 }
 $sandboxHelper = Join-Path $PSScriptRoot 'sandbox-broker.ps1'
 $sandboxChanged = $false
@@ -66,6 +68,7 @@ $uiChanged = $false
 $immersiveChanged = $false
 $displayChanged = $false
 $x86Changed = $false
+$descriptionChanged = $false
 function Set-Capability([bool]$Enabled, [string]$Name, [string]$Dll) {
     $argsList = @('/s', '/n')
     if (-not $Enabled) { $argsList += '/u' }
@@ -100,6 +103,10 @@ try {
     }
     Set-Item -LiteralPath $server -Value $newDll
     Set-ItemProperty -LiteralPath $profile -Name IconFile -Value $newDll
+    if ($oldDescription -cne $release.Name) {
+        Set-ItemProperty -LiteralPath $profile -Name Description -Value $release.Name
+        $descriptionChanged = $true
+    }
     if ($oldX86 -ne $newX86) {
         # 寫入失敗時亦須回復可能已部分更新的 32 位元登錄。
         $x86Changed = $true
@@ -113,6 +120,9 @@ try {
     }
     try { Set-Item -LiteralPath $server -Value $oldDll } catch { $rollbackErrors.Add("64 位元：$($_.Exception.Message)") }
     try { Set-ItemProperty -LiteralPath $profile -Name IconFile -Value $oldIcon } catch { $rollbackErrors.Add("圖標：$($_.Exception.Message)") }
+    if ($descriptionChanged) {
+        try { Set-ItemProperty -LiteralPath $profile -Name Description -Value $oldDescription } catch { $rollbackErrors.Add("名稱：$($_.Exception.Message)") }
+    }
     if ($displayChanged) {
         try { Set-Capability $oldDisplay 'displayattribute' $capabilityDll } catch { $rollbackErrors.Add("組字底線：$($_.Exception.Message)") }
     }
@@ -147,7 +157,7 @@ if (Test-Path -LiteralPath $userServer) {
         Write-Warning '使用者層級另有不同的 COM 設定，未自動移除。'
     }
 }
-Write-Host "已更新 rust-ime DLL：$newDll"
+Write-Host "已更新 $($release.Name) DLL：$newDll"
 if ($newX86) { Write-Host "已更新 32 位元 DLL：$newX86" }
 $logScript = Join-Path $PSScriptRoot 'diagnostics.ps1'
 if ($stage -ge 36 -and (Test-Path -LiteralPath $logScript -PathType Leaf)) {

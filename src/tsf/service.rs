@@ -28,36 +28,41 @@ use crate::{project_files, MODULE, OBJECTS};
 use keys::{modifiers, shift_key, translate_key};
 
 // AppContainer 透過字庫服務操作字典。一般宿主持有本機字庫快取。
-static DICTIONARY: OnceLock<Result<Option<Mutex<DictionaryStore>>, String>> = OnceLock::new();
+static APP_CONTAINER: OnceLock<Result<bool, String>> = OnceLock::new();
+static DICTIONARY: Mutex<Option<DictionaryStore>> = Mutex::new(None);
 
 #[cfg(test)]
 pub(crate) fn set_test_dictionary(directory: PathBuf) {
-    assert!(DICTIONARY
-        .set(Ok(Some(Mutex::new(DictionaryStore::new(directory)))))
-        .is_ok());
+    let mut store = DICTIONARY.lock().unwrap();
+    assert!(store.is_none());
+    *store = Some(DictionaryStore::new(directory));
 }
 
 fn dictionary() -> Result<Option<Arc<Dictionary>>, HResult> {
-    let loaded = DICTIONARY.get_or_init(|| {
-        if crate::broker::is_appcontainer()? {
-            return Ok(None);
-        }
+    if *APP_CONTAINER
+        .get_or_init(crate::broker::is_appcontainer)
+        .as_ref()
+        .map_err(|_| ffi::E_FAIL)?
+    {
+        return Ok(None);
+    }
+    let mut loaded = DICTIONARY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if loaded.is_none() {
         let root = if MODULE.load(Ordering::Relaxed).is_null() {
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         } else {
-            project_files::dll_root()?
+            project_files::dll_root().map_err(|_| ffi::E_FAIL)?
         };
-        Ok(Some(Mutex::new(DictionaryStore::for_root(&root)?)))
-    });
-    match loaded.as_ref().map_err(|_| ffi::E_FAIL)? {
-        Some(cache) => cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .refresh()
-            .map(Some)
-            .map_err(|_| ffi::E_FAIL),
-        None => Ok(None),
+        *loaded = Some(DictionaryStore::for_root(&root).map_err(|_| ffi::E_FAIL)?);
     }
+    loaded
+        .as_mut()
+        .ok_or(ffi::E_FAIL)?
+        .refresh()
+        .map(Some)
+        .map_err(|_| ffi::E_FAIL)
 }
 
 #[repr(C)]
@@ -127,7 +132,7 @@ unsafe fn install_mouse_hook(service: *mut TextService) {
         if !previous.is_null() && previous != service {
             remove_mouse_hook(previous);
         }
-        // 僅監看目前 UI 執行緒已取出的訊息，並在組字結束時立即移除。
+        // 只監看目前 UI 執行緒，組字或 F4 選單結束時立即移除。
         let hook = SetWindowsHookExW(
             3,
             Some(mouse_message_hook),
@@ -472,6 +477,12 @@ unsafe extern "system" fn deactivate(this: Raw) -> HResult {
     if key_mgr.is_null() {
         return ffi::S_OK;
     }
+    // 即使宿主的 COM 仍快取 DLL，重新啟用也會重新建立本機字庫。
+    #[cfg(not(test))]
+    DICTIONARY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
     let hr = (ffi::vtable::<KeyStrokeMgrVtbl>(key_mgr).unadvise)(key_mgr, client_id);
     ffi::release(key_mgr);
     diagnostics::result("tsf", "deactivate", hr);
@@ -529,7 +540,12 @@ unsafe fn cancel_pending(service: *mut TextService, show_return: bool) -> bool {
         return false;
     }
     let was_jyutping = reset_session_composition(service);
-    if !context.is_null() {
+    let had_menu = (*service).session.as_mut().is_some_and(|session| {
+        let open = session.menu_open;
+        session.close_menu();
+        open
+    });
+    if !context.is_null() || had_menu {
         remove_mouse_hook(service);
         CandidateUi::end(ptr::addr_of_mut!((*service).candidate_ui));
         (*service).window.reset();
@@ -564,13 +580,9 @@ unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool
         }
     }
     if next.needs_local_phonetics(key) {
-        if let Some(Ok(Some(store))) = DICTIONARY.get() {
-            next.set_fuzzy(
-                store
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .fuzzy(),
-            );
+        let mut cache = DICTIONARY.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(store) = cache.as_mut() {
+            next.set_fuzzy(store.fuzzy());
         }
     }
     let old_reverse = next.reverse_exact();
@@ -638,13 +650,7 @@ unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool
     let new_simplification = next.simplification;
     let sandbox_hint =
         next.is_sandboxed() && !(*service).sandbox_hint_shown && matches!(key, Key::Letter(_));
-    let composing = next.is_composing();
     (*service).session = Some(next);
-    if composing {
-        install_mouse_hook(service);
-    } else {
-        remove_mouse_hook(service);
-    }
     if old_ascii != new_ascii {
         (*service).language_bar.set_ascii(new_ascii);
     }
@@ -675,6 +681,15 @@ unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool
         show_mode_toast(service, label, anchor);
     }
     update_window(service, anchor, context);
+    if (*service).session.as_ref().is_some_and(|session| {
+        session.is_composing()
+            || (session.menu_open
+                && CandidateUi::show_allowed(ptr::addr_of!((*service).candidate_ui)))
+    }) {
+        install_mouse_hook(service);
+    } else {
+        remove_mouse_hook(service);
+    }
     true
 }
 
@@ -798,9 +813,6 @@ unsafe extern "system" fn on_set_focus(this: Raw, foreground: i32) -> HResult {
         ToastUi::end(ptr::addr_of_mut!((*service).toast_ui));
         (*service).window.reset();
         (*service).mode_toast.reset();
-        if let Some(session) = (*service).session.as_mut() {
-            session.close_menu();
-        }
         (*service).shift_pending = false;
         (*service).sandbox_hint_shown = false;
         (*service).eaten_keys.fill(false);
@@ -995,9 +1007,9 @@ unsafe fn request_edit(
 ) -> Option<Option<Rect>> {
     let text = match edit {
         Edit::Commit(text) => text,
-        Edit::CommitClipboard(text) => {
-            if text.len() >= scintilla::MIN_CLIPBOARD_BYTES
-                && replace_clipboard_in_notepad_plus_plus(service, context, &text)
+        Edit::CommitCandidate(text) => {
+            if text.len() >= scintilla::MIN_BATCH_BYTES
+                && replace_in_notepad_plus_plus(service, context, &text)
             {
                 return Some(None);
             }
@@ -1019,6 +1031,10 @@ unsafe fn request_edit(
             let same_focus = focus_epoch == (*service).focus_epoch;
             if same_focus {
                 if let Some(anchor) = request_edit_session(service, context, Edit::Insert(text)) {
+                    if focus_epoch == (*service).focus_epoch {
+                        let _ = request_edit_session(service, context, Edit::ConfirmMultilineCaret);
+                    }
+                    (*service).composition.forget_inserted_range();
                     return Some(anchor);
                 }
             }
@@ -1045,7 +1061,7 @@ unsafe fn request_edit(
     request_edit_session(service, context, Edit::Commit(text))
 }
 
-unsafe fn replace_clipboard_in_notepad_plus_plus(
+unsafe fn replace_in_notepad_plus_plus(
     service: *mut TextService,
     context: Raw,
     text: &str,
@@ -1113,8 +1129,9 @@ unsafe fn request_edit_session(
         Edit::Inspect => "inspect",
         Edit::Preedit(_) => "preedit",
         Edit::Insert(_) => "insert",
-        Edit::Commit(_) | Edit::CommitClipboard(_) => "commit",
+        Edit::Commit(_) | Edit::CommitCandidate(_) => "commit",
         Edit::PrepareMultiline => "prepare_multiline",
+        Edit::ConfirmMultilineCaret => "confirm_multiline_caret",
         Edit::RestoreSelection(_) => "restore_selection",
         Edit::Cancel => "cancel",
         Edit::CancelExternal => "cancel_external",
