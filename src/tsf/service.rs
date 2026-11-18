@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
 use super::candidate_window::CandidateWindow;
 use super::composition::{self, CompositionState};
@@ -18,6 +19,7 @@ use super::ffi::{
 use super::language_bar::{mode_label, LanguageBar};
 use super::ui_element::{Callbacks as UiCallbacks, CandidateUi, ToastUi};
 use crate::broker::{self, ModeAction};
+use crate::diagnostics::{self, Level, WarningLimit};
 use crate::dictionary::{Dictionary, DictionaryStore};
 use crate::engine::{Edit, Key, Session, PAGE_SIZE};
 use crate::{project_files, MODULE, OBJECTS};
@@ -65,6 +67,7 @@ struct TextService {
     refs: AtomicU32,
     key_mgr: Raw,
     client_id: u32,
+    focus_epoch: u32,
     session: Option<Session>,
     composition: CompositionState,
     window: CandidateWindow,
@@ -231,6 +234,7 @@ pub unsafe fn create(iid: *const Guid, out: *mut Raw) -> HResult {
         refs: AtomicU32::new(1),
         key_mgr: ptr::null_mut(),
         client_id: 0,
+        focus_epoch: 0,
         session: None,
         composition: CompositionState::new(),
         window: CandidateWindow::new(),
@@ -378,11 +382,18 @@ unsafe fn activate_with_flags(this: Raw, manager: Raw, client_id: u32, flags: u3
     }
     let dict = match dictionary() {
         Ok(value) => value,
-        Err(hr) => return hr,
+        Err(hr) => {
+            diagnostics::result("tsf", "activate_dictionary", hr);
+            return hr;
+        }
     };
+    let sandboxed = dict.is_none();
     let key_mgr = match ffi::query(manager, &ffi::IID_ITfKeystrokeMgr) {
         Ok(value) => value,
-        Err(hr) => return hr,
+        Err(hr) => {
+            diagnostics::result("tsf", "activate_keystroke_manager", hr);
+            return hr;
+        }
     };
     (*service).session = Some(dict.map_or_else(Session::sandboxed, Session::new));
     let ascii = synchronize_modes(service);
@@ -415,6 +426,7 @@ unsafe fn activate_with_flags(this: Raw, manager: Raw, client_id: u32, flags: u3
             (*service).key_mgr = ptr::null_mut();
             (*service).client_id = 0;
             ffi::release(key_mgr);
+            diagnostics::result("tsf", "activate_ui_element_manager", ffi::E_NOINTERFACE);
             return ffi::E_NOINTERFACE;
         }
         (*service)
@@ -424,6 +436,17 @@ unsafe fn activate_with_flags(this: Raw, manager: Raw, client_id: u32, flags: u3
             .language_bar
             .attach(manager, service.cast(), mode_icon_clicked, ascii);
     }
+    diagnostics::event(
+        if hr < 0 { Level::Error } else { Level::Info },
+        "tsf",
+        "activate",
+        &[
+            ("flags", i64::from(flags)),
+            ("sandboxed", i64::from(sandboxed)),
+            ("ascii_mode", i64::from(ascii)),
+            ("hresult", diagnostics::hresult(hr)),
+        ],
+    );
     hr
 }
 
@@ -449,6 +472,7 @@ unsafe extern "system" fn deactivate(this: Raw) -> HResult {
     }
     let hr = (ffi::vtable::<KeyStrokeMgrVtbl>(key_mgr).unadvise)(key_mgr, client_id);
     ffi::release(key_mgr);
+    diagnostics::result("tsf", "deactivate", hr);
     hr
 }
 
@@ -588,9 +612,23 @@ unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool
         None
     };
     if let Some(action) = shared_change {
-        if let Ok(modes) = broker::modes(action) {
+        let result = broker::modes(action);
+        let shared = result.is_ok();
+        if let Ok(modes) = result {
             next.set_modes(modes);
         }
+        diagnostics::event(
+            if shared { Level::Info } else { Level::Warning },
+            "tsf",
+            "mode_change",
+            &[
+                ("action", action as i64),
+                ("ascii_mode", i64::from(next.ascii_mode)),
+                ("simplified", i64::from(next.simplification)),
+                ("startup_ascii", i64::from(next.startup_ascii)),
+                ("shared", i64::from(shared)),
+            ],
+        );
     }
     let reverse = next.reverse_exact();
     let returned_to_cangjie = old_reverse.is_some() && reverse.is_none() && !next.ascii_mode;
@@ -745,6 +783,13 @@ unsafe fn toast_expired(owner: Raw) {
 
 unsafe extern "system" fn on_set_focus(this: Raw, foreground: i32) -> HResult {
     let service = key_owner(this);
+    (*service).focus_epoch = (*service).focus_epoch.wrapping_add(1);
+    diagnostics::event(
+        Level::Detail,
+        "tsf",
+        "focus",
+        &[("foreground", i64::from(foreground != 0))],
+    );
     if foreground == 0 {
         cancel_pending(service, false);
         CandidateUi::end(ptr::addr_of_mut!((*service).candidate_ui));
@@ -928,6 +973,7 @@ struct EditSession {
     context: Raw,
     service: *mut TextService,
     edit: Edit,
+    trace_id: u32,
     anchor: Option<Rect>,
 }
 
@@ -945,9 +991,72 @@ unsafe fn request_edit(
     context: Raw,
     edit: Edit,
 ) -> Option<Option<Rect>> {
+    if let Edit::Commit(text) = edit {
+        if text.contains(['\n', '\r'])
+            && (*service).composition.context() == context
+            && !context.is_null()
+        {
+            let original = (*service).composition.original()?;
+            let _context = ffi::ComPtr::retain(context);
+            let focus_epoch = (*service).focus_epoch;
+            // 結束組字後再整段插入。富文字網頁的 DOM 在 IME compositionend 期間
+            // 重新整理多個段落時，可能把換行前的字元移到文字末尾。
+            if request_edit_session(service, context, Edit::PrepareMultiline).is_some() {
+                let same_focus = focus_epoch == (*service).focus_epoch;
+                if same_focus {
+                    if let Some(anchor) = request_edit_session(service, context, Edit::Insert(text))
+                    {
+                        return Some(anchor);
+                    }
+                }
+                let restored = original.is_empty()
+                    || request_edit_session(service, context, Edit::RestoreSelection(original))
+                        .is_some();
+                diagnostics::event(
+                    if restored {
+                        Level::Warning
+                    } else {
+                        Level::Error
+                    },
+                    "edit",
+                    "multiline_interrupted",
+                    &[
+                        ("same_focus", i64::from(same_focus)),
+                        ("restored", i64::from(restored)),
+                    ],
+                );
+                // 準備階段已離開組字。吸收選字按鍵，避免數字漏入文件。
+                return Some(None);
+            }
+        }
+        return request_edit_session(service, context, Edit::Commit(text));
+    }
+    request_edit_session(service, context, edit)
+}
+
+unsafe fn request_edit_session(
+    service: *mut TextService,
+    context: Raw,
+    edit: Edit,
+) -> Option<Option<Rect>> {
     if context.is_null() || (*service).client_id == 0 {
         return None;
     }
+    static EDIT_ID: AtomicU32 = AtomicU32::new(1);
+    static FAILED_EDIT: WarningLimit = WarningLimit::new();
+    let trace_id = EDIT_ID.fetch_add(1, Ordering::Relaxed);
+    let operation = match edit {
+        Edit::None => "none",
+        Edit::Inspect => "inspect",
+        Edit::Preedit(_) => "preedit",
+        Edit::Insert(_) => "insert",
+        Edit::Commit(_) => "commit",
+        Edit::PrepareMultiline => "prepare_multiline",
+        Edit::RestoreSelection(_) => "restore_selection",
+        Edit::Cancel => "cancel",
+        Edit::CancelExternal => "cancel_external",
+    };
+    let started = Instant::now();
     ffi::add_ref(context);
     processor_add_ref(service.cast());
     OBJECTS.fetch_add(1, Ordering::SeqCst);
@@ -957,6 +1066,7 @@ unsafe fn request_edit(
         context,
         service,
         edit,
+        trace_id,
         anchor: None,
     }));
     let mut result = ffi::E_FAIL;
@@ -974,7 +1084,22 @@ unsafe fn request_edit(
     );
     let anchor = (*session).anchor;
     ffi::release(session.cast());
-    if hr >= 0 && result >= 0 {
+    let ok = hr >= 0 && result >= 0;
+    if ok || FAILED_EDIT.ready() {
+        diagnostics::event(
+            if ok { Level::Detail } else { Level::Warning },
+            "edit",
+            operation,
+            &[
+                ("edit_id", i64::from(trace_id)),
+                ("request_hr", diagnostics::hresult(hr)),
+                ("session_hr", diagnostics::hresult(result)),
+                ("anchor", i64::from(anchor.is_some())),
+                ("elapsed_ms", diagnostics::millis(started.elapsed())),
+            ],
+        );
+    }
+    if ok {
         Some(anchor)
     } else {
         None
@@ -1024,6 +1149,7 @@ unsafe extern "system" fn do_edit_session(this: Raw, cookie: u32) -> HResult {
         cookie,
         sink,
         &(*edit).edit,
+        (*edit).trace_id,
     ) {
         Ok(anchor) => {
             (*edit).anchor = anchor;

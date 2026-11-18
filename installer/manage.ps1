@@ -75,6 +75,11 @@ if ($Action -eq 'Uninstall') {
     else { & (Join-Path $scripts 'sandbox-broker.ps1') -Action Disable }
     Remove-UpdateTask
     Stop-ImeBroker -AllSessions
+    $logScript = Join-Path $scripts 'diagnostics.ps1'
+    if (Test-Path -LiteralPath $logScript -PathType Leaf) {
+        try { & $logScript -Action Unregister }
+        catch { Write-Warning "無法移除 Rust IME 事件通道。$($_.Exception.Message)" }
+    }
     return
 }
 

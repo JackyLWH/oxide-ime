@@ -73,6 +73,10 @@ pub(crate) enum Edit {
     Inspect,
     Preedit(String),
     Commit(String),
+    /// TSF 在獨立編輯工作階段結束預編輯，供下一個工作階段插入多行文字。
+    PrepareMultiline,
+    /// 多行提交失敗時，以宿主原有的 UTF-16 還原組字前的選取內容。
+    RestoreSelection(Arc<[u16]>),
     Insert(String),
     Cancel,
     CancelExternal,

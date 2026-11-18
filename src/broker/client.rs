@@ -7,6 +7,7 @@ use super::protocol::{
     decode_response, decode_single, read_u32, Operation, MAGIC, MAX_BODY, MAX_PREFIX, TIMEOUT,
 };
 use super::{ModeAction, Modes};
+use crate::diagnostics::{self, Level, WarningLimit};
 use crate::project_files;
 
 fn request(
@@ -14,6 +15,42 @@ fn request(
     operation: Operation,
     flags: u8,
     payload: &[u8],
+) -> Result<(usize, Vec<u8>), String> {
+    static FAILED: WarningLimit = WarningLimit::new();
+    let started = Instant::now();
+    let mut phase = 0;
+    let result = exchange(name, operation, flags, payload, &mut phase);
+    if result.is_ok() || FAILED.ready() {
+        let (count, bytes) = result
+            .as_ref()
+            .map_or((0, 0), |(count, body)| (*count, body.len()));
+        diagnostics::event(
+            if result.is_ok() {
+                Level::Detail
+            } else {
+                Level::Warning
+            },
+            "broker_client",
+            "request",
+            &[
+                ("operation", operation as i64),
+                ("phase", phase),
+                ("ok", i64::from(result.is_ok())),
+                ("response_count", count as i64),
+                ("response_bytes", bytes as i64),
+                ("elapsed_ms", diagnostics::millis(started.elapsed())),
+            ],
+        );
+    }
+    result
+}
+
+fn exchange(
+    name: &[u16],
+    operation: Operation,
+    flags: u8,
+    payload: &[u8],
+    phase: &mut i64,
 ) -> Result<(usize, Vec<u8>), String> {
     let clipboard = operation == Operation::ConvertClipboard;
     if payload.len() > MAX_BODY || (payload.len() > u16::MAX as usize && !clipboard) {
@@ -31,6 +68,7 @@ fn request(
         } else {
             TIMEOUT
         };
+    *phase = 1;
     let pipe = open_client(name, deadline)?;
     let extended = clipboard && payload.len() > u16::MAX as usize;
     let mut request = Vec::with_capacity(12 + payload.len());
@@ -42,8 +80,10 @@ fn request(
         request.extend_from_slice(&(payload.len() as u32).to_le_bytes());
     }
     request.extend_from_slice(payload);
+    *phase = 2;
     write_all(&pipe, &request, deadline)?;
     let mut header = [0u8; 16];
+    *phase = 3;
     read_all(&pipe, &mut header, deadline)?;
     if &header[..4] != MAGIC || read_u32(&header[4..8]) != 0 {
         return Err("字庫未能處理查詢".into());
@@ -54,6 +94,7 @@ fn request(
         return Err("候選資料過長".into());
     }
     let mut body = vec![0; length];
+    *phase = 4;
     read_all(&pipe, &mut body, deadline)?;
     Ok((count, body))
 }

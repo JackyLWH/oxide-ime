@@ -8,8 +8,9 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use crate::diagnostics::{self, Level};
 use crate::dictionary::Dictionary;
 use crate::homophone::{self, Data};
 use crate::public_data::{self, Jyutping, OpenCc};
@@ -79,6 +80,12 @@ impl Download {
                 .output()
                 .map_err(message)?;
             if !output.status.success() {
+                diagnostics::event(
+                    Level::Warning,
+                    "update",
+                    "download_error",
+                    &[("curl_exit", i64::from(output.status.code().unwrap_or(-1)))],
+                );
                 return Err(format!(
                     "{url}：{}",
                     String::from_utf8_lossy(&output.stderr).trim()
@@ -314,17 +321,30 @@ pub(super) fn run(root: &Path) -> Result<(), String> {
     let mut log = format!("UTC Unix 時間 {timestamp}\n");
     let mut failed = false;
     for (key, label, update) in groups {
+        let started = Instant::now();
+        let mut applied = true;
         let result = if active.contains(key) {
             match update(&download) {
                 Ok(result) => result,
                 Err(error) => {
                     failed = true;
+                    applied = false;
                     format!("沿用上一版（{error}）")
                 }
             }
         } else {
             "已停用更新".into()
         };
+        diagnostics::event(
+            if applied { Level::Info } else { Level::Error },
+            "update",
+            key,
+            &[
+                ("enabled", i64::from(active.contains(key))),
+                ("ok", i64::from(applied)),
+                ("elapsed_ms", diagnostics::millis(started.elapsed())),
+            ],
+        );
         log.push_str(&format!("{label}　{result}\n"));
     }
     publish(&folder, "last-update.txt", log.as_bytes())?;

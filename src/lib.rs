@@ -6,6 +6,7 @@ compile_error!("此原型只支援 x64 或 x86 Windows。");
 mod broker;
 mod commands;
 mod conversion;
+mod diagnostics;
 mod dictionary;
 mod engine;
 mod homophone;
@@ -18,7 +19,18 @@ mod update;
 
 #[doc(hidden)]
 pub fn update_public_data() -> Result<(), String> {
-    update::run(&project_files::executable_root()?)
+    let result = project_files::executable_root().and_then(|root| update::run(&root));
+    diagnostics::event(
+        if result.is_ok() {
+            diagnostics::Level::Info
+        } else {
+            diagnostics::Level::Error
+        },
+        "update",
+        "run",
+        &[("ok", i64::from(result.is_ok()))],
+    );
+    result
 }
 
 #[doc(hidden)]
@@ -31,7 +43,11 @@ mod tests;
 
 #[doc(hidden)]
 pub fn run_dictionary_broker() -> Result<(), String> {
-    broker::serve()
+    let result = broker::serve();
+    if result.is_err() {
+        diagnostics::event(diagnostics::Level::Error, "broker", "start_failed", &[]);
+    }
+    result
 }
 
 #[doc(hidden)]
@@ -75,9 +91,11 @@ pub(crate) const PROFILE: Guid = Guid::new(
 pub(crate) const LANGUAGE: u16 = 0x0404; // 中文（繁體，台灣）
 
 #[no_mangle]
-pub extern "system" fn DllMain(module: *mut c_void, reason: u32, _reserved: *mut c_void) -> i32 {
+pub extern "system" fn DllMain(module: *mut c_void, reason: u32, reserved: *mut c_void) -> i32 {
     if reason == 1 {
         MODULE.store(module, Ordering::Relaxed);
+    } else if reason == 0 && reserved.is_null() {
+        diagnostics::shutdown();
     }
     1
 }
@@ -102,7 +120,11 @@ pub unsafe extern "system" fn DllGetClassObject(
     if *clsid != CLSID {
         return CLASS_E_CLASSNOTAVAILABLE;
     }
-    com::create_factory(iid, out)
+    let result = com::create_factory(iid, out);
+    if result < 0 {
+        diagnostics::result("com", "create_factory", result);
+    }
+    result
 }
 
 #[no_mangle]
@@ -116,12 +138,16 @@ pub extern "system" fn DllCanUnloadNow() -> HResult {
 
 #[no_mangle]
 pub extern "system" fn DllRegisterServer() -> HResult {
-    unsafe { registration::register() }
+    let result = unsafe { registration::register() };
+    diagnostics::result("registration", "register", result);
+    result
 }
 
 #[no_mangle]
 pub extern "system" fn DllUnregisterServer() -> HResult {
-    unsafe { registration::unregister() }
+    let result = unsafe { registration::unregister() };
+    diagnostics::result("registration", "unregister", result);
+    result
 }
 
 #[no_mangle]
@@ -152,6 +178,21 @@ pub unsafe extern "system" fn DllInstall(install: i32, command: *const u16) -> H
             "displayattribute" => &ffi::GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
             _ => return ffi::E_INVALIDARG,
         };
-        registration::install_capability(install != 0, category)
+        let result = registration::install_capability(install != 0, category);
+        diagnostics::event(
+            if result < 0 {
+                diagnostics::Level::Error
+            } else {
+                diagnostics::Level::Info
+            },
+            "registration",
+            "capability",
+            &[
+                ("hresult", diagnostics::hresult(result)),
+                ("enable", i64::from(install != 0)),
+                ("category", i64::from(category.data1)),
+            ],
+        );
+        result
     }
 }

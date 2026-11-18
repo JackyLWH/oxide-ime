@@ -21,6 +21,7 @@ pub const TF_ES_SYNC: u32 = 0x1;
 pub const TF_ES_READ: u32 = 0x2;
 pub const TF_ES_READWRITE: u32 = 0x6;
 pub const TF_TMAE_UIELEMENTENABLEDONLY: u32 = 0x4;
+pub const TF_IAS_NO_DEFAULT_COMPOSITION: u32 = 0x80000000;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

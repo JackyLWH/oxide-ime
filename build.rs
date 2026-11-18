@@ -1,4 +1,4 @@
-//! 將輸入指示器所需的識別圖示編入 DLL。
+//! 將 Windows 圖示與事件記錄資源編入 DLL。
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -31,15 +31,36 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/rust-ime.rc");
     println!("cargo:rerun-if-changed=assets/rust-ime.ico");
     println!("cargo:rerun-if-changed=assets/rust-ime.def");
+    println!("cargo:rerun-if-changed=assets/rust-ime-events.man");
     let rc = sdk_resource_compiler().expect("找不到 Windows SDK x64 rc.exe");
-    let output = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("rust-ime.res");
-    let status = Command::new(rc)
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let output = out.join("rust-ime.res");
+    let status = Command::new(&rc)
         .arg("/nologo")
         .arg(format!("/fo{}", output.display()))
         .arg("assets/rust-ime.rc")
         .status()
         .expect("無法執行 Windows SDK 資源編譯器");
     assert!(status.success(), "編譯輸入法圖示資源失敗");
+    println!("cargo:rustc-link-arg-cdylib={}", output.display());
+
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/rust-ime-events.man");
+    let status = Command::new(rc.with_file_name("mc.exe"))
+        .current_dir(&out)
+        .args(["-um", "-z", "rust-ime-events"])
+        .arg(manifest)
+        .status()
+        .expect("無法執行 Windows SDK 事件訊息編譯器");
+    assert!(status.success(), "編譯事件資訊清單失敗");
+    let output = out.join("rust-ime-events.res");
+    let status = Command::new(&rc)
+        .current_dir(&out)
+        .arg("/nologo")
+        .arg(format!("/fo{}", output.display()))
+        .arg("rust-ime-events.rc")
+        .status()
+        .expect("無法執行 Windows SDK 資源編譯器");
+    assert!(status.success(), "編譯事件訊息資源失敗");
     println!("cargo:rustc-link-arg-cdylib={}", output.display());
     // COM 入口只供動態載入，毋須產生匯入程式庫。
     println!("cargo:rustc-link-arg-cdylib=/NOIMPLIB");

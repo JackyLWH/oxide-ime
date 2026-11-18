@@ -4,6 +4,7 @@
 | --- | --- |
 | `src/engine.rs`、`src/dictionary/` | 組字、候選與選項，以及倉頡碼表的重新載入。碼表解析與查詢在 `src/dictionary.rs`。 |
 | `src/tsf/` | Windows COM、原生組字、候選窗、狀態浮標及工作列圖示。 |
+| `src/diagnostics.rs`、`assets/rust-ime-events.man` | ETW 事件供應者及 Windows 事件通道。 |
 | `src/broker/` | 沙盒字庫的客戶端、服務端、通訊格式、命名管道、共用模式及剪貼簿轉換權限。 |
 | `assets/` | 原始圖標、生成的 ICO 及 Windows 資源定義。 |
 | `data/` | 正式字庫、模糊音設定、繁簡轉換表及粵拼資料。 |
@@ -12,7 +13,7 @@
 | `outputs/` | 發行用 x64／x86 DLL、字庫服務及安裝程式。 |
 | `work/`、`backups/` | 建置與驗證產物、安裝前設定備份。此兩目錄與 `outputs/` 均不納入 Git。 |
 
-`release-version.txt` 指定預設發行版本。正式建置需要 x64／x86 的 Rust MSVC 目標、MSVC 建置工具及 Windows SDK。已取得 Cargo 相依套件時，可加 `-Offline`。發行腳本會建立兩個 DLL 及 x64 字庫服務，均靜態連結 MSVC 執行階段。每次發行使用新的版本檔名。
+`release-version.txt` 指定預設發行版本。正式建置需要 x64／x86 的 Rust MSVC 目標、MSVC 建置工具及附有 `rc.exe` 與 `mc.exe` 的 Windows SDK。已取得 Cargo 相依套件時，可加 `-Offline`。發行腳本會建立兩個 DLL 及 x64 字庫服務，均靜態連結 MSVC 執行階段。每次發行使用新的版本檔名。
 
 ```powershell
 pwsh -NoProfile -File .\scripts\build-release.ps1 -Offline

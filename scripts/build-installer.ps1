@@ -11,7 +11,7 @@ if (Test-Path -LiteralPath $setup) { throw "此版本已有安裝程式：$setup
 $work = Join-Path $release.Project "work\installer-$($release.Version)"
 $payload = Join-Path $work 'payload'
 $public = Join-Path $work 'cangjie-plus'
-foreach ($path in @('outputs', 'data', 'licenses', 'scripts', 'installer')) {
+foreach ($path in @('outputs', 'assets', 'data', 'licenses', 'scripts', 'installer')) {
     New-Item -Path (Join-Path $payload $path) -ItemType Directory -Force | Out-Null
 }
 foreach ($file in @($release.Dll, $release.DllX86, $release.Broker)) {
@@ -47,6 +47,7 @@ foreach ($relative in $licenses.Keys) {
 $scriptFiles = @(
     'scripts/register.ps1', 'scripts/update-dll.ps1', 'scripts/unregister.ps1',
     'scripts/sandbox-broker.ps1', 'scripts/x86-registry.ps1', 'scripts/release-info.ps1',
+    'scripts/diagnostics.ps1',
     'installer/manage.ps1'
 )
 foreach ($relative in $scriptFiles) {
@@ -54,6 +55,7 @@ foreach ($relative in $scriptFiles) {
     $source = [IO.File]::ReadAllText((Join-Path $release.Project $relative))
     [IO.File]::WriteAllText((Join-Path $payload $relative), $source, [Text.UTF8Encoding]::new($true))
 }
+Copy-Item -LiteralPath (Join-Path $release.Project 'assets/rust-ime-events.man') -Destination (Join-Path $payload 'assets')
 [IO.File]::WriteAllText((Join-Path $payload 'release-version.txt'), $release.Version, [Text.Encoding]::ASCII)
 Copy-Item -LiteralPath (Join-Path $release.Project 'docs/installation.md') -Destination (Join-Path $payload '安裝及使用.md')
 $compilerArgs = @(

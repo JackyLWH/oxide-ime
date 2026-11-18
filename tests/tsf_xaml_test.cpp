@@ -6,6 +6,7 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Hosting.h>
+#include <algorithm>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -113,6 +114,7 @@ void run_test(bool registered, wchar_t const* dll_path) {
     check("get_WindowHandle", interop->get_WindowHandle(&island));
     SetWindowPos(island, nullptr, 0, 0, 480, 200, SWP_SHOWWINDOW);
     TextBox box;
+    box.AcceptsReturn(true);
     source.Content(box);
     ShowWindow(window, SW_SHOW);
     SetFocus(island);
@@ -180,7 +182,26 @@ void run_test(bool registered, wchar_t const* dll_path) {
         pump(100);
         if (box.Text() != L"\u66f0") throw std::runtime_error("XAML 取消組字未保留已提交文字");
         std::puts("PASS: XAML 文字框的中文組字、選字及取消正確。");
+        press(sink.get(), context.get(), 'Z');
+        press(sink.get(), context.get(), '1');
+        pump(100);
+        auto text = std::wstring(box.Text().c_str());
+        // XAML TextBox 可以把 TSF 的 LF 正規化為 CR 或 CRLF。
+        for (auto position = text.find(L"\r\n"); position != std::wstring::npos;
+                position = text.find(L"\r\n", position)) {
+            text.erase(position, 1);
+        }
+        std::replace(text.begin(), text.end(), L'\r', L'\n');
+        if (text != L"曰第一行。\n第二行🙂。\n最後一行。") {
+            std::printf("XAML UTF-16 (%zu):", text.size());
+            for (wchar_t unit : text) std::printf(" %04X", static_cast<unsigned>(unit));
+            std::puts("");
+            std::fflush(stdout);
+            throw std::runtime_error("XAML 多行提交未保留標點、補充平面字元或換行");
+        }
+        std::puts("PASS: XAML 保留多行候選文字的全部標點及換行。");
     }
+    std::fflush(stdout);
     source.Close();
     xaml.Close();
     DestroyWindow(window);

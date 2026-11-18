@@ -8,9 +8,11 @@ use super::ffi::{
     ContextViewVtbl, HResult, InsertAtSelectionVtbl, PropertyVtbl, RangeVtbl, Raw, Rect, Selection,
     Variant, VariantData,
 };
+use crate::diagnostics::{self, Level};
 use crate::engine::Edit;
 
 const MAX_ORIGINAL_UTF16: usize = 8 * 1024 * 1024;
+const MAX_DIAGNOSTIC_UTF16: usize = 32 * 1024;
 
 struct ActiveComposition {
     object: ComPtr,
@@ -40,6 +42,10 @@ impl CompositionState {
         self.active
             .as_ref()
             .map_or(ptr::null_mut(), |active| active.context.as_raw())
+    }
+
+    pub(crate) fn original(&self) -> Option<Arc<[u16]>> {
+        self.active.as_ref().map(|active| active.original.clone())
     }
 
     fn object(&self) -> Raw {
@@ -85,7 +91,7 @@ unsafe fn composition_range(composition: Raw) -> Result<ComPtr, HResult> {
     ComPtr::from_out(hr, range)
 }
 
-unsafe fn read_original(range: Raw, cookie: u32) -> Result<Vec<u16>, HResult> {
+unsafe fn read_range(range: Raw, cookie: u32, limit: usize) -> Result<Vec<u16>, HResult> {
     let copy = clone_range(range)?;
     let mut text = Vec::new();
     loop {
@@ -105,12 +111,74 @@ unsafe fn read_original(range: Raw, cookie: u32) -> Result<Vec<u16>, HResult> {
         if count == 0 {
             break;
         }
-        if count as usize > buffer.len() || text.len() + count as usize > MAX_ORIGINAL_UTF16 {
+        if count as usize > buffer.len() || text.len() + count as usize > limit {
             return Err(ffi::E_FAIL);
         }
         text.extend_from_slice(&buffer[..count as usize]);
     }
     Ok(text)
+}
+
+fn write_details(text: &[u16]) -> [(&'static str, i64); 5] {
+    let mut newlines = 0;
+    let mut carriage_returns = 0;
+    let mut stops = 0;
+    let mut line_stops = 0;
+    for (index, &unit) in text.iter().enumerate() {
+        match unit {
+            0x000a => newlines += 1,
+            0x000d => carriage_returns += 1,
+            0x3002 => {
+                stops += 1;
+                if matches!(text.get(index + 1), Some(0x000a | 0x000d)) {
+                    line_stops += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    [
+        ("utf16", text.len() as i64),
+        ("lf", newlines),
+        ("cr", carriage_returns),
+        ("ideographic_stops", stops),
+        ("stops_before_break", line_stops),
+    ]
+}
+
+unsafe fn inspect_write(range: Raw, cookie: u32, expected: &[u16], edit_id: u32) {
+    if expected.len() > MAX_DIAGNOSTIC_UTF16 {
+        return;
+    }
+    // 只讀本次寫入的範圍。文字留在記憶體，事件只保留比對結果及數量。
+    match read_range(range, cookie, MAX_DIAGNOSTIC_UTF16) {
+        Ok(actual) => {
+            let mut fields = write_details(&actual).to_vec();
+            fields.extend([
+                ("edit_id", i64::from(edit_id)),
+                ("exact", i64::from(actual == expected)),
+            ]);
+            diagnostics::event(Level::Detail, "edit", "readback", &fields);
+        }
+        Err(hr) => diagnostics::event(
+            Level::Detail,
+            "edit",
+            "readback_failed",
+            &[
+                ("edit_id", i64::from(edit_id)),
+                ("hresult", diagnostics::hresult(hr)),
+            ],
+        ),
+    }
+}
+
+fn trace_write(operation: &'static str, text: &[u16], edit_id: u32, hr: HResult) {
+    let mut fields = write_details(text).to_vec();
+    fields.extend([
+        ("edit_id", i64::from(edit_id)),
+        ("hresult", diagnostics::hresult(hr)),
+    ]);
+    diagnostics::event(Level::Detail, "edit", operation, &fields);
 }
 
 unsafe fn set_range_text(range: Raw, cookie: u32, text: &[u16]) -> HResult {
@@ -123,6 +191,42 @@ unsafe fn set_range_text(range: Raw, cookie: u32, text: &[u16]) -> HResult {
         text.as_ptr()
     };
     (ffi::vtable::<RangeVtbl>(range).set_text)(range, cookie, 0, data, text.len() as i32)
+}
+
+unsafe fn insert_at_selection(
+    context: Raw,
+    cookie: u32,
+    encoded: &[u16],
+    flags: u32,
+    trace: Option<u32>,
+) -> Result<Option<Rect>, HResult> {
+    let insert = ComPtr::query(context, &ffi::IID_ITfInsertAtSelection)?;
+    let length = i32::try_from(encoded.len()).map_err(|_| ffi::E_FAIL)?;
+    let mut range = ptr::null_mut();
+    let hr = (ffi::vtable::<InsertAtSelectionVtbl>(insert.as_raw()).insert_text)(
+        insert.as_raw(),
+        cookie,
+        flags,
+        encoded.as_ptr(),
+        length,
+        &mut range,
+    );
+    if let Some(edit_id) = trace {
+        trace_write("insert_at_selection", encoded, edit_id, hr);
+    }
+    if hr < 0 {
+        return Err(hr);
+    }
+    // 寫入已成功；後續調整插入點失敗時不能把按鍵交回應用程式再輸入一次。
+    if let Ok(range) = ComPtr::from_out(hr, range) {
+        if let Some(edit_id) = trace {
+            inspect_write(range.as_raw(), cookie, encoded, edit_id);
+        }
+        if let Some(caret) = caret_at_end(range.as_raw(), cookie) {
+            set_caret(context, cookie, caret.as_raw());
+        }
+    }
+    Ok(None)
 }
 
 unsafe fn attribute_property(context: Raw) -> Result<ComPtr, HResult> {
@@ -241,7 +345,7 @@ unsafe fn start(
     sink: Raw,
 ) -> Result<(), HResult> {
     let range = selection_range(context, cookie)?;
-    let original = read_original(range.as_raw(), cookie)?;
+    let original = read_range(range.as_raw(), cookie, MAX_ORIGINAL_UTF16)?;
     let manager = ComPtr::query(context, &ffi::IID_ITfContextComposition)?;
     let mut composition = ptr::null_mut();
     let hr = (ffi::vtable::<ContextCompositionVtbl>(manager.as_raw()).start)(
@@ -264,10 +368,13 @@ unsafe fn finish(state: *mut CompositionState, object: Raw, cookie: u32) {
     if (*state).object() == object {
         // 先取走組字狀態，避免 TSF 同步結束回呼再次還原原文。
         if let Some(active) = (*state).active.take() {
-            let _ = (ffi::vtable::<CompositionVtbl>(active.object.as_raw()).end)(
+            let hr = (ffi::vtable::<CompositionVtbl>(active.object.as_raw()).end)(
                 active.object.as_raw(),
                 cookie,
             );
+            if hr < 0 {
+                diagnostics::result("edit", "end_composition", hr);
+            }
         }
     }
 }
@@ -278,10 +385,14 @@ unsafe fn rewrite_and_finish(
     cookie: u32,
     text: &[u16],
     move_caret: bool,
+    trace: Option<u32>,
 ) -> Result<Option<Rect>, HResult> {
     let object = (*state).object();
     let range = composition_range(object)?;
     let hr = set_range_text(range.as_raw(), cookie, text);
+    if let Some(edit_id) = trace {
+        trace_write("set_text", text, edit_id, hr);
+    }
     if hr < 0 {
         return Err(hr);
     }
@@ -293,8 +404,11 @@ unsafe fn rewrite_and_finish(
         .filter(|active| active.object.as_raw() == object)
         .map(|active| active.display_applied)
     {
-        if applied || move_caret {
+        if applied || move_caret || trace.is_some() {
             if let Ok(updated) = composition_range(object) {
+                if let Some(edit_id) = trace {
+                    inspect_write(updated.as_raw(), cookie, text, edit_id);
+                }
                 if applied {
                     clear_display_attribute(context, cookie, updated.as_raw());
                 }
@@ -315,6 +429,7 @@ pub(crate) unsafe fn apply(
     cookie: u32,
     sink: Raw,
     edit: &Edit,
+    trace_id: u32,
 ) -> Result<Option<Rect>, HResult> {
     if context.is_null() {
         return Err(ffi::E_POINTER);
@@ -332,30 +447,32 @@ pub(crate) unsafe fn apply(
             if (*state).is_active() {
                 return Err(ffi::E_UNEXPECTED);
             }
-            let insert = ComPtr::query(context, &ffi::IID_ITfInsertAtSelection)?;
             let encoded: Vec<u16> = text.encode_utf16().collect();
-            if encoded.len() > i32::MAX as usize {
-                return Err(ffi::E_FAIL);
-            }
-            let mut range = ptr::null_mut();
-            let hr = (ffi::vtable::<InsertAtSelectionVtbl>(insert.as_raw()).insert_text)(
-                insert.as_raw(),
+            let flags = if text.contains(['\n', '\r']) {
+                // 瀏覽器在這裡重新建立預設組字，可能令富文字編輯器重複套用多行內容。
+                ffi::TF_IAS_NO_DEFAULT_COMPOSITION
+            } else {
+                0
+            };
+            insert_at_selection(
+                context,
                 cookie,
-                0,
-                encoded.as_ptr(),
-                encoded.len() as i32,
-                &mut range,
-            );
-            if hr < 0 {
-                return Err(hr);
+                &encoded,
+                flags,
+                diagnostics::detailed().then_some(trace_id),
+            )
+        }
+        Edit::RestoreSelection(original) => {
+            if (*state).is_active() {
+                return Err(ffi::E_UNEXPECTED);
             }
-            // 寫入已成功；後續調整插入點失敗時不能把按鍵交回應用程式再輸入一次。
-            if let Ok(range) = ComPtr::from_out(hr, range) {
-                if let Some(caret) = caret_at_end(range.as_raw(), cookie) {
-                    set_caret(context, cookie, caret.as_raw());
-                }
-            }
-            Ok(None)
+            insert_at_selection(
+                context,
+                cookie,
+                original,
+                ffi::TF_IAS_NO_DEFAULT_COMPOSITION,
+                None,
+            )
         }
         Edit::Preedit(text) => {
             let fresh = !(*state).is_active();
@@ -394,7 +511,14 @@ pub(crate) unsafe fn apply(
                 return Err(ffi::E_UNEXPECTED);
             }
             let encoded: Vec<u16> = text.encode_utf16().collect();
-            rewrite_and_finish(state, context, cookie, &encoded, true)
+            let trace = diagnostics::detailed().then_some(trace_id);
+            rewrite_and_finish(state, context, cookie, &encoded, true, trace)
+        }
+        Edit::PrepareMultiline => {
+            if !(*state).is_active() {
+                return Err(ffi::E_UNEXPECTED);
+            }
+            rewrite_and_finish(state, context, cookie, &[], true, None)
         }
         Edit::Cancel | Edit::CancelExternal => {
             let Some(original) = (*state)
@@ -404,7 +528,14 @@ pub(crate) unsafe fn apply(
             else {
                 return Ok(None);
             };
-            rewrite_and_finish(state, context, cookie, &original, *edit == Edit::Cancel)
+            rewrite_and_finish(
+                state,
+                context,
+                cookie,
+                &original,
+                *edit == Edit::Cancel,
+                None,
+            )
         }
     }
 }
@@ -422,7 +553,17 @@ pub(crate) unsafe fn terminated(
         return false;
     };
     if let Ok(range) = composition_range(active.object.as_raw()) {
-        let _ = set_range_text(range.as_raw(), cookie, &active.original);
+        let hr = set_range_text(range.as_raw(), cookie, &active.original);
+        diagnostics::event(
+            if hr < 0 {
+                Level::Warning
+            } else {
+                Level::Detail
+            },
+            "edit",
+            "host_terminated_composition",
+            &[("hresult", diagnostics::hresult(hr))],
+        );
         if active.display_applied {
             clear_display_attribute(active.context.as_raw(), cookie, range.as_raw());
         }
@@ -432,5 +573,6 @@ pub(crate) unsafe fn terminated(
 
 /// 無法取得編輯鎖時放棄本服務的持有參考；TSF 仍可自行終止剩餘組字。
 pub(crate) unsafe fn abandon(state: *mut CompositionState) {
+    diagnostics::event(Level::Warning, "edit", "abandon_composition", &[]);
     drop((*state).active.take());
 }

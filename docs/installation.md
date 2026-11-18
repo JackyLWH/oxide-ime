@@ -23,3 +23,7 @@
 再次執行安裝程式可修改更新選項，使用較新版安裝程式可升級。來自開發腳本的原有登錄須先用該專案的 `unregister.ps1` 解除，再執行安裝程式。個人詞庫可自行複製到上述目錄。
 
 在 Windows **設定 → 應用程式 → 已安裝的應用程式** 解除安裝 Rust IME。登入者的詞庫、模式偏好及選裝字型會保留。
+
+## 日誌
+
+Rust IME 的一般事件位於 Windows 事件檢視器的 **應用程式及服務記錄 → RustIme → Operational**。可在安裝目錄執行 `powershell -NoProfile -File .\scripts\diagnostics.ps1` 讀取近 24 小時的結構化記錄。排查輸入問題時，以系統管理員執行腳本並加上 `-Action Enable`，重現一次後以 `-Action Disable` 結束詳細記錄。

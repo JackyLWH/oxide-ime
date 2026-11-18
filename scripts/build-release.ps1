@@ -20,6 +20,8 @@ foreach ($file in $artifacts.Values) {
 }
 $cargoArgs = @('build', '--release', '--locked', '--target-dir', $target)
 if ($Offline) { $cargoArgs += '--offline' }
+$previousRelease = $env:RUST_IME_RELEASE
+$env:RUST_IME_RELEASE = $release.Version
 Push-Location -LiteralPath $release.Project
 try {
     & cargo @cargoArgs --target x86_64-pc-windows-msvc --lib --bin rust-ime-broker
@@ -28,6 +30,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'x86 版本建置失敗。' }
 } finally {
     Pop-Location
+    $env:RUST_IME_RELEASE = $previousRelease
 }
 
 New-Item -ItemType Directory -Path $release.Outputs -Force | Out-Null

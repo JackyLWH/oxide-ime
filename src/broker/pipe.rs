@@ -175,7 +175,14 @@ impl Drop for LocalMemory {
 }
 
 pub(super) fn last_error() -> String {
-    format!("Windows 錯誤 {}", unsafe { GetLastError() })
+    let error = unsafe { GetLastError() };
+    crate::diagnostics::event(
+        crate::diagnostics::Level::Detail,
+        "broker_pipe",
+        "win32_error",
+        &[("win32", i64::from(error))],
+    );
+    format!("Windows 錯誤 {error}")
 }
 
 pub(super) fn wide(value: &OsStr) -> Vec<u16> {

@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<instrumentationManifest
+    xmlns="http://schemas.microsoft.com/win/2004/08/events"
+    xmlns:win="http://manifests.microsoft.com/win/2004/08/windows/events">
+  <instrumentation>
+    <events>
+      <provider name="RustIme" guid="{E3736B92-A9A2-4E78-B611-4EA74CA506EA}"
+          symbol="RustImeEvents" resourceFileName="rust_ime.dll" messageFileName="rust_ime.dll">
+        <channels>
+          <channel name="RustIme/Operational" chid="Operational" symbol="RustImeOperational"
+              value="16" type="Operational" enabled="true">
+            <logging>
+              <retention>false</retention>
+              <maxSize>4194304</maxSize>
+            </logging>
+          </channel>
+          <channel name="RustIme/Diagnostic" chid="Diagnostic" symbol="RustImeDiagnostic"
+              value="17" type="Operational" enabled="false">
+            <logging>
+              <retention>false</retention>
+              <maxSize>4194304</maxSize>
+            </logging>
+          </channel>
+        </channels>
+        <templates>
+          <template tid="Record">
+            <data name="Release" inType="win:UnicodeString" />
+            <data name="Host" inType="win:UnicodeString" />
+            <data name="Component" inType="win:UnicodeString" />
+            <data name="Operation" inType="win:UnicodeString" />
+            <data name="Details" inType="win:UnicodeString" />
+          </template>
+        </templates>
+        <events>
+          <event value="1" symbol="RustImeError" channel="Operational" level="win:Error"
+              template="Record" message="$(string.EventMessage)" />
+          <event value="2" symbol="RustImeWarning" channel="Operational" level="win:Warning"
+              template="Record" message="$(string.EventMessage)" />
+          <event value="3" symbol="RustImeInfo" channel="Operational" level="win:Informational"
+              template="Record" message="$(string.EventMessage)" />
+          <event value="4" symbol="RustImeDetail" channel="Diagnostic" level="win:Informational"
+              template="Record" message="$(string.EventMessage)" />
+        </events>
+      </provider>
+    </events>
+  </instrumentation>
+  <localization>
+    <resources culture="en-US">
+      <stringTable>
+        <string id="EventMessage" value="Rust IME %1 (%2), %3.%4, %5" />
+      </stringTable>
+    </resources>
+    <resources culture="zh-TW">
+      <stringTable>
+        <string id="EventMessage" value="Rust IME %1（%2） %3.%4 %5" />
+      </stringTable>
+    </resources>
+  </localization>
+</instrumentationManifest>

@@ -862,6 +862,17 @@ impl CandidateWindow {
             ptr::null_mut(),
         );
         if self.window.is_null() {
+            static FAILED: crate::diagnostics::WarningLimit =
+                crate::diagnostics::WarningLimit::new();
+            let error = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            if FAILED.ready() {
+                crate::diagnostics::event(
+                    crate::diagnostics::Level::Warning,
+                    "window",
+                    "create_failed",
+                    &[("win32", i64::from(error))],
+                );
+            }
             return false;
         }
         let model = (&mut *self.model as *mut PaintModel) as isize;
@@ -869,6 +880,12 @@ impl CandidateWindow {
         self.model.original_proc =
             SetWindowLongPtrW(self.window, GWLP_WNDPROC, window_proc as *const () as isize);
         if self.model.original_proc == 0 || GetWindowLongPtrW(self.window, GWLP_USERDATA) != model {
+            crate::diagnostics::event(
+                crate::diagnostics::Level::Error,
+                "window",
+                "subclass_failed",
+                &[],
+            );
             DestroyWindow(self.window);
             self.window = ptr::null_mut();
             return false;

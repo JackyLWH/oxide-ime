@@ -149,4 +149,9 @@ if (Test-Path -LiteralPath $userServer) {
 }
 Write-Host "已更新 rust-ime DLL：$newDll"
 if ($newX86) { Write-Host "已更新 32 位元 DLL：$newX86" }
+$logScript = Join-Path $PSScriptRoot 'diagnostics.ps1'
+if ($stage -ge 36 -and (Test-Path -LiteralPath $logScript -PathType Leaf)) {
+    try { & $logScript -Action Register -Dll $newDll }
+    catch { Write-Warning "輸入法已更新，但事件通道未能註冊。$($_.Exception.Message)" }
+}
 Write-Host '請重新開啟要測試的程式；已開啟的程式可能仍載入舊版。'

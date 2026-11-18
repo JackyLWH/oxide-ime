@@ -13,6 +13,7 @@ use super::pipe::{
     read_all, write_all, Handle, Raw,
 };
 use super::protocol::{add_text, read_u32, Operation, MAGIC, MAX_BODY, MAX_COUNT, MAX_PREFIX};
+use crate::diagnostics::{self, Level, WarningLimit};
 use crate::dictionary::{Dictionary, DictionaryMatch, DictionaryStore};
 use crate::engine::preview;
 use crate::project_files;
@@ -143,8 +144,11 @@ impl BrokerState {
             .unwrap_or_else(|error| error.into_inner());
         let snapshot = snapshots
             .iter()
-            .find(|entry| entry.token == token && entry.available_to(client))
-            .ok_or("候選快照已過期")?;
+            .find(|entry| entry.token == token && entry.available_to(client));
+        if snapshot.is_none() {
+            diagnostics::event(Level::Detail, "broker", "snapshot_unavailable", &[]);
+        }
+        let snapshot = snapshot.ok_or("候選快照已過期")?;
         let entry = *snapshot.matches.get(index).ok_or("候選編號無效")?;
         Ok(Selection {
             dictionary: snapshot.dictionary.clone(),
@@ -203,6 +207,16 @@ fn handle_client(pipe: Handle, state: Arc<BrokerState>) -> Result<(), String> {
     read_all(&pipe, &mut payload, deadline)?;
     let sid = permissions::client_sid(&pipe)?;
     let client = Client { process, sid };
+    diagnostics::event(
+        Level::Detail,
+        "broker",
+        "request",
+        &[
+            ("client_pid", i64::from(process)),
+            ("sandboxed", i64::from(client.sid.is_some())),
+            ("operation", operation as i64),
+        ],
+    );
     let mut body = Vec::new();
     let count = match operation {
         LegacyLookup | Lookup
@@ -333,26 +347,46 @@ pub(crate) fn serve() -> Result<(), String> {
         permissions: permissions::Permissions::new(id),
         modes: Mutex::new(ModeStore::new(id)?),
     });
+    diagnostics::event(Level::Info, "broker", "ready", &[]);
+    static PIPE_FAILURE: WarningLimit = WarningLimit::new();
+    static CLIENT_LIMIT: WarningLimit = WarningLimit::new();
+    static REQUEST_FAILURE: WarningLimit = WarningLimit::new();
     let clients = Arc::new(AtomicUsize::new(0));
     loop {
         let pipe = match create_pipe(&name, &security, false) {
             Ok(pipe) => pipe,
             Err(_) => {
+                if PIPE_FAILURE.ready() {
+                    diagnostics::event(Level::Error, "broker", "create_pipe_failed", &[]);
+                }
                 std::thread::sleep(Duration::from_millis(20));
                 continue;
             }
         };
         if connect(&pipe).is_err() {
+            if PIPE_FAILURE.ready() {
+                diagnostics::event(Level::Warning, "broker", "connect_failed", &[]);
+            }
             continue;
         }
         if clients.load(Ordering::Relaxed) >= MAX_CLIENTS {
+            if CLIENT_LIMIT.ready() {
+                diagnostics::event(
+                    Level::Warning,
+                    "broker",
+                    "client_limit",
+                    &[("limit", MAX_CLIENTS as i64)],
+                );
+            }
             continue;
         }
         clients.fetch_add(1, Ordering::Relaxed);
         let state = state.clone();
         let clients = clients.clone();
         std::thread::spawn(move || {
-            let _ = handle_client(pipe, state);
+            if handle_client(pipe, state).is_err() && REQUEST_FAILURE.ready() {
+                diagnostics::event(Level::Warning, "broker", "request_failed", &[]);
+            }
             clients.fetch_sub(1, Ordering::Relaxed);
         });
     }

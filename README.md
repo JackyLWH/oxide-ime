@@ -4,11 +4,11 @@
 
 目前提供倉頡查字、粵語同音搜尋、粵拼反查、日期時間、剪貼簿候選、Google 配色候選窗、F4 設定選單及自訂長文／多行詞條。候選只顯示縮略文字，上屏時透過 TSF 一次寫入完整內容，不模擬逐字按鍵；剪貼簿候選只讀取文字，不會修改剪貼簿。
 
-版本由 [release-version.txt](release-version.txt) 指定。候選窗使用圓角灰框、白底藍色選取框及細頁碼。Windows 依宿主架構載入 x64 或 x86 DLL。開發、目錄結構及自動驗證方式見 [維護說明](docs/maintenance.md)。粵拼原始資料、授權及重建工具見 [RIME 資料重建](tools/rime/README.md)。
+版本由 [release-version.txt](release-version.txt) 指定。候選窗使用圓角灰框、白底藍色選取框及細頁碼。Windows 依宿主架構載入 x64 或 x86 DLL。日誌操作見 [事件記錄及問題排查](docs/diagnostics.md)。開發、目錄結構及自動驗證方式見 [維護說明](docs/maintenance.md)。粵拼原始資料、授權及重建工具見 [RIME 資料重建](tools/rime/README.md)。
 
 ## 安裝與更新
 
-在 x64 Windows 執行 `outputs/RustIme-Setup-stage35.exe`。安裝程式會註冊 x64 和 x86 文字服務，附帶上游 Cangjie3-Plus 公用字庫。可分別選擇每週更新 OpenCC、粵拼、香港常用字及倉頡，亦可選擇下載缺少的 TeX Gyre Termes 或 TW-Kai。操作步驟見 [安裝及使用](docs/installation.md)。
+在 x64 Windows 執行 `outputs/RustIme-Setup-stage38.exe`。安裝程式會註冊 x64 和 x86 文字服務，附帶上游 Cangjie3-Plus 公用字庫。可分別選擇每週更新 OpenCC、粵拼、香港常用字及倉頡，亦可選擇下載缺少的 TeX Gyre Termes 或 TW-Kai。操作步驟見 [安裝及使用](docs/installation.md)。
 
 ### 開發環境註冊
 

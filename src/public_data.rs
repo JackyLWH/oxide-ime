@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::diagnostics::{self, Level};
 use crate::project_files::{self, FileStamp};
 
 pub(crate) const DIRECTORY: &str = "public-updates";
@@ -57,7 +58,30 @@ impl<T> Cache<T> {
                 if let Ok(source) = std::fs::read_to_string(path) {
                     if FileStamp::read(path).ok().as_ref() == Some(&stamp) {
                         self.attempted = Some(stamp);
-                        if let Ok(value) = parse(&source) {
+                        let result = parse(&source);
+                        let dataset = match path.file_name().and_then(|name| name.to_str()) {
+                            Some(OPENCC) => "opencc",
+                            Some(JYUTPING) => "jyutping",
+                            Some(RANKING) => "ranking",
+                            _ => "unknown",
+                        };
+                        diagnostics::event(
+                            if result.is_ok() {
+                                Level::Info
+                            } else {
+                                Level::Warning
+                            },
+                            "public_data",
+                            dataset,
+                            &[
+                                ("valid", i64::from(result.is_ok())),
+                                (
+                                    "keep_previous",
+                                    i64::from(result.is_err() && self.value.is_some()),
+                                ),
+                            ],
+                        );
+                        if let Ok(value) = result {
                             self.value = Some(Arc::new(value));
                         }
                     }

@@ -352,7 +352,7 @@ def worker(dll_path, ui_less=False):
         oleauto.SysStringLen.argtypes = [t.PTR]
         oleauto.SysStringLen.restype = t.ULONG
         oleauto.SysFreeString.argtypes = [t.PTR]
-        for index, name in enumerate(("字集", "繁簡", "中英", "字形", "標點")):
+        for index, name in enumerate(("字集", "繁簡", "預設輸入模式", "字形", "標點")):
             value = t.PTR()
             t.checked("Get setting", t.call(behavior, 11, [t.DWORD, t.PPTR], index, c.byref(value)))
             text = c.wstring_at(value, oleauto.SysStringLen(value))
@@ -422,7 +422,7 @@ def worker(dll_path, ui_less=False):
         before = store.write_count
         click(candidate_window(), 16, 16)
         expected = "長" * 30 + "\n第二行"
-        if store.content() != "日" + expected or store.write_count - before != 1:
+        if store.content() != "日" + expected or not store.wrote_payload_once(before, expected):
             raise RuntimeError("滑鼠選取長文時未以一次寫入完整上屏")
         print("PASS: 滑鼠點擊候選與框外取消；長文多行一次完整寫入。", flush=True)
 

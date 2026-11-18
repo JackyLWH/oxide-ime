@@ -1,8 +1,10 @@
 //! 各宿主程序按專案字典的檔案狀態重新載入，失敗時保留上一份有效字庫。
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use super::{Dictionary, DICTIONARY_FILES};
+use crate::diagnostics::{self, Level, WarningLimit};
 use crate::homophone::Fuzzy;
 
 use crate::project_files::{self, FileStamp};
@@ -90,9 +92,15 @@ impl DictionaryStore {
             if let Some(source) = source {
                 if FileStamp::read(&path).ok() == stamp {
                     self.fuzzy_stamp = stamp;
-                    if let Ok(fuzzy) = Fuzzy::for_data(&source, data.clone()) {
-                        self.fuzzy_config = Some(source);
-                        self.fuzzy = Some(fuzzy);
+                    match Fuzzy::for_data(&source, data.clone()) {
+                        Ok(fuzzy) => {
+                            diagnostics::event(Level::Info, "dictionary", "fuzzy_loaded", &[]);
+                            self.fuzzy_config = Some(source);
+                            self.fuzzy = Some(fuzzy);
+                        }
+                        Err(_) => {
+                            diagnostics::event(Level::Warning, "dictionary", "fuzzy_invalid", &[])
+                        }
                     }
                 }
             }
@@ -110,10 +118,21 @@ impl DictionaryStore {
     }
 
     pub(crate) fn refresh(&mut self) -> Result<Arc<Dictionary>, String> {
+        static FAILED_STAMP: WarningLimit = WarningLimit::new();
         let custom = self.directory.join(DICTIONARY_FILES[1]);
         let before = match self.stamps(&custom) {
             Ok(stamps) => stamps,
-            Err(error) => return self.current.clone().ok_or(error),
+            Err(error) => {
+                if FAILED_STAMP.ready() {
+                    diagnostics::event(
+                        Level::Warning,
+                        "dictionary",
+                        "metadata_error",
+                        &[("keep_previous", i64::from(self.current.is_some()))],
+                    );
+                }
+                return self.current.clone().ok_or(error);
+            }
         };
         if self.attempted.as_ref() == Some(&before) {
             if let Some(current) = &self.current {
@@ -122,27 +141,59 @@ impl DictionaryStore {
         }
         let defaults = self.published.is_some();
         let custom_path = before.custom.as_ref().map(|_| custom.as_path());
+        let started = Instant::now();
         let mut loaded = Dictionary::load(&before.base.0, custom_path, defaults);
         if loaded.is_err() && self.current.is_none() && defaults {
             // 首次啟動若外部檔案無效，仍可使用安裝時的公用字庫。
+            diagnostics::event(Level::Warning, "dictionary", "use_bundled_table", &[]);
             loaded = Dictionary::load(&self.baseline, custom_path, defaults)
                 .or_else(|_| Dictionary::load(&self.baseline, None, defaults));
         }
         // 編輯器可能正在覆寫或替換檔案；不要發佈讀取期間改變的半成品。
         if self.stamps(&custom).ok().as_ref() != Some(&before) {
+            diagnostics::event(Level::Detail, "dictionary", "changed_during_read", &[]);
             return self
                 .current
                 .clone()
                 .ok_or_else(|| "字庫正在更新，請再試一次".into());
         }
+        let source = if before.base.0 == self.baseline {
+            0
+        } else if self.published.as_ref() == Some(&before.base.0) {
+            1
+        } else {
+            2
+        };
+        let has_custom = before.custom.is_some();
         self.attempted = Some(before);
         match loaded {
             Ok(dictionary) => {
+                diagnostics::event(
+                    Level::Info,
+                    "dictionary",
+                    "loaded",
+                    &[
+                        ("base_source", source),
+                        ("custom_available", i64::from(has_custom)),
+                        ("entries", dictionary.entries.len() as i64),
+                        ("elapsed_ms", diagnostics::millis(started.elapsed())),
+                    ],
+                );
                 let dictionary = Arc::new(dictionary);
                 self.current = Some(dictionary.clone());
                 Ok(dictionary)
             }
-            Err(error) => self.current.clone().ok_or(error),
+            Err(error) => {
+                if FAILED_STAMP.ready() {
+                    diagnostics::event(
+                        Level::Warning,
+                        "dictionary",
+                        "load_failed",
+                        &[("keep_previous", i64::from(self.current.is_some()))],
+                    );
+                }
+                self.current.clone().ok_or(error)
+            }
         }
     }
 }

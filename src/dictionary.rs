@@ -2,6 +2,7 @@
 mod store;
 
 use crate::commands::Command;
+use crate::diagnostics::{self, Level};
 use crate::public_data::CANGJIE;
 use crate::simplify::Converter;
 use std::borrow::Cow;
@@ -34,9 +35,19 @@ pub(crate) struct Dictionary {
 impl Dictionary {
     pub(crate) fn load(base: &Path, custom: Option<&Path>, defaults: bool) -> Result<Self, String> {
         let mut tables = Vec::new();
-        for path in std::iter::once(base).chain(custom) {
-            let content = std::fs::read_to_string(path)
-                .map_err(|err| format!("無法讀取 {}：{err}", path.display()))?;
+        for (table, path) in std::iter::once(base).chain(custom).enumerate() {
+            let content = std::fs::read_to_string(path).map_err(|err| {
+                diagnostics::event(
+                    Level::Warning,
+                    "dictionary",
+                    "read_error",
+                    &[
+                        ("table", table as i64),
+                        ("win32", i64::from(err.raw_os_error().unwrap_or(0))),
+                    ],
+                );
+                format!("無法讀取 {}：{err}", path.display())
+            })?;
             tables.push((path.to_string_lossy(), content));
         }
         let mut entries = Self::parse_entries(
@@ -68,7 +79,7 @@ impl Dictionary {
         tables: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> Result<Vec<Entry>, String> {
         let mut entries = Vec::new();
-        for (name, source) in tables {
+        for (table, (name, source)) in tables.into_iter().enumerate() {
             let mut in_body = false;
             for (line_number, line) in source.lines().enumerate() {
                 if !in_body {
@@ -81,12 +92,14 @@ impl Dictionary {
                     continue;
                 }
                 let Some((text, code)) = line.split_once('\t') else {
+                    invalid_row(table, line_number + 1, 1);
                     return Err(format!("{name} 第 {} 行缺少編碼欄位", line_number + 1));
                 };
                 if text.is_empty()
                     || code.is_empty()
                     || !code.bytes().all(|b| b.is_ascii_lowercase())
                 {
+                    invalid_row(table, line_number + 1, 2);
                     return Err(format!("{name} 第 {} 行的詞條或編碼無效", line_number + 1));
                 }
                 entries.push(Entry {
@@ -96,6 +109,7 @@ impl Dictionary {
                 });
             }
             if !in_body {
+                invalid_row(table, 0, 3);
                 return Err(format!("{name} 缺少字庫表頭結束標記"));
             }
         }
@@ -221,6 +235,19 @@ impl Dictionary {
             .collect::<Vec<_>>()
             .join(" ")
     }
+}
+
+fn invalid_row(table: usize, line: usize, reason: i64) {
+    diagnostics::event(
+        Level::Warning,
+        "dictionary",
+        "invalid_table",
+        &[
+            ("table", table as i64),
+            ("line", line as i64),
+            ("reason", reason),
+        ],
+    );
 }
 
 /// 與現有 `limit_chars` 預設值相同：保留 BMP 與指定 emoji 範圍。

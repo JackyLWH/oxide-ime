@@ -88,7 +88,15 @@ extern "system" {
 
 impl CommandProvider for WindowsCommands {
     fn clipboard(&self) -> Option<ClipboardSnapshot> {
-        let raw = read_clipboard()?;
+        let Some(raw) = read_clipboard() else {
+            crate::diagnostics::event(
+                crate::diagnostics::Level::Detail,
+                "command",
+                "clipboard_unavailable",
+                &[],
+            );
+            return None;
+        };
         let converted = if self.sandboxed {
             // 轉換規則有獨立權限，由字庫服務查核。
             crate::broker::clipboard_enabled()
@@ -97,6 +105,15 @@ impl CommandProvider for WindowsCommands {
         } else {
             convert_clipboard_text(&raw)
         };
+        crate::diagnostics::event(
+            crate::diagnostics::Level::Detail,
+            "command",
+            "clipboard",
+            &[
+                ("sandboxed", i64::from(self.sandboxed)),
+                ("conversion_available", i64::from(converted.is_some())),
+            ],
+        );
         Some(ClipboardSnapshot { raw, converted })
     }
 

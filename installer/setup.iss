@@ -25,6 +25,7 @@ OutputDir={#OutputFolder}
 OutputBaseFilename=RustIme-Setup-{#Release}
 Compression=lzma2
 SolidCompression=yes
+SetupLogging=yes
 ArchiveExtraction=full
 
 [Languages]
@@ -38,6 +39,7 @@ Source: "{#Payload}\outputs\rust_ime_{#Release}.dll"; DestDir: "{app}\outputs"; 
 Source: "{#Payload}\outputs\rust_ime_{#Release}_x86.dll"; DestDir: "{app}\outputs"; Flags: onlyifdoesntexist uninsrestartdelete
 Source: "{#Payload}\outputs\{#Broker}"; DestDir: "{app}\outputs"; Flags: onlyifdoesntexist uninsrestartdelete
 Source: "{#Payload}\scripts\*.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
+Source: "{#Payload}\assets\rust-ime-events.man"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "{#Payload}\installer\manage.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion
 Source: "{#Payload}\release-version.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\data\cangjie3.dict.yaml"; DestDir: "{app}\data"; Flags: onlyifdoesntexist

@@ -85,7 +85,15 @@ impl LanguageBar {
         }
         let manager = match ffi::query(thread_manager, &ffi::IID_ITfLangBarItemMgr) {
             Ok(manager) => manager,
-            Err(_) => return,
+            Err(hr) => {
+                crate::diagnostics::event(
+                    crate::diagnostics::Level::Detail,
+                    "language_bar",
+                    "manager_unavailable",
+                    &[("hresult", crate::diagnostics::hresult(hr))],
+                );
+                return;
+            }
         };
         let button = Box::into_raw(Box::new(Button {
             button_vtbl: &BUTTON_VTBL,
@@ -99,6 +107,7 @@ impl LanguageBar {
         OBJECTS.fetch_add(1, Ordering::SeqCst);
         let hr = (ffi::vtable::<LangBarMgrVtbl>(manager).add_item)(manager, button.cast());
         if hr < 0 {
+            crate::diagnostics::result("language_bar", "add_item", hr);
             release(button.cast());
             ffi::release(manager);
             return;

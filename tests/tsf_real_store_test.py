@@ -233,8 +233,11 @@ class MemoryTextStore:
         self.start = 0
         self.end = 0
         self.write_count = 0
+        self.lock_id = 0
+        self.writes = []
         self.fail_lock_once = False
         self.fail_write_once = False
+        self.fail_nonempty_write_once = False
         self.callbacks = []
         methods = [
             (HR, [c.POINTER(Guid), PPTR], self.query),
@@ -313,6 +316,7 @@ class MemoryTextStore:
             session[0] = E_FAIL
             return S_OK
         self.locked = flags
+        self.lock_id += 1
         session[0] = call(self.sink, 8, [DWORD], flags)
         self.locked = 0
         return S_OK
@@ -361,20 +365,36 @@ class MemoryTextStore:
         self.text[start:end] = chars
         self.start = self.end = start + len(chars)
         self.write_count += 1
+        self.writes.append((self.lock_id, len(chars)))
         if change:
             change[0] = Change(start, end, start + len(chars))
 
-    def set_text(self, this, flags, start, end, text, count, change):
+    def reject_write(self, count):
         if self.fail_write_once:
             self.fail_write_once = False
+            return True
+        if count and self.fail_nonempty_write_once:
+            self.fail_nonempty_write_once = False
+            return True
+        return False
+
+    def wrote_payload_once(self, start, text):
+        writes = self.writes[start:]
+        units = len(text.encode("utf-16-le")) // 2
+        if len(writes) == 1:
+            return writes[0][1] == units
+        return (len(writes) == 2 and writes[0][1] == 0 and
+                writes[1][1] == units and writes[0][0] != writes[1][0])
+
+    def set_text(self, this, flags, start, end, text, count, change):
+        if self.reject_write(count):
             return E_FAIL
         self.replace(start, end, text, count, change)
         return S_OK
 
     def insert_text(self, this, flags, text, count, start_out, end_out, change):
         start, end = self.start, self.end
-        if not flags & 0x2 and self.fail_write_once:
-            self.fail_write_once = False
+        if not flags & 0x2 and self.reject_write(count):
             return E_FAIL
         if start_out:
             start_out[0] = start
@@ -472,7 +492,7 @@ def run_with_fixture(dll_path):
         (fixture / "outputs").mkdir()
         shutil.copy2(data_dir / "cangjie3.dict.yaml", fixture / "data")
         copied_custom = fixture / "data" / "cangjie3_custom.dict.yaml"
-        long_text = ("測" * 140 + "\\n") * 6 + "😀" + "試" * 32
+        long_text = ("測" * 140 + "。\\n") * 6 + "😀" + "試" * 32 + "。"
         markers = ""
         if "--lua-fixture" in sys.argv:
             if b"RustImeSyntheticClipboardFixture" not in dll_path.read_bytes():
@@ -747,12 +767,25 @@ def main():
     expected = decode(long_text)
     if store.content() != before + expected or "\n" not in expected:
         raise RuntimeError("自訂長文或換行的完整提交不正確")
-    if store.write_count - before_write != 1:
+    if not store.wrote_payload_once(before_write, expected):
         raise RuntimeError("提交長文未使用單次文字寫入")
     print(f"長文檢查：{len(expected)} 字元、{expected.count(chr(10))} 個換行，已完整以一次寫入提交。")
     surrogate = next((i for i, unit in enumerate(store.text) if 0xD800 <= unit <= 0xDBFF), None)
     if surrogate is not None:
         full_text = store.content()
+        if stage >= 36:
+            store.start, store.end = surrogate, surrogate + 2
+            checked("OnSelectionChange", call(store.sink, 4, []))
+            for letter in long_code:
+                press(ord(letter.upper()))
+            for _ in range(index // 2):
+                press(0x27)
+                press(0x27)
+            store.fail_nonempty_write_once = True
+            press(0x31 + index % 2)
+            if store.content() != full_text or store.fail_nonempty_write_once:
+                raise RuntimeError("多行提交失敗後未完整還原原先選取的非 BMP 字元")
+            print("PASS: 多行提交被拒絕時，還原原有 UTF-16 並吸收選字鍵。", flush=True)
         store.start, store.end = surrogate, surrogate + 2
         checked("OnSelectionChange", call(store.sink, 4, []))
         press(0x41)
@@ -877,8 +910,8 @@ def main():
             raise RuntimeError("繁體模式未保留原文")
         press(0x73)
         press(0x33 if stage >= 28 else 0x34)
-        if mode_text() != "英":
-            raise RuntimeError("F4 選擇英文時，輸入模式圖示未同步")
+        if mode_text() != ("中" if stage >= 35 else "英"):
+            raise RuntimeError("F4 設定預設輸入模式後，現行模式不符合版本行為")
         press(0x33 if stage >= 28 else 0x34)
         if mode_text() != "中":
             raise RuntimeError("F4 選擇中文時，輸入模式圖示未同步")
@@ -1029,7 +1062,8 @@ def main():
             press(ord(letter.upper()))
         writes = store.write_count
         press(0x32)
-        if store.content() != before + "合成繁體\n第二行🙂" or store.write_count != writes + 1:
+        if (store.content() != before + "合成繁體\n第二行🙂" or
+                not store.wrote_payload_once(writes, "合成繁體\n第二行🙂")):
             raise RuntimeError("TSF 合成剪貼簿候選未以一次提交完整上屏")
         print("PASS: 真正 TSF 同音、日期、時間及合成剪貼簿候選。", flush=True)
 

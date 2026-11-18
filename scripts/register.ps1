@@ -15,6 +15,10 @@ $classPath = 'SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}'
 $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry32)
 try {
     if (Get-ImeX86Server $base $classPath) { throw '已有 32 位元 COM 登錄；請先解除註冊或使用更新腳本。' }
+    $logScript = Join-Path $PSScriptRoot 'diagnostics.ps1'
+    if ($release.Stage -ge 36 -and (Test-Path -LiteralPath $logScript -PathType Leaf)) {
+        & $logScript -Action Register -Dll $dll
+    }
     & (Join-Path $PSScriptRoot 'sandbox-broker.ps1') -Action Enable -Version $release.Version
     try {
         $process = Start-Process -FilePath "$env:WINDIR\System32\regsvr32.exe" -ArgumentList @('/s', ('"{0}"' -f $dll)) -Wait -PassThru

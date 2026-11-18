@@ -287,7 +287,7 @@ def main():
     writes = store.write_count
     press(ord("1"))
     old = "這是一條長文測試詞條超過二十個字元測試完整輸出" + "長" * 100 + "\n第二行"
-    if store.content() != before_reload + old or store.write_count != writes + 1:
+    if store.content() != before_reload + old or not store.wrote_payload_once(writes, old):
         raise RuntimeError("重載前的多行長詞條未以一次編輯完整上屏")
     press(ord("Z"))
     press(ord("1"))
@@ -442,13 +442,32 @@ def main():
             raise RuntimeError("TSF 未建立已登錄的正式版文字服務")
         hr, sink = t.query(system_proxy.processor, t.IKEYEVENTSINK)
         check("正式版按鍵介面", hr)
-        event(4, 0x10)
-        if event(5, 0x10) != 1 or event(7, 0x10) != 0:
-            raise RuntimeError("正式版無法切換中文")
-        press(ord("A"))
-        press(ord("2"))
-        if store.content() != "曰":
-            raise RuntimeError("已註冊的輸入法未能在沙盒內查字及上屏")
+        hr, bar = t.query(manager, t.guid("ba468c55-9956-4fb1-a59d-52a7dd7cc6aa"))
+        check("正式版語言列介面", hr)
+        mode, value = t.PTR(), t.PTR()
+        mode_guid = t.guid("2c77a81e-41cc-4178-a3a7-5f8a987568e6")
+        check("正式版中英項目", t.call(bar, 4, [c.POINTER(t.Guid), t.PPTR], c.byref(mode_guid), c.byref(mode)))
+        check("正式版目前模式", t.call(mode, 11, [t.PPTR], c.byref(value)))
+        old_ascii = c.wstring_at(value, oleauto.SysStringLen(value)) == "英"
+        oleauto.SysFreeString(value)
+        t.release(mode)
+        t.release(bar)
+
+        def toggle_system_mode():
+            event(4, 0x10)
+            if event(5, 0x10) != 1 or event(7, 0x10) != 0:
+                raise RuntimeError("正式版無法切換中英模式")
+
+        if old_ascii:
+            toggle_system_mode()
+        try:
+            press(ord("A"))
+            press(ord("2"))
+            if store.content() != "曰":
+                raise RuntimeError("已註冊的輸入法未能在沙盒內查字及上屏")
+        finally:
+            if old_ascii:
+                toggle_system_mode()
         t.release(sink)
         check("正式版清除焦點", t.call(manager, 8, [t.PTR], None))
         check("正式版移除文字區", t.call(document, 5, [t.DWORD], 1))
