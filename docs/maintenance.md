@@ -8,7 +8,7 @@
 | `src/tsf/service/`、`src/tsf/composition.rs` | 按鍵轉譯、滑鼠取消、TSF 編輯工作階段、原生組字及 Notepad++ 批量提交。 |
 | `src/tsf/candidate_window/`、`src/tsf/ui_element/` | 候選窗的繪製、插入點定位、螢幕邊界，以及宿主自行顯示候選時的 TSF 協調。 |
 | `src/win32/`、`src/win32.rs` | 字庫服務和輸入法共同使用的 Windows 登錄、字串及執行緒介面。 |
-| `src/diagnostics.rs`、`assets/rust-ime-events.man` | ETW 事件供應者及 Windows 事件通道。 |
+| `src/diagnostics.rs`、`assets/oxide-ime-events.man` | ETW 事件供應者及 Windows 事件通道。 |
 | `src/broker/` | 沙盒字庫的客戶端、服務端、通訊格式、命名管道、共用模式及剪貼簿轉換權限。 |
 | `assets/` | 原始圖標、生成的 ICO 及 Windows 資源定義。 |
 | `data/` | 正式字庫、模糊音設定、繁簡轉換表及粵拼資料。 |

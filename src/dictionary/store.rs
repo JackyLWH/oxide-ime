@@ -134,14 +134,14 @@ impl DictionaryStore {
         }
         let custom_path = before.custom.as_ref().map(|_| custom.as_path());
         let started = Instant::now();
-        let mut loaded = Dictionary::load(&before.base.0, custom_path, self.installed);
+        let mut loaded = Dictionary::load(&before.base.0, custom_path);
         if loaded.is_err() && self.current.is_none() && self.installed {
             if before.base.0 != self.public_table {
                 diagnostics::event(Level::Warning, "dictionary", "use_public_table", &[]);
-                loaded = Dictionary::load(&self.public_table, custom_path, true);
+                loaded = Dictionary::load(&self.public_table, custom_path);
             }
             if loaded.is_err() && custom_path.is_some() {
-                loaded = Dictionary::load(&self.public_table, None, true);
+                loaded = Dictionary::load(&self.public_table, None);
             }
         }
         // 編輯器可能正在覆寫或替換檔案；不要發佈讀取期間改變的半成品。
@@ -235,6 +235,39 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &store.refresh().unwrap()));
         std::fs::write(dir.join(DICTIONARY_FILES[1]), "---\n...\n詞\ta\n").unwrap();
         assert!(!Arc::ptr_eq(&first, &store.refresh().unwrap()));
+        crate::tests::remove_fixture(&dir);
+    }
+
+    #[test]
+    fn installed_commands_follow_the_user_dictionary() {
+        use crate::commands::Command;
+
+        let dir = crate::tests::fixture_dir("installed-commands");
+        let base = dir.join(DICTIONARY_FILES[0]);
+        let custom = dir.join(DICTIONARY_FILES[1]);
+        std::fs::write(&base, "---\n...\n日\ta\n").unwrap();
+        let mut store = DictionaryStore::with_paths(base, dir.clone(), true);
+        assert!(store.refresh().unwrap().lookup("z", true, None).is_empty());
+
+        std::fs::write(
+            &custom,
+            include_str!("../../installer/defaults/cangjie3_custom.dict.yaml"),
+        )
+        .unwrap();
+        let dictionary = store.refresh().unwrap();
+        let commands = |prefix| {
+            dictionary
+                .lookup(prefix, true, None)
+                .into_iter()
+                .map(|entry| dictionary.command(entry).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            commands("zv"),
+            [Command::ClipboardRaw, Command::ClipboardConverted]
+        );
+        assert_eq!(commands("ztime"), [Command::Time]);
+        assert_eq!(commands("zdate"), [Command::Date]);
         crate::tests::remove_fixture(&dir);
     }
 

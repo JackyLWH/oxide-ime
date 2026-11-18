@@ -8,16 +8,18 @@
 
 ## 使用者資料
 
-預設資料目錄是 `%LOCALAPPDATA%\OxideIme\data`。安裝時勾選「選擇其他資料目錄」，可自訂詞庫和規則檔的位置。可在工作列選擇「開啟資料目錄」確認位置。
+預設資料目錄是 `%LOCALAPPDATA%\OxideIme\data`。安裝時勾選「選擇其他資料目錄」，可直接選取存放詞庫和規則檔的資料夾。例如，檔案在 `E:\OxideIME\data` 就選該資料夾。可在工作列選擇「開啟資料目錄」確認位置。
 
 公用字庫位於安裝目錄的 `data\`。安裝時附送的 `cangjie3.dict.yaml` 就是公用倉頡碼表，更新成功後直接替換同一個檔案。另選私人資料目錄時，會保留新位置已有的同名檔案。
 
 | 檔案 | 用途 |
 | --- | --- |
-| `cangjie3_custom.dict.yaml` | 附加個人詞條。 |
+| `cangjie3_custom.dict.yaml` | 附加個人詞條。安裝範本只有剪貼簿原文、剪貼簿簡轉繁、日期及時間四個指令標記。 |
 | `cangjie3.dict.yaml` | 選用完整碼表，優先於公用倉頡碼表。 |
 | `homophone.fuzzy.yaml` | 自訂同音及粵拼的模糊音規則。 |
-| `clipboard_s2t\custom.txt`、`clipboard_s2t\standard.txt` | 剪貼簿簡轉繁規則。 |
+| `clipboard_s2t\custom.txt`、`clipboard_s2t\standard.txt` | 剪貼簿簡轉繁規則。自訂詞優先。 |
+
+安裝程式會將四個範本檔案放入選定的使用者資料目錄，並沿用已有的模糊音及剪貼簿規則。若已有附加詞庫，僅補上缺少的指令標記，並保留現有詞條和編碼。
 
 字典使用 UTF-8。表頭的 `...` 之後，每行依次填詞條、Tab、小寫編碼。詞條內的 `\n` 表示換行。儲存後下一次輸入會讀取新版本。AppContainer 應用透過同一登入者的本機字庫服務取得候選和選字結果。
 
@@ -41,4 +43,4 @@
 
 ## 日誌
 
-一般事件位於 Windows 事件檢視器的 **應用程式及服務記錄 → RustIme → Operational**。可在安裝目錄執行 `powershell -NoProfile -File .\scripts\diagnostics.ps1` 讀取近 24 小時的結構化記錄。排查輸入問題時，可用工作列選單開啟詳細日誌，重現一次後關閉。
+一般事件位於 Windows 事件檢視器的 **應用程式及服務記錄 → OxideIme → Operational**。可在安裝目錄執行 `powershell -NoProfile -File .\scripts\diagnostics.ps1` 讀取近 24 小時的結構化記錄。排查輸入問題時，可用工作列選單開啟詳細日誌，重現一次後關閉。

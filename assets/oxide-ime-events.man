@@ -4,17 +4,17 @@
     xmlns:win="http://manifests.microsoft.com/win/2004/08/windows/events">
   <instrumentation>
     <events>
-      <provider name="RustIme" guid="{E3736B92-A9A2-4E78-B611-4EA74CA506EA}"
-          symbol="RustImeEvents" resourceFileName="rust_ime.dll" messageFileName="rust_ime.dll">
+      <provider name="OxideIme" guid="{9D7644E6-4F13-49A1-91CF-2F64C80C24B7}"
+          symbol="OxideImeEvents" resourceFileName="oxide_ime.dll" messageFileName="oxide_ime.dll">
         <channels>
-          <channel name="RustIme/Operational" chid="Operational" symbol="RustImeOperational"
+          <channel name="OxideIme/Operational" chid="Operational" symbol="OxideImeOperational"
               value="16" type="Operational" enabled="true">
             <logging>
               <retention>false</retention>
               <maxSize>4194304</maxSize>
             </logging>
           </channel>
-          <channel name="RustIme/Diagnostic" chid="Diagnostic" symbol="RustImeDiagnostic"
+          <channel name="OxideIme/Diagnostic" chid="Diagnostic" symbol="OxideImeDiagnostic"
               value="17" type="Operational" enabled="false">
             <logging>
               <retention>false</retention>
@@ -32,13 +32,13 @@
           </template>
         </templates>
         <events>
-          <event value="1" symbol="RustImeError" channel="Operational" level="win:Error"
+          <event value="1" symbol="OxideImeError" channel="Operational" level="win:Error"
               template="Record" message="$(string.EventMessage)" />
-          <event value="2" symbol="RustImeWarning" channel="Operational" level="win:Warning"
+          <event value="2" symbol="OxideImeWarning" channel="Operational" level="win:Warning"
               template="Record" message="$(string.EventMessage)" />
-          <event value="3" symbol="RustImeInfo" channel="Operational" level="win:Informational"
+          <event value="3" symbol="OxideImeInfo" channel="Operational" level="win:Informational"
               template="Record" message="$(string.EventMessage)" />
-          <event value="4" symbol="RustImeDetail" channel="Diagnostic" level="win:Informational"
+          <event value="4" symbol="OxideImeDetail" channel="Diagnostic" level="win:Informational"
               template="Record" message="$(string.EventMessage)" />
         </events>
       </provider>

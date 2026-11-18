@@ -391,6 +391,25 @@ fn homophone_history_restores_highlights_and_nested_sources() {
 }
 
 #[test]
+fn xz_keeps_cangjie_completions_without_starting_homophone_search() {
+    let table = "---\n...\n曰\txa\n難題\txza\n";
+    let mut session = Session::new(Arc::new(Dictionary::parse([("test", table)]).unwrap()));
+    session.ascii_mode = false;
+    for code in ["xz", "XZ"] {
+        for letter in code.chars() {
+            session.handle(Key::Letter(letter));
+        }
+        assert!(session.homophone_anchor().is_none());
+        assert_eq!(session.ui_text(0).as_deref(), Some("難題"));
+        session.handle(Key::Escape);
+    }
+    for letter in "xaz".chars() {
+        session.handle(Key::Letter(letter));
+    }
+    assert_eq!(session.homophone_anchor().unwrap().source.as_ref(), "曰");
+}
+
+#[test]
 fn dynamic_commands_keep_snapshot_order_and_full_clipboard_text() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 

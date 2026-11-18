@@ -11,7 +11,7 @@ if (Test-Path -LiteralPath $setup) { throw "此版本已有安裝程式：$setup
 $work = Join-Path $release.Project "work\installer-$($release.Version)"
 $payload = Join-Path $work 'payload'
 $public = Join-Path $work 'cangjie-plus'
-foreach ($path in @('outputs', 'assets', 'data', 'licenses', 'scripts', 'installer')) {
+foreach ($path in @('outputs', 'assets', 'data', 'licenses', 'scripts', 'installer/defaults/clipboard_s2t')) {
     New-Item -Path (Join-Path $payload $path) -ItemType Directory -Force | Out-Null
 }
 foreach ($file in @($release.Dll, $release.DllX86, $release.Broker)) {
@@ -28,6 +28,10 @@ if ($stage.ExitCode -ne 0) {
 }
 Copy-Item -LiteralPath (Join-Path $public 'cangjie3.dict.yaml') -Destination (Join-Path $payload 'data')
 Copy-Item -LiteralPath (Join-Path $public 'LICENSE.txt') -Destination (Join-Path $payload 'licenses\Cangjie3-Plus-MIT.txt')
+foreach ($file in 'homophone.fuzzy.yaml','clipboard_s2t\custom.txt','clipboard_s2t\standard.txt') {
+    Copy-Item -LiteralPath (Join-Path $release.Project "data/$file") -Destination (Join-Path $payload "installer/defaults/$file")
+}
+Copy-Item -LiteralPath (Join-Path $release.Project 'installer/defaults/cangjie3_custom.dict.yaml') -Destination (Join-Path $payload 'installer/defaults')
 
 # 只複製指定的公用資料和安裝檔案。
 $licenses = [ordered]@{
@@ -55,7 +59,7 @@ foreach ($relative in $scriptFiles) {
     $source = [IO.File]::ReadAllText((Join-Path $release.Project $relative))
     [IO.File]::WriteAllText((Join-Path $payload $relative), $source, [Text.UTF8Encoding]::new($true))
 }
-Copy-Item -LiteralPath (Join-Path $release.Project 'assets/rust-ime-events.man') -Destination (Join-Path $payload 'assets')
+Copy-Item -LiteralPath (Join-Path $release.Project 'assets/oxide-ime-events.man') -Destination (Join-Path $payload 'assets')
 [IO.File]::WriteAllText((Join-Path $payload 'release-version.txt'), $release.Version, [Text.Encoding]::ASCII)
 Copy-Item -LiteralPath (Join-Path $release.Project 'docs/installation.md') -Destination (Join-Path $payload '安裝及使用.md')
 $compilerArgs = @(

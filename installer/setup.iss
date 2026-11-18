@@ -18,7 +18,7 @@ ArchitecturesInstallIn64BitMode=x64os
 MinVersion=10.0.19041
 CloseApplications=no
 RestartApplications=no
-SetupIconFile=..\assets\rust-ime.ico
+SetupIconFile=..\assets\oxide-ime.ico
 UninstallDisplayIcon={app}\outputs\{#ArtifactPrefix}_{#Release}.dll
 WizardStyle=modern
 OutputDir={#OutputFolder}
@@ -36,8 +36,12 @@ Source: "{#Payload}\outputs\{#ArtifactPrefix}_{#Release}.dll"; DestDir: "{app}\o
 Source: "{#Payload}\outputs\{#ArtifactPrefix}_{#Release}_x86.dll"; DestDir: "{app}\outputs"; Flags: onlyifdoesntexist uninsrestartdelete
 Source: "{#Payload}\outputs\{#Broker}"; DestDir: "{app}\outputs"; Flags: onlyifdoesntexist uninsrestartdelete
 Source: "{#Payload}\scripts\*.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
-Source: "{#Payload}\assets\rust-ime-events.man"; DestDir: "{app}\assets"; Flags: ignoreversion
+Source: "{#Payload}\assets\oxide-ime-events.man"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "{#Payload}\installer\manage.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion
+Source: "{#Payload}\installer\defaults\cangjie3_custom.dict.yaml"; DestDir: "{app}\installer\defaults"; Flags: ignoreversion
+Source: "{#Payload}\installer\defaults\homophone.fuzzy.yaml"; DestDir: "{app}\installer\defaults"; Flags: ignoreversion
+Source: "{#Payload}\installer\defaults\clipboard_s2t\custom.txt"; DestDir: "{app}\installer\defaults\clipboard_s2t"; Flags: ignoreversion
+Source: "{#Payload}\installer\defaults\clipboard_s2t\standard.txt"; DestDir: "{app}\installer\defaults\clipboard_s2t"; Flags: ignoreversion
 Source: "{#Payload}\release-version.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\data\cangjie3.dict.yaml"; DestDir: "{app}\data"; Flags: onlyifdoesntexist
 Source: "{#Payload}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion

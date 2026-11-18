@@ -1,4 +1,4 @@
-﻿param(
+param(
     [ValidateSet('Read', 'Enable', 'Disable', 'Register', 'Unregister')]
     [string]$Action = 'Read',
     [string]$Dll,
@@ -9,9 +9,9 @@
 )
 $ErrorActionPreference = 'Stop'
 $wevtutil = Join-Path $env:WINDIR 'System32\wevtutil.exe'
-$manifest = Join-Path (Split-Path -Parent $PSScriptRoot) 'assets\rust-ime-events.man'
-$operational = 'RustIme/Operational'
-$diagnostic = 'RustIme/Diagnostic'
+$manifest = Join-Path (Split-Path -Parent $PSScriptRoot) 'assets\oxide-ime-events.man'
+$operational = 'OxideIme/Operational'
+$diagnostic = 'OxideIme/Diagnostic'
 
 function Invoke-EventUtility([string[]]$Arguments) {
     & $wevtutil @Arguments
@@ -36,7 +36,7 @@ switch ($Action) {
         return
     }
     Unregister {
-        if (Get-WinEvent -ListProvider 'RustIme' -ErrorAction SilentlyContinue) {
+        if (Get-WinEvent -ListProvider 'OxideIme' -ErrorAction SilentlyContinue) {
             Invoke-EventUtility @('um', $manifest)
         }
         return
@@ -52,7 +52,7 @@ switch ($Action) {
 }
 
 if (-not (Get-WinEvent -ListLog $operational -ErrorAction SilentlyContinue)) {
-    throw 'Rust IME 事件通道尚未註冊。請安裝支援日誌的版本，或以系統管理員執行本腳本的 Register 動作。'
+    throw 'Oxide IME 事件通道尚未註冊。請安裝支援日誌的版本，或以系統管理員執行本腳本的 Register 動作。'
 }
 
 $filter = @{ LogName = @($operational, $diagnostic); StartTime = (Get-Date).AddHours(-$Hours) }

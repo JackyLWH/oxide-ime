@@ -11,10 +11,10 @@ use std::time::{Duration, Instant};
 use crate::tsf::ffi::{Guid, HResult};
 
 const PROVIDER: Guid = Guid::new(
-    0xe3736b92,
-    0xa9a2,
-    0x4e78,
-    [0xb6, 0x11, 0x4e, 0xa7, 0x4c, 0xa5, 0x06, 0xea],
+    0x9d7644e6,
+    0x4f13,
+    0x49a1,
+    [0x91, 0xcf, 0x2f, 0x64, 0xc8, 0x0c, 0x24, 0xb7],
 );
 pub(crate) const RELEASE: &str = match option_env!("RUST_IME_RELEASE") {
     Some(value) => value,
@@ -69,7 +69,7 @@ pub(crate) enum Level {
 
 impl Level {
     fn descriptor(self) -> Descriptor {
-        // 通道和關鍵字與 assets/rust-ime-events.man 及 mc.exe 生成的值一致。
+        // 通道和關鍵字與 assets/oxide-ime-events.man 及 mc.exe 生成的值一致。
         let (id, level) = match self {
             Self::Error => (1, 2),
             Self::Warning => (2, 3),

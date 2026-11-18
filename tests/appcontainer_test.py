@@ -348,7 +348,7 @@ def main():
     kernel, userenv, advapi = configure_api()
     name = "RustImeTsfTest-" + uuid.uuid4().hex
     sid = PTR()
-    hr = userenv.CreateAppContainerProfile(name, name, "Temporary synthetic Rust IME TSF test", None, 0, c.byref(sid))
+    hr = userenv.CreateAppContainerProfile(name, name, "Temporary synthetic Oxide IME TSF test", None, 0, c.byref(sid))
     if hr < 0:
         raise OSError(hr & 0xffffffff, "CreateAppContainerProfile")
     try:

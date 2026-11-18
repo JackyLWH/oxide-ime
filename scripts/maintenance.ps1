@@ -61,6 +61,45 @@ function Copy-UserDataFiles([string]$Source, [string]$Target) {
     }
 }
 
+function Initialize-UserData([string]$Directory) {
+    [void][IO.Directory]::CreateDirectory($Directory)
+    $defaults = Join-Path $root 'installer\defaults'
+    Copy-UserDataFiles $defaults $Directory
+    $name = 'cangjie3_custom.dict.yaml'
+    $utf8 = [Text.UTF8Encoding]::new($false, $true)
+    $seed = [IO.File]::ReadAllLines((Join-Path $defaults $name), $utf8)
+    $stream = [IO.File]::Open((Join-Path $Directory $name), 'Open', 'ReadWrite', 'Read')
+    try {
+        $reader = [IO.StreamReader]::new($stream, $utf8, $false, 4096, $true)
+        try { $text = $reader.ReadToEnd() }
+        finally { $reader.Dispose() }
+        if ([string]::IsNullOrWhiteSpace($text.TrimStart([char]0xfeff))) {
+            $lines = $seed
+        } else {
+            $header = [regex]::Match($text, '(?m)^\uFEFF?\.\.\.\r?$')
+            if (-not $header.Success) { throw '私人字庫缺少表頭結尾，請檢查 cangjie3_custom.dict.yaml。' }
+            $body = $text.Substring($header.Index + $header.Length)
+            $lines = @(foreach ($line in ($seed | Select-Object -Skip 2)) {
+                $marker = $line.Split([char]9)[0]
+                if (-not [regex]::IsMatch($body, '(?m)^' + [regex]::Escape($marker) + '\t')) { $line }
+            })
+        }
+        if (-not $lines.Count) { return }
+        $newline = [Environment]::NewLine
+        $separator = if ($stream.Length -and -not $text.EndsWith([string][char]10)) { $newline } else { '' }
+        $append = $utf8.GetBytes($separator + ($lines -join $newline) + $newline)
+        $length = $stream.Length
+        $stream.Position = $length
+        try {
+            $stream.Write($append, 0, $append.Length)
+            $stream.Flush($true)
+        } catch {
+            $stream.SetLength($length)
+            throw
+        }
+    } finally { $stream.Dispose() }
+}
+
 function Select-DataDirectory {
     $previous = Get-DataDirectory
     $picker = [Windows.Forms.FolderBrowserDialog]::new()
@@ -215,7 +254,7 @@ try {
         }
         SelectData { Select-DataDirectory }
         InitializeData {
-            if ($installed -and -not $elevated) { [void][IO.Directory]::CreateDirectory((Get-DataDirectory)) }
+            if ($installed -and -not $elevated) { Initialize-UserData (Get-DataDirectory) }
         }
         CheckUpdates {
             if (-not @(Get-ImeSelectedUpdates $config).Count) {
@@ -255,7 +294,7 @@ try {
             } finally { $picker.Dispose() }
         }
         Diagnostics {
-            $channel = Get-WinEvent -ListLog 'RustIme/Diagnostic'
+            $channel = Get-WinEvent -ListLog 'OxideIme/Diagnostic'
             if ($elevated) {
                 if ($channel.IsEnabled) { & $logScript -Action Disable }
                 else { & $logScript -Action Enable }
@@ -263,7 +302,7 @@ try {
                 $utility = Join-Path $env:WINDIR 'System32\wevtutil.exe'
                 $flag = if ($channel.IsEnabled) { '/e:false' } else { '/e:true' }
                 $adminArgs = @{
-                    FilePath = $utility; ArgumentList = @('sl', 'RustIme/Diagnostic', $flag)
+                    FilePath = $utility; ArgumentList = @('sl', 'OxideIme/Diagnostic', $flag)
                     Verb = 'RunAs'; WindowStyle = 'Hidden'; Wait = $true; PassThru = $true
                 }
                 $result = Start-Process @adminArgs

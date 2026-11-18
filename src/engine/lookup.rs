@@ -45,12 +45,14 @@ impl Session {
         if self.punctuation.is_none() {
             if let Some(previous) = previous {
                 let key = ch.to_ascii_lowercase();
+                // 保留 xz 作倉頡碼，即使 x 已顯示補全候選。
                 if key == 'z'
                     && (previous.anchor.is_some()
-                        || self
-                            .raw
-                            .bytes()
-                            .all(|byte| (b'a'..=b'y').contains(&byte.to_ascii_lowercase())))
+                        || (!self.raw.eq_ignore_ascii_case("x")
+                            && self
+                                .raw
+                                .bytes()
+                                .all(|byte| (b'a'..=b'y').contains(&byte.to_ascii_lowercase()))))
                 {
                     if let Some(source) = previous.selected_original.filter(|source| {
                         !source.is_empty()

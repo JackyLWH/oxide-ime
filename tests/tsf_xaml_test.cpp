@@ -91,7 +91,7 @@ void run_test(bool registered, wchar_t const* dll_path) {
     FactoryProxy* proxy = nullptr;
     ClassRegistration registration;
     if (!registered) {
-        // 必須先註冊代理；若目前系統已選用 Rust IME，建立 XAML 視窗時便可能先啟用文字服務。
+        // 必須先註冊代理；若目前系統已選用 Oxide IME，建立 XAML 視窗時便可能先啟用文字服務。
         HMODULE dll = LoadLibraryW(dll_path);
         if (!dll) throw hresult_error(HRESULT_FROM_WIN32(GetLastError()));
         auto factory = reinterpret_cast<HRESULT (STDAPICALLTYPE*)(REFCLSID, REFIID, void**)>(
@@ -103,7 +103,7 @@ void run_test(bool registered, wchar_t const* dll_path) {
         check("CoRegisterClassObject", CoRegisterClassObject(service_id, proxy_owner.get(), CLSCTX_INPROC_SERVER,
                                                               REGCLS_MULTIPLEUSE, &registration.cookie));
     }
-    HWND window = CreateWindowExW(0, L"STATIC", L"rust-ime XAML test", WS_OVERLAPPEDWINDOW,
+    HWND window = CreateWindowExW(0, L"STATIC", L"oxide-ime XAML test", WS_OVERLAPPEDWINDOW,
                                   100, 100, 500, 250, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!window) throw hresult_error(HRESULT_FROM_WIN32(GetLastError()));
     auto xaml = WindowsXamlManager::InitializeForCurrentThread();
@@ -139,7 +139,7 @@ void run_test(bool registered, wchar_t const* dll_path) {
     auto keys = thread.as<ITfKeystrokeMgr>();
     GUID foreground{};
     check("GetForeground", keys->GetForeground(&foreground));
-    if (foreground != service_id) throw std::runtime_error("沉浸式執行緒未啟用 Rust IME");
+    if (foreground != service_id) throw std::runtime_error("沉浸式執行緒未啟用 Oxide IME");
 
     if (registered) {
         if (!GetModuleHandleW(dll_path)) throw std::runtime_error("沉浸式執行緒未載入已註冊的 DLL");
@@ -212,7 +212,7 @@ int wmain(int argc, wchar_t** argv) {
         std::fputs("Usage: tsf_xaml_test.exe --registered|--fixture DLL\n", stderr);
         return 1;
     }
-    auto desktop_name = std::wstring(L"rust-ime-xaml-test-") + std::to_wstring(GetCurrentProcessId());
+    auto desktop_name = std::wstring(L"oxide-ime-xaml-test-") + std::to_wstring(GetCurrentProcessId());
     HDESK desktop = CreateDesktopW(desktop_name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
     if (!desktop || !SetThreadDesktop(desktop)) {
         std::printf("Create isolated desktop: %lu\n", GetLastError());

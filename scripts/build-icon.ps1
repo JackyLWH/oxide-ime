@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 # 原圖的透明留白佔了近三分之一，縮成工作列小圖時會令標誌過細。
 # 依可見像素計算裁切範圍，讓完整圖案盡量填滿 Windows 圖標位置；原始 PNG 不會改動。
-if (-not ('RustImeIconBounds' -as [type])) {
+if (-not ('OxideImeIconBounds' -as [type])) {
     $references = @(
         [System.Drawing.Bitmap].Assembly.Location,
         [System.Drawing.Color].Assembly.Location,
@@ -12,7 +12,7 @@ if (-not ('RustImeIconBounds' -as [type])) {
     Add-Type -ReferencedAssemblies ($references | Select-Object -Unique) -TypeDefinition @'
 using System;
 using System.Drawing;
-public static class RustImeIconBounds {
+public static class OxideImeIconBounds {
     public static Rectangle Find(Bitmap image) {
         int left = image.Width, top = image.Height, right = -1, bottom = -1;
         for (int y = 0; y < image.Height; y++) {
@@ -30,11 +30,11 @@ public static class RustImeIconBounds {
 '@
 }
 $root = Split-Path $PSScriptRoot -Parent
-$source = Join-Path $root 'assets\rust-ime.png'
-$target = Join-Path $root 'assets\rust-ime.ico'
+$source = Join-Path $root 'assets\oxide-ime.png'
+$target = Join-Path $root 'assets\oxide-ime.ico'
 $image = [System.Drawing.Bitmap]::FromFile($source)
 try {
-    $content = [RustImeIconBounds]::Find($image)
+    $content = [OxideImeIconBounds]::Find($image)
     $images = [System.Collections.Generic.List[object]]::new()
     foreach ($size in @(16, 20, 24, 32, 40, 48, 64, 128, 256)) {
         $bitmap = [System.Drawing.Bitmap]::new($size, $size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)

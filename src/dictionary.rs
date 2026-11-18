@@ -34,7 +34,7 @@ pub(crate) struct Dictionary {
 }
 
 impl Dictionary {
-    pub(crate) fn load(base: &Path, custom: Option<&Path>, defaults: bool) -> Result<Self, String> {
+    pub(crate) fn load(base: &Path, custom: Option<&Path>) -> Result<Self, String> {
         let mut tables = Vec::new();
         for (table, path) in std::iter::once(base).chain(custom).enumerate() {
             let content = std::fs::read_to_string(path).map_err(|err| {
@@ -51,35 +51,16 @@ impl Dictionary {
             })?;
             tables.push((path.to_string_lossy(), content));
         }
-        let mut entries = Self::parse_entries(
+        Self::parse(
             tables
                 .iter()
                 .map(|(name, text)| (name.as_ref(), text.as_str())),
-        )?;
-        if defaults {
-            for (marker, command) in Command::MARKERS {
-                if !entries.iter().any(|entry| entry.text == marker) {
-                    entries.push(Entry {
-                        code: command.code().to_owned(),
-                        text: marker.to_owned(),
-                        allowed_in_hong_kong: true,
-                        custom: false,
-                    });
-                }
-            }
-        }
-        Ok(Self::index(entries))
+        )
     }
 
     pub(crate) fn parse<'a>(
         tables: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> Result<Self, String> {
-        Self::parse_entries(tables).map(Self::index)
-    }
-
-    fn parse_entries<'a>(
-        tables: impl IntoIterator<Item = (&'a str, &'a str)>,
-    ) -> Result<Vec<Entry>, String> {
         let mut entries = Vec::new();
         for (table, (name, source)) in tables.into_iter().enumerate() {
             let mut in_body = false;
@@ -116,7 +97,7 @@ impl Dictionary {
                 return Err(format!("{name} 缺少字庫表頭結束標記"));
             }
         }
-        Ok(entries)
+        Ok(Self::index(entries))
     }
 
     fn index(entries: Vec<Entry>) -> Self {

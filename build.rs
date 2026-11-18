@@ -28,36 +28,36 @@ fn sdk_resource_compiler() -> Option<PathBuf> {
 }
 
 fn main() {
-    println!("cargo:rerun-if-changed=assets/rust-ime.rc");
-    println!("cargo:rerun-if-changed=assets/rust-ime.ico");
-    println!("cargo:rerun-if-changed=assets/rust-ime.def");
-    println!("cargo:rerun-if-changed=assets/rust-ime-events.man");
+    println!("cargo:rerun-if-changed=assets/oxide-ime.rc");
+    println!("cargo:rerun-if-changed=assets/oxide-ime.ico");
+    println!("cargo:rerun-if-changed=assets/oxide-ime.def");
+    println!("cargo:rerun-if-changed=assets/oxide-ime-events.man");
     let rc = sdk_resource_compiler().expect("找不到 Windows SDK x64 rc.exe");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    let output = out.join("rust-ime.res");
+    let output = out.join("oxide-ime.res");
     let status = Command::new(&rc)
         .arg("/nologo")
         .arg(format!("/fo{}", output.display()))
-        .arg("assets/rust-ime.rc")
+        .arg("assets/oxide-ime.rc")
         .status()
         .expect("無法執行 Windows SDK 資源編譯器");
     assert!(status.success(), "編譯輸入法圖示資源失敗");
     println!("cargo:rustc-link-arg-cdylib={}", output.display());
 
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/rust-ime-events.man");
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/oxide-ime-events.man");
     let status = Command::new(rc.with_file_name("mc.exe"))
         .current_dir(&out)
-        .args(["-um", "-z", "rust-ime-events"])
+        .args(["-um", "-z", "oxide-ime-events"])
         .arg(manifest)
         .status()
         .expect("無法執行 Windows SDK 事件訊息編譯器");
     assert!(status.success(), "編譯事件資訊清單失敗");
-    let output = out.join("rust-ime-events.res");
+    let output = out.join("oxide-ime-events.res");
     let status = Command::new(&rc)
         .current_dir(&out)
         .arg("/nologo")
         .arg(format!("/fo{}", output.display()))
-        .arg("rust-ime-events.rc")
+        .arg("oxide-ime-events.rc")
         .status()
         .expect("無法執行 Windows SDK 資源編譯器");
     assert!(status.success(), "編譯事件訊息資源失敗");
@@ -66,6 +66,6 @@ fn main() {
     println!("cargo:rustc-link-arg-cdylib=/NOIMPLIB");
     let exports = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("assets")
-        .join("rust-ime.def");
+        .join("oxide-ime.def");
     println!("cargo:rustc-link-arg-cdylib=/DEF:{}", exports.display());
 }

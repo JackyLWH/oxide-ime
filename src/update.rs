@@ -73,7 +73,7 @@ impl Download {
                 .arg(public_data::MAX_BYTES.to_string())
                 .arg("--output")
                 .arg(&path)
-                .args(["--user-agent", "RustIme-PublicData/1", "--", url])
+                .args(["--user-agent", "OxideIme-PublicData/1", "--", url])
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
                 .creation_flags(0x0800_0000) // CREATE_NO_WINDOW

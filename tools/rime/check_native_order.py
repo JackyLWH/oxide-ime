@@ -1,4 +1,4 @@
-"""用隔離 librime 會話重建 Rust IME 的粵拼排序參考。"""
+"""用隔離 librime 會話重建 Oxide IME 的粵拼排序參考。"""
 import argparse
 import ctypes as c
 import os
@@ -12,7 +12,7 @@ from project import HOMOPHONE, TOOLS, workspace, write_result
 
 SCHEMA = """schema:
   schema_id: rust_ime_native_dump
-  name: Rust IME reference
+  name: Oxide IME reference
   version: "1"
 engine:
   processors: [speller]
@@ -83,7 +83,7 @@ def export(dll_dir, profile, schemas):
         data_size=c.sizeof(Traits) - c.sizeof(c.c_int),
         shared_data_dir=str(profile / "shared").encode(),
         user_data_dir=str(profile).encode(),
-        app_name=b"rime.rust_ime_reference",
+        app_name=b"rime.oxide_ime_reference",
         modules=(c.c_char_p * 4)(b"default", b"deployer", b"lua", None),
         min_log_level=2,
         log_dir=str(profile / "logs").encode(),
