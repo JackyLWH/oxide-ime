@@ -1,7 +1,7 @@
-﻿param(
+param(
     [Parameter(Mandatory)]
     [ValidateSet('OpenData', 'CheckUpdates', 'UpdateSettings', 'ExportLogs', 'Diagnostics',
-        'About', 'Restart', 'SelectData', 'ApplyUpdates')]
+        'About', 'Restart', 'SelectData', 'InitializeData', 'ApplyUpdates')]
     [string]$Action,
     [ValidatePattern('^stage[1-9][0-9]{0,2}$')][string]$LoadedRelease,
     [ValidateSet('x64', 'x86')][string]$Architecture,
@@ -40,13 +40,66 @@ function Invoke-Elevated([string]$Operation, [string[]]$Options = @()) {
     Start-Process @start
 }
 
-function Get-DataDirectory {
-    if (-not $installed) { return (Join-Path $root 'data') }
+function Get-ConfiguredDataDirectory {
     $setting = Get-ItemProperty -LiteralPath $dataKey -Name DataDirectory -ErrorAction SilentlyContinue
     if ($setting -and $setting.DataDirectory -match '^(?:[a-zA-Z]:[\\/]|\\\\)') {
         return $setting.DataDirectory
     }
-    Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RustIme\data'
+}
+
+function Get-DefaultDataDirectories {
+    $local = [Environment]::GetFolderPath('LocalApplicationData')
+    [pscustomobject]@{
+        Current = Join-Path $local 'OxideIme\data'
+        Legacy = Join-Path $local 'RustIme\data'
+    }
+}
+
+function Get-DataDirectory {
+    if (-not $installed) { return (Join-Path $root 'data') }
+    $configured = Get-ConfiguredDataDirectory
+    if ($configured) { return $configured }
+    $paths = Get-DefaultDataDirectories
+    if (-not [IO.Directory]::Exists($paths.Current) -and [IO.Directory]::Exists($paths.Legacy)) {
+        return $paths.Legacy
+    }
+    $paths.Current
+}
+
+function Copy-UserDataFiles([string]$Source, [string]$Target) {
+    foreach ($file in 'cangjie3.dict.yaml', 'cangjie3_custom.dict.yaml', 'homophone.fuzzy.yaml',
+        'clipboard_s2t\custom.txt', 'clipboard_s2t\standard.txt') {
+        $from = Join-Path $Source $file
+        $to = Join-Path $Target $file
+        if ([IO.File]::Exists($from) -and -not [IO.File]::Exists($to)) {
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
+            [IO.File]::Copy($from, $to, $false)
+        }
+    }
+}
+
+function Initialize-DataDirectory {
+    # 以登入者的權限處理私人資料。
+    if (-not $installed -or $elevated -or (Get-ConfiguredDataDirectory)) { return }
+    $paths = Get-DefaultDataDirectories
+    if ([IO.Directory]::Exists($paths.Current)) { return }
+    if (-not [IO.Directory]::Exists($paths.Legacy)) {
+        [void][IO.Directory]::CreateDirectory($paths.Current)
+        return
+    }
+
+    # 確認完整複製後才切換到新版預設路徑。失敗時繼續讀取舊目錄。
+    $staged = Join-Path (Split-Path -Parent $paths.Current) ('migrate-' + [guid]::NewGuid())
+    [void][IO.Directory]::CreateDirectory($staged)
+    try {
+        Copy-UserDataFiles $paths.Legacy $staged
+        try { [IO.Directory]::Move($staged, $paths.Current) }
+        catch [IO.IOException] {
+            if (-not [IO.Directory]::Exists($paths.Current)) { throw }
+        }
+    } finally {
+        if ([IO.Directory]::Exists($staged)) { [IO.Directory]::Delete($staged, $true) }
+    }
 }
 
 function Select-DataDirectory {
@@ -61,16 +114,7 @@ function Select-DataDirectory {
     if ($target -ieq $previous) { return }
     [void][IO.Directory]::CreateDirectory($target)
     # 新位置已經有檔案時直接沿用該份。複製舊檔時保留原本的副本。
-    $files = @('cangjie3.dict.yaml', 'cangjie3_custom.dict.yaml', 'homophone.fuzzy.yaml',
-        'clipboard_s2t\custom.txt', 'clipboard_s2t\standard.txt')
-    foreach ($file in $files) {
-        $source = Join-Path $previous $file
-        $destination = Join-Path $target $file
-        if ([IO.File]::Exists($source) -and -not [IO.File]::Exists($destination)) {
-            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
-            [IO.File]::Copy($source, $destination, $false)
-        }
-    }
+    Copy-UserDataFiles $previous $target
     if (-not (Test-Path -LiteralPath $dataKey)) { New-Item -Path $dataKey | Out-Null }
     New-ItemProperty -LiteralPath $dataKey -Name DataDirectory -Value $target -PropertyType String -Force | Out-Null
 }
@@ -208,6 +252,7 @@ try {
             Invoke-Item -LiteralPath $directory
         }
         SelectData { Select-DataDirectory }
+        InitializeData { Initialize-DataDirectory }
         CheckUpdates {
             if (-not @(Get-ImeSelectedUpdates $config).Count) {
                 Show-Result '請先在定期更新設定選擇要檢查的公用資料。'
@@ -273,6 +318,7 @@ try {
         Restart { Restart-Ime }
     }
 } catch {
-    Show-Result $_.Exception.Message -ErrorIcon
+    if ($Action -eq 'InitializeData') { [Console]::Error.WriteLine($_.Exception.Message) }
+    else { Show-Result $_.Exception.Message -ErrorIcon }
     exit 1
 }

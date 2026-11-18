@@ -76,7 +76,7 @@ Windows 的沉浸式 XAML 文字欄（例如工作管理員搜尋框）支援已
 
 ## 自訂詞條
 
-正式安裝請用「開啟資料目錄」找到 `cangjie3_custom.dict.yaml`。預設資料目錄是 `%LOCALAPPDATA%\RustIme\data`。由開發腳本註冊時使用專案內的 `data\cangjie3_custom.dict.yaml`。字典表頭以 `...` 結束。每筆另佔一行：第一欄是完整內容，第二欄是小寫英文字母編碼，兩欄之間必須用一個 **Tab**，不是空格。內容中的兩個字元 `\n` 代表上屏時換行；例如下面的 `<Tab>` 須換成真正的 Tab：
+正式安裝請用「開啟資料目錄」找到 `cangjie3_custom.dict.yaml`。預設資料目錄是 `%LOCALAPPDATA%\OxideIme\data`。由開發腳本註冊時使用專案內的 `data\cangjie3_custom.dict.yaml`。字典表頭以 `...` 結束。每筆另佔一行：第一欄是完整內容，第二欄是小寫英文字母編碼，兩欄之間必須用一個 **Tab**，不是空格。內容中的兩個字元 `\n` 代表上屏時換行；例如下面的 `<Tab>` 須換成真正的 Tab：
 
 ```text
 第一行\n第二行<Tab>example

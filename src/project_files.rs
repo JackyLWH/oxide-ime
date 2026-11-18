@@ -70,7 +70,16 @@ pub(crate) fn user_data(root: &Path) -> Result<PathBuf, String> {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
-        .map(|path| path.join("RustIme/data"))
+        .map(|app_data| {
+            let current = app_data.join("OxideIme/data");
+            let legacy = app_data.join("RustIme/data");
+            // 其他登入者可能尚未執行新版安裝程式的資料遷移。
+            if !current.is_dir() && legacy.is_dir() {
+                legacy
+            } else {
+                current
+            }
+        })
         .ok_or_else(|| "找不到使用者資料目錄".into())
 }
 

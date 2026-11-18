@@ -75,4 +75,4 @@ python .\tests\appcontainer_test.py .\work\fixture-target\release\oxide_ime.dll 
 可加 `-- --skip real_dictionary_matches_observed_rime_candidates` 執行略過專案碼表的 Rust 單元測試。AppContainer 測試使用合成詞條驗證讀取隔離、候選快照及跨程序模式。剪貼簿轉換字典更新方式見 [資料說明](../data/clipboard_s2t/README.md)。舊版內嵌的字型可從 Git 歷史找回，現用版本從 Windows 讀取字型。圖標可執行 `scripts/build-icon.ps1` 重建。
 
 
-沿用 COM 類別、TSF 設定檔、安裝程式 AppId 及 RustIme 事件通道。原有安裝保留 Program Files 下的舊路徑，首次安裝使用 Oxide IME 目錄。使用者選擇的資料目錄存於 HKCU\Software\RustIme 的 DataDirectory，預設使用 %LOCALAPPDATA%\RustIme\data。
+沿用 COM 類別、TSF 設定檔、安裝程式 AppId 及 RustIme 事件通道。程式檔安裝在 Program Files 下的 Oxide IME 目錄，升級沿用原有安裝路徑。自訂的私人資料目錄記錄在 `HKCU\Software\RustIme` 的 `DataDirectory`。預設私人資料位於 `%LOCALAPPDATA%\OxideIme\data`。安裝程式以登入者權限複製舊預設位置的自訂詞庫和規則，輸入法也能讀取尚未遷移的舊目錄。

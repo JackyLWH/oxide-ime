@@ -96,7 +96,7 @@ var
 begin
   DataPage := CreateInputOptionPage(wpWelcome, '使用者資料目錄',
     '選擇詞庫及模糊音設定的存放位置',
-    '首次安裝預設使用 %LOCALAPPDATA%\RustIme\data。升級會沿用目前位置。勾選後，安裝時可另選資料夾。',
+    '預設儲存於 %LOCALAPPDATA%\OxideIme\data。升級會沿用自訂位置，或複製舊預設目錄的詞庫及規則。勾選後可另選資料夾。',
     False, False);
   DataPage.Add('選擇其他資料目錄');
   SetArrayLength(Keys, 4);
@@ -255,6 +255,16 @@ begin
   end;
 end;
 
+function RunUserDataAction(const Action: String): Boolean;
+var
+  Code: Integer;
+begin
+  Result := ExecAsOriginalUser(ExpandConstant('{#PS}'),
+    '-NoProfile -STA -NonInteractive -ExecutionPolicy Bypass -File "' +
+    ExpandConstant('{app}\scripts\maintenance.ps1') + '" -Action ' + Action,
+    ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Code: Integer;
@@ -267,11 +277,10 @@ begin
       SuppressibleMsgBox(InstallError, mbError, MB_OK, IDOK);
       exit;
     end;
+    if not RunUserDataAction('InitializeData') then
+      Log('未能初始化新的預設資料目錄，輸入法會沿用可用的資料位置。');
     if (not WizardSilent) and DataPage.Values[0] then
-      if (not ExecAsOriginalUser(ExpandConstant('{#PS}'),
-        '-NoProfile -STA -ExecutionPolicy Bypass -File "' +
-        ExpandConstant('{app}\scripts\maintenance.ps1') + '" -Action SelectData',
-        ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code)) or (Code <> 0) then
+      if not RunUserDataAction('SelectData') then
         SuppressibleMsgBox('未能套用新資料目錄，會沿用目前的資料目錄。', mbInformation, MB_OK, IDOK);
     if not ExecAsOriginalUser(ExpandConstant('{app}\outputs\{#Broker}'), '',
       ExpandConstant('{app}'), SW_HIDE, ewNoWait, Code) then
