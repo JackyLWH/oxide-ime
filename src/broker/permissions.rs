@@ -1,5 +1,5 @@
 //! 依 Windows 確認的 AppContainer SID 保存個別詞典授權。
-use super::{last_error, sid_string, token_information, wide, Handle, Raw};
+use super::pipe::{last_error, sid_string, token_information, wide, Handle, Raw};
 use std::ffi::OsStr;
 use std::ptr;
 use std::sync::Mutex;

@@ -51,7 +51,9 @@ pub(crate) trait CommandProvider: Send + Sync {
     fn date(&self) -> String;
 }
 
-pub(crate) struct WindowsCommands;
+pub(crate) struct WindowsCommands {
+    pub sandboxed: bool,
+}
 
 #[repr(C)]
 #[derive(Default)]
@@ -88,17 +90,16 @@ extern "system" {
 impl CommandProvider for WindowsCommands {
     fn clipboard(&self) -> Option<ClipboardSnapshot> {
         let raw = read_clipboard()?;
-        let converted = convert_clipboard_text(&raw).or_else(|| {
-            // 只有使用者明確啟用沙盒私人字典時，才可請同一工作階段
-            // 的服務使用私人轉換規則；服務不會讀取系統剪貼簿。
-            if crate::broker::is_appcontainer().unwrap_or(false)
-                && crate::broker::private_enabled().unwrap_or(false)
-            {
+        let converted = if self.sandboxed {
+            // 由字庫服務核實沙盒授權並套用規則，沙盒宿主不開啟私人規則檔。
+            if crate::broker::private_enabled().unwrap_or(false) {
                 crate::broker::convert_clipboard(&raw).ok()
             } else {
                 None
             }
-        });
+        } else {
+            convert_clipboard_text(&raw)
+        };
         Some(ClipboardSnapshot { raw, converted })
     }
 

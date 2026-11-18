@@ -1,0 +1,192 @@
+//! 沙盒宿主使用的字庫查詢接口。
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use super::pipe::{client_pipe_name, open_client, pipe_name, read_all, write_all};
+use super::protocol::{
+    decode_response, decode_single, read_u32, Operation, MAGIC, MAX_BODY, MAX_PREFIX, TIMEOUT,
+};
+use crate::project_files;
+
+fn request(
+    name: &[u16],
+    operation: Operation,
+    flags: u8,
+    payload: &[u8],
+) -> Result<(usize, Vec<u8>), String> {
+    let clipboard = operation == Operation::ConvertClipboard;
+    if payload.len() > MAX_BODY || (payload.len() > u16::MAX as usize && !clipboard) {
+        return Err("查字要求過長".into());
+    }
+    let deadline = Instant::now()
+        + if clipboard {
+            Duration::from_secs(5)
+        } else {
+            TIMEOUT
+        };
+    let pipe = open_client(name, deadline, operation == Operation::ChangePermission)?;
+    let extended = clipboard && payload.len() > u16::MAX as usize;
+    let mut request = Vec::with_capacity(12 + payload.len());
+    request.extend_from_slice(MAGIC);
+    request.push(flags);
+    request.push(operation as u8);
+    request.extend_from_slice(&(if extended { 0 } else { payload.len() as u16 }).to_le_bytes());
+    if extended {
+        request.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    }
+    request.extend_from_slice(payload);
+    write_all(&pipe, &request, deadline)?;
+    let mut header = [0u8; 16];
+    read_all(&pipe, &mut header, deadline)?;
+    if &header[..4] != MAGIC || read_u32(&header[4..8]) != 0 {
+        return Err("字庫未能處理查詢".into());
+    }
+    let count = read_u32(&header[8..12]) as usize;
+    let length = read_u32(&header[12..16]) as usize;
+    if length > MAX_BODY {
+        return Err("候選資料過長".into());
+    }
+    let mut body = vec![0; length];
+    read_all(&pipe, &mut body, deadline)?;
+    Ok((count, body))
+}
+
+pub(crate) struct RemoteCandidates {
+    pub snapshot: u64,
+    pub previews: Vec<Arc<str>>,
+}
+
+pub(crate) fn lookup(
+    prefix: &str,
+    limit: bool,
+    simplified: bool,
+) -> Result<RemoteCandidates, String> {
+    if prefix.len() > MAX_PREFIX {
+        return Ok(RemoteCandidates {
+            snapshot: 0,
+            previews: Vec::new(),
+        });
+    }
+    if prefix.is_empty() || !prefix.bytes().all(|byte| byte.is_ascii_lowercase()) {
+        return Err("查字編碼無效".into());
+    }
+    let (count, body) = request(
+        client_pipe_name()?,
+        Operation::Lookup,
+        u8::from(limit) | (u8::from(simplified) << 1),
+        prefix.as_bytes(),
+    )?;
+    let snapshot = u64::from_le_bytes(
+        body.get(..8)
+            .ok_or("候選資料不完整")?
+            .try_into()
+            .expect("八位元組"),
+    );
+    if (snapshot == 0) != (count == 0) {
+        return Err("候選快照無效".into());
+    }
+    let previews = decode_response(&body[8..], count)?
+        .into_iter()
+        .map(Arc::from)
+        .collect();
+    Ok(RemoteCandidates { snapshot, previews })
+}
+
+pub(crate) fn resolve(snapshot: u64, index: u32) -> Result<String, String> {
+    snapshot_text(Operation::Resolve, snapshot, index, 0)
+}
+
+pub(crate) fn resolve_original(snapshot: u64, index: u32) -> Result<String, String> {
+    snapshot_text(Operation::Resolve, snapshot, index, 1)
+}
+
+pub(crate) fn reverse(text: &str) -> Result<String, String> {
+    if text.is_empty() || text.len() > MAX_PREFIX {
+        return Ok(String::new());
+    }
+    let (count, body) = request(client_pipe_name()?, Operation::Reverse, 0, text.as_bytes())?;
+    decode_single(&body, count, "反查字碼資料無效")
+}
+
+pub(crate) fn reverse_match(snapshot: u64, index: u32) -> Result<String, String> {
+    snapshot_text(Operation::ReverseMatch, snapshot, index, 0)
+}
+
+pub(crate) fn private_enabled() -> Result<bool, String> {
+    let (count, body) = request(client_pipe_name()?, Operation::PermissionStatus, 0, &[])?;
+    if count != 0 || body.len() != 1 || body[0] > 1 {
+        return Err("字庫服務狀態無效".into());
+    }
+    Ok(body[0] == 1)
+}
+
+pub(crate) fn request_private_change() -> Result<(), String> {
+    request(client_pipe_name()?, Operation::ChangePermission, 0, &[]).map(|_| ())
+}
+
+fn phonetic_request(
+    operation: Operation,
+    flags: u8,
+    input: &str,
+) -> Result<Vec<(String, String)>, String> {
+    if input.is_empty() || input.len() > MAX_PREFIX {
+        return Ok(Vec::new());
+    }
+    let (count, body) = request(client_pipe_name()?, operation, flags, input.as_bytes())?;
+    if count % 2 != 0 {
+        return Err("字音候選資料不完整".into());
+    }
+    Ok(decode_response(&body, count)?
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| (pair[0].to_string(), pair[1].to_string()))
+        .collect())
+}
+
+pub(crate) fn jyutping(code: &str, exact: bool) -> Result<Vec<(String, String)>, String> {
+    phonetic_request(Operation::Jyutping, u8::from(exact), code)
+}
+
+pub(crate) fn homophones(text: &str, tone: usize) -> Result<Vec<(String, String)>, String> {
+    phonetic_request(
+        Operation::Homophones,
+        tone.min(u8::MAX as usize) as u8,
+        text,
+    )
+}
+
+pub(crate) fn convert_clipboard(text: &str) -> Result<String, String> {
+    if text.is_empty() {
+        return Err("剪貼簿文字為空".into());
+    }
+    let (count, body) = request(
+        client_pipe_name()?,
+        Operation::ConvertClipboard,
+        0,
+        text.as_bytes(),
+    )?;
+    decode_single(&body, count, "轉換結果無效")
+}
+
+fn snapshot_text(
+    operation: Operation,
+    snapshot: u64,
+    index: u32,
+    flags: u8,
+) -> Result<String, String> {
+    let mut payload = [0u8; 12];
+    payload[..8].copy_from_slice(&snapshot.to_le_bytes());
+    payload[8..].copy_from_slice(&index.to_le_bytes());
+    let (count, body) = request(client_pipe_name()?, operation, flags, &payload)?;
+    decode_single(&body, count, "選取的候選無效")
+}
+
+pub(crate) fn check() -> Result<(), String> {
+    let name = pipe_name(&project_files::executable_root()?)?;
+    let (count, body) = request(&name, Operation::PermissionStatus, 0, &[])?;
+    if count != 0 || body != [0] {
+        return Err("字庫服務檢查失敗".into());
+    }
+    Ok(())
+}

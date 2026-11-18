@@ -188,6 +188,7 @@ impl Session {
     }
 
     fn with_dictionary(dictionary: Option<Arc<Dictionary>>) -> Self {
+        let sandboxed = dictionary.is_none();
         Self {
             dictionary,
             ascii_mode: true,
@@ -208,20 +209,19 @@ impl Session {
             lookup_failed: false,
             selected: 0,
             homophone_frames: Vec::new(),
-            command_provider: Arc::new(commands::WindowsCommands),
+            command_provider: Arc::new(commands::WindowsCommands { sandboxed }),
             clipboard_snapshot: None,
         }
     }
 
     pub(crate) fn update_dictionary(&mut self, dictionary: Arc<Dictionary>) {
-        if self
-            .dictionary
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, &dictionary))
-        {
+        let Some(current) = &mut self.dictionary else {
+            return;
+        };
+        if Arc::ptr_eq(current, &dictionary) {
             return;
         }
-        self.dictionary = Some(dictionary);
+        *current = dictionary;
         if !self.raw.is_empty() {
             self.refresh();
         }
