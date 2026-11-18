@@ -1,19 +1,20 @@
 //! 不搶焦點的原生橫向候選窗。
+mod paint;
+
 use std::ptr;
 
 use super::ffi::{Raw, Rect};
 use super::font;
+use super::gdi::{DeleteObject, SelectObject};
 use crate::engine::{CandidateView, SwitchView};
+use paint::{paint_buffered, paint_layered};
 
 const WS_POPUP: u32 = 0x80000000;
-const SS_CENTERIMAGE: u32 = 0x00000200;
-const SS_NOPREFIX: u32 = 0x00000080;
 const SS_NOTIFY: u32 = 0x00000100;
 const WS_EX_TOOLWINDOW: u32 = 0x00000080;
 const WS_EX_TOPMOST: u32 = 0x00000008;
 const WS_EX_NOACTIVATE: u32 = 0x08000000;
 const WS_EX_LAYERED: u32 = 0x00080000;
-const WM_SETFONT: u32 = 0x0030;
 const WM_SETTEXT: u32 = 0x000c;
 const SW_HIDE: i32 = 0;
 const SW_SHOWNOACTIVATE: i32 = 4;
@@ -29,15 +30,6 @@ const WM_MOUSEACTIVATE: u32 = 0x0021;
 const WM_TIMER: u32 = 0x0113;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const MA_NOACTIVATE: isize = 3;
-const COLOR_BACKGROUND: u32 = 0x00ff_ffff;
-const COLOR_BORDER: u32 = 0x00e2_e2e2;
-const COLOR_SWITCH_BORDER: u32 = 0x00c4_c4c4;
-const COLOR_HIGHLIGHT: u32 = 0x00ce_7539; // Weasel 的 BGR 色碼。
-const COLOR_TEXT: u32 = 0;
-const COLOR_PAGE: u32 = 0x0090_9090;
-const SRCCOPY: u32 = 0x00cc_0020;
-const SUPERSAMPLE: i32 = 4;
-
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Point {
@@ -152,36 +144,6 @@ struct MonitorInfo {
     flags: u32,
 }
 
-#[repr(C)]
-#[derive(Default)]
-struct BitmapInfoHeader {
-    size: u32,
-    width: i32,
-    height: i32,
-    planes: u16,
-    bit_count: u16,
-    compression: u32,
-    image_size: u32,
-    x_pixels_per_meter: i32,
-    y_pixels_per_meter: i32,
-    colors_used: u32,
-    colors_important: u32,
-}
-
-#[repr(C)]
-struct BitmapInfo {
-    header: BitmapInfoHeader,
-    color: u32,
-}
-
-#[repr(C)]
-struct BlendFunction {
-    operation: u8,
-    flags: u8,
-    alpha: u8,
-    alpha_format: u8,
-}
-
 #[link(name = "user32")]
 extern "system" {
     fn CreateWindowExW(
@@ -206,20 +168,8 @@ extern "system" {
     fn IsWindowVisible(window: Raw) -> i32;
     fn GetWindowRect(window: Raw, rect: *mut Rect) -> i32;
     fn SetWindowTextW(window: Raw, text: *const u16) -> i32;
-    fn SendMessageW(window: Raw, message: u32, wparam: usize, lparam: isize) -> isize;
     fn SetWindowPos(window: Raw, after: Raw, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
     fn SetWindowRgn(window: Raw, region: Raw, redraw: i32) -> i32;
-    fn UpdateLayeredWindow(
-        window: Raw,
-        dest_dc: Raw,
-        dest: *const Point,
-        size: *const Size,
-        source_dc: Raw,
-        source: *const Point,
-        color_key: u32,
-        blend: *const BlendFunction,
-        flags: u32,
-    ) -> i32;
     fn GetDC(window: Raw) -> Raw;
     fn ReleaseDC(window: Raw, dc: Raw) -> i32;
     fn GetGUIThreadInfo(thread: u32, info: *mut GuiThreadInfo) -> i32;
@@ -240,9 +190,6 @@ extern "system" {
     fn DefWindowProcW(window: Raw, message: u32, wparam: usize, lparam: isize) -> isize;
     fn BeginPaint(window: Raw, paint: *mut PaintStruct) -> Raw;
     fn EndPaint(window: Raw, paint: *const PaintStruct) -> i32;
-    fn FillRect(dc: Raw, rect: *const Rect, brush: Raw) -> i32;
-    fn FrameRect(dc: Raw, rect: *const Rect, brush: Raw) -> i32;
-    fn DrawTextW(dc: Raw, text: *const u16, len: i32, rect: *mut Rect, format: u32) -> i32;
     fn InvalidateRect(window: Raw, rect: *const Rect, erase: i32) -> i32;
     fn UpdateWindow(window: Raw) -> i32;
     fn SetTimer(window: Raw, id: usize, interval: u32, callback: Raw) -> usize;
@@ -267,16 +214,11 @@ extern "system" {
         pitch_and_family: u32,
         face: *const u16,
     ) -> Raw;
-    fn DeleteObject(object: Raw) -> i32;
-    fn SelectObject(dc: Raw, object: Raw) -> Raw;
     fn GetDeviceCaps(dc: Raw, index: i32) -> i32;
     fn GetTextExtentPoint32W(dc: Raw, text: *const u16, count: i32, size: *mut Size) -> i32;
     fn GetTextMetricsW(dc: Raw, metrics: *mut TextMetric) -> i32;
-    fn CreateSolidBrush(color: u32) -> Raw;
     fn GetTextFaceW(dc: Raw, count: i32, face: *mut u16) -> i32;
     fn GetFontData(dc: Raw, table: u32, offset: u32, data: Raw, bytes: u32) -> u32;
-    fn CreatePen(style: i32, width: i32, color: u32) -> Raw;
-    fn GetStockObject(index: i32) -> Raw;
     fn CreateRoundRectRgn(
         left: i32,
         top: i32,
@@ -285,43 +227,6 @@ extern "system" {
         width: i32,
         height: i32,
     ) -> Raw;
-    fn CreateCompatibleDC(dc: Raw) -> Raw;
-    fn DeleteDC(dc: Raw) -> i32;
-    fn CreateCompatibleBitmap(dc: Raw, width: i32, height: i32) -> Raw;
-    fn CreateDIBSection(
-        dc: Raw,
-        info: *const std::ffi::c_void,
-        usage: u32,
-        bits: *mut Raw,
-        section: Raw,
-        offset: u32,
-    ) -> Raw;
-    fn SetMapMode(dc: Raw, mode: i32) -> i32;
-    fn SetWindowExtEx(dc: Raw, x: i32, y: i32, old: *mut Size) -> i32;
-    fn SetViewportExtEx(dc: Raw, x: i32, y: i32, old: *mut Size) -> i32;
-    fn BitBlt(
-        dest: Raw,
-        x: i32,
-        y: i32,
-        width: i32,
-        height: i32,
-        source: Raw,
-        source_x: i32,
-        source_y: i32,
-        rop: u32,
-    ) -> i32;
-    fn SetTextColor(dc: Raw, color: u32) -> u32;
-    fn SetBkMode(dc: Raw, mode: i32) -> i32;
-    fn GdiFlush() -> i32;
-    fn RoundRect(
-        dc: Raw,
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
-        width: i32,
-        height: i32,
-    ) -> i32;
 }
 
 #[link(name = "kernel32")]
@@ -362,343 +267,30 @@ fn candidate_runs(text: &str, fonts: &[CandidateFont], fallback: Raw) -> Vec<(St
     runs
 }
 
-fn label(candidates: &[CandidateView], page: usize) -> String {
-    let mut parts = Vec::new();
-    for (index, candidate) in candidates.iter().enumerate() {
-        parts.push(format!("{}. {}", index + 1, candidate.text));
-    }
-    parts.push(format!("第 {} 頁", page + 1));
-    parts.join("   ")
+fn candidate_items(candidates: &[CandidateView]) -> Vec<(String, bool)> {
+    candidates
+        .iter()
+        .enumerate()
+        .map(|(i, candidate)| (format!("{}. {}", i + 1, candidate.text), candidate.selected))
+        .collect()
 }
 
-unsafe fn fill_round_rect(dc: Raw, rect: &Rect, radius: i32, color: u32) {
-    let brush = CreateSolidBrush(color);
-    let pen = GetStockObject(8); // NULL_PEN：不要讓筆畫伸出選取區。
-    if brush.is_null() || pen.is_null() {
-        if !brush.is_null() {
-            DeleteObject(brush);
-        }
-        return;
-    }
-    let old_brush = SelectObject(dc, brush);
-    let old_pen = SelectObject(dc, pen);
-    RoundRect(
-        dc,
-        rect.left,
-        rect.top,
-        rect.right,
-        rect.bottom,
-        radius,
-        radius,
-    );
-    SelectObject(dc, old_pen);
-    SelectObject(dc, old_brush);
-    DeleteObject(brush);
+fn candidate_label(items: &[(String, bool)], page: usize) -> String {
+    let page = format!("第 {} 頁", page + 1);
+    items
+        .iter()
+        .map(|(text, _)| text.as_str())
+        .chain(std::iter::once(page.as_str()))
+        .collect::<Vec<_>>()
+        .join("   ")
 }
 
-unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
-    let bounds = Rect {
-        left: 0,
-        top: 0,
-        right: model.width,
-        bottom: model.height,
-    };
-    let background = CreateSolidBrush(COLOR_BACKGROUND);
-    let border = CreateSolidBrush(COLOR_SWITCH_BORDER);
-    FillRect(dc, &bounds, background);
-    if model.corner_diameter > 0 {
-        let outline = CreatePen(0, model.border_width, COLOR_BORDER);
-        let old_pen = SelectObject(dc, outline);
-        let old_brush = SelectObject(dc, background);
-        let inset = model.border_width / 2;
-        RoundRect(
-            dc,
-            inset,
-            inset,
-            model.width - inset,
-            model.height - inset,
-            model.corner_diameter,
-            model.corner_diameter,
-        );
-        SelectObject(dc, old_brush);
-        SelectObject(dc, old_pen);
-        DeleteObject(outline);
-    } else {
-        FrameRect(dc, &bounds, border);
+unsafe fn hide_window(window: Raw) {
+    KillTimer(window, 1);
+    if IsWindowVisible(window) != 0 {
+        ShowWindow(window, SW_HIDE);
+        NotifyWinEvent(0x8028, window, -4, 0);
     }
-    // 先畫選取底色，避免後一項的底色蓋住前一項的文字。
-    for item in model.items.iter().filter(|item| item.selected) {
-        fill_round_rect(
-            dc,
-            &item.rect,
-            model.selection_corner_diameter,
-            COLOR_HIGHLIGHT,
-        );
-    }
-    let mut old_font = if model.font.is_null() {
-        ptr::null_mut()
-    } else {
-        SelectObject(dc, model.font)
-    };
-    SetBkMode(dc, 1); // TRANSPARENT
-    for item in &model.items {
-        SetTextColor(
-            dc,
-            if item.selected {
-                COLOR_BACKGROUND
-            } else {
-                COLOR_TEXT
-            },
-        );
-        let mut x = item.rect.left + model.padding;
-        for run in &item.runs {
-            if !run.font.is_null() {
-                let previous = SelectObject(dc, run.font);
-                if old_font.is_null() {
-                    old_font = previous;
-                }
-            }
-            let mut text_rect = Rect {
-                left: x,
-                top: item.rect.top,
-                right: x + run.width,
-                bottom: item.rect.bottom,
-            };
-            DrawTextW(
-                dc,
-                run.text.as_ptr(),
-                (run.text.len() - 1) as i32,
-                &mut text_rect,
-                0x0000_0020 | 0x0000_0004 | 0x0000_0800,
-            );
-            if model.strengthen_text {
-                // 重疊灰階邊緣，溫和加深筆畫；不合成整像素粗體。
-                DrawTextW(
-                    dc,
-                    run.text.as_ptr(),
-                    (run.text.len() - 1) as i32,
-                    &mut text_rect,
-                    0x0000_0020 | 0x0000_0004 | 0x0000_0800,
-                );
-            }
-            x += run.width;
-        }
-    }
-    if let Some(page) = &model.page {
-        if !model.page_font.is_null() {
-            let previous = SelectObject(dc, model.page_font);
-            if old_font.is_null() {
-                old_font = previous;
-            }
-        }
-        SetTextColor(dc, COLOR_PAGE);
-        let mut rect = page.rect;
-        DrawTextW(
-            dc,
-            page.text.as_ptr(),
-            (page.text.len() - 1) as i32,
-            &mut rect,
-            0x0000_0020 | 0x0000_0002 | 0x0000_0008 | 0x0000_0800,
-        );
-    }
-    if !old_font.is_null() {
-        SelectObject(dc, old_font);
-    }
-    DeleteObject(border);
-    DeleteObject(background);
-}
-
-unsafe fn paint_buffered(dc: Raw, model: &PaintModel) {
-    let memory = CreateCompatibleDC(dc);
-    if memory.is_null() {
-        paint_contents(dc, model);
-        return;
-    }
-    let bitmap = CreateCompatibleBitmap(dc, model.width, model.height);
-    if bitmap.is_null() {
-        DeleteDC(memory);
-        paint_contents(dc, model);
-        return;
-    }
-    let previous = SelectObject(memory, bitmap);
-    if previous.is_null() || previous as isize == -1 {
-        DeleteObject(bitmap);
-        DeleteDC(memory);
-        paint_contents(dc, model);
-        return;
-    }
-    paint_contents(memory, model);
-    let copied = BitBlt(dc, 0, 0, model.width, model.height, memory, 0, 0, SRCCOPY);
-    SelectObject(memory, previous);
-    DeleteObject(bitmap);
-    DeleteDC(memory);
-    if copied == 0 {
-        paint_contents(dc, model);
-    }
-}
-
-struct BitmapSurface {
-    dc: Raw,
-    bitmap: Raw,
-    previous: Raw,
-    bits: *mut u32,
-}
-
-impl BitmapSurface {
-    unsafe fn new(width: i32, height: i32) -> Option<Self> {
-        if width <= 0 || height <= 0 || (width as i64) * (height as i64) > 32_000_000 {
-            return None;
-        }
-        let dc = CreateCompatibleDC(ptr::null_mut());
-        if dc.is_null() {
-            return None;
-        }
-        let info = BitmapInfo {
-            header: BitmapInfoHeader {
-                size: std::mem::size_of::<BitmapInfoHeader>() as u32,
-                width,
-                height: -height,
-                planes: 1,
-                bit_count: 32,
-                ..Default::default()
-            },
-            color: 0,
-        };
-        let mut bits = ptr::null_mut();
-        let bitmap = CreateDIBSection(
-            dc,
-            (&info as *const BitmapInfo).cast(),
-            0,
-            &mut bits,
-            ptr::null_mut(),
-            0,
-        );
-        if bitmap.is_null() || bits.is_null() {
-            if !bitmap.is_null() {
-                DeleteObject(bitmap);
-            }
-            DeleteDC(dc);
-            return None;
-        }
-        let previous = SelectObject(dc, bitmap);
-        if previous.is_null() || previous as isize == -1 {
-            DeleteObject(bitmap);
-            DeleteDC(dc);
-            return None;
-        }
-        Some(Self {
-            dc,
-            bitmap,
-            previous,
-            bits: bits.cast(),
-        })
-    }
-}
-
-impl Drop for BitmapSurface {
-    fn drop(&mut self) {
-        unsafe {
-            SelectObject(self.dc, self.previous);
-            DeleteObject(self.bitmap);
-            DeleteDC(self.dc);
-        }
-    }
-}
-
-fn inside_round_rect(x: i32, y: i32, width: i32, height: i32, radius: i32) -> bool {
-    if radius <= 0 {
-        return true;
-    }
-    let x = x * 2 + 1;
-    let y = y * 2 + 1;
-    let radius = radius * 2;
-    let dx = if x < radius {
-        radius - x
-    } else {
-        (x - (width * 2 - radius)).max(0)
-    };
-    let dy = if y < radius {
-        radius - y
-    } else {
-        (y - (height * 2 - radius)).max(0)
-    };
-    (dx as i64) * (dx as i64) + (dy as i64) * (dy as i64) <= (radius as i64) * (radius as i64)
-}
-
-unsafe fn render_surface(model: &PaintModel) -> Option<BitmapSurface> {
-    let width = model.width.checked_mul(SUPERSAMPLE)?;
-    let height = model.height.checked_mul(SUPERSAMPLE)?;
-    let source = BitmapSurface::new(width, height)?;
-    if SetMapMode(source.dc, 8) == 0 // MM_ANISOTROPIC
-        || SetWindowExtEx(source.dc, 1, 1, ptr::null_mut()) == 0
-        || SetViewportExtEx(source.dc, SUPERSAMPLE, SUPERSAMPLE, ptr::null_mut()) == 0
-    {
-        return None;
-    }
-    paint_contents(source.dc, model);
-    GdiFlush();
-    let output = BitmapSurface::new(model.width, model.height)?;
-    let source_pixels = std::slice::from_raw_parts(source.bits, (width * height) as usize);
-    let output_pixels =
-        std::slice::from_raw_parts_mut(output.bits, (model.width * model.height) as usize);
-    let radius = (model.corner_diameter * SUPERSAMPLE / 2)
-        .min(width / 2)
-        .min(height / 2);
-    let samples = (SUPERSAMPLE * SUPERSAMPLE) as u32;
-    for y in 0..model.height {
-        for x in 0..model.width {
-            let (mut alpha, mut red, mut green, mut blue) = (0u32, 0u32, 0u32, 0u32);
-            for sy in 0..SUPERSAMPLE {
-                for sx in 0..SUPERSAMPLE {
-                    let px = x * SUPERSAMPLE + sx;
-                    let py = y * SUPERSAMPLE + sy;
-                    if !inside_round_rect(px, py, width, height, radius) {
-                        continue;
-                    }
-                    let color = source_pixels[(py * width + px) as usize];
-                    alpha += 255;
-                    red += (color >> 16) & 255;
-                    green += (color >> 8) & 255;
-                    blue += color & 255;
-                }
-            }
-            // UpdateLayeredWindow 要求各色彩預乘 alpha；透明區域不混入白色背景。
-            output_pixels[(y * model.width + x) as usize] = ((alpha / samples) << 24)
-                | ((red / samples) << 16)
-                | ((green / samples) << 8)
-                | (blue / samples);
-        }
-    }
-    Some(output)
-}
-
-unsafe fn paint_layered(window: Raw, model: &PaintModel, x: i32, y: i32) -> bool {
-    let Some(surface) = render_surface(model) else {
-        return false;
-    };
-    let dest = Point { x, y };
-    let size = Size {
-        cx: model.width,
-        cy: model.height,
-    };
-    let source = Point { x: 0, y: 0 };
-    let blend = BlendFunction {
-        operation: 0,
-        flags: 0,
-        alpha: 255,
-        alpha_format: 1,
-    };
-    UpdateLayeredWindow(
-        window,
-        ptr::null_mut(),
-        &dest,
-        &size,
-        surface.dc,
-        &source,
-        0,
-        &blend,
-        2,
-    ) != 0
 }
 
 unsafe extern "system" fn window_proc(
@@ -744,11 +336,7 @@ unsafe extern "system" fn window_proc(
             return 0;
         }
         if message == WM_TIMER && wparam == 1 {
-            KillTimer(window, 1);
-            if IsWindowVisible(window) != 0 {
-                ShowWindow(window, SW_HIDE);
-                NotifyWinEvent(0x8028, window, -4, 0);
-            }
+            hide_window(window);
             if let Some(handler) = (*model).timer_handler {
                 let owner = (*model).timer_owner;
                 if !owner.is_null() {
@@ -765,12 +353,12 @@ unsafe extern "system" fn window_proc(
             return DefWindowProcW(window, message, wparam, lparam);
         }
         if message == WM_PAINT {
-            #[cfg(test)]
-            (*model).paint_events.set((*model).paint_events.get() + 1);
             let mut paint: PaintStruct = std::mem::zeroed();
             let dc = BeginPaint(window, &mut paint);
             if !dc.is_null() && !(*model).layered {
                 paint_buffered(dc, &*model);
+                #[cfg(test)]
+                (*model).paint_events.set((*model).paint_events.get() + 1);
             }
             EndPaint(window, &paint);
             return 0;
@@ -782,8 +370,6 @@ unsafe extern "system" fn window_proc(
 
 pub(crate) struct CandidateWindow {
     window: Raw,
-    font: Raw,
-    page_font: Raw,
     styled_fonts: Option<((i32, i32), Vec<CandidateFont>)>,
     anchor: Option<Rect>,
     rounded: bool,
@@ -801,8 +387,6 @@ impl CandidateWindow {
     pub(crate) fn new() -> Self {
         Self {
             window: ptr::null_mut(),
-            font: ptr::null_mut(),
-            page_font: ptr::null_mut(),
             styled_fonts: None,
             anchor: None,
             rounded: false,
@@ -837,13 +421,7 @@ impl CandidateWindow {
 
     pub(crate) fn hide(&mut self) {
         if !self.window.is_null() {
-            unsafe {
-                KillTimer(self.window, 1);
-                if IsWindowVisible(self.window) != 0 {
-                    ShowWindow(self.window, SW_HIDE);
-                    NotifyWinEvent(0x8028, self.window, -4, 0);
-                }
-            }
+            unsafe { hide_window(self.window) };
         }
     }
 
@@ -881,15 +459,11 @@ impl CandidateWindow {
         page: usize,
         anchor: Option<Rect>,
     ) {
-        let items: Vec<(String, bool)> = candidates
-            .iter()
-            .enumerate()
-            .map(|(i, candidate)| (format!("{}. {}", i + 1, candidate.text), candidate.selected))
-            .collect();
+        let items = candidate_items(candidates);
         self.update_items(
             &items,
             WindowContent::Candidates(page),
-            &label(candidates, page),
+            &candidate_label(&items, page),
             anchor,
         );
     }
@@ -957,10 +531,10 @@ impl CandidateWindow {
             if dc.is_null() {
                 return;
             }
-            let old = if self.font.is_null() {
+            let old = if self.model.font.is_null() {
                 ptr::null_mut()
             } else {
-                SelectObject(dc, self.font)
+                SelectObject(dc, self.model.font)
             };
             let dpi = GetDeviceCaps(dc, LOGPIXELSY).max(1);
             let styled = matches!(content, WindowContent::Candidates(_) | WindowContent::Mode);
@@ -980,9 +554,9 @@ impl CandidateWindow {
             for (value, selected) in items {
                 let groups = if styled {
                     let (_, fonts) = self.styled_fonts.as_ref().expect("字型已初始化");
-                    candidate_runs(value, fonts, self.font)
+                    candidate_runs(value, fonts, self.model.font)
                 } else {
-                    vec![(value.clone(), self.font)]
+                    vec![(value.clone(), self.model.font)]
                 };
                 let mut runs = Vec::with_capacity(groups.len());
                 let (mut text_width, mut text_height) = (0, 0);
@@ -1023,10 +597,10 @@ impl CandidateWindow {
             }
             let page = if let WindowContent::Candidates(page) = content {
                 let text = wide(&(page + 1).to_string());
-                let previous = if self.page_font.is_null() {
+                let previous = if self.model.page_font.is_null() {
                     ptr::null_mut()
                 } else {
-                    SelectObject(dc, self.page_font)
+                    SelectObject(dc, self.model.page_font)
                 };
                 let mut size = Size::default();
                 GetTextExtentPoint32W(dc, text.as_ptr(), (text.len() - 1) as i32, &mut size);
@@ -1060,9 +634,13 @@ impl CandidateWindow {
                 self.hide();
                 return;
             };
-            let width = if matches!(content, WindowContent::Candidates(_)) {
+            let work = if compact {
+                None
+            } else {
                 monitor_work_area(rect)
-                    .map_or(width, |work| width.min((work.right - work.left).max(1)))
+            };
+            let width = if matches!(content, WindowContent::Candidates(_)) {
+                work.map_or(width, |work| width.min((work.right - work.left).max(1)))
             } else {
                 width
             };
@@ -1106,7 +684,7 @@ impl CandidateWindow {
                 } else {
                     0
                 };
-                fit_to_monitor(rect, width, height, gap)
+                fit_to_monitor(rect, width, height, gap, work)
             };
             let mut current = Rect::default();
             let exists = GetWindowRect(self.window, &mut current) != 0;
@@ -1114,11 +692,18 @@ impl CandidateWindow {
                 || current.right - current.left != width
                 || current.bottom - current.top != height;
             let moved = !exists || current.left != x || current.top != y || resized;
-            if self.model.layered && !paint_layered(self.window, &self.model, x, y) {
-                // 分層視窗不可用時退回原本的 GDI 繪圖，避免候選框消失。
-                let style = GetWindowLongPtrW(self.window, GWL_EXSTYLE);
-                SetWindowLongPtrW(self.window, GWL_EXSTYLE, style & !(WS_EX_LAYERED as isize));
-                self.model.layered = false;
+            if self.model.layered {
+                if paint_layered(self.window, &self.model, x, y) {
+                    #[cfg(test)]
+                    self.model
+                        .paint_events
+                        .set(self.model.paint_events.get() + 1);
+                } else {
+                    // 分層視窗不可用時退回原本的 GDI 繪圖，避免候選框消失。
+                    let style = GetWindowLongPtrW(self.window, GWL_EXSTYLE);
+                    SetWindowLongPtrW(self.window, GWL_EXSTYLE, style & !(WS_EX_LAYERED as isize));
+                    self.model.layered = false;
+                }
             }
             if !self.model.layered && moved {
                 SetWindowPos(
@@ -1148,21 +733,23 @@ impl CandidateWindow {
                     ptr::null_mut()
                 };
                 if !rounded || !region.is_null() {
-                    if SetWindowRgn(self.window, region, 0) == 0 && !region.is_null() {
-                        DeleteObject(region);
-                    } else {
+                    if SetWindowRgn(self.window, region, 0) != 0 {
                         self.rounded = rounded;
+                    } else if !region.is_null() {
+                        DeleteObject(region);
                     }
                 }
             }
             let text = wide(accessible);
             let _ = SetWindowTextW(self.window, text.as_ptr());
-            InvalidateRect(self.window, ptr::null(), 0);
+            if !self.model.layered {
+                InvalidateRect(self.window, ptr::null(), 0);
+            }
             if IsWindowVisible(self.window) == 0 {
                 ShowWindow(self.window, SW_SHOWNOACTIVATE);
                 NotifyWinEvent(0x8027, self.window, -4, 0);
             }
-            // 分層視窗已一次提交完整像素；備援模式使用雙緩衝 WM_PAINT。
+            // 新顯示的視窗仍要處理 Windows 自行安排的 WM_PAINT。
             UpdateWindow(self.window);
         }
     }
@@ -1279,7 +866,7 @@ impl CandidateWindow {
             wide("STATIC").as_ptr(),
             wide("").as_ptr(),
             // STATIC 預設將滑鼠命中視為透明，必須開啟 SS_NOTIFY 才會收到實際點擊。
-            WS_POPUP | SS_CENTERIMAGE | SS_NOPREFIX | SS_NOTIFY,
+            WS_POPUP | SS_NOTIFY,
             0,
             0,
             0,
@@ -1293,13 +880,15 @@ impl CandidateWindow {
         if self.window.is_null() {
             return false;
         }
-        SetWindowLongPtrW(
-            self.window,
-            GWLP_USERDATA,
-            (&mut *self.model as *mut PaintModel) as isize,
-        );
+        let model = (&mut *self.model as *mut PaintModel) as isize;
+        SetWindowLongPtrW(self.window, GWLP_USERDATA, model);
         self.model.original_proc =
             SetWindowLongPtrW(self.window, GWLP_WNDPROC, window_proc as *const () as isize);
+        if self.model.original_proc == 0 || GetWindowLongPtrW(self.window, GWLP_USERDATA) != model {
+            DestroyWindow(self.window);
+            self.window = ptr::null_mut();
+            return false;
+        }
         let dc = GetDC(self.window);
         let dpi = if dc.is_null() {
             96
@@ -1310,7 +899,7 @@ impl CandidateWindow {
             ReleaseDC(self.window, dc);
         }
         let height = -((17 * dpi.max(1) + 36) / 72);
-        self.font = CreateFontW(
+        self.model.font = CreateFontW(
             height,
             0,
             0,
@@ -1326,12 +915,8 @@ impl CandidateWindow {
             0,
             wide("DFKai-SB").as_ptr(),
         );
-        if !self.font.is_null() {
-            self.model.font = self.font;
-            SendMessageW(self.window, WM_SETFONT, self.font as usize, 1);
-        }
         let page_height = -((9 * dpi.max(1) + 36) / 72);
-        self.page_font = CreateFontW(
+        self.model.page_font = CreateFontW(
             page_height,
             0,
             0,
@@ -1347,7 +932,6 @@ impl CandidateWindow {
             0,
             wide("Segoe UI").as_ptr(),
         );
-        self.model.page_font = self.page_font;
         true
     }
 }
@@ -1358,11 +942,11 @@ impl Drop for CandidateWindow {
             if !self.window.is_null() {
                 DestroyWindow(self.window);
             }
-            if !self.font.is_null() {
-                DeleteObject(self.font);
+            if !self.model.font.is_null() {
+                DeleteObject(self.model.font);
             }
-            if !self.page_font.is_null() {
-                DeleteObject(self.page_font);
+            if !self.model.page_font.is_null() {
+                DeleteObject(self.model.page_font);
             }
         }
     }
@@ -1433,10 +1017,13 @@ fn fit_vertical(anchor: Rect, height: i32, gap: i32, work: Rect) -> i32 {
 }
 
 unsafe fn monitor_work_area(anchor: Rect) -> Option<Rect> {
-    let point = Point {
+    work_area_at(Point {
         x: anchor.left,
         y: anchor.bottom,
-    };
+    })
+}
+
+unsafe fn work_area_at(point: Point) -> Option<Rect> {
     let monitor = MonitorFromPoint(point, 2); // MONITOR_DEFAULTTONEAREST
     let mut info = MonitorInfo {
         size: std::mem::size_of::<MonitorInfo>() as u32,
@@ -1447,8 +1034,14 @@ unsafe fn monitor_work_area(anchor: Rect) -> Option<Rect> {
     (!monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0).then_some(info.work)
 }
 
-unsafe fn fit_to_monitor(anchor: Rect, width: i32, height: i32, gap: i32) -> (i32, i32) {
-    let Some(work) = monitor_work_area(anchor) else {
+fn fit_to_monitor(
+    anchor: Rect,
+    width: i32,
+    height: i32,
+    gap: i32,
+    work: Option<Rect>,
+) -> (i32, i32) {
+    let Some(work) = work else {
         return (anchor.left, anchor.bottom.saturating_add(gap));
     };
     let x = anchor
@@ -1462,25 +1055,17 @@ unsafe fn fit_above_right(anchor: Rect, width: i32, height: i32) -> (i32, i32) {
         x: anchor.right + 4,
         y: anchor.top,
     };
-    let monitor = MonitorFromPoint(point, 2);
-    let mut info = MonitorInfo {
-        size: std::mem::size_of::<MonitorInfo>() as u32,
-        monitor: Rect::default(),
-        work: Rect::default(),
-        flags: 0,
-    };
-    if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
+    let Some(work) = work_area_at(point) else {
         return (point.x, point.y - height - 4);
-    }
-    let x = point.x.clamp(
-        info.work.left,
-        (info.work.right - width).max(info.work.left),
-    );
+    };
+    let x = point
+        .x
+        .clamp(work.left, (work.right - width).max(work.left));
     let above = point.y - height - 4;
-    let y = if above >= info.work.top {
+    let y = if above >= work.top {
         above
     } else {
-        (anchor.bottom + 4).min((info.work.bottom - height).max(info.work.top))
+        (anchor.bottom + 4).min((work.bottom - height).max(work.top))
     };
     (x, y)
 }

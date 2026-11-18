@@ -7,6 +7,7 @@ use super::ffi::{
     self, Guid, HResult, LangBarButtonVtbl, LangBarInfo, LangBarMgrVtbl, LangBarSinkVtbl, Raw,
     Rect, SourceVtbl, UnknownVtbl,
 };
+use super::gdi::{DeleteObject, Dib, GdiFlush, SelectObject, Surface};
 use crate::{CLSID, OBJECTS};
 
 const MODE_FACE: &str = "Microsoft YaHei";
@@ -296,26 +297,6 @@ unsafe extern "system" fn unadvise(this: Raw, cookie: u32) -> HResult {
 }
 
 #[repr(C)]
-struct BitmapInfoHeader {
-    size: u32,
-    width: i32,
-    height: i32,
-    planes: u16,
-    bits: u16,
-    compression: u32,
-    image_size: u32,
-    x_ppm: i32,
-    y_ppm: i32,
-    used: u32,
-    important: u32,
-}
-#[repr(C)]
-struct BitmapInfo {
-    header: BitmapInfoHeader,
-    colors: [u32; 1],
-}
-
-#[repr(C)]
 struct IconInfo {
     is_icon: i32,
     hotspot_x: u32,
@@ -326,16 +307,6 @@ struct IconInfo {
 
 #[link(name = "gdi32")]
 extern "system" {
-    fn CreateCompatibleDC(dc: Raw) -> Raw;
-    fn DeleteDC(dc: Raw) -> i32;
-    fn CreateDIBSection(
-        dc: Raw,
-        info: *const std::ffi::c_void,
-        usage: u32,
-        bits: *mut Raw,
-        section: Raw,
-        offset: u32,
-    ) -> Raw;
     fn CreateFontW(
         height: i32,
         width: i32,
@@ -352,12 +323,9 @@ extern "system" {
         pitch_and_family: u32,
         face: *const u16,
     ) -> Raw;
-    fn SelectObject(dc: Raw, object: Raw) -> Raw;
-    fn DeleteObject(object: Raw) -> i32;
     fn CreateBitmap(width: i32, height: i32, planes: u32, bits: u32, pixels: *const u8) -> Raw;
     fn SetTextColor(dc: Raw, color: u32) -> u32;
     fn SetBkMode(dc: Raw, mode: i32) -> i32;
-    fn GdiFlush() -> i32;
 }
 #[link(name = "user32")]
 extern "system" {
@@ -409,28 +377,10 @@ unsafe fn make_icon(ascii: bool) -> Raw {
 }
 
 unsafe fn icon_from_pixels(pixels: &[u32; 256]) -> Raw {
-    let dc = CreateCompatibleDC(ptr::null_mut());
-    if dc.is_null() {
+    let Some(mut color) = Dib::new(ptr::null_mut(), 16, 16) else {
         return ptr::null_mut();
-    }
-    let mut bits = ptr::null_mut();
-    let info = bitmap_info();
-    let color = CreateDIBSection(
-        dc,
-        (&info as *const BitmapInfo).cast(),
-        0,
-        &mut bits,
-        ptr::null_mut(),
-        0,
-    );
-    if color.is_null() || bits.is_null() {
-        if !color.is_null() {
-            DeleteObject(color);
-        }
-        DeleteDC(dc);
-        return ptr::null_mut();
-    }
-    ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast(), pixels.len());
+    };
+    color.pixels_mut().copy_from_slice(pixels);
     let mut mask = [0u8; 32];
     for y in 0..16 {
         for x in 0..16 {
@@ -448,60 +398,18 @@ unsafe fn icon_from_pixels(pixels: &[u32; 256]) -> Raw {
             hotspot_x: 0,
             hotspot_y: 0,
             mask,
-            color,
+            color: color.handle,
         })
     };
     if !mask.is_null() {
         DeleteObject(mask);
     }
-    DeleteObject(color);
-    DeleteDC(dc);
     icon
 }
 
-fn bitmap_info() -> BitmapInfo {
-    BitmapInfo {
-        header: BitmapInfoHeader {
-            size: 40,
-            width: 16,
-            height: -16,
-            planes: 1,
-            bits: 32,
-            compression: 0,
-            image_size: 16 * 16 * 4,
-            x_ppm: 0,
-            y_ppm: 0,
-            used: 0,
-            important: 0,
-        },
-        colors: [0],
-    }
-}
-
 unsafe fn icon_pixels(ascii: bool, light: bool) -> Option<[u32; 256]> {
-    let dc = CreateCompatibleDC(ptr::null_mut());
-    if dc.is_null() {
-        return None;
-    }
-    let info = bitmap_info();
-    let mut bits = ptr::null_mut();
-    let bitmap = CreateDIBSection(
-        dc,
-        (&info as *const BitmapInfo).cast(),
-        0,
-        &mut bits,
-        ptr::null_mut(),
-        0,
-    );
-    if bitmap.is_null() || bits.is_null() {
-        if !bitmap.is_null() {
-            DeleteObject(bitmap);
-        }
-        DeleteDC(dc);
-        return None;
-    }
-    ptr::write_bytes(bits, 0, 16 * 16 * 4);
-    let old_bitmap = SelectObject(dc, bitmap);
+    let surface = Surface::new(16, 16)?;
+    let dc = surface.dc;
     let font = CreateFontW(
         -14,
         0,
@@ -519,12 +427,13 @@ unsafe fn icon_pixels(ascii: bool, light: bool) -> Option<[u32; 256]> {
         wide(MODE_FACE).as_ptr(),
     );
     if font.is_null() {
-        SelectObject(dc, old_bitmap);
-        DeleteObject(bitmap);
-        DeleteDC(dc);
         return None;
     }
     let old_font = SelectObject(dc, font);
+    if old_font.is_null() || old_font as isize == -1 {
+        DeleteObject(font);
+        return None;
+    }
     SetTextColor(dc, 0x00ff_ffff);
     SetBkMode(dc, 1);
     let label: Vec<u16> = mode_label(ascii).encode_utf16().collect();
@@ -542,20 +451,15 @@ unsafe fn icon_pixels(ascii: bool, light: bool) -> Option<[u32; 256]> {
         0x1 | 0x4 | 0x20 | 0x800,
     );
     GdiFlush();
-    let pixels = std::slice::from_raw_parts(bits as *const u32, 16 * 16);
+    let pixels = surface.bitmap.pixels();
     let mut result = [0u32; 256];
     for (out, pixel) in result.iter_mut().zip(pixels.iter().copied()) {
         let alpha = pixel & 0xff;
         // HICON 的色彩須預乘 alpha；淺色工作列畫黑字，深色則畫白字。
         *out = (alpha << 24) | if light { 0 } else { alpha * 0x0001_0101 };
     }
-    if !old_font.is_null() {
-        SelectObject(dc, old_font);
-    }
+    SelectObject(dc, old_font);
     DeleteObject(font);
-    SelectObject(dc, old_bitmap);
-    DeleteObject(bitmap);
-    DeleteDC(dc);
     Some(result)
 }
 
@@ -636,27 +540,16 @@ mod tests {
                 for (pixels, background) in [(light, 0x00e8_e8e8), (dark, 0x0022_2222)] {
                     let icon = icon_from_pixels(&pixels);
                     assert!(!icon.is_null());
-                    let dc = CreateCompatibleDC(ptr::null_mut());
-                    let mut bits = ptr::null_mut();
-                    let bitmap = CreateDIBSection(
-                        dc,
-                        (&bitmap_info() as *const BitmapInfo).cast(),
-                        0,
-                        &mut bits,
-                        ptr::null_mut(),
-                        0,
+                    let mut surface = Surface::new(16, 16).unwrap();
+                    surface.bitmap.pixels_mut().fill(background);
+                    assert_ne!(
+                        DrawIconEx(surface.dc, 0, 0, icon, 16, 16, 0, ptr::null_mut(), 3),
+                        0
                     );
-                    assert!(!dc.is_null() && !bitmap.is_null() && !bits.is_null());
-                    let previous = SelectObject(dc, bitmap);
-                    let result = std::slice::from_raw_parts_mut(bits.cast::<u32>(), 256);
-                    result.fill(background);
-                    assert_ne!(DrawIconEx(dc, 0, 0, icon, 16, 16, 0, ptr::null_mut(), 3), 0);
                     GdiFlush();
+                    let result = surface.bitmap.pixels();
                     assert_eq!(result[0] & 0x00ff_ffff, background, "背景應保持透明");
                     assert!(result.iter().any(|pixel| pixel & 0x00ff_ffff != background));
-                    SelectObject(dc, previous);
-                    DeleteObject(bitmap);
-                    DeleteDC(dc);
                     assert_ne!(DestroyIcon(icon), 0);
                 }
             }

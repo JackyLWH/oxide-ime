@@ -15,9 +15,7 @@ struct Registration {
 
 impl Registration {
     unsafe fn attach(&mut self, manager: Raw, require_manager: bool) {
-        self.manager = ffi::query(manager, &ffi::IID_ITfUIElementMgr)
-            .ok()
-            .map(ComPtr);
+        self.manager = ComPtr::query(manager, &ffi::IID_ITfUIElementMgr).ok();
         self.require_manager = require_manager;
     }
 
@@ -30,7 +28,7 @@ impl Registration {
     }
 
     fn manager(&self) -> Option<Raw> {
-        self.manager.as_ref().map(|manager| manager.0)
+        self.manager.as_ref().map(ComPtr::as_raw)
     }
 
     // TSF 可能同步回呼 Show，因而使用原始指標跨越 COM 呼叫。
@@ -59,10 +57,5 @@ impl Registration {
         if let (Some(manager), Some(id)) = ((*this).manager(), (*this).id.take()) {
             let _ = (ffi::vtable::<UiElementMgrVtbl>(manager).end)(manager, id);
         }
-    }
-
-    unsafe fn detach(this: *mut Self) {
-        Self::end(this);
-        drop((*this).manager.take());
     }
 }

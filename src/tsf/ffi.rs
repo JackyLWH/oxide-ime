@@ -20,6 +20,7 @@ pub const RPC_E_CHANGED_MODE: HResult = 0x80010106u32 as i32;
 pub const TF_ES_SYNC: u32 = 0x1;
 pub const TF_ES_READ: u32 = 0x2;
 pub const TF_ES_READWRITE: u32 = 0x6;
+pub const TF_TMAE_UIELEMENTENABLEDONLY: u32 = 0x4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -487,16 +488,24 @@ pub unsafe fn release(object: Raw) -> u32 {
     (vtable::<UnknownVtbl>(object).release)(object)
 }
 
-pub struct ComPtr(pub Raw);
+pub struct ComPtr(Raw);
 
 impl ComPtr {
-    pub fn from_out(hr: HResult, object: Raw) -> Result<Self, HResult> {
+    pub unsafe fn from_out(hr: HResult, object: Raw) -> Result<Self, HResult> {
         checked_out(hr, object).map(Self)
     }
 
     pub unsafe fn retain(object: Raw) -> Self {
         add_ref(object);
         Self(object)
+    }
+
+    pub unsafe fn query(object: Raw, iid: *const Guid) -> Result<Self, HResult> {
+        query(object, iid).map(Self)
+    }
+
+    pub fn as_raw(&self) -> Raw {
+        self.0
     }
 }
 

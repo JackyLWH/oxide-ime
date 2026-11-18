@@ -125,7 +125,7 @@ pub unsafe extern "system" fn DllInstall(install: i32, command: *const u16) -> H
                 length += 1;
             }
             if length == 32 {
-                return 0x80070057u32 as i32;
+                return ffi::E_INVALIDARG;
             }
         }
         let argument = if command.is_null() {
@@ -133,16 +133,12 @@ pub unsafe extern "system" fn DllInstall(install: i32, command: *const u16) -> H
         } else {
             String::from_utf16_lossy(std::slice::from_raw_parts(command, length))
         };
-        let category = if argument.is_empty() || argument.eq_ignore_ascii_case("tray") {
-            &ffi::GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT
-        } else if argument.eq_ignore_ascii_case("uielement") {
-            &ffi::GUID_TFCAT_TIPCAP_UIELEMENTENABLED
-        } else if argument.eq_ignore_ascii_case("immersive") {
-            &ffi::GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT
-        } else if argument.eq_ignore_ascii_case("displayattribute") {
-            &ffi::GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER
-        } else {
-            return 0x80070057u32 as i32;
+        let category = match argument.to_ascii_lowercase().as_str() {
+            "" | "tray" => &ffi::GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+            "uielement" => &ffi::GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
+            "immersive" => &ffi::GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+            "displayattribute" => &ffi::GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
+            _ => return ffi::E_INVALIDARG,
         };
         registration::install_capability(install != 0, category)
     }

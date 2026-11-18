@@ -39,13 +39,13 @@ impl CompositionState {
     pub(crate) fn context(&self) -> Raw {
         self.active
             .as_ref()
-            .map_or(ptr::null_mut(), |active| active.context.0)
+            .map_or(ptr::null_mut(), |active| active.context.as_raw())
     }
 
     fn object(&self) -> Raw {
         self.active
             .as_ref()
-            .map_or(ptr::null_mut(), |active| active.object.0)
+            .map_or(ptr::null_mut(), |active| active.object.as_raw())
     }
 }
 
@@ -91,8 +91,8 @@ unsafe fn read_original(range: Raw, cookie: u32) -> Result<Vec<u16>, HResult> {
     loop {
         let mut buffer = [0u16; 1024];
         let mut count = 0;
-        let hr = (ffi::vtable::<RangeVtbl>(copy.0).get_text)(
-            copy.0,
+        let hr = (ffi::vtable::<RangeVtbl>(copy.as_raw()).get_text)(
+            copy.as_raw(),
             cookie,
             1,
             buffer.as_mut_ptr(),
@@ -149,8 +149,8 @@ unsafe fn apply_display_attribute(
             return;
         };
         let mut atom = 0;
-        if (ffi::vtable::<CategoryMgrVtbl>(manager.0).register_guid)(
-            manager.0,
+        if (ffi::vtable::<CategoryMgrVtbl>(manager.as_raw()).register_guid)(
+            manager.as_raw(),
             &INPUT_ATTRIBUTE,
             &mut atom,
         ) >= 0
@@ -169,13 +169,17 @@ unsafe fn apply_display_attribute(
                 storage: [(*state).display_atom as usize, 0],
             },
         }; // VT_I4
-        if (ffi::vtable::<PropertyVtbl>(property.0).set_value)(property.0, cookie, range, &value)
-            >= 0
+        if (ffi::vtable::<PropertyVtbl>(property.as_raw()).set_value)(
+            property.as_raw(),
+            cookie,
+            range,
+            &value,
+        ) >= 0
         {
             if let Some(active) = (*state)
                 .active
                 .as_mut()
-                .filter(|active| active.object.0 == object)
+                .filter(|active| active.object.as_raw() == object)
             {
                 active.display_applied = true;
             }
@@ -185,13 +189,17 @@ unsafe fn apply_display_attribute(
 
 unsafe fn clear_display_attribute(context: Raw, cookie: u32, range: Raw) {
     if let Ok(property) = attribute_property(context) {
-        let _ = (ffi::vtable::<PropertyVtbl>(property.0).clear)(property.0, cookie, range);
+        let _ = (ffi::vtable::<PropertyVtbl>(property.as_raw()).clear)(
+            property.as_raw(),
+            cookie,
+            range,
+        );
     }
 }
 
 unsafe fn caret_at_end(range: Raw, cookie: u32) -> Option<ComPtr> {
     let caret = clone_range(range).ok()?;
-    let hr = (ffi::vtable::<RangeVtbl>(caret.0).collapse)(caret.0, cookie, 1); // TF_ANCHOR_END
+    let hr = (ffi::vtable::<RangeVtbl>(caret.as_raw()).collapse)(caret.as_raw(), cookie, 1); // TF_ANCHOR_END
     (hr >= 0).then_some(caret)
 }
 
@@ -210,8 +218,8 @@ unsafe fn text_anchor(context: Raw, cookie: u32, caret: Raw) -> Option<Rect> {
     let view = ComPtr::from_out(hr, view).ok()?;
     let mut rect = Rect::default();
     let mut clipped = 0;
-    let hr = (ffi::vtable::<ContextViewVtbl>(view.0).get_text_ext)(
-        view.0,
+    let hr = (ffi::vtable::<ContextViewVtbl>(view.as_raw()).get_text_ext)(
+        view.as_raw(),
         cookie,
         caret,
         &mut rect,
@@ -222,8 +230,8 @@ unsafe fn text_anchor(context: Raw, cookie: u32, caret: Raw) -> Option<Rect> {
 
 unsafe fn caret_and_anchor(context: Raw, cookie: u32, range: Raw) -> Option<Rect> {
     let caret = caret_at_end(range, cookie)?;
-    set_caret(context, cookie, caret.0);
-    text_anchor(context, cookie, caret.0)
+    set_caret(context, cookie, caret.as_raw());
+    text_anchor(context, cookie, caret.as_raw())
 }
 
 unsafe fn start(
@@ -233,13 +241,13 @@ unsafe fn start(
     sink: Raw,
 ) -> Result<(), HResult> {
     let range = selection_range(context, cookie)?;
-    let original = read_original(range.0, cookie)?;
-    let manager = ComPtr(ffi::query(context, &ffi::IID_ITfContextComposition)?);
+    let original = read_original(range.as_raw(), cookie)?;
+    let manager = ComPtr::query(context, &ffi::IID_ITfContextComposition)?;
     let mut composition = ptr::null_mut();
-    let hr = (ffi::vtable::<ContextCompositionVtbl>(manager.0).start)(
-        manager.0,
+    let hr = (ffi::vtable::<ContextCompositionVtbl>(manager.as_raw()).start)(
+        manager.as_raw(),
         cookie,
-        range.0,
+        range.as_raw(),
         sink,
         &mut composition,
     );
@@ -256,7 +264,10 @@ unsafe fn finish(state: *mut CompositionState, object: Raw, cookie: u32) {
     if (*state).object() == object {
         // 先取走組字狀態，避免 TSF 同步結束回呼再次還原原文。
         if let Some(active) = (*state).active.take() {
-            let _ = (ffi::vtable::<CompositionVtbl>(active.object.0).end)(active.object.0, cookie);
+            let _ = (ffi::vtable::<CompositionVtbl>(active.object.as_raw()).end)(
+                active.object.as_raw(),
+                cookie,
+            );
         }
     }
 }
@@ -270,7 +281,7 @@ unsafe fn rewrite_and_finish(
 ) -> Result<Option<Rect>, HResult> {
     let object = (*state).object();
     let range = composition_range(object)?;
-    let hr = set_range_text(range.0, cookie, text);
+    let hr = set_range_text(range.as_raw(), cookie, text);
     if hr < 0 {
         return Err(hr);
     }
@@ -279,16 +290,16 @@ unsafe fn rewrite_and_finish(
     if let Some(applied) = (*state)
         .active
         .as_ref()
-        .filter(|active| active.object.0 == object)
+        .filter(|active| active.object.as_raw() == object)
         .map(|active| active.display_applied)
     {
         if applied || move_caret {
             if let Ok(updated) = composition_range(object) {
                 if applied {
-                    clear_display_attribute(context, cookie, updated.0);
+                    clear_display_attribute(context, cookie, updated.as_raw());
                 }
                 if move_caret {
-                    anchor = caret_and_anchor(context, cookie, updated.0);
+                    anchor = caret_and_anchor(context, cookie, updated.as_raw());
                 }
             }
         }
@@ -315,20 +326,20 @@ pub(crate) unsafe fn apply(
         Edit::None => Ok(None),
         Edit::Inspect => Ok(selection_range(context, cookie)
             .ok()
-            .and_then(|range| caret_at_end(range.0, cookie))
-            .and_then(|caret| text_anchor(context, cookie, caret.0))),
+            .and_then(|range| caret_at_end(range.as_raw(), cookie))
+            .and_then(|caret| text_anchor(context, cookie, caret.as_raw()))),
         Edit::Insert(text) => {
             if (*state).is_active() {
                 return Err(ffi::E_UNEXPECTED);
             }
-            let insert = ComPtr(ffi::query(context, &ffi::IID_ITfInsertAtSelection)?);
+            let insert = ComPtr::query(context, &ffi::IID_ITfInsertAtSelection)?;
             let encoded: Vec<u16> = text.encode_utf16().collect();
             if encoded.len() > i32::MAX as usize {
                 return Err(ffi::E_FAIL);
             }
             let mut range = ptr::null_mut();
-            let hr = (ffi::vtable::<InsertAtSelectionVtbl>(insert.0).insert_text)(
-                insert.0,
+            let hr = (ffi::vtable::<InsertAtSelectionVtbl>(insert.as_raw()).insert_text)(
+                insert.as_raw(),
                 cookie,
                 0,
                 encoded.as_ptr(),
@@ -340,8 +351,8 @@ pub(crate) unsafe fn apply(
             }
             // 寫入已成功；後續調整插入點失敗時不能把按鍵交回應用程式再輸入一次。
             if let Ok(range) = ComPtr::from_out(hr, range) {
-                if let Some(caret) = caret_at_end(range.0, cookie) {
-                    set_caret(context, cookie, caret.0);
+                if let Some(caret) = caret_at_end(range.as_raw(), cookie) {
+                    set_caret(context, cookie, caret.as_raw());
                 }
             }
             Ok(None)
@@ -362,7 +373,7 @@ pub(crate) unsafe fn apply(
                 }
             };
             let encoded: Vec<u16> = text.encode_utf16().collect();
-            let hr = set_range_text(range.0, cookie, &encoded);
+            let hr = set_range_text(range.as_raw(), cookie, &encoded);
             if hr < 0 {
                 if fresh {
                     finish(state, object, cookie);
@@ -372,8 +383,8 @@ pub(crate) unsafe fn apply(
             if (*state).object() == object {
                 if let Ok(updated_range) = composition_range(object) {
                     // 屬性只影響顯示；已寫入的字根仍然只送出一次。
-                    apply_display_attribute(state, object, context, cookie, updated_range.0);
-                    return Ok(caret_and_anchor(context, cookie, updated_range.0));
+                    apply_display_attribute(state, object, context, cookie, updated_range.as_raw());
+                    return Ok(caret_and_anchor(context, cookie, updated_range.as_raw()));
                 }
             }
             Ok(None)
@@ -410,10 +421,10 @@ pub(crate) unsafe fn terminated(
     let Some(active) = (*state).active.take() else {
         return false;
     };
-    if let Ok(range) = composition_range(active.object.0) {
-        let _ = set_range_text(range.0, cookie, &active.original);
+    if let Ok(range) = composition_range(active.object.as_raw()) {
+        let _ = set_range_text(range.as_raw(), cookie, &active.original);
         if active.display_applied {
-            clear_display_attribute(active.context.0, cookie, range.0);
+            clear_display_attribute(active.context.as_raw(), cookie, range.as_raw());
         }
     }
     true

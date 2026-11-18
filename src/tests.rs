@@ -409,14 +409,14 @@ fn text_service_lifecycle_and_native_tsf_manager() {
         // 另以 Windows 真實 TSF 管理員測試 advise / unadvise，不需註冊輸入法。
         assert!(ffi::CoInitializeEx(ptr::null_mut(), 2) >= 0);
         let real_manager = ffi::create_instance(&CLSID_TF_ThreadMgr, &IID_ITfThreadMgr).unwrap();
-        let thread_vtbl = ffi::vtable::<ThreadMgrVtbl>(real_manager.0);
+        let thread_vtbl = ffi::vtable::<ThreadMgrVtbl>(real_manager.as_raw());
         let mut client_id = 0;
         assert_eq!(
-            (thread_vtbl.activate)(real_manager.0, &mut client_id),
+            (thread_vtbl.activate)(real_manager.as_raw(), &mut client_id),
             ffi::S_OK
         );
         assert_ne!(client_id, 0);
-        let client_id_mgr = ffi::query(real_manager.0, &IID_ITfClientId).unwrap();
+        let client_id_mgr = ffi::query(real_manager.as_raw(), &IID_ITfClientId).unwrap();
         let mut service_id = 0;
         assert_eq!(
             (ffi::vtable::<ClientIdVtbl>(client_id_mgr).get_client_id)(
@@ -429,13 +429,13 @@ fn text_service_lifecycle_and_native_tsf_manager() {
         assert_ne!(service_id, 0);
         ffi::release(client_id_mgr);
         // 尚未安裝此 CLSID 時，Windows 可能拒絕 advise；成功與失敗都必須可乾淨解除。
-        let service_activation = (proc_vtbl.activate)(processor, real_manager.0, service_id);
+        let service_activation = (proc_vtbl.activate)(processor, real_manager.as_raw(), service_id);
         println!(
             "direct activation outside TSF-managed lifetime HRESULT: {:#010x}",
             service_activation as u32
         );
         assert_eq!((proc_vtbl.deactivate)(processor), ffi::S_OK);
-        assert_eq!((thread_vtbl.deactivate)(real_manager.0), ffi::S_OK);
+        assert_eq!((thread_vtbl.deactivate)(real_manager.as_raw()), ffi::S_OK);
         drop(real_manager);
         ffi::CoUninitialize();
 

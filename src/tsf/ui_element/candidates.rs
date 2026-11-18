@@ -39,7 +39,7 @@ impl Element {
     fn context(&self) -> Raw {
         self.context
             .as_ref()
-            .map_or(ptr::null_mut(), |context| context.0)
+            .map_or(ptr::null_mut(), |context| context.as_raw())
     }
 }
 
@@ -181,7 +181,7 @@ impl CandidateUi {
         if !element.is_null() {
             ffi::release(element);
         }
-        Registration::detach(ptr::addr_of_mut!((*this).registration));
+        drop((*this).registration.manager.take());
     }
 }
 

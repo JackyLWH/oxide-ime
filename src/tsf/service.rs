@@ -79,7 +79,6 @@ struct TextService {
     language_bar: LanguageBar,
     candidate_ui: CandidateUi,
     toast_ui: ToastUi,
-    ui_less: bool,
     toast_label: &'static str,
     toast_anchor: Option<Rect>,
     sandbox_hint_shown: bool,
@@ -246,7 +245,6 @@ pub unsafe fn create(iid: *const Guid, out: *mut Raw) -> HResult {
         language_bar: LanguageBar::new(),
         candidate_ui: CandidateUi::new(),
         toast_ui: ToastUi::new(),
-        ui_less: false,
         toast_label: "英",
         toast_anchor: None,
         sandbox_hint_shown: false,
@@ -404,7 +402,7 @@ unsafe fn activate_with_flags(this: Raw, manager: Raw, client_id: u32, flags: u3
         (*service).client_id = 0;
         ffi::release(key_mgr);
     } else {
-        (*service).ui_less = flags & 0x4 != 0;
+        let ui_less = flags & ffi::TF_TMAE_UIELEMENTENABLEDONLY != 0;
         (*service).candidate_ui.attach(
             manager,
             UiCallbacks {
@@ -414,9 +412,9 @@ unsafe fn activate_with_flags(this: Raw, manager: Raw, client_id: u32, flags: u3
                 abort: ui_abort,
                 show: ui_show,
             },
-            (*service).ui_less,
+            ui_less,
         );
-        if (*service).ui_less && !(*service).candidate_ui.has_manager() {
+        if ui_less && !(*service).candidate_ui.has_manager() {
             CandidateUi::detach(ptr::addr_of_mut!((*service).candidate_ui));
             let _ = (ffi::vtable::<KeyStrokeMgrVtbl>(key_mgr).unadvise)(key_mgr, client_id);
             (*service).session = None;
@@ -427,7 +425,7 @@ unsafe fn activate_with_flags(this: Raw, manager: Raw, client_id: u32, flags: u3
         }
         (*service)
             .toast_ui
-            .attach(manager, service.cast(), toast_show, (*service).ui_less);
+            .attach(manager, service.cast(), toast_show, ui_less);
         (*service)
             .language_bar
             .attach(manager, service.cast(), mode_icon_clicked, true);
@@ -441,7 +439,6 @@ unsafe extern "system" fn deactivate(this: Raw) -> HResult {
     remove_mouse_hook(service);
     CandidateUi::detach(ptr::addr_of_mut!((*service).candidate_ui));
     ToastUi::detach(ptr::addr_of_mut!((*service).toast_ui));
-    (*service).ui_less = false;
     (*service).window.reset();
     (*service).mode_toast.reset();
     (*service).language_bar.detach();

@@ -5,6 +5,7 @@ mod composition;
 mod display_attribute;
 pub(crate) mod ffi;
 mod font;
+mod gdi;
 mod language_bar;
 pub(crate) mod registration;
 pub(crate) mod service;

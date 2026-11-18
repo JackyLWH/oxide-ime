@@ -2,7 +2,9 @@
 
 | 目錄 | 內容 |
 | --- | --- |
-| `src/` | TSF、候選介面、字庫服務，以及組字與碼表查詢。`engine.rs` 管理輸入狀態，`dictionary.rs` 管理倉頡碼表。 |
+| `src/engine.rs`、`src/dictionary/` | 組字、候選與選項，以及倉頡碼表的重新載入。碼表解析與查詢在 `src/dictionary.rs`。 |
+| `src/tsf/` | Windows COM、原生組字、候選窗、狀態浮標及工作列圖示。 |
+| `src/broker/` | 沙盒字庫的客戶端、服務端、通訊格式、命名管道及應用授權。 |
 | `assets/` | 原始圖標、生成的 ICO 及 Windows 資源定義。 |
 | `data/` | 正式字庫、模糊音設定、繁簡轉換表及粵拼資料。 |
 | `scripts/`、`tests/` | 發行、安裝與 Windows 整合測試。 |

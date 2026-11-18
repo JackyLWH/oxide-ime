@@ -164,8 +164,8 @@ unsafe fn register_inner(path: &str) -> Result<(), HResult> {
 
         let desc: Vec<u16> = DESCRIPTION.encode_utf16().collect();
         let icon: Vec<u16> = path.encode_utf16().collect();
-        let hr = (ffi::vtable::<ProfileMgrVtbl>(profile_mgr.0).register_profile)(
-            profile_mgr.0,
+        let hr = (ffi::vtable::<ProfileMgrVtbl>(profile_mgr.as_raw()).register_profile)(
+            profile_mgr.as_raw(),
             &CLSID,
             LANGUAGE,
             &PROFILE,
@@ -185,8 +185,8 @@ unsafe fn register_inner(path: &str) -> Result<(), HResult> {
         profile_registered = true;
 
         for category in profile_categories() {
-            let hr = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.0).register_category)(
-                category_mgr.0,
+            let hr = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.as_raw()).register_category)(
+                category_mgr.as_raw(),
                 &CLSID,
                 category,
                 &CLSID,
@@ -201,16 +201,16 @@ unsafe fn register_inner(path: &str) -> Result<(), HResult> {
 
     if result.is_err() {
         for category in categories_registered.into_iter().rev() {
-            let _ = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.0).unregister_category)(
-                category_mgr.0,
+            let _ = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.as_raw()).unregister_category)(
+                category_mgr.as_raw(),
                 &CLSID,
                 category,
                 &CLSID,
             );
         }
         if profile_registered {
-            let _ = (ffi::vtable::<ProfileMgrVtbl>(profile_mgr.0).unregister_profile)(
-                profile_mgr.0,
+            let _ = (ffi::vtable::<ProfileMgrVtbl>(profile_mgr.as_raw()).unregister_profile)(
+                profile_mgr.as_raw(),
                 &CLSID,
                 LANGUAGE,
                 &PROFILE,
@@ -259,11 +259,11 @@ pub unsafe fn install_capability(install: bool, category: *const ffi::Guid) -> H
     let result = (|| {
         let _apartment = ComApartment::enter()?;
         let category_mgr = categories()?;
-        let table = ffi::vtable::<CategoryMgrVtbl>(category_mgr.0);
+        let table = ffi::vtable::<CategoryMgrVtbl>(category_mgr.as_raw());
         let hr = if install {
-            (table.register_category)(category_mgr.0, &CLSID, category, &CLSID)
+            (table.register_category)(category_mgr.as_raw(), &CLSID, category, &CLSID)
         } else {
-            (table.unregister_category)(category_mgr.0, &CLSID, category, &CLSID)
+            (table.unregister_category)(category_mgr.as_raw(), &CLSID, category, &CLSID)
         };
         if hr < 0 {
             Err(hr)
@@ -281,8 +281,8 @@ unsafe fn unregister_inner() -> Result<(), HResult> {
     let _apartment = ComApartment::enter()?;
     let profile_mgr = profiles()?;
     let category_mgr = categories()?;
-    let hr = (ffi::vtable::<ProfileMgrVtbl>(profile_mgr.0).unregister_profile)(
-        profile_mgr.0,
+    let hr = (ffi::vtable::<ProfileMgrVtbl>(profile_mgr.as_raw()).unregister_profile)(
+        profile_mgr.as_raw(),
         &CLSID,
         LANGUAGE,
         &PROFILE,
@@ -292,8 +292,8 @@ unsafe fn unregister_inner() -> Result<(), HResult> {
         return Err(hr);
     }
     for category in profile_categories().into_iter().rev() {
-        let hr = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.0).unregister_category)(
-            category_mgr.0,
+        let hr = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.as_raw()).unregister_category)(
+            category_mgr.as_raw(),
             &CLSID,
             category,
             &CLSID,

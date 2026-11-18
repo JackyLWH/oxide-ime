@@ -96,7 +96,7 @@ impl ToastUi {
         if !element.is_null() {
             ffi::release(element);
         }
-        Registration::detach(ptr::addr_of_mut!((*this).registration));
+        drop((*this).registration.manager.take());
     }
 }
 

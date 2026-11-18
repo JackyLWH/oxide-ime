@@ -1,4 +1,6 @@
+use super::paint::{render_surface, COLOR_BACKGROUND, COLOR_BORDER, COLOR_HIGHLIGHT};
 use super::*;
+use crate::tsf::gdi::GdiFlush;
 #[repr(C)]
 struct Message {
     window: Raw,
@@ -43,6 +45,7 @@ extern "system" {
     fn GetGuiResources(process: Raw, flags: u32) -> u32;
     fn PeekMessageW(message: *mut Message, window: Raw, min: u32, max: u32, remove: u32) -> i32;
     fn DispatchMessageW(message: *const Message) -> isize;
+    fn SendMessageW(window: Raw, message: u32, wparam: usize, lparam: isize) -> isize;
 }
 #[link(name = "gdi32")]
 extern "system" {
@@ -76,7 +79,7 @@ unsafe fn capture_if_requested(window: &CandidateWindow, name: &str) {
     bytes[26..28].copy_from_slice(&1u16.to_le_bytes());
     bytes[28..30].copy_from_slice(&24u16.to_le_bytes());
     let surface = render_surface(&window.model).expect("無法建立測試畫面");
-    let pixels = std::slice::from_raw_parts(surface.bits, (width * height) as usize);
+    let pixels = surface.bitmap.pixels();
     for y in 0..height {
         for x in 0..width {
             let color = pixels[((height - 1 - y) * width + x) as usize];
@@ -102,8 +105,9 @@ fn accessible_label_contains_the_page_without_an_arrow() {
             selected: false,
         },
     ];
-    assert_eq!(label(&views, 0), "1. 日   2. 長詞…   第 1 頁");
-    assert_eq!(label(&views, 12), "1. 日   2. 長詞…   第 13 頁");
+    let items = candidate_items(&views);
+    assert_eq!(candidate_label(&items, 0), "1. 日   2. 長詞…   第 1 頁");
+    assert_eq!(candidate_label(&items, 12), "1. 日   2. 長詞…   第 13 頁");
 }
 
 #[test]
@@ -266,22 +270,19 @@ fn candidate_window_shows_and_hides_without_activation() {
             fonts
                 .iter()
                 .find(|face| font::supports(&face.cmap, '1'))
-                .map_or(window.font, |face| face.handle)
+                .map_or(window.model.font, |face| face.handle)
         );
         assert_eq!(
             runs[1].font,
             fonts
                 .iter()
                 .find(|face| font::supports(&face.cmap, '日'))
-                .map_or(window.font, |face| face.handle)
+                .map_or(window.model.font, |face| face.handle)
         );
         ReleaseDC(window.window, dc);
         let surface = render_surface(&window.model).expect("無法繪製測試畫面");
         let dc = surface.dc;
-        let pixels = std::slice::from_raw_parts(
-            surface.bits,
-            (window.model.width * window.model.height) as usize,
-        );
+        let pixels = surface.bitmap.pixels();
         let mut transparent = false;
         let mut partial = false;
         for y in 0..window.model.corner_diameter {
