@@ -27,7 +27,6 @@ pub(crate) struct DictionaryMatch {
 pub(crate) struct Dictionary {
     entries: Vec<Entry>,
     by_initial: [BTreeMap<usize, Vec<usize>>; 26],
-    remote: bool,
 }
 
 impl Dictionary {
@@ -122,20 +121,7 @@ impl Dictionary {
         Self {
             entries,
             by_initial,
-            remote: false,
         }
-    }
-
-    pub(crate) fn remote() -> Self {
-        Self {
-            entries: Vec::new(),
-            by_initial: std::array::from_fn(|_| BTreeMap::new()),
-            remote: true,
-        }
-    }
-
-    pub(crate) fn is_remote(&self) -> bool {
-        self.remote
     }
 
     pub(crate) fn lookup(
@@ -198,12 +184,12 @@ impl Dictionary {
         }
     }
 
-    pub(crate) fn text(&self, item: DictionaryMatch, simplification: bool) -> String {
-        decode_dictionary_text(&self.render(item, simplification))
+    pub(crate) fn text(&self, item: DictionaryMatch, simplification: bool) -> Cow<'_, str> {
+        decode_dictionary_text(self.render(item, simplification))
     }
 
-    pub(crate) fn original(&self, item: DictionaryMatch) -> String {
-        decode_dictionary_text(&self.entries[item.entry].text)
+    pub(crate) fn original(&self, item: DictionaryMatch) -> Cow<'_, str> {
+        decode_dictionary_text(Cow::Borrowed(&self.entries[item.entry].text))
     }
 
     pub(crate) fn command(&self, item: DictionaryMatch) -> Option<Command> {
@@ -216,7 +202,8 @@ impl Dictionary {
             .iter()
             .filter(|entry| {
                 entry.text == text
-                    || (entry.text.contains("\\n") && decode_dictionary_text(&entry.text) == text)
+                    || (entry.text.contains("\\n")
+                        && decode_dictionary_text(Cow::Borrowed(&entry.text)) == text)
             })
             .filter_map(|entry| {
                 seen.insert(entry.code.as_str())
@@ -235,9 +222,9 @@ pub(crate) fn allowed_text(text: &str) -> bool {
             .all(|ch| (ch as u32) <= 0xffff || (0x1f000..=0x1ffff).contains(&(ch as u32)))
 }
 
-pub(crate) fn decode_dictionary_text(text: &str) -> String {
+pub(crate) fn decode_dictionary_text(text: Cow<'_, str>) -> Cow<'_, str> {
     if !text.contains("\\n") {
-        return text.to_owned();
+        return text;
     }
     let mut chars = text.chars().peekable();
     let mut result = String::with_capacity(text.len());
@@ -258,5 +245,5 @@ pub(crate) fn decode_dictionary_text(text: &str) -> String {
             result.push(ch);
         }
     }
-    result
+    Cow::Owned(result)
 }

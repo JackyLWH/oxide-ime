@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-const PAGE_SIZE: usize = 2;
+pub(crate) const PAGE_SIZE: usize = 2;
 const PREVIEW_LIMIT: usize = 20;
 const SWITCHES: [Switch; 5] = [
     Switch::LimitChars,
@@ -155,7 +155,7 @@ struct HomophoneFrame {
 
 #[derive(Clone)]
 pub(crate) struct Session {
-    dictionary: Arc<Dictionary>,
+    dictionary: Option<Arc<Dictionary>>,
     pub ascii_mode: bool,
     pub limit_chars: bool,
     pub simplification: bool,
@@ -180,6 +180,14 @@ pub(crate) struct Session {
 
 impl Session {
     pub(crate) fn new(dictionary: Arc<Dictionary>) -> Self {
+        Self::with_dictionary(Some(dictionary))
+    }
+
+    pub(crate) fn sandboxed() -> Self {
+        Self::with_dictionary(None)
+    }
+
+    fn with_dictionary(dictionary: Option<Arc<Dictionary>>) -> Self {
         Self {
             dictionary,
             ascii_mode: true,
@@ -206,17 +214,25 @@ impl Session {
     }
 
     pub(crate) fn update_dictionary(&mut self, dictionary: Arc<Dictionary>) {
-        if Arc::ptr_eq(&self.dictionary, &dictionary) {
+        if self
+            .dictionary
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &dictionary))
+        {
             return;
         }
-        self.dictionary = dictionary;
+        self.dictionary = Some(dictionary);
         if !self.raw.is_empty() {
             self.refresh();
         }
     }
 
     pub(crate) fn is_sandboxed(&self) -> bool {
-        self.dictionary.is_remote()
+        self.dictionary.is_none()
+    }
+
+    fn local_dictionary(&self) -> &Dictionary {
+        self.dictionary.as_deref().expect("本機候選需要本機字庫")
     }
 
     pub(crate) fn reverse_exact(&self) -> Option<bool> {
@@ -269,13 +285,8 @@ impl Session {
     pub(crate) fn ui_count(&self) -> usize {
         if self.menu_open {
             self.switch_count()
-        } else if self.current_count() == 0 {
-            usize::from(
-                self.is_composing()
-                    && (self.raw.len() <= 6
-                        || self.homophone_anchor().is_some()
-                        || self.reverse_exact.is_some()),
-            )
+        } else if self.shows_lookup_message() {
+            1
         } else {
             self.current_count()
         }
@@ -293,25 +304,13 @@ impl Session {
 
     pub(crate) fn ui_text(&self, index: usize) -> Option<String> {
         if self.menu_open {
-            return self
-                .switch_items()
-                .get(index)
-                .map(|item| format!("{}　{}", item.name, item.state));
+            let (name, state) = self.switch_labels(self.switches().nth(index)?);
+            return Some(format!("{name}　{state}"));
         }
-        if self.current_count() == 0 {
-            return (index == 0 && self.ui_count() == 1).then(|| self.lookup_message().into());
+        if index == 0 && self.shows_lookup_message() {
+            return Some(self.lookup_message().to_owned());
         }
-        if self.raw.is_empty() {
-            return self
-                .punctuation
-                .as_ref()?
-                .choices
-                .get(index)
-                .map(|text| (*text).to_owned());
-        }
-        self.matches
-            .get(index)
-            .map(|entry| self.match_display(entry))
+        self.candidate_text(index)
     }
 
     pub(crate) fn ui_set_selection(&mut self, index: usize) -> Option<Edit> {
@@ -336,74 +335,68 @@ impl Session {
         if !self.is_composing() {
             return Vec::new();
         }
-        if self.raw.is_empty() {
-            if let Some(punctuation) = &self.punctuation {
-                let first = self.page() * PAGE_SIZE;
-                return punctuation
-                    .choices
-                    .iter()
-                    .skip(first)
-                    .take(PAGE_SIZE)
-                    .enumerate()
-                    .map(|(i, text)| CandidateView {
-                        text: (*text).to_owned(),
-                        selected: first + i == punctuation.selected,
-                    })
-                    .collect();
-            }
-        }
-        if self.matches.is_empty() {
-            return if self.raw.len() <= 6
-                || self.homophone_anchor().is_some()
-                || self.reverse_exact.is_some()
-            {
-                vec![CandidateView {
-                    text: self.lookup_message().to_owned(),
-                    selected: true,
-                }]
-            } else {
-                Vec::new()
-            };
+        if self.shows_lookup_message() {
+            return vec![CandidateView {
+                text: self.lookup_message().to_owned(),
+                selected: true,
+            }];
         }
         let first = self.page() * PAGE_SIZE;
-        self.matches
-            .iter()
-            .skip(first)
-            .take(PAGE_SIZE)
-            .enumerate()
-            .map(|(position, entry)| CandidateView {
-                text: self.match_display(entry),
-                selected: first + position == self.selected,
+        let selected = self.current_selection();
+        (first..(first + PAGE_SIZE).min(self.current_count()))
+            .filter_map(|index| {
+                self.candidate_text(index).map(|text| CandidateView {
+                    text,
+                    selected: index == selected,
+                })
             })
             .collect()
     }
 
-    fn current_selection(&self) -> usize {
+    fn punctuation_candidates(&self) -> Option<&PunctuationState> {
         if self.raw.is_empty() {
-            if let Some(punctuation) = &self.punctuation {
-                return punctuation.selected;
-            }
+            self.punctuation.as_ref()
+        } else {
+            None
         }
-        self.selected
+    }
+
+    fn candidate_text(&self, index: usize) -> Option<String> {
+        if let Some(punctuation) = self.punctuation_candidates() {
+            punctuation
+                .choices
+                .get(index)
+                .map(|text| (*text).to_owned())
+        } else {
+            self.matches
+                .get(index)
+                .map(|entry| self.match_display(entry))
+        }
+    }
+
+    fn shows_lookup_message(&self) -> bool {
+        self.current_count() == 0
+            && self.is_composing()
+            && (self.raw.len() <= 6
+                || self.homophone_anchor().is_some()
+                || self.reverse_exact.is_some())
+    }
+
+    fn current_selection(&self) -> usize {
+        self.punctuation_candidates()
+            .map_or(self.selected, |punctuation| punctuation.selected)
     }
 
     fn current_count(&self) -> usize {
-        if self.raw.is_empty() {
-            if let Some(punctuation) = &self.punctuation {
-                return punctuation.choices.len();
-            }
-        }
-        self.matches.len()
+        self.punctuation_candidates()
+            .map_or(self.matches.len(), |punctuation| punctuation.choices.len())
     }
 
     fn set_current_selection(&mut self, value: usize) {
-        if self.raw.is_empty() {
-            if let Some(punctuation) = &mut self.punctuation {
-                punctuation.selected = value;
-                return;
-            }
+        match &mut self.punctuation {
+            Some(punctuation) if self.raw.is_empty() => punctuation.selected = value,
+            _ => self.selected = value,
         }
-        self.selected = value;
     }
 
     fn selected_punctuation(&self) -> &str {
@@ -416,25 +409,7 @@ impl Session {
         self.switches()
             .enumerate()
             .map(|(index, option)| {
-                let (name, state) = match option {
-                    Switch::LimitChars => (
-                        "字集",
-                        if self.limit_chars {
-                            "香港字"
-                        } else {
-                            "全字"
-                        },
-                    ),
-                    Switch::Simplification => {
-                        ("繁簡", if self.simplification { "簡" } else { "繁" })
-                    }
-                    Switch::AsciiMode => ("中英", if self.ascii_mode { "英文" } else { "中文" }),
-                    Switch::FullShape => ("字形", if self.full_shape { "全角" } else { "半角" }),
-                    Switch::SandboxPrivate => {
-                        ("私人詞典", if self.private_enabled { "開" } else { "關" })
-                    }
-                    Switch::AsciiPunct => ("標點", if self.ascii_punct { "．，" } else { "。，" }),
-                };
+                let (name, state) = self.switch_labels(option);
                 SwitchView {
                     name,
                     state,
@@ -442,6 +417,24 @@ impl Session {
                 }
             })
             .collect()
+    }
+
+    fn switch_labels(&self, option: Switch) -> (&'static str, &'static str) {
+        match option {
+            Switch::LimitChars => (
+                "字集",
+                if self.limit_chars {
+                    "香港字"
+                } else {
+                    "全字"
+                },
+            ),
+            Switch::Simplification => ("繁簡", if self.simplification { "簡" } else { "繁" }),
+            Switch::AsciiMode => ("中英", if self.ascii_mode { "英文" } else { "中文" }),
+            Switch::FullShape => ("字形", if self.full_shape { "全角" } else { "半角" }),
+            Switch::SandboxPrivate => ("私人詞典", if self.private_enabled { "開" } else { "關" }),
+            Switch::AsciiPunct => ("標點", if self.ascii_punct { "．，" } else { "。，" }),
+        }
     }
 
     pub(crate) fn accepts(&self, key: Key) -> bool {
@@ -708,10 +701,8 @@ impl Session {
 
     fn commit_index(&mut self, index: usize) -> Outcome {
         let mut text = self.selected_punctuation().to_owned();
-        if self.raw.is_empty() {
-            if let Some(punctuation) = &self.punctuation {
-                text = punctuation.choices[index].to_owned();
-            }
+        if let Some(punctuation) = self.punctuation_candidates() {
+            text = punctuation.choices[index].to_owned();
         } else {
             match &self.matches[index] {
                 Match::Local(_) | Match::Homophone { .. } | Match::Generated { .. } => {
@@ -737,14 +728,16 @@ impl Session {
         self.homophone_frames.last()?.anchor.as_deref()
     }
 
-    fn original_for_match(&self, item: &Match) -> Option<String> {
+    fn original_for_match(&self, item: &Match) -> Option<Arc<str>> {
         match item {
-            Match::Local(item) => Some(self.dictionary.original(*item)),
+            Match::Local(item) => Some(Arc::from(self.local_dictionary().original(*item))),
             Match::Remote {
                 snapshot, index, ..
-            } => crate::broker::resolve_original(*snapshot, *index).ok(),
-            Match::Homophone { original, .. } => Some(original.to_string()),
-            Match::Generated { text, .. } => Some(text.to_string()),
+            } => crate::broker::resolve_original(*snapshot, *index)
+                .ok()
+                .map(Arc::from),
+            Match::Homophone { original, .. } => Some(original.clone()),
+            Match::Generated { text, .. } => Some(text.clone()),
         }
     }
 
@@ -753,8 +746,7 @@ impl Session {
         let original = self
             .matches
             .get(selected)
-            .and_then(|item| self.original_for_match(item))
-            .map(Arc::from);
+            .and_then(|item| self.original_for_match(item));
         if let Some(frame) = self.homophone_frames.last_mut() {
             frame.selected = selected;
             frame.selected_original = original;
@@ -785,7 +777,9 @@ impl Session {
                             && source.as_ref() != "「輸入錯誤」"
                             && source.as_ref() != "「输入错误」"
                     }) {
-                        let reverse = if self.dictionary.is_remote() {
+                        let reverse = if let Some(dictionary) = &self.dictionary {
+                            dictionary.reverse(&source)
+                        } else {
                             match self.matches.get(self.selected) {
                                 Some(Match::Remote {
                                     snapshot, index, ..
@@ -793,8 +787,6 @@ impl Session {
                                     .unwrap_or_default(),
                                 _ => crate::broker::reverse(&source).unwrap_or_default(),
                             }
-                        } else {
-                            self.dictionary.reverse(&source)
                         };
                         let command_start = previous
                             .anchor
@@ -825,7 +817,7 @@ impl Session {
         let original = frame.selected_original.as_deref();
         let matches_source = |item: &Match| match (item, original) {
             (_, None) => false,
-            (Match::Local(item), Some(source)) => self.dictionary.original(*item) == source,
+            (Match::Local(item), Some(source)) => self.local_dictionary().original(*item) == source,
             (Match::Homophone { original, .. }, Some(source)) => original.as_ref() == source,
             (Match::Generated { text, .. }, Some(source)) => text.as_ref() == source,
             (Match::Remote { preview: value, .. }, Some(source)) => {
@@ -928,12 +920,13 @@ impl Session {
                 crate::homophone::reverse(&fuzzy, &raw, exact)
             };
             self.phonetic_matches(entries)
-        } else if let Some(frame) = self.homophone_frames.last() {
-            if let Some(anchor) = &frame.anchor {
-                self.homophone_matches(anchor, frame.tone_index)
-            } else {
-                self.lookup_dictionary(&raw)
-            }
+        } else if let Some((anchor, tone)) = self.homophone_frames.last().and_then(|frame| {
+            frame
+                .anchor
+                .as_deref()
+                .map(|anchor| (anchor, frame.tone_index))
+        }) {
+            self.homophone_matches(anchor, tone)
         } else {
             self.lookup_dictionary(&raw)
         })
@@ -942,50 +935,36 @@ impl Session {
     }
 
     fn lookup_dictionary(&mut self, raw: &str) -> Vec<Match> {
-        if self.dictionary.is_remote() {
-            if raw.is_empty() {
-                Vec::new()
-            } else {
-                match crate::broker::lookup(raw, self.limit_chars, self.simplification) {
-                    Ok(entries) => {
-                        let mut result = Vec::new();
-                        for (index, preview) in entries.previews.into_iter().enumerate() {
-                            if let Some(command) = Command::from_marker(&preview) {
-                                if let Some(candidate) = self.generated_command(command, raw) {
-                                    result.push(candidate);
-                                }
-                            } else {
-                                result.push(Match::Remote {
-                                    preview,
-                                    snapshot: entries.snapshot,
-                                    index: index as u32,
-                                });
-                            }
-                        }
-                        result
-                    }
-                    Err(_) => {
-                        self.lookup_failed = true;
-                        Vec::new()
-                    }
-                }
-            }
-        } else {
-            let entries = self
-                .dictionary
-                .lookup(raw, self.limit_chars, self.simplification);
-            let mut result = Vec::new();
-            for item in entries {
-                if let Some(command) = self.dictionary.command(item) {
-                    if let Some(candidate) = self.generated_command(command, raw) {
-                        result.push(candidate);
-                    }
-                } else {
-                    result.push(Match::Local(item));
-                }
-            }
-            result
+        if raw.is_empty() {
+            return Vec::new();
         }
+        if let Some(dictionary) = &self.dictionary {
+            let entries = dictionary.lookup(raw, self.limit_chars, self.simplification);
+            return entries
+                .into_iter()
+                .filter_map(|item| match self.local_dictionary().command(item) {
+                    Some(command) => self.generated_command(command, raw),
+                    None => Some(Match::Local(item)),
+                })
+                .collect();
+        }
+        let Ok(entries) = crate::broker::lookup(raw, self.limit_chars, self.simplification) else {
+            self.lookup_failed = true;
+            return Vec::new();
+        };
+        entries
+            .previews
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, preview)| match Command::from_marker(&preview) {
+                Some(command) => self.generated_command(command, raw),
+                None => Some(Match::Remote {
+                    preview,
+                    snapshot: entries.snapshot,
+                    index: index as u32,
+                }),
+            })
+            .collect()
     }
 
     fn generated_command(&mut self, command: Command, raw: &str) -> Option<Match> {
@@ -1020,9 +999,9 @@ impl Session {
         })
     }
 
-    fn match_text<'a>(&self, entry: &'a Match) -> Cow<'a, str> {
+    fn match_text<'a>(&'a self, entry: &'a Match) -> Cow<'a, str> {
         match entry {
-            Match::Local(index) => Cow::Owned(self.dictionary.text(*index, self.simplification)),
+            Match::Local(index) => self.local_dictionary().text(*index, self.simplification),
             Match::Remote { preview, .. } => Cow::Borrowed(preview),
             Match::Homophone { text, .. } => Cow::Borrowed(text),
             Match::Generated { text, .. } => Cow::Borrowed(text),

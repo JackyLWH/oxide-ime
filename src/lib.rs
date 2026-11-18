@@ -5,6 +5,7 @@ compile_error!("此原型只支援 x64 或 x86 Windows。");
 
 mod broker;
 mod commands;
+mod conversion;
 mod dictionary;
 mod engine;
 mod homophone;

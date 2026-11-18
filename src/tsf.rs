@@ -8,5 +8,4 @@ mod font;
 mod language_bar;
 pub(crate) mod registration;
 pub(crate) mod service;
-mod toast_element;
 mod ui_element;

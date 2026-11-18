@@ -9,6 +9,32 @@ use crate::tsf::ffi::{
 };
 use crate::{DllCanUnloadNow, DllGetClassObject, CLSID};
 
+#[link(name = "user32")]
+extern "system" {
+    fn GetKeyboardState(state: *mut u8) -> i32;
+    fn SetKeyboardState(state: *const u8) -> i32;
+}
+
+struct TestKeyboardState([u8; 256]);
+
+impl TestKeyboardState {
+    fn neutral() -> Self {
+        let mut saved = Self([0; 256]);
+        unsafe {
+            assert_ne!(GetKeyboardState(saved.0.as_mut_ptr()), 0);
+            assert_ne!(SetKeyboardState([0u8; 256].as_ptr()), 0);
+        }
+        saved
+    }
+}
+
+impl Drop for TestKeyboardState {
+    fn drop(&mut self) {
+        // 只還原目前執行測試的執行緒，不送出實際按鍵。
+        unsafe { SetKeyboardState(self.0.as_ptr()) };
+    }
+}
+
 /// 測試只建立專案 work 內的唯一目錄，避免覆寫先前的診斷資料。
 pub(crate) fn fixture_dir(prefix: &str) -> std::path::PathBuf {
     assert!(prefix
@@ -233,6 +259,7 @@ extern "system" {
 
 #[test]
 fn text_service_lifecycle_and_native_tsf_manager() {
+    let _keyboard = TestKeyboardState::neutral();
     let directory = fixture_dir("service-test");
     std::fs::write(directory.join("cangjie3.dict.yaml"), "---\n...\n日\ta\n").unwrap();
     std::fs::write(directory.join("cangjie3_custom.dict.yaml"), "---\n...\n").unwrap();

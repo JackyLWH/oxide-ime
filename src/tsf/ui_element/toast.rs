@@ -2,7 +2,8 @@
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use super::ffi::{self, Guid, HResult, Raw, UiElementMgrVtbl, UiElementVtbl, UnknownVtbl};
+use super::Registration;
+use crate::tsf::ffi::{self, Guid, HResult, Raw, UiElementVtbl, UnknownVtbl};
 use crate::OBJECTS;
 
 const GUID: Guid = Guid::new(
@@ -35,21 +36,15 @@ static VTABLE: UiElementVtbl = UiElementVtbl {
 };
 
 pub(crate) struct ToastUi {
-    manager: Raw,
+    registration: Registration,
     element: Raw,
-    id: u32,
-    begun: bool,
-    require_manager: bool,
 }
 
 impl ToastUi {
     pub(crate) fn new() -> Self {
         Self {
-            manager: ptr::null_mut(),
+            registration: Registration::default(),
             element: ptr::null_mut(),
-            id: 0,
-            begun: false,
-            require_manager: false,
         }
     }
 
@@ -60,8 +55,7 @@ impl ToastUi {
         callback: unsafe fn(Raw, bool),
         require_manager: bool,
     ) {
-        self.require_manager = require_manager;
-        self.manager = ffi::query(manager, &ffi::IID_ITfUIElementMgr).unwrap_or(ptr::null_mut());
+        self.registration.attach(manager, require_manager);
         self.element = Box::into_raw(Box::new(Element {
             vtbl: &VTABLE,
             refs: AtomicU32::new(1),
@@ -77,38 +71,17 @@ impl ToastUi {
     pub(crate) unsafe fn begin(this: *mut Self, label: &'static str) -> bool {
         Self::end(this);
         if (*this).element.is_null() {
-            return !(*this).require_manager;
+            return (*this).registration.fallback_show();
         }
         let element = (*this).element as *mut Element;
         (*element).label = label;
-        if (*this).manager.is_null() {
-            (*element).shown = !(*this).require_manager;
-            return (*element).shown;
-        }
-        let mut show = 1;
-        let mut id = 0;
-        let hr = (ffi::vtable::<UiElementMgrVtbl>((*this).manager).begin)(
-            (*this).manager,
-            (*this).element,
-            &mut show,
-            &mut id,
-        );
-        if hr < 0 {
-            (*element).shown = !(*this).require_manager;
-            return (*element).shown;
-        }
-        (*this).id = id;
-        (*this).begun = true;
-        (*element).shown = show != 0;
+        (*element).shown =
+            Registration::begin(ptr::addr_of_mut!((*this).registration), (*this).element);
         (*element).shown
     }
 
     pub(crate) unsafe fn end(this: *mut Self) {
-        if (*this).begun && !(*this).manager.is_null() {
-            (*this).begun = false;
-            let _ =
-                (ffi::vtable::<UiElementMgrVtbl>((*this).manager).end)((*this).manager, (*this).id);
-        }
+        Registration::end(ptr::addr_of_mut!((*this).registration));
         if !(*this).element.is_null() {
             (*((*this).element as *mut Element)).shown = false;
         }
@@ -120,13 +93,10 @@ impl ToastUi {
         }
         Self::end(this);
         let element = std::mem::replace(&mut (*this).element, ptr::null_mut());
-        let manager = std::mem::replace(&mut (*this).manager, ptr::null_mut());
         if !element.is_null() {
             ffi::release(element);
         }
-        if !manager.is_null() {
-            ffi::release(manager);
-        }
+        Registration::detach(ptr::addr_of_mut!((*this).registration));
     }
 }
 
@@ -164,21 +134,8 @@ unsafe extern "system" fn release(this: Raw) -> u32 {
     }
     refs
 }
-#[link(name = "oleaut32")]
-extern "system" {
-    fn SysAllocStringLen(text: *const u16, length: u32) -> Raw;
-}
 unsafe extern "system" fn description(this: Raw, out: *mut Raw) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    let text: Vec<u16> = (*(this as *mut Element)).label.encode_utf16().collect();
-    *out = SysAllocStringLen(text.as_ptr(), text.len() as u32);
-    if (*out).is_null() {
-        ffi::E_FAIL
-    } else {
-        ffi::S_OK
-    }
+    ffi::write_bstr((*(this as *mut Element)).label, out)
 }
 unsafe extern "system" fn guid(_: Raw, out: *mut Guid) -> HResult {
     if out.is_null() {

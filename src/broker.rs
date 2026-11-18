@@ -1,6 +1,7 @@
 //! 只為受限宿主提供查字；字典檔由同一登入工作階段的桌面程序保管。
 mod permissions;
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ffi::{c_void, OsStr};
 use std::os::windows::ffi::OsStrExt;
@@ -845,7 +846,7 @@ fn handle_client(pipe: Handle, state: Arc<BrokerState>) -> Result<(), String> {
                 )
             };
             let text = if operation == 6 {
-                dictionary.reverse(&dictionary.original(selected))
+                Cow::Owned(dictionary.reverse(&dictionary.original(selected)))
             } else if flags == 1 {
                 dictionary.original(selected)
             } else {

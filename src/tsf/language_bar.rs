@@ -14,6 +14,14 @@ const CONNECT_E_ADVISELIMIT: HResult = 0x80040201u32 as i32;
 const CONNECT_E_NOCONNECTION: HResult = 0x80040200u32 as i32;
 const CONNECT_E_CANNOTCONNECT: HResult = 0x80040202u32 as i32;
 
+pub(super) fn mode_label(ascii: bool) -> &'static str {
+    if ascii {
+        "英"
+    } else {
+        "中"
+    }
+}
+
 #[repr(C)]
 struct Button {
     button_vtbl: *const LangBarButtonVtbl,
@@ -250,22 +258,8 @@ unsafe extern "system" fn get_icon(this: Raw, icon: *mut Raw) -> HResult {
     }
 }
 unsafe extern "system" fn get_text(this: Raw, result: *mut Raw) -> HResult {
-    if result.is_null() {
-        return ffi::E_POINTER;
-    }
-    let text: Vec<u16> = if (*(this as *mut Button)).ascii.load(Ordering::SeqCst) {
-        "英"
-    } else {
-        "中"
-    }
-    .encode_utf16()
-    .collect();
-    *result = SysAllocStringLen(text.as_ptr(), text.len() as u32);
-    if (*result).is_null() {
-        ffi::E_FAIL
-    } else {
-        ffi::S_OK
-    }
+    let ascii = (*(this as *mut Button)).ascii.load(Ordering::SeqCst);
+    ffi::write_bstr(mode_label(ascii), result)
 }
 unsafe extern "system" fn advise(
     this: Raw,
@@ -330,10 +324,6 @@ struct IconInfo {
     color: Raw,
 }
 
-#[link(name = "oleaut32")]
-extern "system" {
-    fn SysAllocStringLen(text: *const u16, length: u32) -> Raw;
-}
 #[link(name = "gdi32")]
 extern "system" {
     fn CreateCompatibleDC(dc: Raw) -> Raw;
@@ -537,7 +527,7 @@ unsafe fn icon_pixels(ascii: bool, light: bool) -> Option<[u32; 256]> {
     let old_font = SelectObject(dc, font);
     SetTextColor(dc, 0x00ff_ffff);
     SetBkMode(dc, 1);
-    let label: Vec<u16> = if ascii { "英" } else { "中" }.encode_utf16().collect();
+    let label: Vec<u16> = mode_label(ascii).encode_utf16().collect();
     let mut rect = Rect {
         left: 0,
         top: 0,

@@ -1,4 +1,5 @@
 //! 動態命令；剪貼簿只由目前宿主以 Windows 權限讀取，永不透過字庫服務讀取。
+use crate::conversion::{longest_prefix, replace_prefixes};
 use crate::project_files::{self, FileStamp};
 use std::collections::HashMap;
 #[cfg(not(feature = "integration-fixtures"))]
@@ -195,36 +196,14 @@ impl Converter {
     }
 
     fn convert(&self, text: &str) -> String {
-        let mut output = String::with_capacity(text.len());
-        let mut offset = 0;
-        while offset < text.len() {
-            let rest = &text[offset..];
-            // OpenCC 先試第一份字典，再在該字典選最長前綴；私人短詞
-            // 因此優先於標準字典的較長詞，轉換結果亦不會再次轉換。
-            let matched = self.groups.iter().find_map(|group| {
-                let end = rest
-                    .char_indices()
-                    .take(group.max_chars)
-                    .last()
-                    .map_or(0, |(index, ch)| index + ch.len_utf8());
-                rest[..end].char_indices().rev().find_map(|(index, ch)| {
-                    let length = index + ch.len_utf8();
-                    group
-                        .entries
-                        .get(&rest[..length])
-                        .map(|value| (length, value))
+        replace_prefixes(text, |rest| {
+            // 私人詞表優先；當中相符的短詞也優先於標準詞表的長詞。
+            self.groups.iter().find_map(|group| {
+                longest_prefix(rest, group.max_chars, |prefix| {
+                    group.entries.get(prefix).map(String::as_str)
                 })
-            });
-            if let Some((length, value)) = matched {
-                output.push_str(value);
-                offset += length;
-            } else {
-                let ch = rest.chars().next().expect("非空文字");
-                output.push(ch);
-                offset += ch.len_utf8();
-            }
-        }
-        output
+            })
+        })
     }
 }
 

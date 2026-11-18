@@ -46,10 +46,10 @@ fn original_order_completion_filter_and_paging() {
     );
     assert!(!session.is_composing());
     assert!(!session
-        .dictionary
+        .local_dictionary()
         .lookup("ac", true, false)
         .iter()
-        .any(|&i| session.dictionary.text(i, false) == "𠀀"));
+        .any(|&i| session.local_dictionary().text(i, false) == "𠀀"));
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn multiline_is_not_truncated_when_selected() {
         session.handle(Key::Space).edit,
         Edit::Commit(format!("{}\n第二行", "長".repeat(2000)))
     );
-    assert_eq!(decode_dictionary_text(r"a\\nb\nc"), "a\\nb\nc");
+    assert_eq!(decode_dictionary_text(r"a\\nb\nc".into()), "a\\nb\nc");
 }
 
 #[test]
@@ -569,7 +569,7 @@ fn dynamic_command_order_matches_isolated_rime() {
             case = Some(code);
         } else {
             let (text, _) = line.split_once('\t').unwrap();
-            expected.push(decode_dictionary_text(text));
+            expected.push(decode_dictionary_text(text.into()).into_owned());
         }
     }
     check(case, &expected);

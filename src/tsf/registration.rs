@@ -106,6 +106,16 @@ unsafe fn categories() -> Result<ComPtr, HResult> {
     ffi::create_instance(&ffi::CLSID_TF_CategoryMgr, &ffi::IID_ITfCategoryMgr)
 }
 
+unsafe fn profile_categories() -> [&'static ffi::Guid; 5] {
+    [
+        &ffi::GUID_TFCAT_TIP_KEYBOARD,
+        &ffi::GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+        &ffi::GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
+        &ffi::GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+        &ffi::GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
+    ]
+}
+
 // x86 與 x64 共用 TSF 設定檔，只需在 32 位元 COM 登錄檢視註冊各自的 DLL。
 unsafe fn register_class_only(path: &str) -> Result<(), HResult> {
     let (class, class_disposition) = create_key(HKEY_LOCAL_MACHINE, CLASS_KEY)?;
@@ -174,13 +184,7 @@ unsafe fn register_inner(path: &str) -> Result<(), HResult> {
         }
         profile_registered = true;
 
-        for category in [
-            &ffi::GUID_TFCAT_TIP_KEYBOARD,
-            &ffi::GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
-            &ffi::GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
-            &ffi::GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
-            &ffi::GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
-        ] {
+        for category in profile_categories() {
             let hr = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.0).register_category)(
                 category_mgr.0,
                 &CLSID,
@@ -287,13 +291,7 @@ unsafe fn unregister_inner() -> Result<(), HResult> {
     if hr < 0 {
         return Err(hr);
     }
-    for category in [
-        &ffi::GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
-        &ffi::GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
-        &ffi::GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
-        &ffi::GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
-        &ffi::GUID_TFCAT_TIP_KEYBOARD,
-    ] {
+    for category in profile_categories().into_iter().rev() {
         let hr = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.0).unregister_category)(
             category_mgr.0,
             &CLSID,

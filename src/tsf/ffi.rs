@@ -1,6 +1,7 @@
 //! 僅宣告原型所需的 Windows SDK COM ABI；介面順序依 msctf.h。
 
 use std::ffi::c_void;
+use std::ptr;
 
 pub type HResult = i32;
 pub type Raw = *mut c_void;
@@ -17,6 +18,7 @@ pub const CLASS_E_NOAGGREGATION: HResult = 0x80040110u32 as i32;
 pub const CLASS_E_CLASSNOTAVAILABLE: HResult = 0x80040111u32 as i32;
 pub const RPC_E_CHANGED_MODE: HResult = 0x80010106u32 as i32;
 pub const TF_ES_SYNC: u32 = 0x1;
+pub const TF_ES_READ: u32 = 0x2;
 pub const TF_ES_READWRITE: u32 = 0x6;
 
 #[repr(C)]
@@ -462,14 +464,18 @@ pub unsafe fn vtable<T>(object: Raw) -> &'static T {
 }
 
 pub unsafe fn query(object: Raw, iid: *const Guid) -> Result<Raw, HResult> {
-    let mut result = std::ptr::null_mut();
+    let mut result = ptr::null_mut();
     let hr = (vtable::<UnknownVtbl>(object).query)(object, iid, &mut result);
+    checked_out(hr, result)
+}
+
+fn checked_out(hr: HResult, object: Raw) -> Result<Raw, HResult> {
     if hr < 0 {
         Err(hr)
-    } else if result.is_null() {
+    } else if object.is_null() {
         Err(E_UNEXPECTED)
     } else {
-        Ok(result)
+        Ok(object)
     }
 }
 
@@ -482,6 +488,18 @@ pub unsafe fn release(object: Raw) -> u32 {
 }
 
 pub struct ComPtr(pub Raw);
+
+impl ComPtr {
+    pub fn from_out(hr: HResult, object: Raw) -> Result<Self, HResult> {
+        checked_out(hr, object).map(Self)
+    }
+
+    pub unsafe fn retain(object: Raw) -> Self {
+        add_ref(object);
+        Self(object)
+    }
+}
+
 impl Drop for ComPtr {
     fn drop(&mut self) {
         unsafe {
@@ -491,13 +509,25 @@ impl Drop for ComPtr {
 }
 
 pub unsafe fn create_instance(clsid: *const Guid, iid: *const Guid) -> Result<ComPtr, HResult> {
-    let mut result = std::ptr::null_mut();
-    let hr = CoCreateInstance(clsid, std::ptr::null_mut(), 1, iid, &mut result);
-    if hr < 0 {
-        Err(hr)
-    } else if result.is_null() {
-        Err(E_UNEXPECTED)
+    let mut result = ptr::null_mut();
+    let hr = CoCreateInstance(clsid, ptr::null_mut(), 1, iid, &mut result);
+    ComPtr::from_out(hr, result)
+}
+
+#[link(name = "oleaut32")]
+extern "system" {
+    fn SysAllocStringLen(text: *const u16, length: u32) -> Raw;
+}
+
+pub(super) unsafe fn write_bstr(value: &str, out: *mut Raw) -> HResult {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    let text: Vec<u16> = value.encode_utf16().collect();
+    *out = SysAllocStringLen(text.as_ptr(), text.len() as u32);
+    if (*out).is_null() {
+        E_OUTOFMEMORY
     } else {
-        Ok(ComPtr(result))
+        S_OK
     }
 }

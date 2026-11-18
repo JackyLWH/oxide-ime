@@ -2,6 +2,8 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use crate::conversion::{longest_prefix, replace_prefixes};
+
 struct Converter {
     characters: HashMap<&'static str, &'static str>,
     phrases: HashMap<&'static str, &'static str>,
@@ -35,41 +37,20 @@ fn converter() -> &'static Converter {
 
 impl Converter {
     fn convert(&self, text: &str) -> String {
-        let mut out = String::with_capacity(text.len());
-        let mut offset = 0;
-        while offset < text.len() {
-            let rest = &text[offset..];
-            let candidate_end = rest
-                .char_indices()
-                .take(self.max_phrase_chars)
-                .last()
-                .map_or(0, |(index, ch)| index + ch.len_utf8());
-            let phrase = rest[..candidate_end]
-                .char_indices()
-                .rev()
-                .find_map(|(index, ch)| {
-                    let end = index + ch.len_utf8();
-                    self.phrases
-                        .get(&rest[..end])
-                        .and_then(|value| value.split_whitespace().next())
-                        .map(|value| (end, value))
-                });
-            if let Some((len, value)) = phrase {
-                out.push_str(value);
-                offset += len;
-            } else {
-                let len = rest.chars().next().unwrap().len_utf8();
-                let character = &rest[..len];
-                out.push_str(
-                    self.characters
-                        .get(character)
-                        .and_then(|value| value.split_whitespace().next())
-                        .unwrap_or(character),
-                );
-                offset += len;
-            }
-        }
-        out
+        replace_prefixes(text, |rest| {
+            longest_prefix(rest, self.max_phrase_chars, |prefix| {
+                self.phrases.get(prefix)?.split_whitespace().next()
+            })
+            .or_else(|| {
+                let len = rest.chars().next()?.len_utf8();
+                let value = self
+                    .characters
+                    .get(&rest[..len])?
+                    .split_whitespace()
+                    .next()?;
+                Some((len, value))
+            })
+        })
     }
 }
 

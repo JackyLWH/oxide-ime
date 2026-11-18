@@ -1,5 +1,6 @@
 //! 使用原生 TSF composition 更新組字，並在單一編輯工作階段提交文字。
 use std::ptr;
+use std::sync::Arc;
 
 use super::display_attribute::INPUT_ATTRIBUTE;
 use super::ffi::{
@@ -11,52 +12,40 @@ use crate::engine::Edit;
 
 const MAX_ORIGINAL_UTF16: usize = 8 * 1024 * 1024;
 
-pub(crate) struct CompositionState {
-    active: Raw,
-    context: Raw,
-    original: Vec<u16>,
-    display_atom: u32,
+struct ActiveComposition {
+    object: ComPtr,
+    context: ComPtr,
+    original: Arc<[u16]>,
     display_applied: bool,
+}
+
+pub(crate) struct CompositionState {
+    active: Option<ActiveComposition>,
+    display_atom: u32,
 }
 
 impl CompositionState {
     pub(crate) fn new() -> Self {
         Self {
-            active: ptr::null_mut(),
-            context: ptr::null_mut(),
-            original: Vec::new(),
+            active: None,
             display_atom: 0,
-            display_applied: false,
         }
     }
+
     pub(crate) fn is_active(&self) -> bool {
-        !self.active.is_null()
+        self.active.is_some()
     }
+
     pub(crate) fn context(&self) -> Raw {
-        self.context
+        self.active
+            .as_ref()
+            .map_or(ptr::null_mut(), |active| active.context.0)
     }
-}
 
-impl Drop for CompositionState {
-    fn drop(&mut self) {
-        unsafe {
-            if !self.active.is_null() {
-                ffi::release(self.active);
-            }
-            if !self.context.is_null() {
-                ffi::release(self.context);
-            }
-        }
-    }
-}
-
-unsafe fn checked_ptr(hr: HResult, object: Raw) -> Result<ComPtr, HResult> {
-    if hr < 0 {
-        Err(hr)
-    } else if object.is_null() {
-        Err(ffi::E_UNEXPECTED)
-    } else {
-        Ok(ComPtr(object))
+    fn object(&self) -> Raw {
+        self.active
+            .as_ref()
+            .map_or(ptr::null_mut(), |active| active.object.0)
     }
 }
 
@@ -81,19 +70,19 @@ unsafe fn selection_range(context: Raw, cookie: u32) -> Result<ComPtr, HResult> 
     if fetched != 1 {
         return Err(ffi::E_UNEXPECTED);
     }
-    checked_ptr(hr, selection.range)
+    ComPtr::from_out(hr, selection.range)
 }
 
 unsafe fn clone_range(range: Raw) -> Result<ComPtr, HResult> {
     let mut result = ptr::null_mut();
     let hr = (ffi::vtable::<RangeVtbl>(range).clone_range)(range, &mut result);
-    checked_ptr(hr, result)
+    ComPtr::from_out(hr, result)
 }
 
 unsafe fn composition_range(composition: Raw) -> Result<ComPtr, HResult> {
     let mut range = ptr::null_mut();
     let hr = (ffi::vtable::<CompositionVtbl>(composition).get_range)(composition, &mut range);
-    checked_ptr(hr, range)
+    ComPtr::from_out(hr, range)
 }
 
 unsafe fn read_original(range: Raw, cookie: u32) -> Result<Vec<u16>, HResult> {
@@ -143,11 +132,12 @@ unsafe fn attribute_property(context: Raw) -> Result<ComPtr, HResult> {
         &ffi::GUID_PROP_ATTRIBUTE,
         &mut property,
     );
-    checked_ptr(hr, property)
+    ComPtr::from_out(hr, property)
 }
 
 unsafe fn apply_display_attribute(
     state: *mut CompositionState,
+    object: Raw,
     context: Raw,
     cookie: u32,
     range: Raw,
@@ -182,7 +172,13 @@ unsafe fn apply_display_attribute(
         if (ffi::vtable::<PropertyVtbl>(property.0).set_value)(property.0, cookie, range, &value)
             >= 0
         {
-            (*state).display_applied = true;
+            if let Some(active) = (*state)
+                .active
+                .as_mut()
+                .filter(|active| active.object.0 == object)
+            {
+                active.display_applied = true;
+            }
         }
     }
 }
@@ -193,61 +189,41 @@ unsafe fn clear_display_attribute(context: Raw, cookie: u32, range: Raw) {
     }
 }
 
-unsafe fn caret_and_anchor(context: Raw, composition: Raw, cookie: u32) -> Option<Rect> {
-    let range = composition_range(composition).ok()?;
-    let caret = clone_range(range.0).ok()?;
+unsafe fn caret_at_end(range: Raw, cookie: u32) -> Option<ComPtr> {
+    let caret = clone_range(range).ok()?;
     let hr = (ffi::vtable::<RangeVtbl>(caret.0).collapse)(caret.0, cookie, 1); // TF_ANCHOR_END
-    if hr < 0 {
-        return None;
-    }
+    (hr >= 0).then_some(caret)
+}
+
+unsafe fn set_caret(context: Raw, cookie: u32, caret: Raw) {
     let selection = Selection {
-        range: caret.0,
+        range: caret,
         active_end: 0,
         interim: 0,
     };
     let _ = (ffi::vtable::<ContextFullVtbl>(context).set_selection)(context, cookie, 1, &selection);
-    let mut view = ptr::null_mut();
-    let hr = (ffi::vtable::<ContextFullVtbl>(context).get_active_view)(context, &mut view);
-    let view = checked_ptr(hr, view).ok()?;
-    let mut rect = Rect::default();
-    let mut clipped = 0;
-    let hr = (ffi::vtable::<ContextViewVtbl>(view.0).get_text_ext)(
-        view.0,
-        cookie,
-        caret.0,
-        &mut rect,
-        &mut clipped,
-    );
-    if hr < 0 || rect == Rect::default() {
-        None
-    } else {
-        Some(rect)
-    }
 }
 
-unsafe fn selection_anchor(context: Raw, cookie: u32) -> Option<Rect> {
-    let selection = selection_range(context, cookie).ok()?;
-    let caret = clone_range(selection.0).ok()?;
-    if (ffi::vtable::<RangeVtbl>(caret.0).collapse)(caret.0, cookie, 1) < 0 {
-        return None;
-    }
+unsafe fn text_anchor(context: Raw, cookie: u32, caret: Raw) -> Option<Rect> {
     let mut view = ptr::null_mut();
     let hr = (ffi::vtable::<ContextFullVtbl>(context).get_active_view)(context, &mut view);
-    let view = checked_ptr(hr, view).ok()?;
+    let view = ComPtr::from_out(hr, view).ok()?;
     let mut rect = Rect::default();
     let mut clipped = 0;
     let hr = (ffi::vtable::<ContextViewVtbl>(view.0).get_text_ext)(
         view.0,
         cookie,
-        caret.0,
+        caret,
         &mut rect,
         &mut clipped,
     );
-    if hr < 0 || rect == Rect::default() {
-        None
-    } else {
-        Some(rect)
-    }
+    (hr >= 0 && rect != Rect::default()).then_some(rect)
+}
+
+unsafe fn caret_and_anchor(context: Raw, cookie: u32, range: Raw) -> Option<Rect> {
+    let caret = caret_at_end(range, cookie)?;
+    set_caret(context, cookie, caret.0);
+    text_anchor(context, cookie, caret.0)
 }
 
 unsafe fn start(
@@ -267,33 +243,58 @@ unsafe fn start(
         sink,
         &mut composition,
     );
-    if hr < 0 {
-        return Err(hr);
-    }
-    if composition.is_null() {
-        return Err(ffi::E_UNEXPECTED);
-    }
-    ffi::add_ref(context);
-    (*state).active = composition;
-    (*state).context = context;
-    (*state).original = original;
+    (*state).active = Some(ActiveComposition {
+        object: ComPtr::from_out(hr, composition)?,
+        context: ComPtr::retain(context),
+        original: original.into(),
+        display_applied: false,
+    });
     Ok(())
 }
 
-unsafe fn finish(state: *mut CompositionState, cookie: u32) -> HResult {
-    let composition = std::mem::replace(&mut (*state).active, ptr::null_mut());
-    let context = std::mem::replace(&mut (*state).context, ptr::null_mut());
-    (*state).original.clear();
-    (*state).display_applied = false;
-    if composition.is_null() {
-        return ffi::E_UNEXPECTED;
+unsafe fn finish(state: *mut CompositionState, object: Raw, cookie: u32) {
+    if (*state).object() == object {
+        // 先取走組字狀態，避免 TSF 同步結束回呼再次還原原文。
+        if let Some(active) = (*state).active.take() {
+            let _ = (ffi::vtable::<CompositionVtbl>(active.object.0).end)(active.object.0, cookie);
+        }
     }
-    let hr = (ffi::vtable::<CompositionVtbl>(composition).end)(composition, cookie);
-    ffi::release(composition);
-    if !context.is_null() {
-        ffi::release(context);
+}
+
+unsafe fn rewrite_and_finish(
+    state: *mut CompositionState,
+    context: Raw,
+    cookie: u32,
+    text: &[u16],
+    move_caret: bool,
+) -> Result<Option<Rect>, HResult> {
+    let object = (*state).object();
+    let range = composition_range(object)?;
+    let hr = set_range_text(range.0, cookie, text);
+    if hr < 0 {
+        return Err(hr);
     }
-    hr
+    // SetText 可同步觸發宿主終止組字。只處理本次寫入所屬的範圍。
+    let mut anchor = None;
+    if let Some(applied) = (*state)
+        .active
+        .as_ref()
+        .filter(|active| active.object.0 == object)
+        .map(|active| active.display_applied)
+    {
+        if applied || move_caret {
+            if let Ok(updated) = composition_range(object) {
+                if applied {
+                    clear_display_attribute(context, cookie, updated.0);
+                }
+                if move_caret {
+                    anchor = caret_and_anchor(context, cookie, updated.0);
+                }
+            }
+        }
+        finish(state, object, cookie);
+    }
+    Ok(anchor)
 }
 
 /// `state` 由同一 TSF apartment 的文字服務擁有；不跨 COM 呼叫保留 Rust 可變參考。
@@ -307,14 +308,17 @@ pub(crate) unsafe fn apply(
     if context.is_null() {
         return Err(ffi::E_POINTER);
     }
-    if !(*state).active.is_null() && (*state).context != context {
+    if (*state).is_active() && (*state).context() != context {
         return Err(ffi::E_UNEXPECTED);
     }
     match edit {
         Edit::None => Ok(None),
-        Edit::Inspect => Ok(selection_anchor(context, cookie)),
+        Edit::Inspect => Ok(selection_range(context, cookie)
+            .ok()
+            .and_then(|range| caret_at_end(range.0, cookie))
+            .and_then(|caret| text_anchor(context, cookie, caret.0))),
         Edit::Insert(text) => {
-            if !(*state).active.is_null() {
+            if (*state).is_active() {
                 return Err(ffi::E_UNEXPECTED);
             }
             let insert = ComPtr(ffi::query(context, &ffi::IID_ITfInsertAtSelection)?);
@@ -335,34 +339,24 @@ pub(crate) unsafe fn apply(
                 return Err(hr);
             }
             // 寫入已成功；後續調整插入點失敗時不能把按鍵交回應用程式再輸入一次。
-            if !range.is_null() {
-                let range = ComPtr(range);
-                if let Ok(caret) = clone_range(range.0) {
-                    let hr = (ffi::vtable::<RangeVtbl>(caret.0).collapse)(caret.0, cookie, 1);
-                    if hr >= 0 {
-                        let selection = Selection {
-                            range: caret.0,
-                            active_end: 0,
-                            interim: 0,
-                        };
-                        let _ = (ffi::vtable::<ContextFullVtbl>(context).set_selection)(
-                            context, cookie, 1, &selection,
-                        );
-                    }
+            if let Ok(range) = ComPtr::from_out(hr, range) {
+                if let Some(caret) = caret_at_end(range.0, cookie) {
+                    set_caret(context, cookie, caret.0);
                 }
             }
             Ok(None)
         }
         Edit::Preedit(text) => {
-            let fresh = (*state).active.is_null();
+            let fresh = !(*state).is_active();
             if fresh {
                 start(state, context, cookie, sink)?;
             }
-            let range = match composition_range((*state).active) {
+            let object = (*state).object();
+            let range = match composition_range(object) {
                 Ok(range) => range,
                 Err(hr) => {
                     if fresh {
-                        let _ = finish(state, cookie);
+                        finish(state, object, cookie);
                     }
                     return Err(hr);
                 }
@@ -371,57 +365,35 @@ pub(crate) unsafe fn apply(
             let hr = set_range_text(range.0, cookie, &encoded);
             if hr < 0 {
                 if fresh {
-                    let _ = finish(state, cookie);
+                    finish(state, object, cookie);
                 }
                 return Err(hr);
             }
-            if let Ok(updated_range) = composition_range((*state).active) {
-                // 屬性只影響顯示；即使宿主不支援，也不能重複送出已寫入的字根。
-                apply_display_attribute(state, context, cookie, updated_range.0);
+            if (*state).object() == object {
+                if let Ok(updated_range) = composition_range(object) {
+                    // 屬性只影響顯示；已寫入的字根仍然只送出一次。
+                    apply_display_attribute(state, object, context, cookie, updated_range.0);
+                    return Ok(caret_and_anchor(context, cookie, updated_range.0));
+                }
             }
-            Ok(caret_and_anchor(context, (*state).active, cookie))
+            Ok(None)
         }
         Edit::Commit(text) => {
-            if (*state).active.is_null() {
+            if !(*state).is_active() {
                 return Err(ffi::E_UNEXPECTED);
             }
-            let range = composition_range((*state).active)?;
             let encoded: Vec<u16> = text.encode_utf16().collect();
-            let hr = set_range_text(range.0, cookie, &encoded);
-            if hr < 0 {
-                return Err(hr);
-            }
-            if (*state).display_applied {
-                if let Ok(updated_range) = composition_range((*state).active) {
-                    clear_display_attribute(context, cookie, updated_range.0);
-                }
-            }
-            let anchor = caret_and_anchor(context, (*state).active, cookie);
-            let _ = finish(state, cookie);
-            Ok(anchor)
+            rewrite_and_finish(state, context, cookie, &encoded, true)
         }
         Edit::Cancel | Edit::CancelExternal => {
-            if (*state).active.is_null() {
+            let Some(original) = (*state)
+                .active
+                .as_ref()
+                .map(|active| active.original.clone())
+            else {
                 return Ok(None);
-            }
-            let range = composition_range((*state).active)?;
-            let original = (*state).original.clone();
-            let hr = set_range_text(range.0, cookie, &original);
-            if hr < 0 {
-                return Err(hr);
-            }
-            if (*state).display_applied {
-                if let Ok(updated_range) = composition_range((*state).active) {
-                    clear_display_attribute(context, cookie, updated_range.0);
-                }
-            }
-            let anchor = if *edit == Edit::Cancel {
-                caret_and_anchor(context, (*state).active, cookie)
-            } else {
-                None
             };
-            let _ = finish(state, cookie);
-            Ok(anchor)
+            rewrite_and_finish(state, context, cookie, &original, *edit == Edit::Cancel)
         }
     }
 }
@@ -432,36 +404,22 @@ pub(crate) unsafe fn terminated(
     composition: Raw,
     cookie: u32,
 ) -> bool {
-    if composition.is_null() || (*state).active != composition {
+    if composition.is_null() || (*state).object() != composition {
         return false;
     }
-    let active = std::mem::replace(&mut (*state).active, ptr::null_mut());
-    let context = std::mem::replace(&mut (*state).context, ptr::null_mut());
-    let original = std::mem::take(&mut (*state).original);
-    let display_applied = std::mem::replace(&mut (*state).display_applied, false);
-    if let Ok(range) = composition_range(active) {
-        let _ = set_range_text(range.0, cookie, &original);
-        if display_applied && !context.is_null() {
-            clear_display_attribute(context, cookie, range.0);
+    let Some(active) = (*state).active.take() else {
+        return false;
+    };
+    if let Ok(range) = composition_range(active.object.0) {
+        let _ = set_range_text(range.0, cookie, &active.original);
+        if active.display_applied {
+            clear_display_attribute(active.context.0, cookie, range.0);
         }
-    }
-    ffi::release(active);
-    if !context.is_null() {
-        ffi::release(context);
     }
     true
 }
 
 /// 無法取得編輯鎖時放棄本服務的持有參考；TSF 仍可自行終止剩餘組字。
 pub(crate) unsafe fn abandon(state: *mut CompositionState) {
-    let active = std::mem::replace(&mut (*state).active, ptr::null_mut());
-    let context = std::mem::replace(&mut (*state).context, ptr::null_mut());
-    (*state).original.clear();
-    (*state).display_applied = false;
-    if !active.is_null() {
-        ffi::release(active);
-    }
-    if !context.is_null() {
-        ffi::release(context);
-    }
+    drop((*state).active.take());
 }

@@ -1,5 +1,7 @@
 //! 根據現用粵拼字音、模糊音及香港用字次序查詢同音字。
 use fancy_regex::Regex;
+use std::borrow::Cow;
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use yaml_rust2::YamlLoader;
@@ -133,6 +135,7 @@ struct Rule {
 
 pub(crate) struct Fuzzy {
     rules: Vec<Rule>,
+    syllables: HashMap<&'static str, Vec<String>>,
     aliases: HashMap<String, Vec<(&'static str, &'static str)>>,
     baseline: bool,
 }
@@ -210,35 +213,41 @@ impl Fuzzy {
         if !enabled {
             rules.clear();
         }
-        let mut result = Self {
-            rules,
-            aliases: HashMap::new(),
-            baseline,
-        };
-        // 每個標準讀音只展開一次，與字數無關。
-        let mut codes = HashMap::new();
+        let mut syllables = HashMap::new();
+        let mut aliases: HashMap<_, Vec<_>> = HashMap::new();
+        // 反查與同音搜尋共用每個標準讀音的展開結果。
         for &(text, reading) in &data().canonical {
-            let variants = if let Some(variants) = codes.get(reading) {
-                variants
-            } else {
-                let values = result.codes(reading)?;
-                codes.entry(reading).or_insert(values)
+            let variants = match syllables.entry(reading) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(Self::derive_codes(&rules, reading)?),
             };
             for code in variants {
-                result
-                    .aliases
+                aliases
                     .entry(code.clone())
                     .or_default()
                     .push((text, reading));
             }
         }
-        Ok(result)
+        Ok(Self {
+            rules,
+            syllables,
+            aliases,
+            baseline,
+        })
     }
 
-    fn codes(&self, reading: &str) -> Result<Vec<String>, String> {
+    fn codes(&self, reading: &str) -> Cow<'_, [String]> {
+        if let Some(variants) = self.syllables.get(reading) {
+            Cow::Borrowed(variants)
+        } else {
+            Cow::Owned(Self::derive_codes(&self.rules, reading).unwrap_or_default())
+        }
+    }
+
+    fn derive_codes(rules: &[Rule], reading: &str) -> Result<Vec<String>, String> {
         let mut variants = vec![reading.to_owned()];
         let mut seen = HashSet::from([reading.to_owned()]);
-        for rule in &self.rules {
+        for rule in rules {
             for index in 0..variants.len() {
                 let value = &variants[index];
                 let changed = rule
@@ -267,22 +276,14 @@ impl Fuzzy {
     }
 }
 
-fn multisyllable_matches(fuzzy: &Fuzzy, left: &str, right: &str) -> bool {
-    let mut left = left.split(' ');
+fn multisyllable_matches(fuzzy: &Fuzzy, left: &[Cow<'_, [String]>], right: &str) -> bool {
     let mut right = right.split(' ');
-    loop {
-        match (left.next(), right.next()) {
-            (Some(a), Some(b)) => {
-                let a = fuzzy.codes(a).unwrap_or_default();
-                let b = fuzzy.codes(b).unwrap_or_default();
-                if !a.iter().any(|value| b.contains(value)) {
-                    return false;
-                }
-            }
-            (None, None) => return true,
-            _ => return false,
-        }
-    }
+    left.iter().all(|expected| {
+        right.next().is_some_and(|syllable| {
+            let variants = fuzzy.codes(syllable);
+            expected.iter().any(|value| variants.contains(value))
+        })
+    }) && right.next().is_none()
 }
 
 impl Data {
@@ -290,20 +291,22 @@ impl Data {
         struct Ranked {
             text: &'static str,
             level: u8,
-            order: usize,
             weight: f64,
         }
         let mut entries: Vec<Ranked> = Vec::new();
         let mut seen: HashMap<&str, usize> = HashMap::new();
-        let mut order = 0;
+        let use_weight = !fuzzy.baseline && !exact;
         let mut add = |text: &'static str, canonical: &'static str| {
             if exact && canonical != reading {
                 return;
             }
-            order += 1;
             let rank = self.ranks.get(&(text, canonical)).copied().unwrap_or(4);
             let level = if rank <= 2 { 1 } else { rank - 1 };
-            let weight = self.weight(text, canonical);
+            let weight = if use_weight {
+                self.weight(text, canonical)
+            } else {
+                0.0
+            };
             if let Some(&index) = seen.get(text) {
                 entries[index].weight = entries[index].weight.max(weight);
                 entries[index].level = entries[index].level.min(level);
@@ -312,30 +315,31 @@ impl Data {
                 entries.push(Ranked {
                     text,
                     level,
-                    order,
                     weight,
                 });
             }
         };
         if reading.contains(' ') {
+            let query: Option<Vec<_>> =
+                (!exact).then(|| reading.split(' ').map(|part| fuzzy.codes(part)).collect());
             for entry in &self.multisyllable {
-                if (exact && entry.reading == reading)
-                    || (!exact && multisyllable_matches(fuzzy, reading, entry.reading))
-                {
+                if query.as_ref().map_or(entry.reading == reading, |parts| {
+                    multisyllable_matches(fuzzy, parts, entry.reading)
+                }) {
                     add(entry.text, entry.reading);
                 }
             }
         } else {
             let codes = if exact {
-                vec![strip_tone(reading)]
+                Cow::Owned(vec![strip_tone(reading)])
             } else {
-                fuzzy.codes(reading).unwrap_or_default()
+                fuzzy.codes(reading)
             };
-            for code in codes {
+            for code in codes.iter() {
                 let values = if exact || fuzzy.baseline {
                     self.native_order.get(code.as_str())
                 } else {
-                    fuzzy.aliases.get(&code)
+                    fuzzy.aliases.get(code)
                 };
                 if let Some(values) = values {
                     for &(text, canonical) in values {
@@ -344,18 +348,12 @@ impl Data {
                 }
             }
         }
+        // 穩定排序保留相同級別、字頻與權重的原有次序。
         entries.sort_by(|a, b| {
             a.level
                 .cmp(&b.level)
                 .then_with(|| self.common(a.text).cmp(&self.common(b.text)))
-                .then_with(|| {
-                    if fuzzy.baseline || exact {
-                        std::cmp::Ordering::Equal
-                    } else {
-                        b.weight.total_cmp(&a.weight)
-                    }
-                })
-                .then_with(|| a.order.cmp(&b.order))
+                .then_with(|| b.weight.total_cmp(&a.weight))
         });
         entries.into_iter().map(|entry| entry.text).collect()
     }
@@ -397,14 +395,14 @@ pub(crate) fn lookup(fuzzy: &Fuzzy, source: &str, tone_index: usize) -> Vec<(Str
         if tone_index == 0 { "" } else { "完全" }
     );
     let mut result = vec![(source.to_owned(), comment)];
-    let mut seen = HashSet::from([source.to_owned()]);
+    let mut seen = HashSet::from([source]);
     let mut groups = HashSet::new();
     for entry in selected {
         if !groups.insert(strip_tone(entry.reading)) {
             continue;
         }
         for text in data.group(fuzzy, entry.reading, tone_index != 0) {
-            if seen.insert(text.to_owned()) {
+            if seen.insert(text) {
                 result.push((text.to_owned(), String::new()));
             }
         }
@@ -467,19 +465,13 @@ mod tests {
 
     #[test]
     fn tone_and_fuzzy_aliases_follow_current_rules() {
-        assert_eq!(Fuzzy::standard().codes("ngo5").unwrap(), ["ngo", "o"]);
-        assert_eq!(Fuzzy::standard().codes("nei5").unwrap(), ["nei", "lei"]);
-        assert_eq!(Fuzzy::standard().codes("bat1").unwrap(), ["bat", "bak"]);
-        assert!(multisyllable_matches(
-            &Fuzzy::standard(),
-            "ngaa1 nei5",
-            "aa6 lei1"
-        ));
-        assert!(!multisyllable_matches(
-            &Fuzzy::standard(),
-            "ngaa1",
-            "ngaa1 nei5"
-        ));
+        let fuzzy = Fuzzy::standard();
+        assert_eq!(fuzzy.codes("ngo5").as_ref(), ["ngo", "o"]);
+        assert_eq!(fuzzy.codes("nei5").as_ref(), ["nei", "lei"]);
+        assert_eq!(fuzzy.codes("bat1").as_ref(), ["bat", "bak"]);
+        let query = [fuzzy.codes("ngaa1"), fuzzy.codes("nei5")];
+        assert!(multisyllable_matches(&fuzzy, &query, "aa6 lei1"));
+        assert!(!multisyllable_matches(&fuzzy, &query[..1], "ngaa1 nei5"));
     }
 
     #[test]

@@ -28,11 +28,6 @@ struct Enumerator {
     used: AtomicBool,
 }
 
-#[link(name = "oleaut32")]
-extern "system" {
-    fn SysAllocStringLen(text: *const u16, length: u32) -> Raw;
-}
-
 static INFO_VTBL: DisplayAttributeInfoVtbl = DisplayAttributeInfoVtbl {
     base: UnknownVtbl {
         query: info_query,
@@ -133,16 +128,7 @@ unsafe extern "system" fn info_guid(_this: Raw, out: *mut Guid) -> HResult {
     ffi::S_OK
 }
 unsafe extern "system" fn info_description(_this: Raw, out: *mut Raw) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    let text: Vec<u16> = "倉頡組字".encode_utf16().collect();
-    *out = SysAllocStringLen(text.as_ptr(), text.len() as u32);
-    if (*out).is_null() {
-        ffi::E_OUTOFMEMORY
-    } else {
-        ffi::S_OK
-    }
+    ffi::write_bstr("倉頡組字", out)
 }
 unsafe extern "system" fn info_attribute(_this: Raw, out: *mut DisplayAttribute) -> HResult {
     if out.is_null() {
