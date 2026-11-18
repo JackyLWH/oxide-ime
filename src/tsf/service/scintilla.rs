@@ -13,17 +13,14 @@ const SCI_GETCURRENTPOS: u32 = 2008;
 const SCI_GETANCHOR: u32 = 2009;
 const SCI_GETCODEPAGE: u32 = 2137;
 const SCI_GETREADONLY: u32 = 2140;
-const SCI_GETLINECOUNT: u32 = 2154;
 const SCI_REPLACESEL: u32 = 2170;
 const SCI_GETOVERTYPE: u32 = 2187;
-const SCI_GETWRAPMODE: u32 = 2269;
 const SCI_GETDOCPOINTER: u32 = 2357;
 const SCI_GETSELECTIONMODE: u32 = 2423;
 const SCI_GETSELECTIONS: u32 = 2570;
 const SCI_GETSELECTIONNCARETVIRTUALSPACE: u32 = 2581;
 const SCI_GETSELECTIONNANCHORVIRTUALSPACE: u32 = 2583;
 const SCI_GETIMEINTERACTION: u32 = 2678;
-const SCI_SCROLLVERTICAL: u32 = 2817;
 const SC_IME_WINDOWED: isize = 0;
 const SC_SEL_STREAM: isize = 0;
 const SC_CP_UTF8: isize = 65001;
@@ -111,20 +108,6 @@ impl Selection {
         let length = query(self.window, SCI_GETLENGTH);
         let complete = query(self.window, SCI_GETDOCPOINTER) == self.document
             && remaining.checked_add(bytes) == Some(length);
-        if complete
-            && GetFocus() == self.window
-            && query(self.window, SCI_GETCURRENTPOS) == length
-            && query(self.window, SCI_GETWRAPMODE) != 0
-        {
-            // 依文件行定位，等 Scintilla 完成延後的自動換行時保留文末視野。
-            let last_line = query(self.window, SCI_GETLINECOUNT).max(1) - 1;
-            SendMessageW(
-                self.window,
-                SCI_SCROLLVERTICAL,
-                last_line as usize,
-                isize::MAX,
-            );
-        }
         let elapsed = started.elapsed();
         diagnostics::event(
             if !complete {
