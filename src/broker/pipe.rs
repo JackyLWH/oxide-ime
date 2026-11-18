@@ -1,7 +1,7 @@
 //! Windows 命名管道、工作階段與存取權杖。
+use crate::win32::{wide, GetLastError};
 use std::cell::UnsafeCell;
-use std::ffi::{c_void, OsStr};
-use std::os::windows::ffi::OsStrExt;
+use std::ffi::c_void;
 use std::path::Path;
 use std::ptr;
 use std::sync::OnceLock;
@@ -82,7 +82,6 @@ extern "system" {
     fn GetCurrentProcess() -> Raw;
     fn GetCurrentProcessId() -> u32;
     fn ProcessIdToSessionId(pid: u32, session: *mut u32) -> i32;
-    fn GetLastError() -> u32;
     fn CloseHandle(handle: Raw) -> i32;
     fn LocalFree(memory: Raw) -> Raw;
     fn CreateEventW(attributes: Raw, manual: i32, initial: i32, name: *const u16) -> Raw;
@@ -183,10 +182,6 @@ pub(super) fn last_error() -> String {
         &[("win32", i64::from(error))],
     );
     format!("Windows 錯誤 {error}")
-}
-
-pub(super) fn wide(value: &OsStr) -> Vec<u16> {
-    value.encode_wide().chain(Some(0)).collect()
 }
 
 fn token() -> Result<Handle, String> {
@@ -291,7 +286,7 @@ pub(super) fn pipe_name(root: &Path) -> Result<Vec<u16>, String> {
         r"\\.\pipe\rust-ime-v1-{}-{session}-{hash:016x}",
         current_user_sid()?
     );
-    Ok(wide(OsStr::new(&name)))
+    Ok(wide(&name))
 }
 
 pub(super) fn client_pipe_name() -> Result<&'static [u16], String> {
@@ -375,7 +370,7 @@ pub(super) fn make_security() -> Result<LocalMemory, String> {
         current_logon_sid()?,
         current_user_sid()?
     );
-    let sddl = wide(OsStr::new(&sddl));
+    let sddl = wide(&sddl);
     let mut descriptor = ptr::null_mut();
     if unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(

@@ -1,5 +1,5 @@
 //! 動態命令；剪貼簿只由目前宿主以 Windows 權限讀取，永不透過字庫服務讀取。
-use crate::conversion::{longest_prefix, replace_prefixes};
+use crate::conversion::{replace_prefixes, PhraseTable};
 use crate::project_files::{self, FileStamp};
 use std::collections::HashMap;
 #[cfg(not(feature = "integration-fixtures"))]
@@ -43,6 +43,23 @@ impl Command {
 pub(crate) struct ClipboardSnapshot {
     pub raw: Arc<str>,
     pub converted: Option<Arc<str>>,
+    simplified: OnceLock<Arc<str>>,
+}
+
+impl ClipboardSnapshot {
+    pub(crate) fn new(raw: Arc<str>, converted: Option<Arc<str>>) -> Self {
+        Self {
+            raw,
+            converted,
+            simplified: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn simplified(&self, converter: &crate::simplify::Converter) -> Arc<str> {
+        self.simplified
+            .get_or_init(|| converter.convert(&self.raw).into())
+            .clone()
+    }
 }
 
 pub(crate) trait CommandProvider: Send + Sync {
@@ -132,10 +149,7 @@ impl CommandProvider for WindowsCommands {
                 ("conversion_ms", diagnostics::millis(conversion)),
             ],
         );
-        Some(ClipboardSnapshot {
-            raw: raw.into(),
-            converted: converted.map(Arc::from),
-        })
+        Some(ClipboardSnapshot::new(raw.into(), converted.map(Arc::from)))
     }
 
     fn time(&self) -> String {
@@ -206,12 +220,7 @@ fn read_clipboard() -> Option<String> {
 }
 
 struct Converter {
-    groups: [Rules; 2],
-}
-
-struct Rules {
-    entries: HashMap<String, String>,
-    max_chars: HashMap<char, usize>,
+    groups: [PhraseTable; 2],
 }
 
 impl Converter {
@@ -225,29 +234,17 @@ impl Converter {
                     }
                 }
             }
-            let mut max_chars = HashMap::<char, usize>::new();
-            for key in entries.keys() {
-                let mut chars = key.chars();
-                let first = chars.next().expect("詞條必須有字首");
-                let length = chars.count() + 1;
-                let maximum = max_chars.entry(first).or_default();
-                *maximum = (*maximum).max(length);
-            }
-            Rules { entries, max_chars }
+            PhraseTable::new(entries)
         });
         Self { groups }
     }
 
     fn convert(&self, text: &str) -> String {
-        replace_prefixes(text, |rest| {
+        replace_prefixes(text, |rest, first| {
             // 私人詞表優先；當中相符的短詞也優先於標準詞表的長詞。
-            let first = rest.chars().next()?;
-            self.groups.iter().find_map(|group| {
-                let max_chars = *group.max_chars.get(&first)?;
-                longest_prefix(rest, max_chars, |prefix| {
-                    group.entries.get(prefix).map(String::as_str)
-                })
-            })
+            self.groups
+                .iter()
+                .find_map(|group| group.longest(rest, first))
         })
     }
 }

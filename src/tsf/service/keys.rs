@@ -151,10 +151,8 @@ pub(super) fn translate_key(
             0x1b => Key::Escape,
             0x0d => Key::Enter,
             0x20 => Key::Space,
-            0x25 | 0x26 => Key::Previous,
-            0x27 | 0x28 => Key::Next,
-            0x21 => Key::PreviousPage,
-            0x22 => Key::NextPage,
+            0x21 | 0x25 | 0x26 => Key::Previous,
+            0x22 | 0x27 | 0x28 => Key::Next,
             _ => Key::Block,
         });
     }

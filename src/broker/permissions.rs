@@ -1,24 +1,16 @@
 //! 驗證沙盒身分，並沿用已保存的私人剪貼簿轉換權限。
-use super::pipe::{last_error, sid_string, token_information, wide, Handle, Raw};
-use std::ffi::OsStr;
+use super::pipe::{last_error, sid_string, token_information, Handle, Raw};
+use crate::win32::{
+    registry::{self, HKCU},
+    wide,
+};
 use std::ptr;
-
-const HKCU: Raw = 0x8000_0001u32 as i32 as isize as Raw;
 
 #[link(name = "advapi32")]
 extern "system" {
     fn ImpersonateNamedPipeClient(pipe: Raw) -> i32;
     fn OpenThreadToken(thread: Raw, access: u32, open_as_self: i32, token: *mut Raw) -> i32;
     fn RevertToSelf() -> i32;
-    fn RegGetValueW(
-        key: Raw,
-        subkey: *const u16,
-        name: *const u16,
-        flags: u32,
-        kind: *mut u32,
-        data: Raw,
-        size: *mut u32,
-    ) -> i32;
     #[cfg(feature = "integration-fixtures")]
     fn RegSetKeyValueW(
         key: Raw,
@@ -71,33 +63,19 @@ pub(super) struct Permissions {
 impl Permissions {
     pub(super) fn new(project_id: u64) -> Self {
         Self {
-            key: wide(OsStr::new(&format!(
+            key: wide(&format!(
                 r"Software\RustIme\{project_id:016x}\SandboxDictionaries"
-            ))),
+            )),
         }
     }
 
     pub(super) fn enabled(&self, sid: &str) -> bool {
-        let value = wide(OsStr::new(sid));
-        let mut data = 0u32;
-        let mut size = 4;
-        let rc = unsafe {
-            RegGetValueW(
-                HKCU,
-                self.key.as_ptr(),
-                value.as_ptr(),
-                0x10,
-                ptr::null_mut(),
-                (&mut data as *mut u32).cast(),
-                &mut size,
-            )
-        };
-        rc == 0 && size == 4 && data == 1
+        unsafe { registry::read_dword(HKCU, self.key.as_ptr(), sid) == Some(1) }
     }
 
     #[cfg(feature = "integration-fixtures")]
     pub(super) fn write(&self, sid: &str, enabled: bool) -> Result<(), String> {
-        let value = wide(OsStr::new(sid));
+        let value = wide(sid);
         let data = u32::from(enabled);
         let rc = unsafe { RegSetKeyValueW(HKCU, self.key.as_ptr(), value.as_ptr(), 4, &data, 4) };
         if rc == 0 {

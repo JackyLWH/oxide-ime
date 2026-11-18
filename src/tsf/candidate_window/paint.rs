@@ -2,7 +2,8 @@
 use std::ptr;
 
 use super::super::gdi::{
-    CreateCompatibleDC, DeleteDC, DeleteObject, GdiFlush, SelectObject, Surface,
+    CreateCompatibleDC, DeleteDC, DeleteObject, DrawTextW, GdiFlush, SelectObject, SetBkMode,
+    SetTextColor, Surface,
 };
 use super::{PaintModel, Point, Raw, Rect, Size};
 
@@ -36,7 +37,6 @@ extern "system" {
         flags: u32,
     ) -> i32;
     fn FillRect(dc: Raw, rect: *const Rect, brush: Raw) -> i32;
-    fn DrawTextW(dc: Raw, text: *const u16, len: i32, rect: *mut Rect, format: u32) -> i32;
 }
 
 #[link(name = "gdi32")]
@@ -59,8 +59,6 @@ extern "system" {
         source_y: i32,
         rop: u32,
     ) -> i32;
-    fn SetTextColor(dc: Raw, color: u32) -> u32;
-    fn SetBkMode(dc: Raw, mode: i32) -> i32;
     fn RoundRect(
         dc: Raw,
         left: i32,

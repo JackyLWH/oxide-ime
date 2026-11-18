@@ -30,8 +30,10 @@ fn original_order_completion_filter_and_paging() {
             .collect::<Vec<_>>(),
         ["日", "曰"]
     );
-    assert!(session.has_next_page());
-    session.handle(Key::NextPage);
+    session.handle(Key::Next);
+    assert_eq!(session.page(), 0);
+    session.handle(Key::Next);
+    assert_eq!(session.page(), 1);
     assert_eq!(
         session
             .candidates()
@@ -184,7 +186,7 @@ fn f4_switches_filter_and_only_converts_in_simplified_mode() {
     assert!(!session.ascii_mode);
     session.handle(Key::Select(1)); // 繁 → 簡；重複的「发」合併。
     assert_eq!(session.candidates()[0].text, "发");
-    assert!(!session.has_next_page());
+    assert_eq!(session.current_count(), 1);
     session.handle(Key::Select(0)); // 香港字 → 全字。
     assert_eq!(
         session
@@ -396,14 +398,14 @@ fn dynamic_commands_keep_snapshot_order_and_full_clipboard_text() {
     impl CommandProvider for FakeCommands {
         fn clipboard(&self) -> Option<commands::ClipboardSnapshot> {
             let count = self.0.fetch_add(1, Ordering::SeqCst) + 1;
-            Some(commands::ClipboardSnapshot {
-                raw: format!(
+            Some(commands::ClipboardSnapshot::new(
+                format!(
                     "合成简体\\n字面反斜線\n第二行🙂{}第{count}次",
                     "長".repeat(40)
                 )
                 .into(),
-                converted: Some(format!("合成繁體\n第二行🙂第{count}次").into()),
-            })
+                Some(format!("合成繁體\n第二行🙂第{count}次").into()),
+            ))
         }
         fn time(&self) -> String {
             "04:05:06".into()
@@ -433,6 +435,19 @@ fn dynamic_commands_keep_snapshot_order_and_full_clipboard_text() {
     session.handle(Key::ToggleOption(Switch::Simplification));
     assert!(session.ui_text(0).unwrap().starts_with("合成简体"));
     assert!(session.ui_text(1).unwrap().starts_with("合成繁體"));
+    let Match::Generated {
+        text: simplified, ..
+    } = &session.matches[0]
+    else {
+        panic!("缺少剪貼簿候選")
+    };
+    let simplified = simplified.clone();
+    session.handle(Key::Backspace);
+    session.handle(Key::Letter('v'));
+    let Match::Generated { text, .. } = &session.matches[0] else {
+        panic!("缺少剪貼簿候選")
+    };
+    assert!(Arc::ptr_eq(text, &simplified));
     session.handle(Key::ToggleOption(Switch::Simplification));
     let expected = format!("合成简体\\n字面反斜線\n第二行🙂{}第1次", "長".repeat(40));
     assert_eq!(
@@ -464,10 +479,8 @@ fn unavailable_or_identical_clipboard_candidates_are_handled_like_rime() {
     struct FakeCommands(bool);
     impl CommandProvider for FakeCommands {
         fn clipboard(&self) -> Option<commands::ClipboardSnapshot> {
-            self.0.then(|| commands::ClipboardSnapshot {
-                raw: "合成🙂".into(),
-                converted: Some("合成🙂".into()),
-            })
+            self.0
+                .then(|| commands::ClipboardSnapshot::new("合成🙂".into(), Some("合成🙂".into())))
         }
         fn time(&self) -> String {
             String::new()
@@ -504,10 +517,7 @@ fn clipboard_text_can_equal_the_error_label_or_contain_supplementary_characters(
     struct FakeCommands(&'static str);
     impl CommandProvider for FakeCommands {
         fn clipboard(&self) -> Option<commands::ClipboardSnapshot> {
-            Some(commands::ClipboardSnapshot {
-                raw: self.0.into(),
-                converted: None,
-            })
+            Some(commands::ClipboardSnapshot::new(self.0.into(), None))
         }
         fn time(&self) -> String {
             String::new()
@@ -537,10 +547,10 @@ fn dynamic_command_order_matches_isolated_rime() {
     struct FakeCommands;
     impl CommandProvider for FakeCommands {
         fn clipboard(&self) -> Option<commands::ClipboardSnapshot> {
-            Some(commands::ClipboardSnapshot {
-                raw: "合成简体\n第二行🙂".into(),
-                converted: Some("合成繁體\n第二行🙂".into()),
-            })
+            Some(commands::ClipboardSnapshot::new(
+                "合成简体\n第二行🙂".into(),
+                Some("合成繁體\n第二行🙂".into()),
+            ))
         }
         fn time(&self) -> String {
             "04:05:06".into()

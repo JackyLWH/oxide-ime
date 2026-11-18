@@ -2,13 +2,12 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::conversion::{longest_prefix, replace_prefixes};
+use crate::conversion::{replace_prefixes, PhraseTable};
 use crate::public_data::{self, Cache, OpenCc};
 
 pub(crate) struct Converter {
     characters: HashMap<String, String>,
-    phrases: HashMap<String, String>,
-    max_phrase_chars: usize,
+    phrases: PhraseTable,
 }
 
 fn parse(source: &str, single: bool) -> Result<HashMap<String, String>, String> {
@@ -68,34 +67,33 @@ pub(crate) fn current() -> Arc<Converter> {
 impl Converter {
     pub(crate) fn new(characters: &str, phrases: &str) -> Result<Self, String> {
         let characters = parse(characters, true)?;
-        let phrases = parse(phrases, false)?;
-        let max_phrase_chars = phrases.keys().map(|s| s.chars().count()).max().unwrap_or(0);
+        let phrases = PhraseTable::new(parse(phrases, false)?);
         Ok(Self {
             characters,
             phrases,
-            max_phrase_chars,
         })
     }
 
     pub(crate) fn convert(&self, text: &str) -> String {
-        replace_prefixes(text, |rest| {
-            longest_prefix(rest, self.max_phrase_chars, |prefix| {
-                self.phrases.get(prefix)?.split_whitespace().next()
-            })
-            .or_else(|| {
-                let len = rest.chars().next()?.len_utf8();
-                let value = self
-                    .characters
-                    .get(&rest[..len])?
-                    .split_whitespace()
-                    .next()?;
-                Some((len, value))
-            })
+        replace_prefixes(text, |rest, first| {
+            self.phrases
+                .longest(rest, first)
+                .or_else(|| {
+                    let len = first.len_utf8();
+                    self.characters
+                        .get(&rest[..len])
+                        .map(|values| (len, values.as_str()))
+                })
+                .and_then(|(len, values)| Some((len, values.split_whitespace().next()?)))
         })
     }
     /// Rime 優先將完整候選當作一個詞查表，保留該詞的所有轉換形式。
     pub(crate) fn candidate_forms(&self, text: &str) -> Vec<String> {
-        if let Some(values) = self.phrases.get(text).or_else(|| self.characters.get(text)) {
+        if let Some(values) = self
+            .phrases
+            .get(text)
+            .or_else(|| self.characters.get(text).map(String::as_str))
+        {
             values.split_whitespace().map(str::to_owned).collect()
         } else {
             vec![self.convert(text)]
@@ -125,12 +123,11 @@ mod tests {
                 ("乙".into(), "二".into()),
                 ("丙".into(), "三".into()),
             ]),
-            phrases: HashMap::from([
+            phrases: super::PhraseTable::new(HashMap::from([
                 ("甲乙".into(), "短".into()),
                 ("甲乙丙".into(), "長".into()),
                 ("🙂甲".into(), "笑".into()),
-            ]),
-            max_phrase_chars: 3,
+            ])),
         };
         assert_eq!(converter.convert("甲乙丙🙂甲甲乙甲"), "長笑短一");
         assert_eq!(converter.convert("未知😀"), "未知😀");

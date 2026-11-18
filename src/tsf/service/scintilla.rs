@@ -1,4 +1,5 @@
 //! Notepad++ 的相容路徑。Scintilla 會逐字處理一般 IME 結果，長文則可批量寫入。
+use crate::win32::{GetAncestor, GetCurrentThreadId, GetFocus};
 
 use std::ffi::CStr;
 use std::time::Instant;
@@ -26,15 +27,8 @@ const SC_SEL_STREAM: isize = 0;
 const SC_CP_UTF8: isize = 65001;
 const GA_ROOT: u32 = 2;
 
-#[link(name = "kernel32")]
-extern "system" {
-    fn GetCurrentThreadId() -> u32;
-}
-
 #[link(name = "user32")]
 extern "system" {
-    fn GetFocus() -> Raw;
-    fn GetAncestor(window: Raw, flags: u32) -> Raw;
     fn GetClassNameW(window: Raw, class: *mut u16, max: i32) -> i32;
     fn GetWindowThreadProcessId(window: Raw, process: *mut u32) -> u32;
     fn SendMessageW(window: Raw, message: u32, wparam: usize, lparam: isize) -> isize;

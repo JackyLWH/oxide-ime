@@ -1,9 +1,9 @@
 //! 組字狀態、按鍵及候選，供原生 TSF 與隔離測試共用。
+mod lookup;
+
 use crate::commands::{self, Command, CommandProvider};
-use crate::dictionary::{allowed_text, Dictionary, DictionaryMatch};
+use crate::dictionary::{Dictionary, DictionaryMatch};
 use crate::punctuation::{self, Mapping};
-use std::borrow::Cow;
-use std::collections::HashSet;
 use std::sync::Arc;
 
 pub(crate) const PAGE_SIZE: usize = 2;
@@ -62,8 +62,6 @@ pub(crate) enum Key {
     Select(usize),
     Previous,
     Next,
-    PreviousPage,
-    NextPage,
     Block,
 }
 
@@ -289,11 +287,8 @@ impl Session {
         text
     }
 
-    pub(crate) fn reset_composition(&mut self) {
-        self.clear();
-    }
-    pub(crate) fn close_menu(&mut self) {
-        self.menu_open = false;
+    pub(crate) fn close_menu(&mut self) -> bool {
+        std::mem::take(&mut self.menu_open)
     }
     pub(crate) fn page(&self) -> usize {
         self.current_selection() / PAGE_SIZE
@@ -343,9 +338,6 @@ impl Session {
         }
         self.set_current_selection(index);
         Some(self.selection_changed().edit)
-    }
-    pub(crate) fn has_next_page(&self) -> bool {
-        (self.page() + 1) * PAGE_SIZE < self.current_count()
     }
 
     pub(crate) fn candidates(&self) -> Vec<CandidateView> {
@@ -515,19 +507,19 @@ impl Session {
                     self.menu_open = false;
                     Outcome::handled(Edit::None)
                 }
-                Key::Previous | Key::PreviousPage => {
+                Key::Previous => {
                     self.menu_selected = self.menu_selected.saturating_sub(1);
                     Outcome::handled(Edit::None)
                 }
-                Key::Next | Key::NextPage => {
+                Key::Next => {
                     self.menu_selected = (self.menu_selected + 1).min(SWITCHES.len() - 1);
                     Outcome::handled(Edit::None)
                 }
                 Key::Select(index) if index < SWITCHES.len() => {
                     self.menu_selected = index;
-                    self.toggle_menu(index)
+                    self.toggle_option(SWITCHES[index])
                 }
-                Key::Space | Key::Enter => self.toggle_menu(self.menu_selected),
+                Key::Space | Key::Enter => self.toggle_option(SWITCHES[self.menu_selected]),
                 Key::ToggleMode => self.toggle_ascii(),
                 _ => Outcome::handled(Edit::None),
             };
@@ -589,7 +581,7 @@ impl Session {
             Key::Escape => self.cancel_composition(),
             Key::Enter => {
                 let raw = self.raw_text();
-                self.clear();
+                self.reset_composition();
                 Outcome::handled(if raw.is_empty() {
                     Edit::None
                 } else {
@@ -604,7 +596,7 @@ impl Session {
                         self.insert_symbol(' ')
                     }
                 } else if self.current_count() == 0 {
-                    self.clear();
+                    self.reset_composition();
                     Outcome::handled(Edit::Cancel)
                 } else {
                     self.commit_index(self.current_selection())
@@ -628,16 +620,6 @@ impl Session {
                 );
                 self.selection_changed()
             }
-            Key::PreviousPage => {
-                self.set_current_selection(self.page().saturating_sub(1) * PAGE_SIZE);
-                self.selection_changed()
-            }
-            Key::NextPage => {
-                if self.has_next_page() {
-                    self.set_current_selection((self.page() + 1) * PAGE_SIZE);
-                }
-                self.selection_changed()
-            }
             Key::Symbol(ch) => {
                 if self.is_composing() || self.reverse_exact.is_some() {
                     Outcome::handled(Edit::None)
@@ -653,7 +635,7 @@ impl Session {
         self.ascii_mode = !self.ascii_mode;
         if self.ascii_mode && self.is_composing() {
             let raw = self.raw_text();
-            self.clear();
+            self.reset_composition();
             Outcome::handled(Edit::Commit(raw))
         } else {
             self.reverse_exact = None;
@@ -693,10 +675,6 @@ impl Session {
         } else {
             Outcome::handled(Edit::None)
         }
-    }
-
-    fn toggle_menu(&mut self, index: usize) -> Outcome {
-        self.toggle_option(SWITCHES[index])
     }
 
     fn toggle_option(&mut self, option: Switch) -> Outcome {
@@ -746,297 +724,12 @@ impl Session {
                 },
             }
         }
-        self.clear();
+        self.reset_composition();
         Outcome::handled(if batch_candidate {
             Edit::CommitCandidate(text)
         } else {
             Edit::Commit(text)
         })
-    }
-
-    fn homophone_anchor(&self) -> Option<&HomophoneAnchor> {
-        self.homophone_frames.last()?.anchor.as_deref()
-    }
-
-    fn original_for_match(&self, item: &Match) -> Option<Arc<str>> {
-        match item {
-            Match::Local(item) => Some(Arc::from(self.local_dictionary().original(*item))),
-            Match::Remote {
-                snapshot, index, ..
-            } => crate::broker::resolve_original(*snapshot, *index)
-                .ok()
-                .map(Arc::from),
-            Match::Homophone { original, .. } => Some(original.clone()),
-            Match::Generated { text, .. } => Some(text.clone()),
-        }
-    }
-
-    fn remember_homophone_selection(&mut self) {
-        let selected = self.selected;
-        let original = self
-            .matches
-            .get(selected)
-            .and_then(|item| self.original_for_match(item));
-        if let Some(frame) = self.homophone_frames.last_mut() {
-            frame.selected = selected;
-            frame.selected_original = original;
-        }
-    }
-
-    fn advance_homophone(&mut self, ch: char) {
-        while self.homophone_frames.len() < self.raw.len() {
-            self.homophone_frames.push(HomophoneFrame::default());
-        }
-        if !self.raw.is_empty() {
-            self.remember_homophone_selection();
-        }
-        let previous = self.homophone_frames.last().cloned();
-        let mut next = HomophoneFrame::default();
-        if self.punctuation.is_none() {
-            if let Some(previous) = previous {
-                let key = ch.to_ascii_lowercase();
-                if key == 'z'
-                    && (previous.anchor.is_some()
-                        || self
-                            .raw
-                            .bytes()
-                            .all(|byte| (b'a'..=b'y').contains(&byte.to_ascii_lowercase())))
-                {
-                    if let Some(source) = previous.selected_original.filter(|source| {
-                        !source.is_empty()
-                            && source.as_ref() != "「輸入錯誤」"
-                            && source.as_ref() != "「输入错误」"
-                    }) {
-                        let reverse = if let Some(dictionary) = &self.dictionary {
-                            dictionary.reverse(&source)
-                        } else {
-                            match self.matches.get(self.selected) {
-                                Some(Match::Remote {
-                                    snapshot, index, ..
-                                }) => crate::broker::reverse_match(*snapshot, *index)
-                                    .unwrap_or_default(),
-                                _ => crate::broker::reverse(&source).unwrap_or_default(),
-                            }
-                        };
-                        let command_start = previous
-                            .anchor
-                            .as_ref()
-                            .map_or(self.raw.len(), |anchor| anchor.command_start);
-                        next.anchor = Some(Arc::new(HomophoneAnchor {
-                            source,
-                            reverse: Arc::from(reverse),
-                            command_start,
-                        }));
-                    }
-                } else if key == 'x' {
-                    if let Some(anchor) = previous.anchor {
-                        next.anchor = Some(anchor);
-                        next.tone_index = previous.tone_index.saturating_add(1);
-                    }
-                }
-            }
-        }
-        self.homophone_frames.push(next);
-    }
-
-    fn restore_homophone_selection(&mut self) {
-        let Some(frame) = self.homophone_frames.last() else {
-            return;
-        };
-        let selected = frame.selected;
-        let original = frame.selected_original.as_deref();
-        let matches_source = |item: &Match| match (item, original) {
-            (_, None) => false,
-            (Match::Local(item), Some(source)) => self.local_dictionary().original(*item) == source,
-            (Match::Homophone { original, .. }, Some(source)) => original.as_ref() == source,
-            (Match::Generated { text, .. }, Some(source)) => text.as_ref() == source,
-            (Match::Remote { preview: value, .. }, Some(source)) => {
-                let forms = if self.simplification {
-                    self.converter.candidate_forms(source)
-                } else {
-                    vec![source.to_owned()]
-                };
-                forms.iter().any(|form| preview(form) == value.as_ref())
-            }
-        };
-        self.selected = if original.is_none() {
-            selected.min(self.matches.len().saturating_sub(1))
-        } else if self.matches.get(selected).is_some_and(matches_source) {
-            selected
-        } else {
-            self.matches.iter().position(matches_source).unwrap_or(0)
-        };
-    }
-
-    fn homophone_matches(&self, anchor: &HomophoneAnchor, tone_index: usize) -> Vec<Match> {
-        let entries = if self.is_sandboxed() {
-            crate::broker::homophones(&anchor.source, tone_index).unwrap_or_default()
-        } else {
-            let fuzzy = self
-                .fuzzy
-                .clone()
-                .unwrap_or_else(crate::homophone::Fuzzy::standard);
-            crate::homophone::lookup(&fuzzy, &anchor.source, tone_index)
-        };
-        self.phonetic_matches(entries)
-    }
-
-    fn phonetic_matches(&self, entries: Vec<(String, String)>) -> Vec<Match> {
-        let mut seen = HashSet::new();
-        let mut result = Vec::new();
-        for (original, comment) in entries {
-            if original == "「輸入錯誤」" && comment.is_empty() {
-                continue;
-            }
-            if self.limit_chars && !allowed_text(&original) {
-                continue;
-            }
-            let forms = if self.simplification {
-                self.converter.candidate_forms(&original)
-            } else {
-                vec![original.clone()]
-            };
-            let original: Arc<str> = Arc::from(original);
-            let comment: Arc<str> = Arc::from(comment);
-            for text in forms {
-                if seen.insert(text.clone()) {
-                    result.push(Match::Homophone {
-                        original: original.clone(),
-                        text: Arc::from(text),
-                        comment: comment.clone(),
-                    });
-                }
-            }
-        }
-        result
-    }
-
-    fn match_display(&self, item: &Match) -> String {
-        let mut text = preview(&self.match_text(item));
-        let comment = match item {
-            Match::Homophone { comment, .. } => comment.as_ref(),
-            Match::Generated { comment, .. } => comment,
-            _ => "",
-        };
-        if !comment.is_empty() {
-            text.push(' ');
-            text.push_str(comment);
-        }
-        text
-    }
-
-    fn refresh(&mut self) {
-        let raw = self.raw.to_ascii_lowercase();
-        if !"zv".starts_with(&raw) || raw.is_empty() || self.punctuation.is_some() {
-            self.clipboard_snapshot = None;
-        }
-        self.lookup_failed = false;
-        self.matches = (if let Some(exact) = self.reverse_exact {
-            let entries = if raw.is_empty() {
-                Vec::new()
-            } else if self.is_sandboxed() {
-                match crate::broker::jyutping(&raw, exact) {
-                    Ok(entries) => entries,
-                    Err(_) => {
-                        self.lookup_failed = true;
-                        Vec::new()
-                    }
-                }
-            } else {
-                let fuzzy = self
-                    .fuzzy
-                    .clone()
-                    .unwrap_or_else(crate::homophone::Fuzzy::standard);
-                crate::homophone::reverse(&fuzzy, &raw, exact)
-            };
-            self.phonetic_matches(entries)
-        } else if let Some((anchor, tone)) = self.homophone_frames.last().and_then(|frame| {
-            frame
-                .anchor
-                .as_deref()
-                .map(|anchor| (anchor, frame.tone_index))
-        }) {
-            self.homophone_matches(anchor, tone)
-        } else {
-            self.lookup_dictionary(&raw)
-        })
-        .into();
-        self.selected = 0;
-    }
-
-    fn lookup_dictionary(&mut self, raw: &str) -> Vec<Match> {
-        if raw.is_empty() {
-            return Vec::new();
-        }
-        if let Some(dictionary) = &self.dictionary {
-            let entries = dictionary.lookup(raw, self.limit_chars, self.converter());
-            return entries
-                .into_iter()
-                .filter_map(|item| match self.local_dictionary().command(item) {
-                    Some(command) => self.generated_command(command, raw),
-                    None => Some(Match::Local(item)),
-                })
-                .collect();
-        }
-        let Ok(entries) = crate::broker::lookup(raw, self.limit_chars, self.simplification) else {
-            self.lookup_failed = true;
-            return Vec::new();
-        };
-        entries
-            .previews
-            .into_iter()
-            .enumerate()
-            .filter_map(|(index, preview)| match Command::from_marker(&preview) {
-                Some(command) => self.generated_command(command, raw),
-                None => Some(Match::Remote {
-                    preview,
-                    snapshot: entries.snapshot,
-                    index: index as u32,
-                }),
-            })
-            .collect()
-    }
-
-    fn generated_command(&mut self, command: Command, raw: &str) -> Option<Match> {
-        if raw.is_empty() || !command.code().starts_with(raw) {
-            return None;
-        }
-        let (text, comment) = match command {
-            Command::Time => (Arc::from(self.command_provider.time()), "時間"),
-            Command::Date => (Arc::from(self.command_provider.date()), "日期"),
-            Command::ClipboardRaw | Command::ClipboardConverted => {
-                if self.punctuation.is_some() {
-                    return None;
-                }
-                let snapshot = self
-                    .clipboard_snapshot
-                    .get_or_insert_with(|| self.command_provider.clipboard().map(Arc::new))
-                    .as_ref()?;
-                let text = match command {
-                    Command::ClipboardRaw if self.simplification => {
-                        Arc::from(self.converter.convert(&snapshot.raw))
-                    }
-                    Command::ClipboardRaw => snapshot.raw.clone(),
-                    Command::ClipboardConverted => snapshot.converted.clone()?,
-                    _ => unreachable!(),
-                };
-                (text, "")
-            }
-        };
-        Some(Match::Generated {
-            text,
-            comment,
-            command,
-        })
-    }
-
-    fn match_text<'a>(&'a self, entry: &'a Match) -> Cow<'a, str> {
-        match entry {
-            Match::Local(index) => self.local_dictionary().text(*index, self.converter()),
-            Match::Remote { preview, .. } => Cow::Borrowed(preview),
-            Match::Homophone { text, .. } => Cow::Borrowed(text),
-            Match::Generated { text, .. } => Cow::Borrowed(text),
-        }
     }
 
     fn lookup_message(&self) -> &'static str {
@@ -1053,11 +746,11 @@ impl Session {
         } else {
             Edit::None
         };
-        self.clear();
+        self.reset_composition();
         Outcome::handled(edit)
     }
 
-    fn clear(&mut self) {
+    pub(crate) fn reset_composition(&mut self) {
         self.raw.clear();
         self.reverse_exact = None;
         self.punctuation = None;

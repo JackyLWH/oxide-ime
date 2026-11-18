@@ -16,6 +16,7 @@ mod punctuation;
 mod simplify;
 mod tsf;
 mod update;
+mod win32;
 
 #[doc(hidden)]
 pub fn update_public_data() -> Result<(), String> {

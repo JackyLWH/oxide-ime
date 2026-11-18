@@ -1,4 +1,5 @@
 //! Windows 輸入指示器的原生中英文模式圖示。
+use crate::win32::{registry, wide};
 use std::mem::offset_of;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -7,7 +8,10 @@ use super::ffi::{
     self, Guid, HResult, LangBarButtonVtbl, LangBarInfo, LangBarMgrVtbl, LangBarSinkVtbl, Raw,
     Rect, SourceVtbl, UnknownVtbl,
 };
-use super::gdi::{DeleteObject, Dib, GdiFlush, SelectObject, Surface};
+use super::gdi::{
+    CreateFontW, DeleteObject, Dib, DrawTextW, GdiFlush, SelectObject, SetBkMode, SetTextColor,
+    Surface,
+};
 use crate::{CLSID, OBJECTS};
 
 const MODE_FACE: &str = "Microsoft YaHei";
@@ -331,62 +335,17 @@ struct IconInfo {
 
 #[link(name = "gdi32")]
 extern "system" {
-    fn CreateFontW(
-        height: i32,
-        width: i32,
-        escapement: i32,
-        orientation: i32,
-        weight: i32,
-        italic: u32,
-        underline: u32,
-        strikeout: u32,
-        charset: u32,
-        out_precision: u32,
-        clip_precision: u32,
-        quality: u32,
-        pitch_and_family: u32,
-        face: *const u16,
-    ) -> Raw;
     fn CreateBitmap(width: i32, height: i32, planes: u32, bits: u32, pixels: *const u8) -> Raw;
-    fn SetTextColor(dc: Raw, color: u32) -> u32;
-    fn SetBkMode(dc: Raw, mode: i32) -> i32;
 }
 #[link(name = "user32")]
 extern "system" {
-    fn DrawTextW(dc: Raw, text: *const u16, len: i32, rect: *mut Rect, format: u32) -> i32;
     fn CreateIconIndirect(info: *const IconInfo) -> Raw;
     fn GetSysColor(index: i32) -> u32;
 }
-#[link(name = "advapi32")]
-extern "system" {
-    fn RegGetValueW(
-        key: Raw,
-        subkey: *const u16,
-        value: *const u16,
-        flags: u32,
-        value_type: *mut u32,
-        data: Raw,
-        size: *mut u32,
-    ) -> i32;
-}
-
-fn wide(value: &str) -> Vec<u16> {
-    value.encode_utf16().chain(Some(0)).collect()
-}
-
 unsafe fn light_taskbar() -> bool {
-    let mut light = 1u32;
-    let mut size = std::mem::size_of::<u32>() as u32;
-    let status = RegGetValueW(
-        0x8000_0001u32 as i32 as isize as Raw, // HKEY_CURRENT_USER
-        wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize").as_ptr(),
-        wide("SystemUsesLightTheme").as_ptr(),
-        0x10, // RRF_RT_REG_DWORD
-        ptr::null_mut(),
-        (&mut light as *mut u32).cast(),
-        &mut size,
-    );
-    if status == 0 && size == 4 {
+    let path = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    if let Some(light) = registry::read_dword(registry::HKCU, path.as_ptr(), "SystemUsesLightTheme")
+    {
         return light != 0;
     }
     let text = GetSysColor(8); // COLOR_WINDOWTEXT：讀取設定失敗時採用系統文字對比。

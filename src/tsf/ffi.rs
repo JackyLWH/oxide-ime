@@ -451,32 +451,6 @@ extern "system" {
     pub fn GetKeyState(key: i32) -> i16;
 }
 
-#[link(name = "advapi32")]
-extern "system" {
-    pub fn RegCreateKeyExW(
-        key: Raw,
-        subkey: *const u16,
-        reserved: u32,
-        class: *mut u16,
-        options: u32,
-        access: u32,
-        security: Raw,
-        result: *mut Raw,
-        disposition: *mut u32,
-    ) -> i32;
-    pub fn RegSetValueExW(
-        key: Raw,
-        name: *const u16,
-        reserved: u32,
-        kind: u32,
-        data: *const u8,
-        size: u32,
-    ) -> i32;
-    pub fn RegCloseKey(key: Raw) -> i32;
-    pub fn RegDeleteKeyExW(key: Raw, subkey: *const u16, access: u32, reserved: u32) -> i32;
-    pub fn RegDeleteTreeW(key: Raw, subkey: *const u16) -> i32;
-}
-
 pub unsafe fn vtable<T>(object: Raw) -> &'static T {
     &**(object as *const *const T)
 }

@@ -1,4 +1,8 @@
 //! 透過 Windows COM、TSF 與登錄 API 註冊；失敗時回復新建的項目。
+use crate::win32::{
+    registry::{self, Key, HKLM},
+    wide,
+};
 use std::ptr;
 
 use super::ffi::{self, CategoryMgrVtbl, ComPtr, HResult, ProfileMgrVtbl, Raw, ThreadManagerVtbl};
@@ -12,11 +16,7 @@ const KEY_WRITE_VIEW: u32 = 0x20006
     } else {
         0x100
     };
-const HKEY_LOCAL_MACHINE: Raw = 0x80000002u32 as i32 as isize as Raw;
 
-fn wide(value: &str) -> Vec<u16> {
-    value.encode_utf16().chain(Some(0)).collect()
-}
 fn win32_error(code: i32) -> HResult {
     if code <= 0 {
         code
@@ -25,40 +25,14 @@ fn win32_error(code: i32) -> HResult {
     }
 }
 
-struct RegistryKey(Raw);
-impl Drop for RegistryKey {
-    fn drop(&mut self) {
-        unsafe {
-            ffi::RegCloseKey(self.0);
-        }
-    }
-}
-
-unsafe fn create_key(parent: Raw, path: &str) -> Result<(RegistryKey, u32), HResult> {
-    let mut key = ptr::null_mut();
-    let mut disposition = 0;
-    let status = ffi::RegCreateKeyExW(
-        parent,
-        wide(path).as_ptr(),
-        0,
-        ptr::null_mut(),
-        0,
-        KEY_WRITE_VIEW,
-        ptr::null_mut(),
-        &mut key,
-        &mut disposition,
-    );
-    if status == 0 {
-        Ok((RegistryKey(key), disposition))
-    } else {
-        Err(win32_error(status))
-    }
+unsafe fn create_key(parent: Raw, path: &str) -> Result<(Key, u32), HResult> {
+    Key::create(parent, path, 0, KEY_WRITE_VIEW).map_err(win32_error)
 }
 
 unsafe fn set_string(key: Raw, name: Option<&str>, value: &str) -> Result<(), HResult> {
     let name = name.map(wide);
     let value = wide(value);
-    let status = ffi::RegSetValueExW(
+    let status = registry::RegSetValueExW(
         key,
         name.as_ref().map_or(ptr::null(), |v| v.as_ptr()),
         0,
@@ -180,7 +154,7 @@ unsafe fn profile_categories() -> [&'static ffi::Guid; 5] {
 
 // x86 與 x64 共用 TSF 設定檔，只需在 32 位元 COM 登錄檢視註冊各自的 DLL。
 unsafe fn register_class_only(path: &str) -> Result<(), HResult> {
-    let (class, class_disposition) = create_key(HKEY_LOCAL_MACHINE, CLASS_KEY)?;
+    let (class, class_disposition) = create_key(HKLM, CLASS_KEY)?;
     let mut server_created = false;
     let result = (|| {
         if class_disposition == 1 {
@@ -197,10 +171,10 @@ unsafe fn register_class_only(path: &str) -> Result<(), HResult> {
     if result.is_err() {
         drop(class);
         if class_disposition == 1 {
-            let _ = ffi::RegDeleteTreeW(HKEY_LOCAL_MACHINE, wide(CLASS_KEY).as_ptr());
+            let _ = registry::RegDeleteTreeW(HKLM, wide(CLASS_KEY).as_ptr());
         } else if server_created {
             let server = wide(&format!(r"{CLASS_KEY}\InprocServer32"));
-            let _ = ffi::RegDeleteKeyExW(HKEY_LOCAL_MACHINE, server.as_ptr(), 0x200, 0);
+            let _ = registry::RegDeleteKeyExW(HKLM, server.as_ptr(), 0x200, 0);
         }
     }
     result
@@ -211,7 +185,7 @@ unsafe fn register_inner(path: &str) -> Result<(), HResult> {
     let profile_mgr = profiles()?;
     let category_mgr = categories()?;
 
-    let (class, disposition) = create_key(HKEY_LOCAL_MACHINE, CLASS_KEY)?;
+    let (class, disposition) = create_key(HKLM, CLASS_KEY)?;
     if disposition != 1 {
         // 不覆蓋已安裝的版本；先解除註冊才能重新安裝。
         return Err(win32_error(183));
@@ -280,7 +254,7 @@ unsafe fn register_inner(path: &str) -> Result<(), HResult> {
             );
         }
         drop(class);
-        let _ = ffi::RegDeleteTreeW(HKEY_LOCAL_MACHINE, wide(CLASS_KEY).as_ptr());
+        let _ = registry::RegDeleteTreeW(HKLM, wide(CLASS_KEY).as_ptr());
     }
     result
 }
@@ -301,7 +275,7 @@ pub unsafe fn register() -> HResult {
 pub unsafe fn unregister() -> HResult {
     let result = if cfg!(target_arch = "x86") {
         let server = wide(&format!(r"{CLASS_KEY}\InprocServer32"));
-        let status = ffi::RegDeleteKeyExW(HKEY_LOCAL_MACHINE, server.as_ptr(), 0x200, 0);
+        let status = registry::RegDeleteKeyExW(HKLM, server.as_ptr(), 0x200, 0);
         if status == 0 || status == 2 {
             Ok(())
         } else {
@@ -364,7 +338,7 @@ unsafe fn unregister_inner() -> Result<(), HResult> {
             return Err(hr);
         }
     }
-    let status = ffi::RegDeleteTreeW(HKEY_LOCAL_MACHINE, wide(CLASS_KEY).as_ptr());
+    let status = registry::RegDeleteTreeW(HKLM, wide(CLASS_KEY).as_ptr());
     if status == 0 || status == 2 {
         Ok(())
     } else {

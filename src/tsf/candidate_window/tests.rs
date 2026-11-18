@@ -1,6 +1,7 @@
 use super::paint::{render_surface, COLOR_BACKGROUND, COLOR_BORDER, COLOR_HIGHLIGHT};
 use super::*;
 use crate::tsf::gdi::GdiFlush;
+use crate::win32::GetCurrentThreadId;
 #[repr(C)]
 struct Message {
     window: Raw,
@@ -35,13 +36,8 @@ extern "system" {
     fn SetThreadDesktop(desktop: Raw) -> i32;
     fn SetFocus(window: Raw) -> Raw;
     fn CloseDesktop(desktop: Raw) -> i32;
-    fn IsWindowVisible(window: Raw) -> i32;
     fn GetWindowTextW(window: Raw, text: *mut u16, capacity: i32) -> i32;
-    #[cfg_attr(target_arch = "x86", link_name = "GetWindowLongW")]
-    fn GetWindowLongPtrW(window: Raw, index: i32) -> isize;
-    fn UpdateWindow(window: Raw) -> i32;
     fn GetUpdateRect(window: Raw, rect: *mut Rect, erase: i32) -> i32;
-    fn GetWindowRect(window: Raw, rect: *mut Rect) -> i32;
     fn GetGuiResources(process: Raw, flags: u32) -> u32;
     fn PeekMessageW(message: *mut Message, window: Raw, min: u32, max: u32, remove: u32) -> i32;
     fn DispatchMessageW(message: *const Message) -> isize;
@@ -124,21 +120,24 @@ fn candidate_gap_respects_screen_edges() {
         right: 41,
         bottom: 60,
     };
-    assert_eq!(fit_vertical(anchor, 40, 6, work), 66);
+    assert_eq!(fit_to_monitor(anchor, 100, 40, 6, Some(work)), (40, 66));
     let near_bottom = Rect {
         left: 40,
         top: 270,
         right: 41,
         bottom: 290,
     };
-    assert_eq!(fit_vertical(near_bottom, 40, 6, work), 224);
+    assert_eq!(
+        fit_to_monitor(near_bottom, 100, 40, 6, Some(work)),
+        (40, 224)
+    );
     let cramped = Rect {
         left: 40,
         top: 30,
         right: 41,
         bottom: 270,
     };
-    assert_eq!(fit_vertical(cramped, 80, 6, work), 220);
+    assert_eq!(fit_to_monitor(cramped, 480, 80, 6, Some(work)), (20, 220));
 }
 
 #[test]

@@ -1,11 +1,15 @@
 //! 已安裝的 DLL、字庫服務及資料目錄共用的路徑規則。
+use crate::win32::{
+    registry::{RegGetValueW, HKCU},
+    wide,
+};
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
 use std::time::SystemTime;
 
-use crate::tsf::ffi::{self, HResult, Raw};
+use crate::tsf::ffi::{self, HResult};
 use crate::MODULE;
 
 pub(crate) fn dll_path() -> Result<String, HResult> {
@@ -70,27 +74,14 @@ pub(crate) fn user_data(root: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| "找不到使用者資料目錄".into())
 }
 
-#[link(name = "advapi32")]
-extern "system" {
-    fn RegGetValueW(
-        key: Raw,
-        sub_key: *const u16,
-        value: *const u16,
-        flags: u32,
-        kind: *mut u32,
-        data: Raw,
-        size: *mut u32,
-    ) -> i32;
-}
-
 fn configured_data_directory() -> Option<PathBuf> {
-    let key: Vec<u16> = r"Software\RustIme".encode_utf16().chain([0]).collect();
-    let name: Vec<u16> = "DataDirectory".encode_utf16().chain([0]).collect();
+    let key = wide(r"Software\RustIme");
+    let name = wide("DataDirectory");
     let mut path = vec![0u16; 32768];
     let mut size = (path.len() * 2) as u32;
     let result = unsafe {
         RegGetValueW(
-            0x80000001u32 as i32 as isize as Raw, // HKEY_CURRENT_USER
+            HKCU,
             key.as_ptr(),
             name.as_ptr(),
             2, // RRF_RT_REG_SZ

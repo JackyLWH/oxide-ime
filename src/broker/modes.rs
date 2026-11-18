@@ -1,10 +1,8 @@
 //! 每個登入工作階段的即時模式，以及下次登入使用的預設值。
-use std::ffi::OsStr;
-use std::ptr;
+use crate::win32::registry::{Key, HKCU};
 
-use super::pipe::{current_logon_sid, wide, Raw};
+use super::pipe::{current_logon_sid, Raw};
 
-const HKCU: Raw = 0x8000_0001u32 as i32 as isize as Raw;
 const ASCII: u32 = 1;
 const SIMPLIFIED: u32 = 2;
 const STARTUP_ASCII: u32 = 4;
@@ -55,110 +53,11 @@ impl TryFrom<u8> for ModeAction {
     }
 }
 
-#[link(name = "advapi32")]
-extern "system" {
-    fn RegCreateKeyExW(
-        parent: Raw,
-        path: *const u16,
-        reserved: u32,
-        class: *mut u16,
-        options: u32,
-        access: u32,
-        security: Raw,
-        key: *mut Raw,
-        disposition: *mut u32,
-    ) -> i32;
-    fn RegCloseKey(key: Raw) -> i32;
-    fn RegGetValueW(
-        key: Raw,
-        subkey: *const u16,
-        name: *const u16,
-        flags: u32,
-        kind: *mut u32,
-        data: Raw,
-        size: *mut u32,
-    ) -> i32;
-    fn RegSetValueExW(
-        key: Raw,
-        name: *const u16,
-        reserved: u32,
-        kind: u32,
-        data: *const u8,
-        size: u32,
-    ) -> i32;
-}
-
-struct Key(Raw);
-
-// 登錄控制代碼由字庫服務的 Mutex 獨佔使用。
-unsafe impl Send for Key {}
-
-impl Drop for Key {
-    fn drop(&mut self) {
-        unsafe { RegCloseKey(self.0) };
-    }
-}
-
-impl Key {
-    fn open(parent: Raw, path: &str, volatile: bool) -> Result<Self, String> {
-        let path = wide(OsStr::new(path));
-        let mut key = ptr::null_mut();
-        let rc = unsafe {
-            RegCreateKeyExW(
-                parent,
-                path.as_ptr(),
-                0,
-                ptr::null_mut(),
-                u32::from(volatile),
-                0x0007 | 0x0100, // QUERY_VALUE | SET_VALUE | CREATE_SUB_KEY | WOW64_64KEY
-                ptr::null_mut(),
-                &mut key,
-                ptr::null_mut(),
-            )
-        };
-        if rc == 0 {
-            Ok(Self(key))
-        } else {
-            Err(format!("無法開啟輸入設定（{rc}）"))
-        }
-    }
-
-    fn read(&self, name: &str) -> Option<u32> {
-        let name = wide(OsStr::new(name));
-        let mut value = 0u32;
-        let mut size = 4;
-        let rc = unsafe {
-            RegGetValueW(
-                self.0,
-                ptr::null(),
-                name.as_ptr(),
-                0x10,
-                ptr::null_mut(),
-                (&mut value as *mut u32).cast(),
-                &mut size,
-            )
-        };
-        (rc == 0 && size == 4).then_some(value)
-    }
-
-    fn write(&self, name: &str, value: u32) -> Result<(), String> {
-        let name = wide(OsStr::new(name));
-        let rc = unsafe {
-            RegSetValueExW(
-                self.0,
-                name.as_ptr(),
-                0,
-                4,
-                (&value as *const u32).cast(),
-                4,
-            )
-        };
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(format!("無法保存輸入設定（{rc}）"))
-        }
-    }
+fn mode_key(parent: Raw, path: &str, volatile: bool) -> Result<Key, String> {
+    // QUERY_VALUE | SET_VALUE | CREATE_SUB_KEY | WOW64_64KEY
+    unsafe { Key::create(parent, path, u32::from(volatile), 0x0007 | 0x0100) }
+        .map(|(key, _)| key)
+        .map_err(|rc| format!("無法開啟輸入設定（{rc}）"))
 }
 
 pub(super) struct ModeStore {
@@ -169,14 +68,14 @@ pub(super) struct ModeStore {
 
 impl ModeStore {
     pub(super) fn new(project_id: u64) -> Result<Self, String> {
-        let settings = Key::open(HKCU, &format!(r"Software\RustIme\{project_id:016x}"), false)?;
-        let sessions = Key::open(settings.0, "Logons", true)?;
-        let login = Key::open(sessions.0, &current_logon_sid()?, true)?;
-        let startup = settings.read("StartupAscii").unwrap_or(1) & 1;
-        let live = match login.read("Modes") {
+        let settings = mode_key(HKCU, &format!(r"Software\RustIme\{project_id:016x}"), false)?;
+        let sessions = mode_key(settings.0, "Logons", true)?;
+        let login = mode_key(sessions.0, &current_logon_sid()?, true)?;
+        let startup = settings.dword("StartupAscii").unwrap_or(1) & 1;
+        let live = match login.dword("Modes") {
             Some(live) => live & (ASCII | SIMPLIFIED),
             None => {
-                login.write("Modes", startup)?;
+                login.set_dword("Modes", startup)?;
                 startup
             }
         };
@@ -188,19 +87,19 @@ impl ModeStore {
     }
 
     pub(super) fn apply(&mut self, action: ModeAction) -> Result<Modes, String> {
-        let mut startup = self.settings.read("StartupAscii").unwrap_or(1) & 1;
+        let mut startup = self.settings.dword("StartupAscii").unwrap_or(1) & 1;
         let live = match action {
             ModeAction::ToggleAscii => self.live ^ ASCII,
             ModeAction::ToggleSimplification => self.live ^ SIMPLIFIED,
             ModeAction::ToggleStartup => {
                 startup ^= 1;
-                self.settings.write("StartupAscii", startup)?;
+                self.settings.set_dword("StartupAscii", startup)?;
                 self.live
             }
             ModeAction::Read => self.live,
         };
         if live != self.live {
-            self.login.write("Modes", live)?;
+            self.login.set_dword("Modes", live)?;
             self.live = live;
         }
         Ok(Modes::from_bits(live | (startup * STARTUP_ASCII)))

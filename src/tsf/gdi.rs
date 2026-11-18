@@ -1,8 +1,8 @@
-//! 候選窗及工作列圖示共用的 32 位元 GDI 點陣圖。
+//! 候選窗及工作列圖示共用的 Windows 繪字及 32 位元點陣圖。
 use std::mem::offset_of;
 use std::ptr;
 
-use super::ffi::Raw;
+use super::ffi::{Raw, Rect};
 
 #[repr(C)]
 struct BitmapInfo {
@@ -27,6 +27,24 @@ extern "system" {
     pub(super) fn SelectObject(dc: Raw, object: Raw) -> Raw;
     pub(super) fn DeleteObject(object: Raw) -> i32;
     pub(super) fn GdiFlush() -> i32;
+    pub(super) fn CreateFontW(
+        height: i32,
+        width: i32,
+        escapement: i32,
+        orientation: i32,
+        weight: i32,
+        italic: u32,
+        underline: u32,
+        strikeout: u32,
+        charset: u32,
+        out_precision: u32,
+        clip_precision: u32,
+        quality: u32,
+        pitch_and_family: u32,
+        face: *const u16,
+    ) -> Raw;
+    pub(super) fn SetTextColor(dc: Raw, color: u32) -> u32;
+    pub(super) fn SetBkMode(dc: Raw, mode: i32) -> i32;
     fn CreateDIBSection(
         dc: Raw,
         info: *const BitmapInfo,
@@ -35,6 +53,17 @@ extern "system" {
         section: Raw,
         offset: u32,
     ) -> Raw;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    pub(super) fn DrawTextW(
+        dc: Raw,
+        text: *const u16,
+        len: i32,
+        rect: *mut Rect,
+        format: u32,
+    ) -> i32;
 }
 
 pub(super) struct Dib {

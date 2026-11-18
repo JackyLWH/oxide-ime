@@ -1,4 +1,5 @@
 //! 「中／英」右鍵選單。維護視窗及更新在宿主之外執行。
+use crate::win32::{wide, GetFocus};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -65,12 +66,7 @@ extern "system" {
     fn AppendMenuW(menu: Raw, flags: u32, command: usize, label: *const u16) -> i32;
     fn DestroyMenu(menu: Raw) -> i32;
     fn TrackPopupMenuEx(menu: Raw, flags: u32, x: i32, y: i32, owner: Raw, params: Raw) -> u32;
-    fn GetFocus() -> Raw;
     fn GetActiveWindow() -> Raw;
-}
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain([0]).collect()
 }
 
 pub(super) unsafe fn initialize(menu: Raw) -> HResult {

@@ -1,11 +1,15 @@
 //! 不搶焦點的原生橫向候選窗。
+use crate::win32::wide;
+use crate::win32::{GetAncestor, GetFocus};
 mod paint;
+mod placement;
+use placement::{fallback_rect, fit_above_right, fit_to_monitor, monitor_work_area};
 
 use std::ptr;
 
 use super::ffi::{Raw, Rect};
 use super::font;
-use super::gdi::{DeleteObject, SelectObject};
+use super::gdi::{CreateFontW, DeleteObject, SelectObject};
 use crate::engine::{CandidateView, SwitchView};
 use paint::{paint_buffered, paint_layered};
 
@@ -123,27 +127,6 @@ struct PaintModel {
     paint_events: std::cell::Cell<usize>,
 }
 
-#[repr(C)]
-struct GuiThreadInfo {
-    size: u32,
-    flags: u32,
-    active: Raw,
-    focus: Raw,
-    capture: Raw,
-    menu_owner: Raw,
-    move_size: Raw,
-    caret: Raw,
-    caret_rect: Rect,
-}
-
-#[repr(C)]
-struct MonitorInfo {
-    size: u32,
-    monitor: Rect,
-    work: Rect,
-    flags: u32,
-}
-
 #[link(name = "user32")]
 extern "system" {
     fn CreateWindowExW(
@@ -162,8 +145,6 @@ extern "system" {
     ) -> Raw;
     fn DestroyWindow(window: Raw) -> i32;
     fn ShowWindow(window: Raw, command: i32) -> i32;
-    fn GetFocus() -> Raw;
-    fn GetAncestor(window: Raw, flags: u32) -> Raw;
     fn NotifyWinEvent(event: u32, window: Raw, object: i32, child: i32);
     fn IsWindowVisible(window: Raw) -> i32;
     fn GetWindowRect(window: Raw, rect: *mut Rect) -> i32;
@@ -172,10 +153,6 @@ extern "system" {
     fn SetWindowRgn(window: Raw, region: Raw, redraw: i32) -> i32;
     fn GetDC(window: Raw) -> Raw;
     fn ReleaseDC(window: Raw, dc: Raw) -> i32;
-    fn GetGUIThreadInfo(thread: u32, info: *mut GuiThreadInfo) -> i32;
-    fn ClientToScreen(window: Raw, point: *mut Point) -> i32;
-    fn MonitorFromPoint(point: Point, flags: u32) -> Raw;
-    fn GetMonitorInfoW(monitor: Raw, info: *mut MonitorInfo) -> i32;
     #[cfg_attr(target_arch = "x86", link_name = "GetWindowLongW")]
     fn GetWindowLongPtrW(window: Raw, index: i32) -> isize;
     #[cfg_attr(target_arch = "x86", link_name = "SetWindowLongW")]
@@ -198,22 +175,6 @@ extern "system" {
 
 #[link(name = "gdi32")]
 extern "system" {
-    fn CreateFontW(
-        height: i32,
-        width: i32,
-        escapement: i32,
-        orientation: i32,
-        weight: i32,
-        italic: u32,
-        underline: u32,
-        strikeout: u32,
-        charset: u32,
-        out_precision: u32,
-        clip_precision: u32,
-        quality: u32,
-        pitch_and_family: u32,
-        face: *const u16,
-    ) -> Raw;
     fn GetDeviceCaps(dc: Raw, index: i32) -> i32;
     fn GetTextExtentPoint32W(dc: Raw, text: *const u16, count: i32, size: *mut Size) -> i32;
     fn GetTextMetricsW(dc: Raw, metrics: *mut TextMetric) -> i32;
@@ -227,15 +188,6 @@ extern "system" {
         width: i32,
         height: i32,
     ) -> Raw;
-}
-
-#[link(name = "kernel32")]
-extern "system" {
-    fn GetCurrentThreadId() -> u32;
-}
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(Some(0)).collect()
 }
 
 struct CandidateFont {
@@ -540,13 +492,12 @@ impl CandidateWindow {
             self.ensure_styled_fonts(dc, dpi, compact);
             let (_, fonts) = self.styled_fonts.as_ref().expect("字型已初始化");
             let scale = |n: i32| (n * dpi + 48) / 96;
-            let margin_x = scale(if compact { 9 } else { 12 }).max(1);
-            let margin_y = scale(if compact { 9 } else { 12 }).max(1);
+            let margin = scale(if compact { 9 } else { 12 }).max(1);
             let gap = scale(5).max(1);
             let padding = scale(2).max(1);
             let mut paint_items = Vec::with_capacity(items.len());
-            let mut x = margin_x;
-            let mut y = margin_y;
+            let mut x = margin;
+            let mut y = margin;
             let mut max_width = 0;
             let mut max_height = 0;
             for (value, selected) in items {
@@ -609,16 +560,16 @@ impl CandidateWindow {
             }
             ReleaseDC(self.window, dc);
             let width = if vertical {
-                (max_width + margin_x * 2).max(scale(160))
+                (max_width + margin * 2).max(scale(160))
             } else {
                 let right = x - gap;
                 let page_width = page.as_ref().map_or(0, |(_, size)| size.cx + scale(7));
-                right + margin_x.max(page_width)
+                right + margin.max(page_width)
             };
             let height = if vertical {
-                y - gap + margin_y
+                y - gap + margin
             } else {
-                max_height + margin_y * 2
+                max_height + margin * 2
             };
             if self.anchor.is_none() {
                 self.anchor = fallback_rect();
@@ -639,7 +590,7 @@ impl CandidateWindow {
             };
             if vertical {
                 for item in &mut paint_items {
-                    item.rect.right = width - margin_x;
+                    item.rect.right = width - margin;
                 }
             }
             self.model.items = paint_items;
@@ -951,124 +902,6 @@ impl Drop for CandidateWindow {
             }
         }
     }
-}
-
-unsafe fn fallback_rect() -> Option<Rect> {
-    let mut info = GuiThreadInfo {
-        size: std::mem::size_of::<GuiThreadInfo>() as u32,
-        flags: 0,
-        active: ptr::null_mut(),
-        focus: ptr::null_mut(),
-        capture: ptr::null_mut(),
-        menu_owner: ptr::null_mut(),
-        move_size: ptr::null_mut(),
-        caret: ptr::null_mut(),
-        caret_rect: Rect::default(),
-    };
-    if GetGUIThreadInfo(GetCurrentThreadId(), &mut info) == 0 {
-        return None;
-    }
-    if !info.caret.is_null() {
-        let mut top = Point {
-            x: info.caret_rect.left,
-            y: info.caret_rect.top,
-        };
-        let mut bottom = Point {
-            x: info.caret_rect.right,
-            y: info.caret_rect.bottom,
-        };
-        if ClientToScreen(info.caret, &mut top) != 0 && ClientToScreen(info.caret, &mut bottom) != 0
-        {
-            return Some(Rect {
-                left: top.x,
-                top: top.y,
-                right: bottom.x,
-                bottom: bottom.y,
-            });
-        }
-    }
-    // 部分應用程式沒有傳回 TSF 文字座標，也不使用系統插入點。
-    // 至少將候選窗放在取得焦點的控制項內，避免候選完全無法顯示。
-    if info.focus.is_null() {
-        return None;
-    }
-    let mut top = Point { x: 8, y: 8 };
-    if ClientToScreen(info.focus, &mut top) == 0 {
-        return None;
-    }
-    Some(Rect {
-        left: top.x,
-        top: top.y,
-        right: top.x + 1,
-        bottom: top.y + 24,
-    })
-}
-
-fn fit_vertical(anchor: Rect, height: i32, gap: i32, work: Rect) -> i32 {
-    let below = anchor.bottom.saturating_add(gap);
-    let above = anchor.top.saturating_sub(height).saturating_sub(gap);
-    let max_top = (work.bottom - height).max(work.top);
-    if below >= work.top && below <= max_top {
-        below
-    } else if above >= work.top && above <= max_top {
-        above
-    } else {
-        below.clamp(work.top, max_top)
-    }
-}
-
-unsafe fn monitor_work_area(anchor: Rect) -> Option<Rect> {
-    work_area_at(Point {
-        x: anchor.left,
-        y: anchor.bottom,
-    })
-}
-
-unsafe fn work_area_at(point: Point) -> Option<Rect> {
-    let monitor = MonitorFromPoint(point, 2); // MONITOR_DEFAULTTONEAREST
-    let mut info = MonitorInfo {
-        size: std::mem::size_of::<MonitorInfo>() as u32,
-        monitor: Rect::default(),
-        work: Rect::default(),
-        flags: 0,
-    };
-    (!monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0).then_some(info.work)
-}
-
-fn fit_to_monitor(
-    anchor: Rect,
-    width: i32,
-    height: i32,
-    gap: i32,
-    work: Option<Rect>,
-) -> (i32, i32) {
-    let Some(work) = work else {
-        return (anchor.left, anchor.bottom.saturating_add(gap));
-    };
-    let x = anchor
-        .left
-        .clamp(work.left, (work.right - width).max(work.left));
-    (x, fit_vertical(anchor, height, gap, work))
-}
-
-unsafe fn fit_above_right(anchor: Rect, width: i32, height: i32) -> (i32, i32) {
-    let point = Point {
-        x: anchor.right + 4,
-        y: anchor.top,
-    };
-    let Some(work) = work_area_at(point) else {
-        return (point.x, point.y - height - 4);
-    };
-    let x = point
-        .x
-        .clamp(work.left, (work.right - width).max(work.left));
-    let above = point.y - height - 4;
-    let y = if above >= work.top {
-        above
-    } else {
-        (anchor.bottom + 4).min((work.bottom - height).max(work.top))
-    };
-    (x, y)
 }
 
 #[cfg(test)]

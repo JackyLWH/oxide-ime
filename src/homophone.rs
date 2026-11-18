@@ -425,6 +425,7 @@ impl Data {
         struct Ranked<'a> {
             text: &'a str,
             level: u8,
+            common_rank: usize,
             weight: f64,
         }
         let mut entries: Vec<Ranked<'_>> = Vec::new();
@@ -445,6 +446,7 @@ impl Data {
                 entries.push(Ranked {
                     text,
                     level,
+                    common_rank: common(ranks, text),
                     weight,
                 });
             }
@@ -482,7 +484,7 @@ impl Data {
         entries.sort_by(|a, b| {
             a.level
                 .cmp(&b.level)
-                .then_with(|| common(ranks, a.text).cmp(&common(ranks, b.text)))
+                .then_with(|| a.common_rank.cmp(&b.common_rank))
                 .then_with(|| b.weight.total_cmp(&a.weight))
         });
         entries.into_iter().map(|entry| entry.text).collect()
@@ -492,7 +494,6 @@ impl Data {
 /// `tone_index` 為零時查普通同音；由一開始依來源字的讀音次序查完整音。
 pub(crate) fn lookup(fuzzy: &Fuzzy, source: &str, tone_index: usize) -> Vec<(String, String)> {
     let data = &fuzzy.data;
-    let ranks = common_ranks();
     let readings = data.readings.get(source).map(Vec::as_slice).unwrap_or(&[]);
     if readings.is_empty() && tone_index == 0 {
         return vec![(source.to_owned(), "無拼音數據".to_owned())];
@@ -517,6 +518,7 @@ pub(crate) fn lookup(fuzzy: &Fuzzy, source: &str, tone_index: usize) -> Vec<(Str
     let mut result = vec![(source.to_owned(), comment)];
     let mut seen = HashSet::from([source]);
     let mut groups = HashSet::new();
+    let ranks = common_ranks();
     for entry in selected {
         if !groups.insert(strip_tone(&entry.reading)) {
             continue;
@@ -548,29 +550,32 @@ pub(crate) fn reverse(fuzzy: &Fuzzy, code: &str, exact: bool) -> Vec<(String, St
             break;
         }
     }
-    let ranks = common_ranks();
     let Some(entries) = fuzzy.aliases.get(stem) else {
         return Vec::new();
     };
-    let canonical = |reading: &str| &reading.as_bytes()[..reading.len() - 1] == stem.as_bytes();
+    let ranks = common_ranks();
     let mut entries: Vec<_> = entries
         .iter()
-        .filter(|entry| {
-            (!exact || canonical(&entry.reading))
-                && tone.is_none_or(|tone| entry.reading.as_bytes().last() == Some(&tone))
+        .filter_map(|entry| {
+            let (last, spelling) = entry.reading.as_bytes().split_last()?;
+            let canonical = spelling == stem.as_bytes();
+            if (exact && !canonical) || tone.is_some_and(|tone| tone != *last) {
+                return None;
+            }
+            Some((entry, common(&ranks, &entry.text), canonical))
         })
         .collect();
-    entries.sort_by(|a, b| {
-        common(&ranks, &a.text)
-            .cmp(&common(&ranks, &b.text))
+    entries.sort_by(|(a, rank_a, canonical_a), (b, rank_b, canonical_b)| {
+        rank_a
+            .cmp(rank_b)
             .then_with(|| b.weight.total_cmp(&a.weight))
-            .then_with(|| canonical(&b.reading).cmp(&canonical(&a.reading)))
+            .then_with(|| canonical_b.cmp(canonical_a))
     });
     let mut seen = HashSet::new();
     entries
         .into_iter()
-        .filter(|entry| seen.insert(&entry.text))
-        .map(|entry| (entry.text.to_string(), String::new()))
+        .filter(|(entry, _, _)| seen.insert(&entry.text))
+        .map(|(entry, _, _)| (entry.text.to_string(), String::new()))
         .collect()
 }
 

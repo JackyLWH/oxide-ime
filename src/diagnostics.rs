@@ -1,4 +1,5 @@
 //! Windows 事件記錄。呼叫端只提供固定事件名稱及數值欄位。
+use crate::win32::{wide, GetLastError};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
@@ -55,7 +56,6 @@ extern "system" {
 
 #[link(name = "kernel32")]
 extern "system" {
-    fn GetLastError() -> u32;
     fn SetLastError(error: u32);
 }
 
@@ -112,10 +112,6 @@ pub(crate) fn shutdown() {
 
 pub(crate) fn detailed() -> bool {
     with_provider(|handle| unsafe { EventEnabled(handle, &Level::Detail.descriptor()) != 0 })
-}
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain([0]).collect()
 }
 
 fn host() -> &'static [u16] {
