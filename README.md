@@ -28,7 +28,7 @@ pwsh -NoProfile -File .\scripts\register.ps1
 pwsh -NoProfile -File .\scripts\update-dll.ps1
 ```
 
-更新後重新開啟要輸入的程式。在文字區按 **Win+Space** 選擇 **Oxide IME**，再單獨按 Shift 由預設英文切換到中文。若選單沒有輸入法，可到繁體中文語言選項新增鍵盤。需要回退時，可執行 `.\scripts\update-dll.ps1 -Version stage41`。解除安裝前先切回其他輸入法，再以系統管理員執行 `.\scripts\unregister.ps1`。
+更新後重新開啟要輸入的程式。在文字區按 **Win+Space** 選擇 **Oxide IME**，再單獨按 Shift 由預設英文切換到中文。若選單沒有輸入法，可到繁體中文語言選項新增鍵盤。需要回退且已保留該版 DLL 及字庫服務時，可透過 `.\scripts\update-dll.ps1` 的 `-Version` 指定發行版本。解除安裝前先切回其他輸入法，再以系統管理員執行 `.\scripts\unregister.ps1`。
 
 右鍵點擊工作列上的 **中／英** 可開啟資料目錄、檢查及設定公用資料更新、匯出日誌、開關詳細日誌、重啟輸入服務，或查看目前載入的版本。
 
