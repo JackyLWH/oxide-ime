@@ -27,7 +27,7 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline
 
 - 倉頡沿用 Maintenance 的 `--stage-cangjie <work/快照目錄>`，從 Cangjie3-Plus 的同一 Git 提交取得字庫及 MIT 授權。將核對過的字典放入 `assets/templates/cangjie3.dict.yaml`。
 - 粵拼用 Maintenance 的 `--rebuild-jyutping <char.csv> <jyut6ping3.words.dict.yaml> <新輸出檔案>`。用同一批來源執行 `Documents/tools` 中的 CSV 轉換及補音工具，核對兩份輸出，再替換範本。使用者更新會下載 CanCLID 原始字音與 Rime Cantonese 詞庫，再執行同一套重建流程。
-- 同文堂的詞組表使用 `Documents/tongwentang/tools/dictionary.py build --output <work/新輸出檔案>`，從 OpenCC 詞組來源重建。可用該工具的 `check --dictionary <範本路徑>` 驗證。手改過的單字表與自訂 JSON 使用同文堂原檔。
+- 同文堂的詞組表使用 `Documents/tongwentang/tools/dictionary.py build --output <work/新輸出檔案>`，從 OpenCC 詞組來源重建。可用該工具的 `check --dictionary <範本路徑>` 驗證。手改過的單字表與自訂 JSON 使用同文堂原檔。定期更新會以 OpenCC 官方 `STPhrases.txt` 和 `assets/s2t-rules/` 的同文堂規則重建詞組。上游新增多候選詞時，須先核對並在 `STPhrasesMultiOverrideHK.json` 指定單一選詞。目前「升平」沿用原先的「昇平」。這組更新僅發佈詞組 JSON。
 - 繁轉簡兩份 OpenCC TXT 及常用字排名可各按原有公用資料更新管道另行更新。發佈前確認範本是公用版本，並同步核對 `licenses/`。
 - 開發用的原始資料與設定可在隔離目錄以 `--initialize` 重新建立。正式安裝在使用者資料目錄的 `.initialized` 保存 SHA-256。更新只替換符合基準的檔案。
 

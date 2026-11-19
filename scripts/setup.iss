@@ -86,20 +86,22 @@ begin
     '預設儲存於 %LOCALAPPDATA%\OxideIME\data。勾選後可另選資料夾。',
     False, False);
   DataPage.Add('選擇其他資料目錄');
-  SetArrayLength(Keys, 4);
+  SetArrayLength(Keys, 5);
   Keys[0] := 'opencc';
-  Keys[1] := 'jyutping';
-  Keys[2] := 'ranking';
-  Keys[3] := 'cangjie';
+  Keys[1] := 's2t';
+  Keys[2] := 'jyutping';
+  Keys[3] := 'ranking';
+  Keys[4] := 'cangjie';
   UpdatesPage := CreateInputOptionPage(DataPage.ID, '公用資料更新',
     '選擇要自動更新的資料',
     '取消勾選的項目會保留現有版本。所有自訂倉頡檔案由使用者自行管理。',
     False, False);
   UpdatesPage.Add('OpenCC 繁轉簡字詞表');
+  UpdatesPage.Add('OpenCC／同文堂 簡轉繁詞組表');
   UpdatesPage.Add('Rime Cantonese 粵拼及 CanCLID 讀音');
   UpdatesPage.Add('香港常用字及字頻');
   UpdatesPage.Add('Cangjie3-Plus 公用倉頡字庫');
-  for I := 0 to 3 do UpdatesPage.Values[I] := True;
+  for I := 0 to GetArrayLength(Keys) - 1 do UpdatesPage.Values[I] := True;
 
   FontsPage := CreateInputOptionPage(UpdatesPage.ID, '選用字型',
     '按需要下載並安裝缺少的字型',
@@ -188,7 +190,7 @@ var
   I: Integer;
 begin
   Result := '';
-  for I := 0 to 3 do
+  for I := 0 to GetArrayLength(Keys) - 1 do
     if UpdatesPage.Values[I] then begin
       if Result <> '' then Result := Result + ',';
       Result := Result + Keys[I];

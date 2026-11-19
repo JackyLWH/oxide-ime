@@ -6,8 +6,8 @@ use std::path::Path;
 use super::windows;
 use crate::public_data;
 
-pub(super) const GROUPS: [&str; 4] = ["opencc", "jyutping", "ranking", "cangjie"];
-pub(super) const DEFAULT_POLICY: &str = "opencc,jyutping,ranking,cangjie";
+pub(super) const GROUPS: [&str; 5] = ["opencc", "s2t", "jyutping", "ranking", "cangjie"];
+pub(super) const DEFAULT_POLICY: &str = "opencc,s2t,jyutping,ranking,cangjie";
 pub(super) const POLICY: &str = "update-policy.txt";
 pub(super) const INTERVAL: &str = "update-interval.txt";
 pub(super) const REPORT: &str = "last-update.txt";
@@ -125,7 +125,7 @@ mod tests {
         );
         assert_eq!(
             fs::read(data.join("setting").join(POLICY)).unwrap(),
-            b"opencc\njyutping\nranking\ncangjie\n"
+            b"opencc\ns2t\njyutping\nranking\ncangjie\n"
         );
         assert_eq!(
             fs::read(data.join("setting").join(INTERVAL)).unwrap(),

@@ -7,11 +7,8 @@ use crate::project_files::{self, FileStamp};
 
 pub(crate) const CHARACTERS: &str = "t2s/TSCharacters.txt";
 pub(crate) const PHRASES: &str = "t2s/TSPhrases.txt";
-pub(crate) const S2T: [&str; 3] = [
-    "s2t/custom.json",
-    "s2t/s2t-phrase.min.json",
-    "s2t/s2t-char.min.json",
-];
+pub(crate) const S2T_PHRASES: &str = "s2t/s2t-phrase.min.json";
+pub(crate) const S2T: [&str; 3] = ["s2t/custom.json", S2T_PHRASES, "s2t/s2t-char.min.json"];
 pub(crate) const JYUTPING: &str = "jyut6ping3.chars.dict.csv.json";
 pub(crate) const RANKING: &str = "common-rank.txt";
 pub(crate) const CANGJIE: &str = "cangjie3.dict.yaml";

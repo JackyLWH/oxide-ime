@@ -2,6 +2,7 @@
 mod files;
 mod jyutping;
 mod ranking;
+mod s2t;
 
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
@@ -169,6 +170,13 @@ fn opencc(update: &Update<'_>) -> Result<String, Failure> {
     Ok(status(changed, &source.sha))
 }
 
+fn s2t(update: &Update<'_>) -> Result<String, Failure> {
+    let source = update.source.latest(OPENCC, "master")?;
+    let contents = s2t::build(&source.file("data/dictionary/STPhrases.txt")?)?;
+    let changed = update.publish(&[(public_data::S2T_PHRASES, contents.as_bytes())])?;
+    Ok(status(changed, &source.sha))
+}
+
 fn jyutping(update: &Update<'_>) -> Result<String, Failure> {
     let rime = update.source.latest(RIME, "main")?;
     let canclid = update.source.latest(CANCLID, "main")?;
@@ -264,8 +272,9 @@ fn status(changed: bool, revision: &str) -> String {
 
 pub(super) fn run(root: &Path, notify: impl FnOnce(&str)) -> Result<(), String> {
     type Refresh = fn(&Update<'_>) -> Result<String, Failure>;
-    let groups: [(&str, &str, Refresh); 4] = [
+    let groups: [(&str, &str, Refresh); 5] = [
         ("opencc", "繁轉簡", opencc),
+        ("s2t", "簡轉繁詞組", s2t),
         ("jyutping", "粵拼", jyutping),
         ("ranking", "常用字及字頻", ranking::update),
         ("cangjie", "倉頡", cangjie),
@@ -278,7 +287,7 @@ pub(super) fn run(root: &Path, notify: impl FnOnce(&str)) -> Result<(), String> 
             if error.kind() == std::io::ErrorKind::NotFound
                 && !crate::project_files::installed(root) =>
         {
-            "opencc\njyutping\nranking".into()
+            "opencc\ns2t\njyutping\nranking".into()
         }
         Err(error) => return Err(message(error)),
     };

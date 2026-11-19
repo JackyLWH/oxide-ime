@@ -12,6 +12,7 @@ $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 $elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $groups = [ordered]@{
     opencc = 'OpenCC 繁轉簡字詞表'
+    s2t = 'OpenCC／同文堂 簡轉繁詞組表'
     jyutping = 'Rime Cantonese 粵拼及 CanCLID 讀音'
     ranking = '香港常用字及字頻'
     cangjie = 'Cangjie3-Plus 公用倉頡字庫'
@@ -84,7 +85,7 @@ function Selected-Updates {
     if ([IO.File]::Exists($policy)) {
         [IO.File]::ReadAllLines($policy) | ForEach-Object { $_.Trim() } | Where-Object { $_ -cin $groups.Keys }
     } elseif ($env:OXIDE_IME_INSTALLED -ne '1') {
-        'opencc', 'jyutping', 'ranking'
+        'opencc', 's2t', 'jyutping', 'ranking'
     } else { $groups.Keys }
 }
 
