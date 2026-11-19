@@ -1,4 +1,4 @@
-//! 以完整執行檔路徑及程序建立時間識別新開啟的指定程式。
+//! 以執行檔及程序建立時間識別新開啟的指定程式。
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
@@ -99,7 +99,12 @@ fn filetime_now() -> u64 {
     now
 }
 
+const LOL_IMAGE: &str = "league of legends.exe";
+
 fn path_key(path: &Path) -> Option<String> {
+    if path.to_str()?.eq_ignore_ascii_case(LOL_IMAGE) {
+        return Some(LOL_IMAGE.to_owned());
+    }
     if !path.is_absolute()
         || !path
             .extension()
@@ -168,7 +173,9 @@ impl Watch {
                 bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes),
             )
             .ok(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                serde_json::from_str(crate::maintenance::DEFAULT_RESTART_PROGRAMS).ok()
+            }
             _ => None,
         };
         let Some(loaded) = loaded else { return };
@@ -211,7 +218,12 @@ impl Watch {
             self.process = Process::foreground();
         }
         let eligible = self.process.as_ref().and_then(|process| {
-            let rule = self.rules.get(&path_key(&process.image)?)?;
+            let rule = self.rules.get(&path_key(&process.image)?).or_else(|| {
+                let name = process.image.file_name()?.to_str()?;
+                name.eq_ignore_ascii_case(LOL_IMAGE)
+                    .then(|| self.rules.get(LOL_IMAGE))
+                    .flatten()
+            })?;
             (process.key.created >= rule.since && !self.handled.contains(&process.key))
                 .then_some((process, rule.delay))
         });

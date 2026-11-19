@@ -141,6 +141,8 @@ fn spawn_self(argument: &str) -> Result<Child, String> {
         .map_err(|error| error.to_string())
 }
 
+const DEFAULT_RESTART_PROGRAMS: &str = r#"[{"path":"League of Legends.exe","delay_ms":1500}]"#;
+
 fn dialog(root: &Path, action: &OsStr, release: &OsStr, arch: &OsStr) -> Result<String, String> {
     let data = project_files::user_data(root)?;
     powershell(
@@ -152,6 +154,10 @@ fn dialog(root: &Path, action: &OsStr, release: &OsStr, arch: &OsStr) -> Result<
         ),
         &[
             ("OXIDE_IME_ACTION", action),
+            (
+                "OXIDE_IME_RESTART_DEFAULT",
+                OsStr::new(DEFAULT_RESTART_PROGRAMS),
+            ),
             ("OXIDE_IME_LOADED", release),
             ("OXIDE_IME_ARCH", arch),
             ("OXIDE_IME_DATA", data.as_os_str()),

@@ -132,13 +132,16 @@ function Show-RestartSettings {
         $list.MultiSelect = $false
         $list.HideSelection = $false
         $list.SetBounds(16, 16, 608, 217)
-        [void]$list.Columns.Add('執行檔路徑', 470)
+        [void]$list.Columns.Add('執行檔路徑或名稱', 470)
         [void]$list.Columns.Add('前景等待（秒）', 125)
-        if ([IO.File]::Exists($programs)) {
-            foreach ($rule in (Get-Content -LiteralPath $programs -Raw -Encoding UTF8 | ConvertFrom-Json)) {
-                if ($rule.path -and $null -ne $rule.delay_ms) {
-                    [void]$list.Items.Add([Windows.Forms.ListViewItem]::new([string[]]@($rule.path, ([decimal]$rule.delay_ms / 1000))))
-                }
+        $rulesJson = if ([IO.File]::Exists($programs)) {
+            Get-Content -LiteralPath $programs -Raw -Encoding UTF8
+        } else {
+            $env:OXIDE_IME_RESTART_DEFAULT
+        }
+        foreach ($rule in ($rulesJson | ConvertFrom-Json)) {
+            if ($rule.path -and $null -ne $rule.delay_ms) {
+                [void]$list.Items.Add([Windows.Forms.ListViewItem]::new([string[]]@($rule.path, ([decimal]$rule.delay_ms / 1000))))
             }
         }
         $add = New-Button '新增程式…' 16 246 111
