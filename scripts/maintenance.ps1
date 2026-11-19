@@ -1,12 +1,14 @@
 ﻿param(
     [Parameter(Mandatory)]
     [ValidateSet('OpenData', 'CheckUpdates', 'UpdateSettings', 'ExportLogs', 'Diagnostics',
-        'About', 'Restart', 'SelectData', 'InitializeData', 'ApplyUpdates', 'ClearLogs', 'ApplyClearLogs', 'WatchLoL')]
+        'About', 'Restart', 'SelectData', 'InitializeData', 'ApplyUpdates', 'ClearLogs', 'ApplyClearLogs',
+        'WatchLoL', 'RestartForLoL')]
     [string]$Action,
     [ValidatePattern('^stage[1-9][0-9]{0,2}$')][string]$LoadedRelease,
     [ValidateSet('x64', 'x86')][string]$Architecture,
     [ValidatePattern('^(-|[a-z]+(,[a-z]+)*)$')][string]$Updates = '-',
-    [int]$Days = 7
+    [int]$Days = 7,
+    [ValidateRange(1, 2147483647)][int]$GameProcessId
 )
 $ErrorActionPreference = 'Stop'
 $env:PSModulePath = Join-Path $PSHOME 'Modules'
@@ -298,28 +300,36 @@ function Restart-Ime([int]$GameProcessId = 0) {
     }
 }
 
-function Watch-LolInput {
+function Switch-LolEntryRestart {
     $protectedRoot = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'OxideIME'
-    if (-not $installed -or $root -ine $protectedRoot -or -not [IO.File]::Exists($release.LolRecovery)) {
-        throw '請先安裝支援 LoL 故障監察的 Oxide IME 正式版。'
+    if (-not $installed -or $root -ine $protectedRoot -or $release.Stage -lt 54 -or
+        -not [IO.File]::Exists($release.LolRecovery)) {
+        throw '請先安裝支援 LoL 入場自動重啟的 Oxide IME 正式版。'
     }
-    if ($elevated) { throw '請從一般權限的應用程式開啟 LoL 故障監察。' }
-
-    # 只有 ETW 監察程序需要提升權限。後續的字庫服務和 TSF 重啟仍由目前登入者執行。
-    $watch = Start-Process -FilePath $release.LolRecovery -ArgumentList '--watch' `
-        -Verb RunAs -WorkingDirectory $env:windir -WindowStyle Hidden -Wait -PassThru
-    switch ($watch.ExitCode) {
-        0 { return }
-        2 {
-            Show-Result 'LoL 故障監察已在執行。'
-            return
+    if ($elevated) { throw '請從一般權限的應用程式設定 LoL 入場自動重啟。' }
+    $name = 'LolRestartOnEntry'
+    $mutex = [Threading.Mutex]::new($false, 'Local\OxideIme-LoL-EntrySettings')
+    $acquired = $false
+    try {
+        try { $acquired = $mutex.WaitOne(2000) }
+        catch [Threading.AbandonedMutexException] { $acquired = $true }
+        if (-not $acquired) { return }
+        if (-not (Test-Path -LiteralPath $dataKey)) { New-Item -Path $dataKey | Out-Null }
+        $enabled = 1 -eq (Get-ItemPropertyValue -LiteralPath $dataKey -Name $name -ErrorAction SilentlyContinue)
+        $value = [int](-not $enabled)
+        New-ItemProperty -LiteralPath $dataKey -Name $name -PropertyType DWord -Value $value -Force | Out-Null
+        if ($value) {
+            try {
+                Start-Process -FilePath $release.LolRecovery -ArgumentList '--watch-entry' -WindowStyle Hidden
+            } catch {
+                Set-ItemProperty -LiteralPath $dataKey -Name $name -Value 0
+                throw
+            }
         }
-        3 { throw 'Windows 遺失部分追蹤事件，無法確認 LoL 的載入故障。' }
-        4 { throw '未能讀取目前登錄的 64 位元 Oxide IME。' }
+    } finally {
+        if ($acquired) { $mutex.ReleaseMutex() }
+        $mutex.Dispose()
     }
-    # 監察程序用 PID 加 8 回報匹配的對戰程序。
-    if ($watch.ExitCode -le 8) { throw '無法完成 LoL 載入監察。' }
-    Restart-Ime ($watch.ExitCode - 8)
 }
 
 try {
@@ -401,10 +411,15 @@ try {
             Show-Result $text
         }
         Restart { Restart-Ime }
-        WatchLoL { Watch-LolInput }
+        WatchLoL { Switch-LolEntryRestart }
+        RestartForLoL {
+            if ($GameProcessId -and $installed -and $release.Stage -ge 54 -and -not $elevated) {
+                Restart-Ime $GameProcessId
+            }
+        }
     }
 } catch {
-    if ($Action -eq 'InitializeData') { [Console]::Error.WriteLine($_.Exception.Message) }
+    if ($Action -in 'InitializeData','RestartForLoL') { [Console]::Error.WriteLine($_.Exception.Message) }
     else { Show-Result $_.Exception.Message -ErrorIcon }
     exit 1
 }

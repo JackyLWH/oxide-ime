@@ -1,6 +1,6 @@
 //! 已安裝的 DLL、字庫服務及資料目錄共用的路徑規則。
 use crate::win32::{
-    registry::{RegGetValueW, HKCU},
+    registry::{read_dword, RegGetValueW, HKCU},
     wide,
 };
 use std::os::windows::ffi::OsStringExt;
@@ -57,6 +57,11 @@ pub(crate) fn runtime_root() -> Option<&'static Path> {
 
 pub(crate) fn installed(root: &Path) -> bool {
     root.join("update-policy.txt").is_file()
+}
+
+pub(crate) fn lol_restart_enabled() -> bool {
+    let key = wide(r"Software\RustIme");
+    unsafe { read_dword(HKCU, key.as_ptr(), "LolRestartOnEntry") == Some(1) }
 }
 
 pub(crate) fn user_data(root: &Path) -> Result<PathBuf, String> {

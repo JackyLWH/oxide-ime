@@ -49,10 +49,18 @@ const ITEMS: [Item; 9] = [
         action: "About",
     },
     Item {
-        label: "監察 LoL 輸入法故障",
+        label: "LoL 入場自動重啟",
         action: "WatchLoL",
     },
 ];
+
+fn checked(item: &Item) -> bool {
+    match item.action {
+        "Diagnostics" => diagnostics::detailed(),
+        "WatchLoL" => project_files::lol_restart_enabled(),
+        _ => false,
+    }
+}
 
 #[repr(C)]
 struct MenuVtbl {
@@ -85,7 +93,7 @@ pub(super) unsafe fn initialize(menu: Raw) -> HResult {
     let add = ffi::vtable::<MenuVtbl>(menu).add_menu_item;
     for (index, item) in ITEMS.iter().enumerate() {
         let label = wide(item.label);
-        let flags = u32::from(item.action == "Diagnostics" && diagnostics::detailed());
+        let flags = u32::from(checked(item));
         let hr = add(
             menu,
             index as u32 + 1,
@@ -146,11 +154,7 @@ pub(super) unsafe fn popup(point: i64, thread_manager: Raw) -> HResult {
         return ffi::E_FAIL;
     }
     for (index, item) in ITEMS.iter().enumerate() {
-        let flags = if item.action == "Diagnostics" && diagnostics::detailed() {
-            8
-        } else {
-            0
-        };
+        let flags = if checked(item) { 8 } else { 0 };
         if AppendMenuW(menu, flags, index + 1, wide(item.label).as_ptr()) == 0 {
             DestroyMenu(menu);
             return ffi::E_FAIL;

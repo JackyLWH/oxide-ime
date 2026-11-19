@@ -53,9 +53,9 @@ stage52 曾在手動重啟時留下舊服務。新程序建立命名管道收到
 
 在 LoL 已實測用 **中／英 → 重新啟動輸入法** 恢復輸入。新版先備妥字庫服務，再立即停用、嘗試釋放和重新啟用 TSF。Windows 在停用一刻可能短暫顯示另一個輸入法。
 
-stage52 的正式安裝版可在進入對戰前選擇 **中／英 → 監察 LoL 輸入法故障**。此前追蹤依序錄得對戰程序載入已登錄的 DLL、DLL 的 PE 入口指令發生存取違規，以及 DLL 隨即卸載。當時 TSF 尚未啟用輸入服務。監察以 Windows ETW 即時比對這組事件，最多等候 15 分鐘，資料只在記憶體中處理。三個事件齊備、同一登入工作階段的對戰仍在前景，且仍選用 Oxide IME 時，才會重啟一次。 [ETW 載入及卸載事件](https://learn.microsoft.com/en-us/windows/win32/etw/image-load) · [ETW 存取違規事件](https://learn.microsoft.com/en-us/windows/win32/etw/pagefault-typegroup1)
+自 stage54 起，選擇 **中／英 → LoL 入場自動重啟**即可開關。設定按 Windows 帳戶保存。登入後字庫服務讀取此設定並啟動一般權限的監察程序。新的 `League of Legends.exe` 視窗在前景約 1.5 秒，且目前選用 Oxide IME 時，便執行一次重啟，以便遊戲重新載入輸入服務。監察啟動前已開啟的場次會略過。`Alt+Tab` 回到同一對戰程序時也會沿用原狀態。可在事件檢視器核對 `profile/restart_deactivate`、`profile/restart_release` 和 `profile/restart_activate`。
 
-管理員權限只供啟用這次 Windows 核心追蹤，實際重啟由一般權限的程序執行。可在事件檢視器核對 `profile/restart_deactivate`、`profile/restart_release` 和 `profile/restart_activate`。若監察是故障後才開始，可用「重新啟動輸入法」處理該次故障。
+此前追蹤依序錄得對戰程序載入已登錄的 DLL、DLL 的 PE 入口指令發生存取違規，以及 DLL 隨即卸載。當時 TSF 尚未啟用輸入服務。stage52、stage53 的監察以 Windows ETW 比對這組事件。 [ETW 載入及卸載事件](https://learn.microsoft.com/en-us/windows/win32/etw/image-load) · [ETW 存取違規事件](https://learn.microsoft.com/en-us/windows/win32/etw/pagefault-typegroup1)
 
 要調查首次載入，請從系統管理員 PowerShell 執行進階追蹤腳本，再進入練習模式開啟聊天。可加 `-Seconds 120` 延長追蹤，或以 `-OutputDirectory` 指定儲存位置。出現問題後可回到追蹤視窗按 Enter 結束。腳本會查閱同一段時間的 Code Integrity、Security Mitigations 及 WER 記錄，輸出匹配的檔名、事件編號及數值欄位。`protection_logs` 表示各通道能否讀取及匹配數，`source=protection` 是匹配事件。零筆代表在該段時間的可讀通道中未找到相符事件。 [LoL 進階追蹤工具](../tools/diagnostics/OxideIme-LoL-LoaderTrace.ps1) · [Windows 防護事件](https://learn.microsoft.com/en-us/defender-endpoint/exploit-protection#review-exploit-protection-events-in-windows-event-viewer)
 

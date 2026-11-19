@@ -1,6 +1,8 @@
 //! 在同一登入工作階段處理查詢並持有候選快照。
 use std::borrow::Cow;
 use std::collections::VecDeque;
+use std::os::windows::process::CommandExt;
+use std::process::Command;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -353,6 +355,25 @@ pub(crate) fn serve(replace: bool) -> Result<(), String> {
         modes: Mutex::new(ModeStore::new(id)?),
     });
     diagnostics::event(Level::Info, "broker", "ready", &[]);
+    if project_files::installed(&root) && project_files::lol_restart_enabled() {
+        let watcher = root.join("outputs").join(format!(
+            "OxideIme-LoL-Recovery-{}.exe",
+            diagnostics::RELEASE.trim()
+        ));
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Err(error) = Command::new(watcher)
+            .arg("--watch-entry")
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+        {
+            diagnostics::event(
+                Level::Warning,
+                "lol_entry",
+                "watch_start_failed",
+                &[("win32", i64::from(error.raw_os_error().unwrap_or(0)))],
+            );
+        }
+    }
     static PIPE_FAILURE: WarningLimit = WarningLimit::new();
     static CLIENT_LIMIT: WarningLimit = WarningLimit::new();
     static REQUEST_FAILURE: WarningLimit = WarningLimit::new();

@@ -30,9 +30,9 @@ $currentDll = if (Test-Path -LiteralPath $serverKey) { (Get-Item -LiteralPath $s
 if ($currentDll -and -not $currentDll.StartsWith($outputs, [StringComparison]::OrdinalIgnoreCase)) {
     throw '現有輸入法登錄指向其他目錄。'
 }
-function Stop-ImeBroker([switch]$AllSessions) {
+function Stop-ImeProcesses([switch]$AllSessions) {
     $session = (Get-Process -Id $PID).SessionId
-    foreach ($proc in Get-Process -Name 'rust_ime_broker_stage*', 'oxide_ime_broker_stage*' -ErrorAction SilentlyContinue) {
+    foreach ($proc in Get-Process -Name 'rust_ime_broker_stage*', 'oxide_ime_broker_stage*', 'OxideIme-LoL-Recovery-stage*' -ErrorAction SilentlyContinue) {
         if (($AllSessions -or $proc.SessionId -eq $session) -and $proc.Path -and
             $proc.Path.StartsWith($outputs, [StringComparison]::OrdinalIgnoreCase) -and -not $proc.HasExited) {
             try {
@@ -47,7 +47,7 @@ if ($Action -eq 'Uninstall') {
     if ($currentDll) { & (Join-Path $scripts 'unregister.ps1') }
     else { & (Join-Path $scripts 'sandbox-broker.ps1') -Action Disable }
     Remove-ImeUpdateTask $config
-    Stop-ImeBroker -AllSessions
+    Stop-ImeProcesses -AllSessions
     $logScript = Join-Path $scripts 'diagnostics.ps1'
     if (Test-Path -LiteralPath $logScript -PathType Leaf) {
         try { & $logScript -Action Unregister }
@@ -62,4 +62,4 @@ Set-ImePublicUpdates $config $release.Broker $enabled $days {
     if ($currentDll) { & (Join-Path $scripts 'update-dll.ps1') -Version $Version }
     else { & (Join-Path $scripts 'register.ps1') -Version $Version }
 }
-Stop-ImeBroker
+Stop-ImeProcesses
