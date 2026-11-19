@@ -95,7 +95,7 @@ unsafe fn fill_round_rect(dc: Raw, rect: &Rect, radius: i32, color: u32) {
     DeleteObject(brush);
 }
 
-unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
+unsafe fn paint_background(dc: Raw, model: &PaintModel) {
     let bounds = Rect {
         left: 0,
         top: 0,
@@ -129,6 +129,10 @@ unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
             COLOR_HIGHLIGHT,
         );
     }
+    DeleteObject(background);
+}
+
+unsafe fn paint_text(dc: Raw, model: &PaintModel) {
     let mut old_font = if model.font.is_null() {
         ptr::null_mut()
     } else {
@@ -192,7 +196,11 @@ unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
     if !old_font.is_null() {
         SelectObject(dc, old_font);
     }
-    DeleteObject(background);
+}
+
+unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
+    paint_background(dc, model);
+    paint_text(dc, model);
 }
 
 pub(super) unsafe fn paint_buffered(dc: Raw, model: &PaintModel) {
@@ -254,7 +262,7 @@ pub(super) unsafe fn render_surface(model: &PaintModel) -> Option<Surface> {
     {
         return None;
     }
-    paint_contents(source.dc, model);
+    paint_background(source.dc, model);
     GdiFlush();
     let mut output = Surface::new(model.width, model.height)?;
     let source_pixels = source.bitmap.pixels();
@@ -263,6 +271,7 @@ pub(super) unsafe fn render_surface(model: &PaintModel) -> Option<Surface> {
         .min(width / 2)
         .min(height / 2);
     let samples = (SUPERSAMPLE * SUPERSAMPLE) as u32;
+    let mut transparent_pixels = Vec::new();
     for y in 0..model.height {
         let top = y * SUPERSAMPLE;
         let corner_row = top < radius || top + SUPERSAMPLE > height - radius;
@@ -285,11 +294,27 @@ pub(super) unsafe fn render_surface(model: &PaintModel) -> Option<Surface> {
                 }
             }
             // UpdateLayeredWindow 要求各色彩預乘 alpha；透明區域不混入白色背景。
-            output_pixels[(y * model.width + x) as usize] = ((alpha / samples) << 24)
+            let index = (y * model.width + x) as usize;
+            let pixel = ((alpha / samples) << 24)
                 | ((red / samples) << 16)
                 | ((green / samples) << 8)
                 | (blue / samples);
+            output_pixels[index] = pixel;
+            if alpha < 255 * samples {
+                transparent_pixels.push((index, pixel));
+            }
         }
+    }
+    // 字形在目標像素尺寸繪製，保留 GDI 的字形微調與灰階抗鋸齒。
+    paint_text(output.dc, model);
+    GdiFlush();
+    let pixels = output.bitmap.pixels_mut();
+    // GDI 寫入 DIB 時可能清除 alpha，補回不透明區並還原預乘的圓角。
+    for pixel in pixels.iter_mut() {
+        *pixel |= 0xff00_0000;
+    }
+    for (index, pixel) in transparent_pixels {
+        pixels[index] = pixel;
     }
     Some(output)
 }
