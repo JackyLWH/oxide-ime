@@ -51,7 +51,7 @@ stage52 的正式安裝版可在進入對戰前選擇 **中／英 → 監察 LoL
 
 管理員權限只供啟用這次 Windows 核心追蹤，實際重啟由一般權限的程序執行。可在事件檢視器核對 `profile/restart_deactivate`、`profile/restart_release` 和 `profile/restart_activate`。若監察是故障後才開始，可用「重新啟動輸入法」處理該次故障。
 
-需要調查新的載入問題時，可從系統管理員 PowerShell 執行進階追蹤腳本，加上 `-OutputDirectory` 指定診斷檔案的位置。 [LoL 進階追蹤工具](../tools/diagnostics/OxideIme-LoL-LoaderTrace.ps1)
+要調查首次載入，請從系統管理員 PowerShell 執行進階追蹤腳本，再進入練習模式開啟聊天。可加 `-Seconds 120` 延長追蹤，或以 `-OutputDirectory` 指定儲存位置。出現問題後可回到追蹤視窗按 Enter 結束。腳本會查閱同一段時間的 Code Integrity、Security Mitigations 及 WER 記錄，輸出匹配的檔名、事件編號及數值欄位。`protection_logs` 表示各通道能否讀取及匹配數，`source=protection` 是匹配事件。零筆代表在該段時間的可讀通道中未找到相符事件。 [LoL 進階追蹤工具](../tools/diagnostics/OxideIme-LoL-LoaderTrace.ps1) · [Windows 防護事件](https://learn.microsoft.com/en-us/defender-endpoint/exploit-protection#review-exploit-protection-events-in-windows-event-viewer)
 
 LoL 追蹤顯示，遊戲要求自行繪製輸入法介面。stage50 把中英、繁簡、粵拼／倉頡等狀態文字經標準閱讀提示介面交予宿主。遊戲的顯示效果由宿主決定。詳見 [Microsoft TSF UI-less 模式](https://learn.microsoft.com/en-us/windows/win32/tsf/uiless-mode-overview)。
 

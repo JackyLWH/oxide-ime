@@ -140,6 +140,71 @@ function Image-Leaf([string]$Path) {
     [IO.Path]::GetFileName($Path)
 }
 
+function Read-ProtectionEvents([datetime]$Start, [datetime]$End) {
+    $channels = [ordered]@{
+        'Microsoft-Windows-CodeIntegrity/Operational' = @(3004,3033,3034,3076,3077,3089)
+        'Microsoft-Windows-Security-Mitigations/KernelMode' = @(1,2,5,6,7,8,11,12)
+        'Microsoft-Windows-Security-Mitigations/UserMode' = @(1,2,5,6,7,8,11,12,13,14,15,16,17,18,19,20,21,22,23,24)
+        'Microsoft-Windows-WER-Diag/Operational' = @(5)
+    }
+    $status = [ordered]@{}
+    foreach ($channel in $channels.Keys) {
+        try {
+            $log = Get-WinEvent -ListLog $channel -ErrorAction Stop
+            $status[$channel] = [ordered]@{ enabled = $log.IsEnabled; read = $false; matches = 0 }
+            $query = @{ LogName = $channel; Id = $channels[$channel]; StartTime = $Start; EndTime = $End }
+            $selected = [Collections.Generic.List[object]]::new()
+            $signed = [Collections.Generic.List[object]]::new()
+            $activities = [Collections.Generic.HashSet[guid]]::new()
+            try {
+                Get-WinEvent -FilterHashtable $query -ErrorAction Stop | ForEach-Object {
+                    $event = $_
+                    $fields = Event-Fields ([xml]$event.ToXml())
+                    $images = @('FileNameBuffer','File Name','ImageName','TargetModName','CallReturnModName' |
+                        ForEach-Object { Image-Leaf ([string]$fields[$_]) } | Where-Object { $_ -match "^$imeImage$" } |
+                        Select-Object -Unique)
+                    $hosts = @('ProcessNameBuffer','Process Name','ProcessPath','AppPath' |
+                        ForEach-Object { Image-Leaf ([string]$fields[$_]) } | Where-Object { $_ -match $gameImage } |
+                        Select-Object -Unique)
+                    $signature = $channel -eq 'Microsoft-Windows-CodeIntegrity/Operational' -and $event.Id -eq 3089
+                    if ($images.Count -or $hosts.Count -or $signature) {
+                        $details = [ordered]@{}
+                        foreach ($key in 'Status','RequestedPolicy','ValidatedPolicy','Requested Signing Level',
+                            'Validated Signing Level','RequiredSignatureLevel','SignatureLevel','TotalSignatureCount',
+                            'VerificationError','ProcessId','CallingProcessId','TargetThreadId','CallingThreadId',
+                            'TargetProtect','TargetState','TargetType','TargetModOffset') {
+                            if ($fields[$key] -match '^(?:-?\d+|0x[0-9a-fA-F]+)$') { $details[$key] = $fields[$key] }
+                        }
+                        $row = [ordered]@{
+                            utc = $event.TimeCreated.ToUniversalTime().ToString('o')
+                            source = 'protection'; channel = $channel; id = $event.Id; record_id = $event.RecordId
+                            activity_id = $event.ActivityId; images = $images; hosts = $hosts; details = $details
+                        }
+                        if ($images.Count -or $hosts.Count) {
+                            $selected.Add($row)
+                            if ($event.ActivityId -and $event.ActivityId -ne [guid]::Empty) {
+                                [void]$activities.Add($event.ActivityId)
+                            }
+                        } else { $signed.Add($row) }
+                    }
+                }
+            } catch {
+                if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound,*') { throw }
+            }
+            foreach ($row in $signed) {
+                if ($row.activity_id -and $activities.Contains($row.activity_id)) { $selected.Add($row) }
+            }
+            $status[$channel].read = $true
+            $status[$channel].matches = $selected.Count
+            foreach ($row in $selected) { $events.Add($row) }
+        } catch {
+            if (-not $status.Contains($channel)) { $status[$channel] = [ordered]@{ enabled = $null; read = $false } }
+            $status[$channel].error = ($_.FullyQualifiedErrorId -split ',', 2)[0]
+        }
+    }
+    $status
+}
+
 function Parse-Address([string]$Value) {
     if ($Value -match '^0x') { return [Convert]::ToUInt64($Value.Substring(2), 16) }
     if ($Value -match '^\d+$') { return [UInt64]$Value }
@@ -337,6 +402,7 @@ try {
         }
     }
     Find-ImeFaults
+    $protectionLogs = Read-ProtectionEvents $started.UtcDateTime $finished.UtcDateTime
     $pageQuery = "*[System[Provider[@Guid='$($pageFaultProvider.ToString('B'))']]]"
     $firstFault = Get-WinEvent -Path $faultEtl -Oldest -MaxEvents 1 -FilterXPath $pageQuery -ErrorAction SilentlyContinue
 
@@ -344,15 +410,16 @@ try {
     try {
         $windows = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
         $writer.WriteLine(([ordered]@{
-            source = 'trace'; format = 2; started_utc = $started.ToString('o'); finished_utc = $finished.ToString('o')
+            source = 'trace'; format = 3; started_utc = $started.ToString('o'); finished_utc = $finished.ToString('o')
             windows_build = "$($windows.CurrentBuild).$($windows.UBR)"
             process_ids = @($gamePids); provider_event_counts = $counts
             registered_ime = (Registered-ImeImage)
+            protection_logs = $protectionLogs
             fault_events_lost = $faultLoss[0]; fault_buffers_lost = $faultLoss[1]
             first_fault_event_utc = $(if ($firstFault) { $firstFault.TimeCreated.ToUniversalTime().ToString('o') } else { $null })
         } | ConvertTo-Json -Depth 4 -Compress))
         foreach ($row in ($events | Sort-Object { $_['utc'] })) {
-            if ($gamePids.Contains([int]$row.pid)) {
+            if ($row.source -eq 'protection' -or $gamePids.Contains([int]$row.pid)) {
                 $writer.WriteLine(($row | ConvertTo-Json -Depth 4 -Compress))
             }
         }
