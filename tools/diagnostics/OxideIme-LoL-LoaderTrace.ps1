@@ -1,7 +1,15 @@
 ﻿#requires -Version 5.1
 #requires -RunAsAdministrator
+[CmdletBinding(DefaultParameterSetName = 'Trace')]
 param(
+    [Parameter(ParameterSetName = 'Trace')]
     [ValidateRange(5, 120)][int]$Seconds = 90,
+    [Parameter(Mandatory, ParameterSetName = 'History')]
+    [DateTimeOffset]$At,
+    [Parameter(ParameterSetName = 'History')]
+    [ValidateRange(1, 120)][int]$WindowSeconds = 30,
+    [Parameter(ParameterSetName = 'History')]
+    [ValidateRange(1, 2147483647)][int]$GameProcessId,
     [string]$OutputDirectory = $PSScriptRoot
 )
 $ErrorActionPreference = 'Stop'
@@ -11,7 +19,8 @@ if (-not $PSBoundParameters.ContainsKey('OutputDirectory') -and
     $OutputDirectory = Join-Path $project 'work\diagnostics\lol'
 }
 
-if (-not ('OxideImeMemoryTrace' -as [type])) {
+$historical = $PSCmdlet.ParameterSetName -eq 'History'
+if (-not $historical -and -not ('OxideImeMemoryTrace' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
@@ -114,14 +123,7 @@ $gamePids = [Collections.Generic.HashSet[int]]::new()
 $counts = @{}
 $events = [Collections.Generic.List[object]]::new()
 $utf8 = [Text.UTF8Encoding]::new($false)
-$traceName = 'OxideIme-LoL-' + [guid]::NewGuid().ToString('N')
-$scratch = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) $traceName)).FullName
-$providerPath = Join-Path $scratch 'providers.txt'
-$etl = Join-Path $scratch 'trace.etl'
-$faultEtl = Join-Path $scratch 'page-fault.etl'
-$logman = Join-Path $env:WINDIR 'System32\logman.exe'
 $out = [IO.Directory]::CreateDirectory([IO.Path]::GetFullPath($OutputDirectory)).FullName
-$destination = Join-Path $out ("OxideIme-LoL-{0:yyyyMMdd-HHmmss}-{1}.jsonl" -f (Get-Date),$PID)
 
 function Invoke-Logman([string[]]$Options) {
     $messages = & $logman @Options 2>&1
@@ -147,12 +149,26 @@ function Read-ProtectionEvents([datetime]$Start, [datetime]$End) {
         'Microsoft-Windows-Security-Mitigations/UserMode' = @(1,2,5,6,7,8,11,12,13,14,15,16,17,18,19,20,21,22,23,24)
         'Microsoft-Windows-WER-Diag/Operational' = @(5)
     }
+    $sysmonChannel = 'Microsoft-Windows-Sysmon/Operational'
+    $imageFields = @('FileNameBuffer','File Name','ImageName','TargetModName','CallReturnModName')
+    $hostFields = @('ProcessNameBuffer','Process Name','ProcessPath','AppPath')
+    if ($historical) {
+        $channels['Microsoft-Windows-Security-Mitigations/KernelMode'] = 1..24
+        $channels['Microsoft-Windows-Security-Mitigations/UserMode'] = 1..24
+        $channels['Application'] = @(1000,1001)
+        $channels[$sysmonChannel] = @(7,10)
+        $imageFields += @('ImageLoaded','ModuleName','ModulePath','FaultingModuleName','P4')
+        $hostFields += @('Image','TargetImage','AppName','FaultingApplicationName','P1')
+    }
     $status = [ordered]@{}
     foreach ($channel in $channels.Keys) {
         try {
             $log = Get-WinEvent -ListLog $channel -ErrorAction Stop
             $status[$channel] = [ordered]@{ enabled = $log.IsEnabled; read = $false; matches = 0 }
             $query = @{ LogName = $channel; Id = $channels[$channel]; StartTime = $Start; EndTime = $End }
+            if ($channel -eq 'Application') {
+                $query.ProviderName = @('Application Error','Windows Error Reporting')
+            }
             $selected = [Collections.Generic.List[object]]::new()
             $signed = [Collections.Generic.List[object]]::new()
             $activities = [Collections.Generic.HashSet[guid]]::new()
@@ -160,27 +176,43 @@ function Read-ProtectionEvents([datetime]$Start, [datetime]$End) {
                 Get-WinEvent -FilterHashtable $query -ErrorAction Stop | ForEach-Object {
                     $event = $_
                     $fields = Event-Fields ([xml]$event.ToXml())
-                    $images = @('FileNameBuffer','File Name','ImageName','TargetModName','CallReturnModName' |
+                    $images = @($imageFields |
                         ForEach-Object { Image-Leaf ([string]$fields[$_]) } | Where-Object { $_ -match "^$imeImage$" } |
                         Select-Object -Unique)
-                    $hosts = @('ProcessNameBuffer','Process Name','ProcessPath','AppPath' |
+                    $hosts = @($hostFields |
                         ForEach-Object { Image-Leaf ([string]$fields[$_]) } | Where-Object { $_ -match $gameImage } |
                         Select-Object -Unique)
                     $signature = $channel -eq 'Microsoft-Windows-CodeIntegrity/Operational' -and $event.Id -eq 3089
-                    if ($images.Count -or $hosts.Count -or $signature) {
+                    $pidMatch = $false
+                    if ($GameProcessId -and $channel -ne $sysmonChannel) {
+                        $pidMatch = $GameProcessId -in @('TargetProcessId','FaultingProcessId','ProcessId' |
+                            ForEach-Object { Parse-Address ([string]$fields[$_]) })
+                    }
+                    $matchesTarget = $images.Count -or $hosts.Count -or $pidMatch
+                    if ($channel -eq $sysmonChannel -and $event.Id -eq 7) {
+                        $matchesTarget = $images.Count -and $hosts.Count
+                    }
+                    if ($matchesTarget -or $signature) {
                         $details = [ordered]@{}
                         foreach ($key in 'Status','RequestedPolicy','ValidatedPolicy','Requested Signing Level',
                             'Validated Signing Level','RequiredSignatureLevel','SignatureLevel','TotalSignatureCount',
                             'VerificationError','ProcessId','CallingProcessId','TargetThreadId','CallingThreadId',
-                            'TargetProtect','TargetState','TargetType','TargetModOffset') {
-                            if ($fields[$key] -match '^(?:-?\d+|0x[0-9a-fA-F]+)$') { $details[$key] = $fields[$key] }
+                            'TargetProtect','TargetState','TargetType','TargetModOffset','ExceptionCode',
+                            'FaultingOffset','GrantedAccess','TargetProcessId','SourceProcessId') {
+                            if ($fields[$key] -match '^(?:-?\d+|0x[0-9a-fA-F]+|[0-9a-fA-F]{8})$') {
+                                $details[$key] = $fields[$key]
+                            }
+                        }
+                        if ($channel -eq $sysmonChannel -and $event.Id -eq 10) {
+                            $callerImage = Image-Leaf ([string]$fields['SourceImage'])
+                            if ($callerImage -match '\.exe$') { $details.CallerImage = $callerImage }
                         }
                         $row = [ordered]@{
                             utc = $event.TimeCreated.ToUniversalTime().ToString('o')
                             source = 'protection'; channel = $channel; id = $event.Id; record_id = $event.RecordId
                             activity_id = $event.ActivityId; images = $images; hosts = $hosts; details = $details
                         }
-                        if ($images.Count -or $hosts.Count) {
+                        if ($matchesTarget) {
                             $selected.Add($row)
                             if ($event.ActivityId -and $event.ActivityId -ne [guid]::Empty) {
                                 [void]$activities.Add($event.ActivityId)
@@ -210,6 +242,34 @@ function Parse-Address([string]$Value) {
     if ($Value -match '^\d+$') { return [UInt64]$Value }
     return [UInt64]0
 }
+
+if ($historical) {
+    $start = $At.UtcDateTime.AddSeconds(-$WindowSeconds)
+    $end = $At.UtcDateTime.AddSeconds($WindowSeconds)
+    $protectionLogs = Read-ProtectionEvents $start $end
+    $destination = Join-Path $out ("OxideIme-LoL-Windows-{0:yyyyMMdd-HHmmss}-{1}.jsonl" -f (Get-Date),$PID)
+    $writer = [IO.StreamWriter]::new($destination, $false, $utf8)
+    try {
+        $writer.WriteLine(([ordered]@{
+            source = 'windows_event_history'; format = 1; fault_utc = $At.UtcDateTime.ToString('o')
+            started_utc = $start.ToString('o'); finished_utc = $end.ToString('o')
+            game_pid = $GameProcessId; protection_logs = $protectionLogs
+        } | ConvertTo-Json -Compress -Depth 8))
+        foreach ($row in ($events | Sort-Object { $_['utc'] })) {
+            $writer.WriteLine(($row | ConvertTo-Json -Compress -Depth 8))
+        }
+    } finally { $writer.Dispose() }
+    Write-Output $destination
+    return
+}
+
+$traceName = 'OxideIme-LoL-' + [guid]::NewGuid().ToString('N')
+$scratch = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) $traceName)).FullName
+$providerPath = Join-Path $scratch 'providers.txt'
+$etl = Join-Path $scratch 'trace.etl'
+$faultEtl = Join-Path $scratch 'page-fault.etl'
+$logman = Join-Path $env:WINDIR 'System32\logman.exe'
+$destination = Join-Path $out ("OxideIme-LoL-{0:yyyyMMdd-HHmmss}-{1}.jsonl" -f (Get-Date),$PID)
 
 function Find-ImeFaults {
     $mapped = @{}

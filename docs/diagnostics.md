@@ -99,6 +99,14 @@ stage53 檔案的入口位於可執行、可讀的 `.text`，入口所在的 4 K
 
 收到的 `vgc_2026-11-19_18-21-58.log` 最後修改於 18:43:12。故障時間介乎檔名所示時間與最後修改時間。檔案為二進位格式，未能核對個別事件。可向 Riot 支援提供原始 `vgc` 日誌及 v3 追蹤，請對照 18:24:29.454（UTC+8）的 DLL 入口違規。 [Riot 日誌收集及提交指引](https://support.riotgames.com/en-us/riot/performance/gathering-logs-riot-repair-tool-rrt)
 
+要回查本次故障，可在實測電腦以系統管理員 PowerShell 執行下列指令。從放置新版 `OxideIme-LoL-LoaderTrace.ps1` 的資料夾執行即可。
+
+```powershell
+.\OxideIme-LoL-LoaderTrace.ps1 -At '2026-11-19T18:24:29.454+08:00' -GameProcessId 5352
+```
+
+`-At` 讀取指定時間前後各 30 秒已寫入的 Windows 事件，產生 `OxideIme-LoL-Windows-*.jsonl`。回查涵蓋 Code Integrity、Security Mitigations、WER、應用程式錯誤及電腦原有的 Sysmon。Sysmon 事件 10 記錄哪個程序開啟了遊戲程序，可提供後續檢查的線索。各通道的 `read` 與 `matches` 分別表示能否讀取及有幾筆相關事件。歷史記錄可能已輪替，零筆只能用於描述查詢結果。 [Windows 防護事件](https://learn.microsoft.com/en-us/defender-endpoint/exploit-protection#review-exploit-protection-events-in-windows-event-viewer) · [Microsoft Sysmon 事件](https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon)
+
 ## 多行候選的句號錯位
 
 使用回報的 873 字、7 行候選測試。stage34 的原生 Chromium 多行富文字欄逐字與原文一致。在同版本 Chromium 的 ProseMirror 測試欄，`compositionend` 仍回報原有的五個換行前句號，編輯器的文件模型則把它們移到最後一行。模型結果與回報的錯位完全一致。
