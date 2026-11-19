@@ -1,9 +1,10 @@
 //! 驗證沙盒身分，並沿用已保存的私人剪貼簿轉換權限。
-use super::pipe::{last_error, sid_string, token_information, Handle, Raw};
+use super::pipe::{last_error, own_handle, sid_string, token_information, Raw};
 use crate::win32::{
     registry::{self, HKCU},
     wide,
 };
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::ptr;
 
 #[link(name = "advapi32")]
@@ -38,8 +39,8 @@ impl Drop for Impersonation {
     }
 }
 
-pub(super) fn client_sid(pipe: &Handle) -> Result<Option<String>, String> {
-    if unsafe { ImpersonateNamedPipeClient(pipe.0) } == 0 {
+pub(super) fn client_sid(pipe: &OwnedHandle) -> Result<Option<String>, String> {
+    if unsafe { ImpersonateNamedPipeClient(pipe.as_raw_handle()) } == 0 {
         return Err(last_error());
     }
     let identity = Impersonation;
@@ -47,7 +48,7 @@ pub(super) fn client_sid(pipe: &Handle) -> Result<Option<String>, String> {
     if unsafe { OpenThreadToken(GetCurrentThread(), 8, 1, &mut raw) } == 0 {
         return Err(last_error());
     }
-    let token = Handle::new(raw)?;
+    let token = unsafe { own_handle(raw) }?;
     drop(identity);
     let info = token_information(&token, 31)?; // TokenAppContainerSid
     match info[0] as Raw {

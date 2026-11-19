@@ -6,7 +6,7 @@ use super::Registration;
 use crate::tsf::ffi::{
     self, ComPtr, Guid, HResult, Raw, ReadingUiVtbl, UiElementVtbl, UnknownVtbl,
 };
-use crate::OBJECTS;
+use crate::tsf::OBJECTS;
 
 const GUID: Guid = Guid::new(
     0x93b8a3fa,

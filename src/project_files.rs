@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use std::time::SystemTime;
 
 use crate::tsf::ffi::{self, Guid, HResult, Raw};
-use crate::MODULE;
+use crate::tsf::MODULE;
 
 pub(crate) fn dll_path() -> Result<String, HResult> {
     let module = MODULE.load(Ordering::Relaxed);
@@ -141,7 +141,8 @@ fn configured_data_directory() -> Option<PathBuf> {
 pub(crate) fn configure_user_data(directory: &Path) -> Result<(), String> {
     let (key, _) = unsafe { registry::Key::create(registry::HKCU, DATA_KEY, 0, 2) }
         .map_err(|rc| format!("無法開啟資料目錄設定（{rc}）"))?;
-    key.set_string("DataDirectory", directory.as_os_str())
+    key.set_string(Some("DataDirectory"), directory.as_os_str())
+        .map_err(|rc| format!("無法寫入登錄設定（{rc}）"))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -359,6 +359,39 @@ mod tests {
     use crate::public_data;
 
     #[test]
+    fn cache_retries_the_same_files_after_publication_completes() {
+        let data = crate::tests::fixture_dir("dictionary-publication-cache");
+        let setting = data.join("setting");
+        let dictionaries = data.join("dictionaries");
+        fs::create_dir(&setting).unwrap();
+        fs::create_dir(&dictionaries).unwrap();
+        let path = dictionaries.join(public_data::JYUTPING);
+        let mut cache = public_data::Cache::empty();
+        let mut load = || {
+            cache
+                .get(
+                    &dictionaries,
+                    [public_data::JYUTPING],
+                    "jyutping",
+                    |[text]| Ok(text.to_owned()),
+                )
+                .unwrap()
+        };
+
+        fs::write(&path, "舊").unwrap();
+        let original = load();
+        let writer = writer(&setting).unwrap();
+        fs::write(setting.join(PENDING), b"[]").unwrap();
+        fs::write(&path, "新版").unwrap();
+        assert!(std::sync::Arc::ptr_eq(&original, &load()));
+        drop(writer);
+        assert!(std::sync::Arc::ptr_eq(&original, &load()));
+        fs::remove_file(setting.join(PENDING)).unwrap();
+        assert_eq!(&*load(), "新版");
+        crate::tests::remove_fixture(&data);
+    }
+
+    #[test]
     fn preserves_a_modified_pair_and_advances_successful_baselines() {
         let data = crate::tests::fixture_dir("protected-dictionaries");
         let setting = data.join("setting");

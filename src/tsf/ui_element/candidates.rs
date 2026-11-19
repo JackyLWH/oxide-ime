@@ -7,7 +7,7 @@ use crate::engine::{Session, PAGE_SIZE};
 use crate::tsf::ffi::{
     self, CandidateUiVtbl, ComPtr, ContextFullVtbl, Guid, HResult, Raw, UnknownVtbl,
 };
-use crate::OBJECTS;
+use crate::tsf::OBJECTS;
 
 const ELEMENT_GUID: Guid = Guid::new(
     0x4b8697e4,

@@ -7,8 +7,8 @@ use super::{
     TextService,
 };
 use crate::tsf::ffi::Raw;
+use crate::tsf::MODULE;
 use crate::win32::GetCurrentThreadId;
-use crate::MODULE;
 
 const WH_GETMESSAGE: i32 = 3;
 const WH_MOUSE_LL: i32 = 14;

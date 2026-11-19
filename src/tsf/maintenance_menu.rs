@@ -1,7 +1,5 @@
-//! 「中／英」右鍵選單。維護視窗及更新在宿主之外執行。
-use crate::win32::{wide, GetFocus};
-use std::os::windows::process::CommandExt;
-use std::process::Command;
+//! TSF「中／英」按鈕的右鍵選單與維護程式啟動。
+use crate::win32::{allow_foreground, hidden_command, wide, GetFocus};
 use std::ptr;
 
 use super::ffi::{
@@ -78,7 +76,6 @@ extern "system" {
     fn DestroyMenu(menu: Raw) -> i32;
     fn TrackPopupMenuEx(menu: Raw, flags: u32, x: i32, y: i32, owner: Raw, params: Raw) -> u32;
     fn GetActiveWindow() -> Raw;
-    fn AllowSetForegroundWindow(process_id: u32) -> i32;
 }
 
 pub(super) unsafe fn initialize(menu: Raw) -> HResult {
@@ -201,8 +198,7 @@ fn launch(item: &Item) -> std::io::Result<()> {
     let root = project_files::dll_root().map_err(std::io::Error::other)?;
     let release = diagnostics::RELEASE.trim();
     let executable = project_files::maintenance(&root);
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let child = Command::new(executable)
+    let child = hidden_command(executable)
         .args([
             "--action",
             item.action,
@@ -213,11 +209,8 @@ fn launch(item: &Item) -> std::io::Result<()> {
                 "x64"
             },
         ])
-        .creation_flags(CREATE_NO_WINDOW)
         .spawn()?;
     // 使用者剛從輸入法選單啟動維護工具，交予該程序前景啟用權限。
-    unsafe {
-        AllowSetForegroundWindow(child.id());
-    }
+    allow_foreground(child.id());
     Ok(())
 }

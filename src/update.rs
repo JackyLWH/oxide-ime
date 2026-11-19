@@ -8,9 +8,8 @@ mod s2t;
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::diagnostics::{self, Level};
@@ -18,6 +17,7 @@ use crate::dictionary::Dictionary;
 use crate::public_data;
 
 use crate::simplify::Converter;
+use crate::win32::hidden_command;
 pub(crate) use files::{initialize_baseline, publication_reader};
 use files::{write_atomic, Failure};
 
@@ -50,7 +50,7 @@ impl Download {
     fn get(&self, url: &str) -> Result<String, String> {
         let path = self.folder.join(".download");
         let result = (|| {
-            let output = Command::new(&self.curl)
+            let output = hidden_command(&self.curl)
                 .args([
                     "--disable",
                     "--fail",
@@ -81,7 +81,6 @@ impl Download {
                 .args(["--user-agent", "OxideIme-PublicData/1", "--", url])
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
-                .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
                 .output()
                 .map_err(message)?;
             if !output.status.success() {
@@ -282,6 +281,21 @@ fn status(changed: bool, revision: &str) -> String {
 }
 
 pub(super) fn run(root: &Path, notify: impl FnOnce(&str)) -> Result<(), String> {
+    let result = update_enabled_groups(root, notify);
+    diagnostics::event(
+        if result.is_ok() {
+            diagnostics::Level::Info
+        } else {
+            diagnostics::Level::Error
+        },
+        "update",
+        "run",
+        &[("ok", i64::from(result.is_ok()))],
+    );
+    result
+}
+
+fn update_enabled_groups(root: &Path, notify: impl FnOnce(&str)) -> Result<(), String> {
     type Refresh = fn(&Update<'_>) -> Result<String, Failure>;
     let groups: [(&str, &str, Refresh); 5] = [
         ("opencc", "繁轉簡", opencc),

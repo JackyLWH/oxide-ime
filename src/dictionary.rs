@@ -3,7 +3,7 @@ mod store;
 
 use crate::commands::Command;
 use crate::diagnostics::{self, Level};
-use crate::public_data::CANGJIE;
+use crate::public_data::{CANGJIE, CUSTOM};
 use crate::simplify::Converter;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
@@ -11,7 +11,7 @@ use std::path::Path;
 
 pub(crate) use store::DictionaryStore;
 
-pub(crate) const DICTIONARY_FILES: [&str; 2] = [CANGJIE, "cangjie3_custom.dict.yaml"];
+pub(crate) const DICTIONARY_FILES: [&str; 2] = [CANGJIE, CUSTOM];
 
 #[derive(Debug)]
 struct Entry {

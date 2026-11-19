@@ -1,8 +1,6 @@
 //! 管理登錄控制代碼，並保留呼叫者指定的 x64／x86 登錄檢視。
-use super::wide;
-use std::ffi::c_void;
-use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
+use super::{wide, wide_os};
+use std::ffi::{c_void, OsStr};
 use std::ptr;
 
 type Raw = *mut c_void;
@@ -32,7 +30,7 @@ extern "system" {
         data: Raw,
         size: *mut u32,
     ) -> i32;
-    pub(crate) fn RegSetValueExW(
+    fn RegSetValueExW(
         key: Raw,
         name: *const u16,
         reserved: u32,
@@ -78,12 +76,17 @@ impl Key {
         }
     }
 
-    pub(crate) fn set_string(&self, name: &str, value: &OsStr) -> Result<(), String> {
-        let value = value.encode_wide().chain([0]).collect::<Vec<_>>();
+    pub(crate) fn set_string(
+        &self,
+        name: Option<&str>,
+        value: impl AsRef<OsStr>,
+    ) -> Result<(), i32> {
+        let name = name.map(wide);
+        let value = wide_os(value.as_ref());
         let rc = unsafe {
             RegSetValueExW(
                 self.0,
-                wide(name).as_ptr(),
+                name.as_ref().map_or(ptr::null(), |name| name.as_ptr()),
                 0,
                 1,
                 value.as_ptr().cast(),
@@ -93,7 +96,7 @@ impl Key {
         if rc == 0 {
             Ok(())
         } else {
-            Err(format!("無法寫入登錄設定（{rc}）"))
+            Err(rc)
         }
     }
 

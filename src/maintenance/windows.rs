@@ -2,11 +2,15 @@
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr;
 
-use crate::{tsf::ffi::Raw, win32::wide};
+use crate::{
+    tsf::ffi::Raw,
+    win32::{wide, wide_os},
+};
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -14,18 +18,12 @@ extern "system" {
     fn CreateMutexW(attributes: Raw, initial_owner: i32, name: *const u16) -> Raw;
     fn WaitForSingleObject(handle: Raw, milliseconds: u32) -> u32;
     fn ReleaseMutex(handle: Raw) -> i32;
-    fn CloseHandle(handle: Raw) -> i32;
     fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
 }
 
 #[link(name = "user32")]
 extern "system" {
     fn MessageBoxW(owner: Raw, text: *const u16, caption: *const u16, flags: u32) -> i32;
-    fn AllowSetForegroundWindow(process: u32) -> i32;
-}
-
-pub(super) fn allow_foreground(process: u32) {
-    unsafe { AllowSetForegroundWindow(process) };
 }
 
 pub(super) fn system_directory() -> Result<PathBuf, String> {
@@ -57,16 +55,8 @@ fn message_dialog(message: &str, icon: u32) {
     }
 }
 
-pub(super) struct Handle(pub(super) Raw);
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        unsafe { CloseHandle(self.0) };
-    }
-}
-
 pub(super) struct Lock {
-    handle: Handle,
+    handle: OwnedHandle,
 }
 
 impl Lock {
@@ -83,8 +73,8 @@ impl Lock {
         if raw.is_null() {
             return Err(io::Error::last_os_error().to_string());
         }
-        let handle = Handle(raw);
-        match unsafe { WaitForSingleObject(handle.0, timeout_ms) } {
+        let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+        match unsafe { WaitForSingleObject(handle.as_raw_handle(), timeout_ms) } {
             0 | 0x80 => Ok(Some(Self { handle })),
             0x102 => Ok(None),
             _ => Err(io::Error::last_os_error().to_string()),
@@ -94,21 +84,13 @@ impl Lock {
 
 impl Drop for Lock {
     fn drop(&mut self) {
-        unsafe { ReleaseMutex(self.handle.0) };
+        unsafe { ReleaseMutex(self.handle.as_raw_handle()) };
     }
 }
 
 pub(super) fn publish_initial(stage: &Path, destination: &Path) -> io::Result<()> {
-    let from = stage
-        .as_os_str()
-        .encode_wide()
-        .chain([0])
-        .collect::<Vec<_>>();
-    let to = destination
-        .as_os_str()
-        .encode_wide()
-        .chain([0])
-        .collect::<Vec<_>>();
+    let from = wide_os(stage.as_os_str());
+    let to = wide_os(destination.as_os_str());
     if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 8) } != 0 {
         Ok(())
     } else {
@@ -197,11 +179,7 @@ pub(super) fn clean_binaries(root: &Path, current: &str) -> Result<bool, String>
             if error.kind() == io::ErrorKind::NotFound {
                 continue;
             }
-            let path = path
-                .as_os_str()
-                .encode_wide()
-                .chain([0])
-                .collect::<Vec<_>>();
+            let path = wide_os(path.as_os_str());
             const MOVEFILE_DELAY_UNTIL_REBOOT: u32 = 4;
             if unsafe { MoveFileExW(path.as_ptr(), ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT) } == 0
             {

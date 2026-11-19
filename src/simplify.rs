@@ -41,25 +41,12 @@ pub(crate) fn current() -> Arc<Converter> {
     static EMBEDDED: OnceLock<Arc<Converter>> = OnceLock::new();
     static CACHE: Mutex<Cache<Converter, 2>> = Mutex::new(Cache::empty());
     if let Some(path) = public_data::current_directory() {
-        let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
-        let value = match crate::update::publication_reader(path) {
-            Ok(_guard) => cache.get(
-                [
-                    &path.join(public_data::CHARACTERS),
-                    &path.join(public_data::PHRASES),
-                ],
-                "t2s",
-                |[characters, phrases]| {
-                    let _late_guard = if _guard.is_none() {
-                        crate::update::publication_reader(path)?
-                    } else {
-                        None
-                    };
-                    Converter::new(characters, phrases)
-                },
-            ),
-            Err(_) => cache.saved(),
-        };
+        let value = CACHE.lock().unwrap_or_else(|error| error.into_inner()).get(
+            path,
+            [public_data::CHARACTERS, public_data::PHRASES],
+            "t2s",
+            |[characters, phrases]| Converter::new(characters, phrases),
+        );
         if let Some(value) = value {
             return value;
         }
@@ -87,7 +74,7 @@ impl Converter {
         })
     }
 
-    pub(crate) fn convert(&self, text: &str) -> String {
+    pub(crate) fn convert<'a>(&self, text: &'a str) -> Cow<'a, str> {
         replace_prefixes(text, |rest, first| {
             self.phrases
                 .longest(rest, first)
@@ -101,12 +88,15 @@ impl Converter {
         })
     }
     /// Rime 優先將完整候選當作一個詞查表，保留該詞的所有轉換形式。
-    pub(crate) fn candidate_forms<'a>(&'a self, text: &str) -> impl Iterator<Item = Cow<'a, str>> {
+    pub(crate) fn candidate_forms<'a>(
+        &'a self,
+        text: &'a str,
+    ) -> impl Iterator<Item = Cow<'a, str>> {
         let values = self
             .phrases
             .get(text)
             .or_else(|| self.characters.get(text).map(String::as_str));
-        let converted = values.is_none().then(|| Cow::Owned(self.convert(text)));
+        let converted = values.is_none().then(|| self.convert(text));
         values
             .into_iter()
             .flat_map(str::split_whitespace)
@@ -118,7 +108,7 @@ impl Converter {
 #[cfg(test)]
 mod tests {
     use super::{current, Converter};
-    use std::collections::HashMap;
+    use std::{borrow::Cow, collections::HashMap};
 
     #[test]
     fn converts_characters_phrases_and_preserves_other_text() {
@@ -147,6 +137,13 @@ mod tests {
             ])),
         };
         assert_eq!(converter.convert("甲乙丙🙂甲甲乙甲"), "長笑短一");
-        assert_eq!(converter.convert("未知😀"), "未知😀");
+        assert!(matches!(
+            converter.convert("未知😀"),
+            Cow::Borrowed("未知😀")
+        ));
+        assert_eq!(
+            converter.convert("保留😀甲，中間乙🙂末尾"),
+            "保留😀一，中間二🙂末尾"
+        );
     }
 }

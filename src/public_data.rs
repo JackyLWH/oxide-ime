@@ -82,55 +82,74 @@ impl<T, const N: usize> Cache<T, N> {
 
     pub(crate) fn get(
         &mut self,
-        paths: [&Path; N],
+        directory: &Path,
+        files: [&str; N],
         dataset: &'static str,
         parse: impl FnOnce([&str; N]) -> Result<T, String>,
     ) -> Option<Arc<T>> {
-        let mut versions = std::array::from_fn(|_| None);
-        let mut stamps = || {
-            for (version, path) in versions.iter_mut().zip(paths) {
-                *version = Some(
-                    FileStamp::read(path)
-                        .ok()
-                        .filter(|stamp| stamp.size <= MAX_BYTES)?,
-                );
-            }
-            Some(versions.each_mut().map(|version| version.take().unwrap()))
+        let Some((before, sources)) = self.read_changed(directory, files) else {
+            return self.value.clone();
         };
-        if let Some(before) = stamps().filter(|stamp| self.attempted.as_ref() != Some(stamp)) {
-            let sources = paths.map(std::fs::read_to_string);
-            if sources.iter().all(Result::is_ok) && stamps().as_ref() == Some(&before) {
-                self.attempted = Some(before);
-                let result = parse(
-                    sources
-                        .each_ref()
-                        .map(|value| value.as_ref().unwrap().as_str()),
-                );
-                diagnostics::event(
-                    if result.is_ok() {
-                        Level::Info
-                    } else {
-                        Level::Warning
-                    },
-                    "public_data",
-                    dataset,
-                    &[
-                        ("valid", i64::from(result.is_ok())),
-                        (
-                            "keep_previous",
-                            i64::from(result.is_err() && self.value.is_some()),
-                        ),
-                    ],
-                );
-                if let Ok(value) = result {
-                    self.value = Some(Arc::new(value));
-                }
-            }
+        let result = parse(sources.each_ref().map(String::as_str));
+        self.attempted = Some(before);
+        diagnostics::event(
+            if result.is_ok() {
+                Level::Info
+            } else {
+                Level::Warning
+            },
+            "public_data",
+            dataset,
+            &[
+                ("valid", i64::from(result.is_ok())),
+                (
+                    "keep_previous",
+                    i64::from(result.is_err() && self.value.is_some()),
+                ),
+            ],
+        );
+        if let Ok(value) = result {
+            self.value = Some(Arc::new(value));
         }
-        self.saved()
-    }
-
-    pub(crate) fn saved(&self) -> Option<Arc<T>> {
         self.value.clone()
     }
+
+    fn read_changed(
+        &self,
+        directory: &Path,
+        files: [&str; N],
+    ) -> Option<([FileStamp; N], [String; N])> {
+        let paths = files.map(|name| directory.join(name));
+        let stamps = || {
+            read_array(paths.each_ref(), |path| {
+                FileStamp::read(path)
+                    .ok()
+                    .filter(|stamp| stamp.size <= MAX_BYTES)
+            })
+        };
+        let before = stamps()?;
+        if self.attempted.as_ref() == Some(&before) {
+            return None;
+        }
+
+        let guard = crate::update::publication_reader(directory).ok()?;
+        let sources = read_array(paths.each_ref(), |path| std::fs::read_to_string(path).ok())?;
+        // 首次發佈可能在讀取前後建立鎖檔，此時須取得同一把鎖再核對檔案。
+        let _guard = match guard {
+            Some(guard) => Some(guard),
+            None => crate::update::publication_reader(directory).ok()?,
+        };
+        (stamps()? == before).then_some((before, sources))
+    }
+}
+
+fn read_array<I, T, const N: usize>(
+    inputs: [I; N],
+    mut read: impl FnMut(I) -> Option<T>,
+) -> Option<[T; N]> {
+    let mut values = [const { None }; N];
+    for (slot, input) in values.iter_mut().zip(inputs) {
+        *slot = Some(read(input)?);
+    }
+    Some(values.map(|value| value.expect("已讀取所有檔案")))
 }

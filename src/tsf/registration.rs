@@ -6,7 +6,8 @@ use crate::win32::{
 use std::ptr;
 
 use super::ffi::{self, CategoryMgrVtbl, ComPtr, HResult, ProfileMgrVtbl, Raw, ThreadManagerVtbl};
-use crate::{project_files, CLSID, LANGUAGE, PROFILE};
+use super::{CLSID, LANGUAGE, PROFILE};
+use crate::project_files;
 
 const CLASS_KEY: &str = r"SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}";
 const DESCRIPTION: &str = crate::PRODUCT_NAME;
@@ -27,24 +28,6 @@ fn win32_error(code: i32) -> HResult {
 
 unsafe fn create_key(parent: Raw, path: &str) -> Result<(Key, u32), HResult> {
     Key::create(parent, path, 0, KEY_WRITE_VIEW).map_err(win32_error)
-}
-
-unsafe fn set_string(key: Raw, name: Option<&str>, value: &str) -> Result<(), HResult> {
-    let name = name.map(wide);
-    let value = wide(value);
-    let status = registry::RegSetValueExW(
-        key,
-        name.as_ref().map_or(ptr::null(), |v| v.as_ptr()),
-        0,
-        1,
-        value.as_ptr().cast(),
-        (value.len() * 2) as u32,
-    );
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(win32_error(status))
-    }
 }
 
 struct ComApartment(bool);
@@ -185,15 +168,17 @@ unsafe fn register_class_only(path: &str) -> Result<(), HResult> {
     let mut server_created = false;
     let result = (|| {
         if class_disposition == 1 {
-            set_string(class.0, None, DESCRIPTION)?;
+            class.set_string(None, DESCRIPTION).map_err(win32_error)?;
         }
         let (server, disposition) = create_key(class.0, "InprocServer32")?;
         if disposition != 1 {
             return Err(win32_error(183));
         }
         server_created = true;
-        set_string(server.0, None, path)?;
-        set_string(server.0, Some("ThreadingModel"), "Apartment")
+        server.set_string(None, path).map_err(win32_error)?;
+        server
+            .set_string(Some("ThreadingModel"), "Apartment")
+            .map_err(win32_error)
     })();
     if result.is_err() {
         drop(class);
@@ -220,10 +205,12 @@ unsafe fn register_inner(path: &str) -> Result<(), HResult> {
     let mut profile_registered = false;
     let mut categories_registered = Vec::new();
     let result = (|| {
-        set_string(class.0, None, DESCRIPTION)?;
+        class.set_string(None, DESCRIPTION).map_err(win32_error)?;
         let (server, _) = create_key(class.0, "InprocServer32")?;
-        set_string(server.0, None, path)?;
-        set_string(server.0, Some("ThreadingModel"), "Apartment")?;
+        server.set_string(None, path).map_err(win32_error)?;
+        server
+            .set_string(Some("ThreadingModel"), "Apartment")
+            .map_err(win32_error)?;
 
         let desc: Vec<u16> = DESCRIPTION.encode_utf16().collect();
         let icon: Vec<u16> = path.encode_utf16().collect();

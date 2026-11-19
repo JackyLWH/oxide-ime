@@ -1,5 +1,5 @@
 //! 共用 OpenCC 詞表的 Unicode 前綴比對。
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 pub(crate) struct PhraseTable {
     entries: HashMap<String, String>,
@@ -38,19 +38,32 @@ impl PhraseTable {
 }
 
 /// 逐段替換原文；加入結果的文字不會再送回詞表。
-pub(crate) fn replace_prefixes<'a>(
-    mut text: &str,
-    mut find: impl FnMut(&str, char) -> Option<(usize, &'a str)>,
-) -> String {
-    let mut output = String::with_capacity(text.len());
-    while let Some(ch) = text.chars().next() {
-        if let Some((len, replacement)) = find(text, ch) {
-            output.push_str(replacement);
-            text = &text[len..];
+pub(crate) fn replace_prefixes<'text, 'rule>(
+    text: &'text str,
+    mut find: impl FnMut(&str, char) -> Option<(usize, &'rule str)>,
+) -> Cow<'text, str> {
+    let mut rest = text;
+    let mut output = None;
+    let mut copied_until = 0;
+    while let Some(ch) = rest.chars().next() {
+        let len = if let Some((len, replacement)) = find(rest, ch) {
+            if &rest[..len] != replacement {
+                let start = text.len() - rest.len();
+                let output = output.get_or_insert_with(|| String::with_capacity(text.len()));
+                output.push_str(&text[copied_until..start]);
+                output.push_str(replacement);
+                copied_until = start + len;
+            }
+            len
         } else {
-            output.push(ch);
-            text = &text[ch.len_utf8()..];
-        }
+            ch.len_utf8()
+        };
+        rest = &rest[len..];
     }
-    output
+    if let Some(mut output) = output {
+        output.push_str(&text[copied_until..]);
+        Cow::Owned(output)
+    } else {
+        Cow::Borrowed(text)
+    }
 }

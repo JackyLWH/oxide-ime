@@ -1,6 +1,7 @@
 //! 在同一登入工作階段處理查詢並持有候選快照。
 use std::borrow::Cow;
 use std::collections::VecDeque;
+use std::os::windows::io::OwnedHandle;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,7 +11,7 @@ use super::modes::{ModeAction, ModeStore};
 use super::permissions;
 use super::pipe::{
     client_process, connect, create_pipe, create_stop_event, make_security, open_anchor, pipe_name,
-    project_id, read_all, request_stop, stopped, write_all, Handle, Raw,
+    project_id, read_all, request_stop, stopped, write_all, Raw,
 };
 use super::protocol::{add_text, read_u32, Operation, MAGIC, MAX_BODY, MAX_COUNT, MAX_PREFIX};
 use crate::diagnostics::{self, Level, WarningLimit};
@@ -173,7 +174,7 @@ fn new_snapshot_token() -> Result<u64, String> {
     }
 }
 
-fn handle_client(pipe: Handle, state: Arc<BrokerState>) -> Result<(), String> {
+fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), String> {
     use Operation::*;
 
     let process = client_process(&pipe)?;

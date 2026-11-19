@@ -6,15 +6,15 @@ mod windows;
 
 use std::ffi::OsStr;
 use std::io::Write;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use crate::diagnostics::{self, Level};
-use crate::{broker, project_files, registration};
+use crate::tsf::registration;
+use crate::win32::{allow_foreground, hidden_command};
+use crate::{broker, project_files, update};
 
 const RELEASE: &str = diagnostics::RELEASE.trim_ascii();
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub(super) fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -24,11 +24,11 @@ pub(super) fn run() -> Result<(), String> {
         [command] if command == "--correct-caret" => caret::run(),
         [command] if command == "--update-public" => {
             require_normal_user()?;
-            crate::update_public_data(&root, |_| {})
+            update::run(&root, |_| {})
         }
         [command] if command == "--update-scheduled" => {
             require_normal_user()?;
-            crate::update_public_data(&root, windows::warning_dialog)
+            update::run(&root, windows::warning_dialog)
         }
         [command, csv, words, output] if command == "--rebuild-jyutping" => {
             require_normal_user()?;
@@ -48,8 +48,8 @@ pub(super) fn run() -> Result<(), String> {
             };
             initialise(&root, updates, choose, true)
         }
-        [command] if command == "--release-profile" => crate::change_input_profile(false),
-        [command] if command == "--activate-profile" => crate::change_input_profile(true),
+        [command] if command == "--release-profile" => change_input_profile(false),
+        [command] if command == "--activate-profile" => change_input_profile(true),
         [command]
             if ["--register", "--prepare-upgrade", "--unregister"]
                 .iter()
@@ -76,6 +76,12 @@ pub(super) fn run() -> Result<(), String> {
         }
         _ => Err("無效的維護參數".into()),
     }
+}
+
+fn change_input_profile(activate: bool) -> Result<(), String> {
+    let operation = if activate { "啟用" } else { "釋放" };
+    registration::change_profile(activate)
+        .map_err(|hr| format!("無法{operation}輸入法（0x{:08X}）", hr as u32))
 }
 
 fn require_normal_user() -> Result<(), String> {
@@ -124,18 +130,12 @@ fn initialise(root: &Path, updates: &str, choose: bool, notify: bool) -> Result<
     Ok(())
 }
 
-fn command(program: impl AsRef<OsStr>) -> Command {
-    let mut command = Command::new(program);
-    command.creation_flags(CREATE_NO_WINDOW);
-    command
-}
-
 fn broker_command(root: &Path) -> Command {
-    command(project_files::binaries(root).join(format!("oxide_ime_broker_{RELEASE}.exe")))
+    hidden_command(project_files::binaries(root).join(format!("oxide_ime_broker_{RELEASE}.exe")))
 }
 
 fn spawn_self(argument: &str) -> Result<Child, String> {
-    command(std::env::current_exe().map_err(|error| error.to_string())?)
+    hidden_command(std::env::current_exe().map_err(|error| error.to_string())?)
         .arg(argument)
         .spawn()
         .map_err(|error| error.to_string())
@@ -200,7 +200,7 @@ fn powershell(root: &Path, source: &str, variables: &[(&str, &OsStr)]) -> Result
     // 固定 Windows 內建執行檔及固定命令。已編譯指令碼從管道傳送，路徑只當資料使用。
     let system = windows::system_directory()?;
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let mut child = command(system.join("WindowsPowerShell/v1.0/powershell.exe"))
+    let mut child = hidden_command(system.join("WindowsPowerShell/v1.0/powershell.exe"))
         .args([
             "-NoLogo", "-NoProfile", "-STA", "-NonInteractive", "-Command",
             "$ErrorActionPreference='Stop'; [Console]::InputEncoding=[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); try { & ([scriptblock]::Create([Console]::In.ReadToEnd())) } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }",
@@ -217,7 +217,7 @@ fn powershell(root: &Path, source: &str, variables: &[(&str, &OsStr)]) -> Result
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| error.to_string())?;
-    windows::allow_foreground(child.id());
+    allow_foreground(child.id());
     let input = child
         .stdin
         .take()

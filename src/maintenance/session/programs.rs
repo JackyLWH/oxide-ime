@@ -2,12 +2,12 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde::Deserialize;
 
-use crate::maintenance::windows::Handle;
 use crate::tsf::ffi::Raw;
 use crate::win32::GetForegroundWindow;
 
@@ -54,7 +54,9 @@ impl Process {
         let (key, process) = process_key(pid)?;
         let mut path = vec![0u16; 32768];
         let mut length = path.len() as u32;
-        if unsafe { QueryFullProcessImageNameW(process.0, 0, path.as_mut_ptr(), &mut length) } == 0
+        if unsafe {
+            QueryFullProcessImageNameW(process.as_raw_handle(), 0, path.as_mut_ptr(), &mut length)
+        } == 0
         {
             return None;
         }
@@ -82,14 +84,22 @@ fn foreground_pid() -> Option<u32> {
     }
 }
 
-fn process_key(pid: u32) -> Option<(ProcessKey, Handle)> {
+fn process_key(pid: u32) -> Option<(ProcessKey, OwnedHandle)> {
     let raw = unsafe { OpenProcess(0x1000, 0, pid) }; // PROCESS_QUERY_LIMITED_INFORMATION
     if raw.is_null() {
         return None;
     }
-    let process = Handle(raw);
+    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
     let (mut created, mut exited, mut kernel, mut user) = (0, 0, 0, 0);
-    (unsafe { GetProcessTimes(process.0, &mut created, &mut exited, &mut kernel, &mut user) } != 0)
+    (unsafe {
+        GetProcessTimes(
+            process.as_raw_handle(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+    } != 0)
         .then_some((ProcessKey { pid, created }, process))
 }
 

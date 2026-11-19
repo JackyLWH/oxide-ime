@@ -6,7 +6,7 @@ use super::ffi::{
     self, DisplayAttribute, DisplayAttributeInfoVtbl, EnumDisplayAttributeInfoVtbl, Guid, HResult,
     Raw, UnknownVtbl,
 };
-use crate::OBJECTS;
+use super::OBJECTS;
 
 pub(crate) const INPUT_ATTRIBUTE: Guid = Guid::new(
     0x240e3ecc,

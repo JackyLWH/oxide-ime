@@ -131,7 +131,7 @@ impl Correction {
             return;
         }
         let exe = crate::project_files::maintenance(root);
-        let Ok(mut child) = super::command(exe)
+        let Ok(mut child) = crate::win32::hidden_command(exe)
             .arg("--correct-caret")
             .stdin(Stdio::piped())
             .spawn()

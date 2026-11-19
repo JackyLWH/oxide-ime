@@ -1,5 +1,9 @@
 //! 組字狀態、按鍵及候選，供原生 TSF 與隔離測試共用。
 mod lookup;
+mod options;
+
+use options::SWITCHES;
+pub(crate) use options::{Switch, SwitchView};
 
 use crate::commands::{self, Command, CommandProvider};
 use crate::dictionary::{Dictionary, DictionaryMatch};
@@ -8,13 +12,6 @@ use std::sync::Arc;
 
 pub(crate) const PAGE_SIZE: usize = 2;
 const PREVIEW_LIMIT: usize = 20;
-const SWITCHES: [Switch; 5] = [
-    Switch::LimitChars,
-    Switch::Simplification,
-    Switch::StartupMode,
-    Switch::FullShape,
-    Switch::AsciiPunct,
-];
 const RADICALS: [char; 26] = [
     '日', '月', '金', '木', '水', '火', '土', '竹', '戈', '十', '大', '中', '一', '弓', '人', '心',
     '手', '口', '尸', '廿', '山', '女', '田', '難', '卜', '重',
@@ -34,15 +31,6 @@ pub(crate) fn preview(text: &str) -> String {
         result.push('…');
     }
     result
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Switch {
-    LimitChars,
-    Simplification,
-    StartupMode,
-    FullShape,
-    AsciiPunct,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,13 +94,6 @@ impl Outcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CandidateView {
     pub text: String,
-    pub selected: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SwitchView {
-    pub name: &'static str,
-    pub state: &'static str,
     pub selected: bool,
 }
 
@@ -417,45 +398,6 @@ impl Session {
             .map_or("", |p| p.choices[p.selected])
     }
 
-    pub(crate) fn switch_items(&self) -> Vec<SwitchView> {
-        SWITCHES
-            .into_iter()
-            .enumerate()
-            .map(|(index, option)| {
-                let (name, state) = self.switch_labels(option);
-                SwitchView {
-                    name,
-                    state,
-                    selected: index == self.menu_selected,
-                }
-            })
-            .collect()
-    }
-
-    fn switch_labels(&self, option: Switch) -> (&'static str, &'static str) {
-        match option {
-            Switch::LimitChars => (
-                "字集",
-                if self.limit_chars {
-                    "香港字"
-                } else {
-                    "全字"
-                },
-            ),
-            Switch::Simplification => ("繁簡", if self.simplification { "簡" } else { "繁" }),
-            Switch::StartupMode => (
-                "預設輸入模式",
-                if self.startup_ascii {
-                    "英文"
-                } else {
-                    "中文"
-                },
-            ),
-            Switch::FullShape => ("字形", if self.full_shape { "全角" } else { "半角" }),
-            Switch::AsciiPunct => ("標點", if self.ascii_punct { "．，" } else { "。，" }),
-        }
-    }
-
     pub(crate) fn accepts(&self, key: Key) -> bool {
         if matches!(
             key,
@@ -505,27 +447,7 @@ impl Session {
             return self.toggle_option(index);
         }
         if self.menu_open {
-            return match key {
-                Key::Escape => {
-                    self.menu_open = false;
-                    Outcome::handled(Edit::None)
-                }
-                Key::Previous => {
-                    self.menu_selected = self.menu_selected.saturating_sub(1);
-                    Outcome::handled(Edit::None)
-                }
-                Key::Next => {
-                    self.menu_selected = (self.menu_selected + 1).min(SWITCHES.len() - 1);
-                    Outcome::handled(Edit::None)
-                }
-                Key::Select(index) if index < SWITCHES.len() => {
-                    self.menu_selected = index;
-                    self.toggle_option(SWITCHES[index])
-                }
-                Key::Space | Key::Enter => self.toggle_option(SWITCHES[self.menu_selected]),
-                Key::ToggleMode => self.toggle_ascii(),
-                _ => Outcome::handled(Edit::None),
-            };
+            return self.handle_menu(key);
         }
         match key {
             Key::ToggleMode => self.toggle_ascii(),
@@ -571,14 +493,10 @@ impl Session {
                 self.homophone_frames.pop();
                 self.refresh();
                 self.restore_homophone_selection();
-                if self.raw.is_empty() {
-                    if self.punctuation.is_some() {
-                        Outcome::handled(Edit::Preedit(self.preedit()))
-                    } else {
-                        Outcome::handled(Edit::Cancel)
-                    }
-                } else {
+                if self.is_composing() {
                     Outcome::handled(Edit::Preedit(self.preedit()))
+                } else {
+                    Outcome::handled(Edit::Cancel)
                 }
             }
             Key::Escape => self.cancel_composition(),
@@ -674,22 +592,6 @@ impl Session {
 
     fn selection_changed(&self) -> Outcome {
         if self.raw.is_empty() && self.punctuation.is_some() {
-            Outcome::handled(Edit::Preedit(self.preedit()))
-        } else {
-            Outcome::handled(Edit::None)
-        }
-    }
-
-    fn toggle_option(&mut self, option: Switch) -> Outcome {
-        match option {
-            Switch::LimitChars => self.limit_chars = !self.limit_chars,
-            Switch::Simplification => self.simplification = !self.simplification,
-            Switch::StartupMode => self.startup_ascii = !self.startup_ascii,
-            Switch::FullShape => self.full_shape = !self.full_shape,
-            Switch::AsciiPunct => self.ascii_punct = !self.ascii_punct,
-        }
-        if self.is_composing() && matches!(option, Switch::LimitChars | Switch::Simplification) {
-            self.refresh();
             Outcome::handled(Edit::Preedit(self.preedit()))
         } else {
             Outcome::handled(Edit::None)

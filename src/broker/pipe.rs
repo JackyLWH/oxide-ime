@@ -2,6 +2,7 @@
 use crate::win32::{wide, GetLastError};
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr;
 use std::sync::OnceLock;
@@ -47,41 +48,44 @@ struct Overlapped {
 }
 
 struct OverlappedIo {
-    event: Handle,
+    event: OwnedHandle,
     data: UnsafeCell<Overlapped>,
 }
 
 impl OverlappedIo {
     fn new() -> Result<Self, String> {
-        let event = Handle::new(unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) })?;
+        let event = unsafe { own_handle(CreateEventW(ptr::null(), 1, 0, ptr::null())) }?;
         let data = UnsafeCell::new(Overlapped {
             internal: 0,
             high: 0,
             offset: 0,
             offset_high: 0,
-            event: event.0,
+            event: event.as_raw_handle(),
         });
         Ok(Self { event, data })
     }
 
-    fn complete(&self, pipe: &Handle, pending: bool, timeout: u32) -> Result<usize, String> {
+    fn complete(&self, pipe: &OwnedHandle, pending: bool, timeout: u32) -> Result<usize, String> {
         let mut transferred = 0;
-        if pending && unsafe { WaitForSingleObject(self.event.0, timeout) } != 0 {
+        if pending && unsafe { WaitForSingleObject(self.event.as_raw_handle(), timeout) } != 0 {
             self.cancel(pipe);
             return Err("字庫連線逾時或等待失敗".into());
         }
-        if unsafe { GetOverlappedResult(pipe.0, self.data.get(), &mut transferred, 0) } == 0 {
+        if unsafe {
+            GetOverlappedResult(pipe.as_raw_handle(), self.data.get(), &mut transferred, 0)
+        } == 0
+        {
             return Err(last_error());
         }
         Ok(transferred as usize)
     }
 
-    fn cancel(&self, pipe: &Handle) {
+    fn cancel(&self, pipe: &OwnedHandle) {
         let mut transferred = 0;
         unsafe {
-            CancelIoEx(pipe.0, self.data.get());
+            CancelIoEx(pipe.as_raw_handle(), self.data.get());
             // Windows 完成取消之前仍會存取 OVERLAPPED 及緩衝區。
-            GetOverlappedResult(pipe.0, self.data.get(), &mut transferred, 1);
+            GetOverlappedResult(pipe.as_raw_handle(), self.data.get(), &mut transferred, 1);
         }
     }
 }
@@ -91,7 +95,6 @@ extern "system" {
     fn GetCurrentProcess() -> Raw;
     fn GetCurrentProcessId() -> u32;
     fn ProcessIdToSessionId(pid: u32, session: *mut u32) -> i32;
-    fn CloseHandle(handle: Raw) -> i32;
     fn LocalFree(memory: Raw) -> Raw;
     fn SetLastError(error: u32);
     fn CreateEventW(
@@ -165,23 +168,12 @@ extern "system" {
     ) -> i32;
 }
 
-pub(super) struct Handle(pub(super) Raw);
-
-// HANDLE 在這裏只有一個擁有者；交給工作執行緒後不再由原執行緒使用。
-unsafe impl Send for Handle {}
-
-impl Handle {
-    pub(super) fn new(raw: Raw) -> Result<Self, String> {
-        if raw.is_null() || raw == INVALID {
-            Err(last_error())
-        } else {
-            Ok(Self(raw))
-        }
-    }
-}
-impl Drop for Handle {
-    fn drop(&mut self) {
-        unsafe { CloseHandle(self.0) };
+/// raw 必須是由 Windows 成功傳回且由呼叫者獨佔的 HANDLE，或其失敗值。
+pub(super) unsafe fn own_handle(raw: Raw) -> Result<OwnedHandle, String> {
+    if raw.is_null() || raw == INVALID {
+        Err(last_error())
+    } else {
+        Ok(OwnedHandle::from_raw_handle(raw))
     }
 }
 
@@ -206,24 +198,31 @@ fn win32_error(error: u32) -> String {
     format!("Windows 錯誤 {error}")
 }
 
-fn token() -> Result<Handle, String> {
+fn token() -> Result<OwnedHandle, String> {
     let mut token = ptr::null_mut();
     if unsafe { OpenProcessToken(GetCurrentProcess(), 8, &mut token) } == 0 {
         return Err(last_error());
     }
-    Handle::new(token)
+    unsafe { own_handle(token) }
 }
 
-pub(super) fn token_information(token: &Handle, class: u32) -> Result<Vec<usize>, String> {
+pub(super) fn token_information(token: &OwnedHandle, class: u32) -> Result<Vec<usize>, String> {
     let mut size = 0;
-    unsafe { GetTokenInformation(token.0, class, ptr::null_mut(), 0, &mut size) };
+    unsafe { GetTokenInformation(token.as_raw_handle(), class, ptr::null_mut(), 0, &mut size) };
     if size == 0 || size > 1024 * 1024 {
         return Err(last_error());
     }
     // usize 對齊 TOKEN_USER 和 TOKEN_GROUPS 內的 SID 指標。
     let mut buffer = vec![0usize; (size as usize).div_ceil(std::mem::size_of::<usize>())];
-    if unsafe { GetTokenInformation(token.0, class, buffer.as_mut_ptr().cast(), size, &mut size) }
-        == 0
+    if unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            class,
+            buffer.as_mut_ptr().cast(),
+            size,
+            &mut size,
+        )
+    } == 0
     {
         return Err(last_error());
     }
@@ -284,8 +283,15 @@ pub(crate) fn is_appcontainer() -> Result<bool, String> {
     let token = token()?;
     let mut inside = 0u32;
     let mut size = 0;
-    if unsafe { GetTokenInformation(token.0, 29, (&mut inside as *mut u32).cast(), 4, &mut size) }
-        == 0
+    if unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            29,
+            (&mut inside as *mut u32).cast(),
+            4,
+            &mut size,
+        )
+    } == 0
     {
         return Err(last_error());
     }
@@ -333,7 +339,7 @@ fn deadline_ms(deadline: Instant) -> u32 {
 }
 
 fn transfer_all(
-    pipe: &Handle,
+    pipe: &OwnedHandle,
     length: usize,
     deadline: Instant,
     mut transfer: impl FnMut(usize, u32, *mut Overlapped) -> i32,
@@ -356,14 +362,18 @@ fn transfer_all(
     Ok(())
 }
 
-pub(super) fn read_all(pipe: &Handle, buffer: &mut [u8], deadline: Instant) -> Result<(), String> {
+pub(super) fn read_all(
+    pipe: &OwnedHandle,
+    buffer: &mut [u8],
+    deadline: Instant,
+) -> Result<(), String> {
     transfer_all(
         pipe,
         buffer.len(),
         deadline,
         |offset, size, operation| unsafe {
             ReadFile(
-                pipe.0,
+                pipe.as_raw_handle(),
                 buffer.as_mut_ptr().add(offset).cast(),
                 size,
                 ptr::null_mut(),
@@ -373,14 +383,18 @@ pub(super) fn read_all(pipe: &Handle, buffer: &mut [u8], deadline: Instant) -> R
     )
 }
 
-pub(super) fn write_all(pipe: &Handle, buffer: &[u8], deadline: Instant) -> Result<(), String> {
+pub(super) fn write_all(
+    pipe: &OwnedHandle,
+    buffer: &[u8],
+    deadline: Instant,
+) -> Result<(), String> {
     transfer_all(
         pipe,
         buffer.len(),
         deadline,
         |offset, size, operation| unsafe {
             WriteFile(
-                pipe.0,
+                pipe.as_raw_handle(),
                 buffer.as_ptr().add(offset).cast(),
                 size,
                 ptr::null_mut(),
@@ -423,7 +437,7 @@ fn stop_event_name(root: &Path) -> Result<Vec<u16>, String> {
     Ok(wide(&format!(r"Local\{}-stop", broker_name(root)?)))
 }
 
-pub(super) fn create_stop_event(root: &Path) -> Result<Handle, String> {
+pub(super) fn create_stop_event(root: &Path) -> Result<OwnedHandle, String> {
     let name = stop_event_name(root)?;
     // 同一帳戶的一般程序可停止升權後啟動的字庫服務；低完整性程序不能寫入此事件。
     let security = security_descriptor(&format!(
@@ -443,7 +457,7 @@ pub(super) fn create_stop_event(root: &Path) -> Result<Handle, String> {
     if raw.is_null() {
         return Err(win32_error(error));
     }
-    let event = Handle(raw);
+    let event = unsafe { OwnedHandle::from_raw_handle(raw) };
     if error == ERROR_ALREADY_EXISTS {
         return Err("字庫服務的停止事件已被佔用".into());
     }
@@ -461,8 +475,8 @@ pub(super) fn request_stop(root: &Path) -> Result<(), String> {
             Err(win32_error(error))
         };
     }
-    let event = Handle(raw);
-    if unsafe { SetEvent(event.0) } == 0 {
+    let event = unsafe { OwnedHandle::from_raw_handle(raw) };
+    if unsafe { SetEvent(event.as_raw_handle()) } == 0 {
         return Err(last_error());
     }
     Ok(())
@@ -473,7 +487,7 @@ pub(super) fn create_pipe(
     security: &LocalMemory,
     first: bool,
     retry_until: Option<Instant>,
-) -> Result<Handle, String> {
+) -> Result<OwnedHandle, String> {
     let attributes = SecurityAttributes {
         length: std::mem::size_of::<SecurityAttributes>() as u32,
         descriptor: security.0,
@@ -494,7 +508,7 @@ pub(super) fn create_pipe(
             )
         };
         if raw != INVALID {
-            return Ok(Handle(raw));
+            return unsafe { own_handle(raw) };
         }
         let error = unsafe { GetLastError() };
         if error != ERROR_ACCESS_DENIED
@@ -506,17 +520,17 @@ pub(super) fn create_pipe(
     }
 }
 
-pub(super) fn stopped(event: &Handle) -> Result<bool, String> {
-    match unsafe { WaitForSingleObject(event.0, 0) } {
+pub(super) fn stopped(event: &OwnedHandle) -> Result<bool, String> {
+    match unsafe { WaitForSingleObject(event.as_raw_handle(), 0) } {
         0 => Ok(true),
         WAIT_TIMEOUT => Ok(false),
         _ => Err(last_error()),
     }
 }
 
-pub(super) fn connect(pipe: &Handle, stop: Option<&Handle>) -> Result<bool, String> {
+pub(super) fn connect(pipe: &OwnedHandle, stop: Option<&OwnedHandle>) -> Result<bool, String> {
     let operation = OverlappedIo::new()?;
-    if unsafe { ConnectNamedPipe(pipe.0, operation.data.get()) } != 0 {
+    if unsafe { ConnectNamedPipe(pipe.as_raw_handle(), operation.data.get()) } != 0 {
         return Ok(true);
     }
     match unsafe { GetLastError() } {
@@ -525,7 +539,7 @@ pub(super) fn connect(pipe: &Handle, stop: Option<&Handle>) -> Result<bool, Stri
             let Some(stop) = stop else {
                 return operation.complete(pipe, true, u32::MAX).map(|_| true);
             };
-            let handles = [stop.0, operation.event.0];
+            let handles = [stop.as_raw_handle(), operation.event.as_raw_handle()];
             match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, u32::MAX) } {
                 0 => {
                     operation.cancel(pipe);
@@ -543,15 +557,15 @@ pub(super) fn connect(pipe: &Handle, stop: Option<&Handle>) -> Result<bool, Stri
     }
 }
 
-pub(super) fn server_process(pipe: &Handle) -> Result<u32, String> {
+pub(super) fn server_process(pipe: &OwnedHandle) -> Result<u32, String> {
     let mut pid = 0;
-    if unsafe { GetNamedPipeServerProcessId(pipe.0, &mut pid) } == 0 {
+    if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) } == 0 {
         return Err(last_error());
     }
     Ok(pid)
 }
 
-pub(super) fn open_client(name: &[u16], deadline: Instant) -> Result<Handle, String> {
+pub(super) fn open_client(name: &[u16], deadline: Instant) -> Result<OwnedHandle, String> {
     loop {
         let raw = unsafe {
             CreateFileW(
@@ -565,7 +579,7 @@ pub(super) fn open_client(name: &[u16], deadline: Instant) -> Result<Handle, Str
             )
         };
         if raw != INVALID {
-            return Handle::new(raw);
+            return unsafe { own_handle(raw) };
         }
         if unsafe { GetLastError() } != ERROR_PIPE_BUSY || deadline_ms(deadline) == 0 {
             return Err(last_error());
@@ -574,9 +588,9 @@ pub(super) fn open_client(name: &[u16], deadline: Instant) -> Result<Handle, Str
     }
 }
 
-pub(super) fn open_anchor(name: &[u16]) -> Result<Handle, String> {
-    Handle::new(unsafe {
-        CreateFileW(
+pub(super) fn open_anchor(name: &[u16]) -> Result<OwnedHandle, String> {
+    unsafe {
+        own_handle(CreateFileW(
             name.as_ptr(),
             0x0012_0003,
             0,
@@ -584,16 +598,16 @@ pub(super) fn open_anchor(name: &[u16]) -> Result<Handle, String> {
             3,
             0,
             ptr::null_mut(),
-        )
-    })
+        ))
+    }
 }
 
-pub(super) fn client_process(pipe: &Handle) -> Result<u32, String> {
+pub(super) fn client_process(pipe: &OwnedHandle) -> Result<u32, String> {
     let mut client_session = 0;
     let mut server_session = 0;
     let mut client_process = 0;
-    if unsafe { GetNamedPipeClientSessionId(pipe.0, &mut client_session) } == 0
-        || unsafe { GetNamedPipeClientProcessId(pipe.0, &mut client_process) } == 0
+    if unsafe { GetNamedPipeClientSessionId(pipe.as_raw_handle(), &mut client_session) } == 0
+        || unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut client_process) } == 0
         || unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut server_session) } == 0
         || client_session != server_session
     {

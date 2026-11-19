@@ -110,7 +110,8 @@ pub(crate) fn current() -> Arc<Data> {
     public_data::current_directory()
         .and_then(|path| {
             CACHE.lock().unwrap_or_else(|error| error.into_inner()).get(
-                [&path.join(public_data::JYUTPING)],
+                path,
+                [public_data::JYUTPING],
                 "jyutping",
                 |[source]| Data::from_json(source),
             )

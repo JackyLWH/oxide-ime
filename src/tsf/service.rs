@@ -21,10 +21,11 @@ use super::ffi::{
 };
 use super::language_bar::LanguageBar;
 use super::ui_element::{Callbacks as UiCallbacks, CandidateUi, ToastUi};
+use super::{MODULE, OBJECTS};
 use crate::diagnostics::{self, Level};
 use crate::dictionary::{Dictionary, DictionaryStore};
 use crate::engine::{Key, Session};
-use crate::{project_files, MODULE, OBJECTS};
+use crate::project_files;
 use input::{
     cancel_pending, observe_key_down, perform_key, session_for_keys, synchronize_modes,
     window_event, DeferredInput,

@@ -7,7 +7,8 @@ use crate::tsf::ffi::{
     self, ClassFactoryVtbl, ContextVtbl, EditSessionVtbl, Guid, HResult, InsertAtSelectionVtbl,
     KeyEventSinkVtbl, KeyStrokeMgrVtbl, Raw, TextInputProcessorVtbl, UnknownVtbl,
 };
-use crate::{DllCanUnloadNow, DllGetClassObject, CLSID};
+use crate::tsf::CLSID;
+use crate::{DllCanUnloadNow, DllGetClassObject};
 
 #[link(name = "user32")]
 extern "system" {

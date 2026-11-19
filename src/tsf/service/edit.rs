@@ -11,11 +11,11 @@ use super::input::{discard_pending_preedit, finish_pending_preedit, is_pending_p
 use super::{processor_add_ref, processor_release, scintilla, TextService};
 use crate::diagnostics::{self, Level, WarningLimit};
 use crate::engine::Edit;
+use crate::tsf::OBJECTS;
 use crate::tsf::{
     composition,
     ffi::{self, ContextVtbl, EditSessionVtbl, Guid, HResult, Raw, Rect, UnknownVtbl},
 };
-use crate::OBJECTS;
 
 #[repr(C)]
 struct EditSession {

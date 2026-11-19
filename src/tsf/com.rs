@@ -4,8 +4,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::ffi::{self, ClassFactoryVtbl, Guid, HResult, Raw, UnknownVtbl};
-use super::service;
-use crate::OBJECTS;
+use super::{service, OBJECTS};
 
 #[repr(C)]
 struct Factory {

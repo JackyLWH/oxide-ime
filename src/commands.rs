@@ -1,12 +1,12 @@
 //! 動態命令；剪貼簿只由目前宿主以 Windows 權限讀取，永不透過字庫服務讀取。
 use crate::conversion::{replace_prefixes, PhraseTable};
-use std::collections::HashMap;
 #[cfg(not(feature = "integration-fixtures"))]
 use std::ffi::c_void;
 #[cfg(not(feature = "integration-fixtures"))]
 use std::ptr;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
+use std::{borrow::Cow, collections::HashMap};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Command {
@@ -56,7 +56,10 @@ impl ClipboardSnapshot {
 
     pub(crate) fn simplified(&self, converter: &crate::simplify::Converter) -> Arc<str> {
         self.simplified
-            .get_or_init(|| converter.convert(&self.raw).into())
+            .get_or_init(|| match converter.convert(&self.raw) {
+                Cow::Borrowed(_) => self.raw.clone(),
+                Cow::Owned(converted) => converted.into(),
+            })
             .clone()
     }
 }
@@ -203,12 +206,12 @@ fn read_clipboard() -> Option<String> {
 struct Converter {
     custom: PhraseTable,
     phrases: PhraseTable,
-    characters: PhraseTable,
+    characters: HashMap<String, String>,
 }
 
 impl Converter {
     fn parse([custom, phrases, characters]: [&str; 3]) -> Result<Self, String> {
-        fn table(source: &str, single: bool) -> Result<PhraseTable, String> {
+        fn table(source: &str, single: bool) -> Result<HashMap<String, String>, String> {
             let entries: HashMap<String, String> =
                 serde_json::from_str(source.trim_start_matches('\u{feff}'))
                     .map_err(|error| error.to_string())?;
@@ -221,23 +224,25 @@ impl Converter {
             }) {
                 return Err("簡轉繁 JSON 有無效詞條".into());
             }
-            Ok(PhraseTable::new(entries))
+            Ok(entries)
         }
         Ok(Self {
-            custom: table(custom, false)?,
-            phrases: table(phrases, false)?,
+            custom: PhraseTable::new(table(custom, false)?),
+            phrases: PhraseTable::new(table(phrases, false)?),
             characters: table(characters, true)?,
         })
     }
 
-    fn convert(&self, text: &str) -> String {
+    fn convert<'a>(&self, text: &'a str) -> Cow<'a, str> {
         replace_prefixes(text, |rest, first| {
             self.custom
                 .longest(rest, first)
                 .or_else(|| self.phrases.longest(rest, first))
                 .or_else(|| {
                     let len = first.len_utf8();
-                    self.characters.get(&rest[..len]).map(|value| (len, value))
+                    self.characters
+                        .get(&rest[..len])
+                        .map(|value| (len, value.as_str()))
                 })
         })
     }
@@ -246,17 +251,16 @@ impl Converter {
 fn converter() -> Option<Arc<Converter>> {
     use crate::public_data::{self, Cache};
     static CACHE: Mutex<Cache<Converter, 3>> = Mutex::new(Cache::empty());
-    let dir = public_data::current_directory()?;
-    let paths = public_data::S2T.map(|name| dir.join(name));
     CACHE.lock().unwrap_or_else(|error| error.into_inner()).get(
-        paths.each_ref().map(|path| path.as_path()),
+        public_data::current_directory()?,
+        public_data::S2T,
         "s2t",
         Converter::parse,
     )
 }
 
 pub(crate) fn convert_clipboard_text(text: &str) -> Option<String> {
-    converter().map(|rules| rules.convert(text))
+    converter().map(|rules| rules.convert(text).into_owned())
 }
 
 #[cfg(test)]
@@ -275,5 +279,9 @@ mod tests {
             converter.convert("甲乙丙甲乙甲保留🙂\n"),
             "自訂丙自訂一保留🙂\n"
         );
+        assert!(matches!(
+            converter.convert("保留🙂\n"),
+            std::borrow::Cow::Borrowed("保留🙂\n")
+        ));
     }
 }

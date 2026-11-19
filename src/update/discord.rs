@@ -2,12 +2,11 @@
 use std::ffi::c_void;
 use std::fs;
 use std::io::{self, Write};
-use std::os::windows::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::ptr;
 
-use crate::win32::{wide, LocalTime};
+use crate::win32::{hidden_command, wide, LocalTime};
 
 use super::files::write_atomic;
 use super::message;
@@ -142,7 +141,7 @@ fn request(curl: &Path, url: &str, body: &str) -> Result<(), String> {
     // URL 由標準輸入傳入，避免將 Webhook 密鑰放入子程序命令列或錯誤紀錄。
     let data = body.replace('\\', "\\\\").replace('"', "\\\"");
     let config = format!("url = \"{url}?wait=true\"\ndata-binary = \"{data}\"\n");
-    let mut child = Command::new(curl)
+    let mut child = hidden_command(curl)
         .args([
             "--disable",
             "--config",
@@ -167,7 +166,6 @@ fn request(curl: &Path, url: &str, body: &str) -> Result<(), String> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .spawn()
         .map_err(|_| "無法啟動 HTTPS 通知")?;
     let written = child

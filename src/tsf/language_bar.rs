@@ -16,7 +16,7 @@ use super::gdi::{
     CreateFontW, DeleteObject, Dib, DrawTextW, GdiFlush, SelectObject, SetBkMode, SetTextColor,
     Surface,
 };
-use crate::{CLSID, OBJECTS};
+use super::{CLSID, OBJECTS};
 use mode_notification::{ModeNotification, MODE_CHANGED};
 
 const MODE_FACE: &str = "Microsoft YaHei";
@@ -338,7 +338,7 @@ unsafe extern "system" fn on_click(
         return ffi::S_OK;
     }
     match click {
-        1 => super::maintenance::popup(point, (*button).thread_manager), // TF_LBI_CLK_RIGHT
+        1 => super::maintenance_menu::popup(point, (*button).thread_manager), // TF_LBI_CLK_RIGHT
         2 => {
             ((*button).toggle)((*button).owner);
             ffi::S_OK
@@ -347,10 +347,10 @@ unsafe extern "system" fn on_click(
     }
 }
 unsafe extern "system" fn init_menu(_this: Raw, menu: Raw) -> HResult {
-    super::maintenance::initialize(menu)
+    super::maintenance_menu::initialize(menu)
 }
 unsafe extern "system" fn menu_select(_this: Raw, id: u32) -> HResult {
-    super::maintenance::select(id)
+    super::maintenance_menu::select(id)
 }
 unsafe extern "system" fn get_tooltip(_this: Raw, result: *mut Raw) -> HResult {
     ffi::write_bstr("Oxide IME　左鍵切換中英，右鍵開啟選單", result)
