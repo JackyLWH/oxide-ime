@@ -53,6 +53,22 @@ stage52 的正式安裝版可在進入對戰前選擇 **中／英 → 監察 LoL
 
 要調查首次載入，請從系統管理員 PowerShell 執行進階追蹤腳本，再進入練習模式開啟聊天。可加 `-Seconds 120` 延長追蹤，或以 `-OutputDirectory` 指定儲存位置。出現問題後可回到追蹤視窗按 Enter 結束。腳本會查閱同一段時間的 Code Integrity、Security Mitigations 及 WER 記錄，輸出匹配的檔名、事件編號及數值欄位。`protection_logs` 表示各通道能否讀取及匹配數，`source=protection` 是匹配事件。零筆代表在該段時間的可讀通道中未找到相符事件。 [LoL 進階追蹤工具](../tools/diagnostics/OxideIme-LoL-LoaderTrace.ps1) · [Windows 防護事件](https://learn.microsoft.com/en-us/defender-endpoint/exploit-protection#review-exploit-protection-events-in-windows-event-viewer)
 
+### 首次載入的入口頁面
+
+Stage49 與 stage52 的實體機追蹤均在各自的 PE 入口出現存取違規。可用 `OxideIme-LoL-EntryProbe.exe` 在同一段追蹤取樣已登錄 x64 DLL 入口頁面的狀態。工具只執行 Windows 事件追蹤及頁面屬性查詢。Windows 拒絕查詢時會記錄錯誤碼。
+
+1. 將工具放在有寫入權限的資料夾，從該處開啟系統管理員 PowerShell。選取 Oxide IME 後執行下列命令。
+
+   ```powershell
+   .\OxideIme-LoL-EntryProbe.exe 120 | Tee-Object -FilePath .\OxideIme-LoL-Entry.jsonl
+   ```
+
+2. 看到 `"kind":"ready"` 後進入練習模式，首次開啟聊天並嘗試打字。等候追蹤完成後，保留 `OxideIme-LoL-Entry.jsonl`。
+
+以 `attempt` 對照載入、頁面取樣、故障及卸載的 `filetime`。`page` 每列收合連續相同的取樣結果。取樣時間應在載入和卸載之間，並核對 `same_allocation` 是否為 `true`，以及 `type` 是否為 `16777216`（`MEM_IMAGE`）。`protect` 的 `32` 代表可執行、可讀，`2` 代表唯讀。取樣間隔設為 15 毫秒，實際最大間隔記在 `max_gap_100ns`。只在故障兩側都取得足夠接近的同一映射樣本時，才以它們判斷當時可能的頁面狀態。 [Windows 頁面屬性查詢](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualqueryex)
+
+可從專案根目錄執行 `.\tools\diagnostics\build-entry-probe.ps1` 重建工具。需要現有的 x64 MSVC 建置工具和 Windows SDK。
+
 LoL 追蹤顯示，遊戲要求自行繪製輸入法介面。stage50 把中英、繁簡、粵拼／倉頡等狀態文字經標準閱讀提示介面交予宿主。遊戲的顯示效果由宿主決定。詳見 [Microsoft TSF UI-less 模式](https://learn.microsoft.com/en-us/windows/win32/tsf/uiless-mode-overview)。
 
 ## 多行候選的句號錯位
