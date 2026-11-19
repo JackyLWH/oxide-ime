@@ -7,7 +7,6 @@
 | `scripts/` | 開發建置、註冊及診斷腳本。`setup.iss` 管理安裝、升級及解除安裝。 |
 | `assets/` | 編譯用圖示、COM 匯出定義、事件資訊清單、中大常用字排名來源及所有初始字庫範本。 |
 | `data/` | 開發用資料，初始結構等同 `%LOCALAPPDATA%\OxideIME\data\`。 |
-| `tools/` | Windows／LoL 診斷工具原始碼。 |
 | `tests/` | Windows、AppContainer 及 RIME 的隔離測試和樣本。 |
 | `licenses/` | 安裝程式原樣加入 `C:\Program Files\OxideIME\licenses\` 的授權與來源說明。 |
 | `outputs/` | 正式發佈的 DLL、字庫服務、開發用維護程式及安裝包。 |
@@ -47,7 +46,7 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline
 | `src/maintenance/dialogs.ps1` | 選擇資料目錄、更新項目、匯出日誌及設定指定程式的視窗。 |
 | `src/maintenance/registration.ps1` | 安裝、升級及解除安裝的 Windows 系統登錄和事件通道設定。 |
 | `tests/tsf_xaml_test.ps1`、`tests/tsf_x86_test.ps1` | x64／x86 XAML 宿主測試與 x86 獨立 COM 登錄測試。 |
-| `tools/diagnostics/` 中的兩個 LoL 追蹤腳本及 `build-entry-probe.ps1` | LoL 入口及系統事件診斷，留作開發排查。 |
+| `scripts/diagnostics/` 中的兩個 LoL 追蹤腳本及 `build-entry-probe.ps1` | LoL 入口及系統事件診斷，留作開發排查。 |
 
 原本的獨立 LoL 復原執行檔、安裝管理腳本和公用更新排程腳本已由 Maintenance 接管。Inno Setup 執行受保護的 Maintenance 做 x64／x86 註冊及清理。使用者資料初始化和背景更新由登入者以一般權限執行。自訂資料路徑用 `HKCU\Software\OxideIME\DataDirectory` 定位。從開發目錄執行時，讀取的詞庫、更新設定和套用的公用更新都位於專案的 `data/`。
 

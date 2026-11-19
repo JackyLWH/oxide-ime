@@ -57,7 +57,7 @@ stage52 曾在手動重啟時留下舊服務。新程序建立命名管道收到
 
 此前追蹤依序錄得對戰程序載入已登錄的 DLL、DLL 的 PE 入口指令發生存取違規，以及 DLL 隨即卸載。當時 TSF 尚未啟用輸入服務。stage52、stage53 的監察以 Windows ETW 比對這組事件。 [ETW 載入及卸載事件](https://learn.microsoft.com/en-us/windows/win32/etw/image-load) · [ETW 存取違規事件](https://learn.microsoft.com/en-us/windows/win32/etw/pagefault-typegroup1)
 
-要調查首次載入，請從系統管理員 PowerShell 執行進階追蹤腳本，再進入練習模式開啟聊天。可加 `-Seconds 120` 延長追蹤，或以 `-OutputDirectory` 指定儲存位置。出現問題後可回到追蹤視窗按 Enter 結束。腳本會查閱同一段時間的 Code Integrity、Security Mitigations 及 WER 記錄，輸出匹配的檔名、事件編號及數值欄位。`protection_logs` 表示各通道能否讀取及匹配數，`source=protection` 是匹配事件。零筆代表在該段時間的可讀通道中未找到相符事件。 [LoL 進階追蹤工具](../tools/diagnostics/OxideIme-LoL-LoaderTrace.ps1) · [Windows 防護事件](https://learn.microsoft.com/en-us/defender-endpoint/exploit-protection#review-exploit-protection-events-in-windows-event-viewer)
+要調查首次載入，請從系統管理員 PowerShell 執行進階追蹤腳本，再進入練習模式開啟聊天。可加 `-Seconds 120` 延長追蹤，或以 `-OutputDirectory` 指定儲存位置。出現問題後可回到追蹤視窗按 Enter 結束。腳本會查閱同一段時間的 Code Integrity、Security Mitigations 及 WER 記錄，輸出匹配的檔名、事件編號及數值欄位。`protection_logs` 表示各通道能否讀取及匹配數，`source=protection` 是匹配事件。零筆代表在該段時間的可讀通道中未找到相符事件。 [LoL 進階追蹤工具](../scripts/diagnostics/OxideIme-LoL-LoaderTrace.ps1) · [Windows 防護事件](https://learn.microsoft.com/en-us/defender-endpoint/exploit-protection#review-exploit-protection-events-in-windows-event-viewer)
 
 ### 首次載入的入口頁面
 
@@ -75,7 +75,7 @@ Stage49 與 stage52 的實體機追蹤均在各自的 PE 入口出現存取違�
 
 以 `attempt` 對照載入、頁面取樣、故障及卸載的 `filetime`。`page` 每列收合連續相同的取樣結果。取樣時間應在載入和卸載之間，並核對 `same_allocation` 是否為 `true`，以及 `type` 是否為 `16777216`（`MEM_IMAGE`）。`protect` 的 `32` 代表可執行、可讀，`4` 代表可讀寫而不可執行，`2` 代表唯讀。取樣間隔設為 15 毫秒，實際最大間隔記在 `max_gap_100ns`。只在故障兩側都取得足夠接近的同一映射樣本時，才以它們判斷當時可能的頁面狀態。 [Windows 頁面屬性查詢](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualqueryex) · [Windows 記憶體保護常數](https://learn.microsoft.com/en-us/windows/win32/memory/memory-protection-constants)
 
-可從專案根目錄執行 `.\tools\diagnostics\build-entry-probe.ps1` 重建工具。需要現有的 x64 MSVC 建置工具和 Windows SDK。
+可從專案根目錄執行 `.\scripts\diagnostics\build-entry-probe.ps1` 重建工具。需要現有的 x64 MSVC 建置工具和 Windows SDK。
 
 LoL 追蹤顯示，遊戲要求自行繪製輸入法介面。stage50 把中英、繁簡、粵拼／倉頡等狀態文字經標準閱讀提示介面交予宿主。遊戲的顯示效果由宿主決定。詳見 [Microsoft TSF UI-less 模式](https://learn.microsoft.com/en-us/windows/win32/tsf/uiless-mode-overview)。
 
