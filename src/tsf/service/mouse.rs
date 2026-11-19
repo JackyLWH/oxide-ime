@@ -2,7 +2,10 @@
 use std::sync::atomic::Ordering;
 use std::{cell::Cell, ptr};
 
-use super::{cancel_from_click, TextService, DISMISS_MENU};
+use super::{
+    input::{cancel_from_click, DISMISS_MENU},
+    TextService,
+};
 use crate::tsf::ffi::Raw;
 use crate::win32::GetCurrentThreadId;
 use crate::MODULE;

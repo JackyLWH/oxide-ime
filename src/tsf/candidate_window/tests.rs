@@ -1,5 +1,7 @@
 use super::paint::{render_surface, COLOR_BACKGROUND, COLOR_BORDER, COLOR_HIGHLIGHT};
+use super::placement::fit_to_monitor;
 use super::*;
+use crate::tsf::font;
 use crate::tsf::gdi::GdiFlush;
 use crate::win32::GetCurrentThreadId;
 #[repr(C)]

@@ -270,7 +270,7 @@ fn converter() -> Option<Arc<Converter>> {
             FileStamp::read(&paths[1]).ok()?,
         ];
         if cache.stamp.as_ref() == Some(&before) {
-            return cache.current.clone().map(|value| (before, value));
+            return None;
         }
         let custom = std::fs::read_to_string(&paths[0]).ok()?;
         let standard = std::fs::read_to_string(&paths[1]).ok()?;

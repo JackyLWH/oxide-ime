@@ -1,4 +1,5 @@
 //! 依原 RIME 的 OpenCC t2s 詞表，使用最長詞優先的繁轉簡。
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -88,16 +89,17 @@ impl Converter {
         })
     }
     /// Rime 優先將完整候選當作一個詞查表，保留該詞的所有轉換形式。
-    pub(crate) fn candidate_forms(&self, text: &str) -> Vec<String> {
-        if let Some(values) = self
+    pub(crate) fn candidate_forms<'a>(&'a self, text: &str) -> impl Iterator<Item = Cow<'a, str>> {
+        let values = self
             .phrases
             .get(text)
-            .or_else(|| self.characters.get(text).map(String::as_str))
-        {
-            values.split_whitespace().map(str::to_owned).collect()
-        } else {
-            vec![self.convert(text)]
-        }
+            .or_else(|| self.characters.get(text).map(String::as_str));
+        let converted = values.is_none().then(|| Cow::Owned(self.convert(text)));
+        values
+            .into_iter()
+            .flat_map(str::split_whitespace)
+            .map(Cow::Borrowed)
+            .chain(converted)
     }
 }
 
@@ -112,7 +114,10 @@ mod tests {
             current().convert("頭髮與發展、老態龍鍾 😀\n繁體"),
             "头发与发展、老态龙钟 😀\n繁体"
         );
-        assert_eq!(current().candidate_forms("钁"), ["镢", "䦆"]);
+        assert_eq!(
+            current().candidate_forms("钁").collect::<Vec<_>>(),
+            ["镢", "䦆"]
+        );
     }
 
     #[test]

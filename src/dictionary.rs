@@ -152,12 +152,8 @@ impl Dictionary {
                     continue;
                 }
                 if let Some(converter) = converter {
-                    for (form, text) in converter
-                        .candidate_forms(&entry.text)
-                        .into_iter()
-                        .enumerate()
-                    {
-                        if seen.insert(Cow::Owned(text)) {
+                    for (form, text) in converter.candidate_forms(&entry.text).enumerate() {
+                        if seen.insert(text) {
                             result.push(DictionaryMatch { entry: index, form });
                         }
                     }
@@ -172,27 +168,21 @@ impl Dictionary {
         result
     }
 
-    fn render(&self, item: DictionaryMatch, converter: Option<&Converter>) -> Cow<'_, str> {
+    pub(crate) fn text<'a>(
+        &'a self,
+        item: DictionaryMatch,
+        converter: Option<&'a Converter>,
+    ) -> Cow<'a, str> {
         let text = self.entries[item.entry].text.as_str();
-        if let Some(converter) = converter {
-            Cow::Owned(
-                converter
-                    .candidate_forms(text)
-                    .into_iter()
-                    .nth(item.form)
-                    .expect("候選轉換索引無效"),
-            )
+        let rendered = if let Some(converter) = converter {
+            converter
+                .candidate_forms(text)
+                .nth(item.form)
+                .expect("候選轉換索引無效")
         } else {
             Cow::Borrowed(text)
-        }
-    }
-
-    pub(crate) fn text(
-        &self,
-        item: DictionaryMatch,
-        converter: Option<&Converter>,
-    ) -> Cow<'_, str> {
-        decode_dictionary_text(self.render(item, converter))
+        };
+        decode_dictionary_text(rendered)
     }
 
     pub(crate) fn original(&self, item: DictionaryMatch) -> Cow<'_, str> {

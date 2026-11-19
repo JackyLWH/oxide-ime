@@ -103,12 +103,13 @@ impl Session {
             (Match::Homophone { original, .. }, Some(source)) => original.as_ref() == source,
             (Match::Generated { text, .. }, Some(source)) => text.as_ref() == source,
             (Match::Remote { preview: value, .. }, Some(source)) => {
-                let forms = if self.simplification {
-                    self.converter.candidate_forms(source)
+                if let Some(converter) = self.converter() {
+                    converter
+                        .candidate_forms(source)
+                        .any(|form| preview(&form) == value.as_ref())
                 } else {
-                    vec![source.to_owned()]
-                };
-                forms.iter().any(|form| preview(form) == value.as_ref())
+                    preview(source) == value.as_ref()
+                }
             }
         };
         self.selected = if original.is_none() {
@@ -134,8 +135,9 @@ impl Session {
     }
 
     fn phonetic_matches(&self, entries: Vec<(String, String)>) -> Vec<Match> {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::<Arc<str>>::new();
         let mut result = Vec::new();
+        let converter = self.converter();
         for (original, comment) in entries {
             if original == "「輸入錯誤」" && comment.is_empty() {
                 continue;
@@ -143,21 +145,31 @@ impl Session {
             if self.limit_chars && !allowed_text(&original) {
                 continue;
             }
-            let forms = if self.simplification {
-                self.converter.candidate_forms(&original)
-            } else {
-                vec![original.clone()]
-            };
             let original: Arc<str> = Arc::from(original);
             let comment: Arc<str> = Arc::from(comment);
+            let forms = converter
+                .into_iter()
+                .flat_map(|converter| converter.candidate_forms(&original))
+                .chain(
+                    converter
+                        .is_none()
+                        .then_some(Cow::Borrowed(original.as_ref())),
+                );
             for text in forms {
-                if seen.insert(text.clone()) {
-                    result.push(Match::Homophone {
-                        original: original.clone(),
-                        text: Arc::from(text),
-                        comment: comment.clone(),
-                    });
+                if seen.contains(text.as_ref()) {
+                    continue;
                 }
+                let text = if converter.is_some() {
+                    Arc::from(text.as_ref())
+                } else {
+                    original.clone()
+                };
+                seen.insert(text.clone());
+                result.push(Match::Homophone {
+                    original: original.clone(),
+                    text,
+                    comment: comment.clone(),
+                });
             }
         }
         result

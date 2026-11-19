@@ -7,10 +7,8 @@ use std::sync::{
 };
 use std::time::Instant;
 
-use super::{
-    discard_pending_preedit, finish_pending_preedit, is_pending_preedit, processor_add_ref,
-    processor_release, scintilla, TextService,
-};
+use super::input::{discard_pending_preedit, finish_pending_preedit, is_pending_preedit};
+use super::{processor_add_ref, processor_release, scintilla, TextService};
 use crate::diagnostics::{self, Level, WarningLimit};
 use crate::engine::Edit;
 use crate::tsf::{
@@ -34,22 +32,14 @@ struct EditSession {
 
 pub(super) enum Preedit {
     Applied(Option<Rect>),
-    Retry(u32),
+    Retry(u32, Edit),
     Failed,
 }
 
 struct Attempt {
     invoked: Option<Result<Option<Rect>, HResult>>,
-    request_hr: HResult,
-    session_hr: HResult,
-}
-
-impl Attempt {
-    fn retry_preedit(&self) -> bool {
-        self.invoked.is_none()
-            && (matches!(self.request_hr, ffi::E_UNEXPECTED | ffi::TF_E_SYNCHRONOUS)
-                || matches!(self.session_hr, ffi::TF_S_ASYNC | ffi::TF_E_SYNCHRONOUS))
-    }
+    retry: Option<Edit>,
+    queued: bool,
 }
 
 static EDIT_ID: AtomicU32 = AtomicU32::new(1);
@@ -200,9 +190,9 @@ pub(super) unsafe fn request_preedit(
     }
     let id = EDIT_ID.fetch_add(1, Ordering::Relaxed);
     let attempt = submit(service, context, edit, id, false);
-    match attempt.invoked {
-        Some(Ok(anchor)) => Preedit::Applied(anchor),
-        _ if attempt.retry_preedit() => Preedit::Retry(id),
+    match (attempt.invoked, attempt.retry) {
+        (Some(Ok(anchor)), _) => Preedit::Applied(anchor),
+        (None, Some(edit)) => Preedit::Retry(id, edit),
         _ => Preedit::Failed,
     }
 }
@@ -214,10 +204,9 @@ pub(super) unsafe fn retry_preedit(
     trace_id: u32,
 ) -> bool {
     let attempt = submit(service, context, edit, trace_id, true);
-    match attempt.invoked {
-        Some(result) => result.is_ok(),
-        None => attempt.request_hr >= 0 && attempt.session_hr == ffi::TF_S_ASYNC,
-    }
+    attempt
+        .invoked
+        .map_or(attempt.queued, |result| result.is_ok())
 }
 
 unsafe fn submit(
@@ -275,6 +264,12 @@ unsafe fn submit(
     let queued = deferred && hr >= 0 && session_hr == ffi::TF_S_ASYNC;
     // 宿主意外延後同步要求時，丟棄舊回呼，只接受明確排程的非同步重試。
     (*session).may_run = queued && invoked.is_none();
+    let retry = (!deferred
+        && invoked.is_none()
+        && matches!((*session).edit, Edit::Preedit(_))
+        && (matches!(hr, ffi::E_UNEXPECTED | ffi::TF_E_SYNCHRONOUS)
+            || matches!(session_hr, ffi::TF_S_ASYNC | ffi::TF_E_SYNCHRONOUS)))
+    .then(|| std::mem::replace(&mut (*session).edit, Edit::None));
     ffi::release(session.cast());
     let ok = hr >= 0 && (queued || invoked.is_some_and(|result| result.is_ok()));
     let elapsed = started.elapsed();
@@ -304,8 +299,8 @@ unsafe fn submit(
     }
     Attempt {
         invoked,
-        request_hr: hr,
-        session_hr,
+        retry,
+        queued,
     }
 }
 

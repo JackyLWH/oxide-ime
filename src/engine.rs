@@ -65,7 +65,7 @@ pub(crate) enum Key {
     Block,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Edit {
     None,
     Inspect,
@@ -82,7 +82,7 @@ pub(crate) enum Edit {
     CancelExternal,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Outcome {
     pub handled: bool,
     pub edit: Edit,
