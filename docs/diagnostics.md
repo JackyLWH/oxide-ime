@@ -73,11 +73,27 @@ Stage49 與 stage52 的實體機追蹤均在各自的 PE 入口出現存取違�
 
 工具即時輸出載入、故障及卸載事件，並定期寫出已取得的頁面樣本。v3 在首次載入之前較頻繁要求 ETW 送達事件。用 `observed_filetime` 和 `load` 的 `filetime` 可量度延遲。`progress` 表示外層計時仍在進行。時間到後，通常數秒內會出現 `done`。若取樣程序卡住，外層程序會停止該次取樣並輸出 `forced_stop: true`。這種情況仍可分析此前已輸出的記錄。
 
-以 `attempt` 對照載入、頁面取樣、故障及卸載的 `filetime`。`page` 每列收合連續相同的取樣結果。取樣時間應在載入和卸載之間，並核對 `same_allocation` 是否為 `true`，以及 `type` 是否為 `16777216`（`MEM_IMAGE`）。`protect` 的 `32` 代表可執行、可讀，`2` 代表唯讀。取樣間隔設為 15 毫秒，實際最大間隔記在 `max_gap_100ns`。只在故障兩側都取得足夠接近的同一映射樣本時，才以它們判斷當時可能的頁面狀態。 [Windows 頁面屬性查詢](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualqueryex)
+以 `attempt` 對照載入、頁面取樣、故障及卸載的 `filetime`。`page` 每列收合連續相同的取樣結果。取樣時間應在載入和卸載之間，並核對 `same_allocation` 是否為 `true`，以及 `type` 是否為 `16777216`（`MEM_IMAGE`）。`protect` 的 `32` 代表可執行、可讀，`4` 代表可讀寫而不可執行，`2` 代表唯讀。取樣間隔設為 15 毫秒，實際最大間隔記在 `max_gap_100ns`。只在故障兩側都取得足夠接近的同一映射樣本時，才以它們判斷當時可能的頁面狀態。 [Windows 頁面屬性查詢](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualqueryex) · [Windows 記憶體保護常數](https://learn.microsoft.com/en-us/windows/win32/memory/memory-protection-constants)
 
 可從專案根目錄執行 `.\tools\diagnostics\build-entry-probe.ps1` 重建工具。需要現有的 x64 MSVC 建置工具和 Windows SDK。
 
 LoL 追蹤顯示，遊戲要求自行繪製輸入法介面。stage50 把中英、繁簡、粵拼／倉頡等狀態文字經標準閱讀提示介面交予宿主。遊戲的顯示效果由宿主決定。詳見 [Microsoft TSF UI-less 模式](https://learn.microsoft.com/en-us/windows/win32/tsf/uiless-mode-overview)。
+
+#### 實體機 v3 追蹤結果
+
+2026 年 11 月 19 日 18:24:29（台灣時間）的追蹤正常完成，沒有 ETW 事件或緩衝遺失。登錄 DLL 的入口 RVA 是 `0x1BFF20`，與 stage53 成品相符。
+
+| 首次載入後 | 觀察結果 |
+| --- | --- |
+| 230.39 毫秒 | 最後一次取樣為 `PAGE_EXECUTE_READ`。 |
+| 245.81 毫秒 | 同一個映射頁面首次取樣為 `PAGE_READWRITE`。 |
+| 247.81 毫秒 | 在 PE 入口發生存取違規。ETW 的指令位址與違規位址均符合入口。 |
+| 338.86 毫秒 | 卸載前最後一次取樣仍為 `PAGE_READWRITE`。 |
+| 346.96 毫秒 | DLL 卸載。 |
+
+故障前後的頁面均已提交且屬於原有 DLL 映射。這組時間和位址符合 Windows 嘗試執行不可執行頁面時的存取違規。同一遊戲程序約 17.46 秒後重載，隨後約 39.32 秒內的 2,290 筆頁面樣本均為可執行、可讀。 [ETW 存取違規事件](https://learn.microsoft.com/en-us/windows/win32/etw/pagefault-typegroup1) · [Windows 執行存取違規](https://learn.microsoft.com/en-us/shows/inside/access-violation-c0000005-execute)
+
+stage53 檔案的入口位於可執行、可讀的 `.text`，入口所在的 4 KiB 頁面沒有 PE 基底重定位目標。以本機獨立 Windows 測試程序載入成品三次均成功，映射中的入口取樣均為可執行、可讀。此前 stage49 與 stage52 的追蹤在 Windows Code Integrity、Security Mitigations 及 WER 通道沒有相關事件。權限變更發起者及有否涉及簽署規則仍待查證。 [Microsoft PE 格式](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)
 
 ## 多行候選的句號錯位
 
