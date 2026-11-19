@@ -324,9 +324,8 @@ pub(super) fn run(root: &Path) -> Result<(), String> {
         ("ranking", "常用字及字頻", ranking::update),
         ("cangjie", "倉頡", cangjie),
     ];
-    let config = match fs::read_to_string(
-        crate::project_files::update_settings(root)?.join("update-policy.txt"),
-    ) {
+    let folder = crate::project_files::user_data(root)?;
+    let config = match fs::read_to_string(folder.join("update-policy.txt")) {
         Ok(config) => config,
         Err(error)
             if error.kind() == std::io::ErrorKind::NotFound
@@ -343,7 +342,6 @@ pub(super) fn run(root: &Path) -> Result<(), String> {
     {
         return Err("公用資料更新選項無效".into());
     }
-    let folder = crate::project_files::public_data_directory(root)?;
     let _lock = exclusive(&folder)?;
     let download = Download::new(&folder)?;
     let timestamp = SystemTime::now()

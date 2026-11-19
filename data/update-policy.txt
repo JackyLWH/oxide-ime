@@ -1,0 +1,4 @@
+opencc
+jyutping
+ranking
+cangjie

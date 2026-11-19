@@ -602,6 +602,8 @@ fn dynamic_command_order_matches_isolated_rime() {
         let actual: Vec<_> = session
             .matches
             .iter()
+            // 公用碼表在 zd 另有片假名。細分碼只比對動態候選的順序。
+            .filter(|item| code == "z" || matches!(item, Match::Generated { .. }))
             .map(|item| session.match_text(item).into_owned())
             .collect();
         assert_eq!(actual, expected, "參考碼 {code}");

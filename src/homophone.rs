@@ -10,10 +10,7 @@ use std::sync::Mutex;
 
 pub(crate) use fuzzy::Fuzzy;
 
-const EMBEDDED_DICTIONARY: &str = include_str!("../data/homophone/jyut6ping3.chars.dict.yaml");
-const EMBEDDED_READINGS: &str = include_str!("../data/homophone/pronunciation.tsv");
-const EMBEDDED_ORDER: &str = include_str!("../data/homophone/native-order.tsv");
-const EMBEDDED_RANKING: &str = include_str!("../data/homophone/common_chars.lua");
+const EMBEDDED_ORDER: &str = include_str!("../assets/public-data/native-order.tsv");
 
 struct Reading {
     text: Arc<str>,
@@ -34,8 +31,11 @@ fn embedded() -> Arc<Data> {
     static DATA: OnceLock<Arc<Data>> = OnceLock::new();
     DATA.get_or_init(|| {
         Arc::new(
-            Data::from_sources(EMBEDDED_DICTIONARY, EMBEDDED_READINGS)
-                .expect("內建粵拼讀音資料無效"),
+            Data::from_sources(
+                public_data::INITIAL_JYUTPING,
+                public_data::INITIAL_PRONUNCIATION,
+            )
+            .expect("內建粵拼讀音資料無效"),
         )
     })
     .clone()
@@ -71,21 +71,7 @@ fn common_ranks() -> Arc<Ranks> {
         })
         .unwrap_or_else(|| {
             DATA.get_or_init(|| {
-                Arc::new(
-                    EMBEDDED_RANKING
-                        .lines()
-                        .filter_map(|line| {
-                            line.trim()
-                                .strip_prefix('"')?
-                                .split_once('"')?
-                                .0
-                                .chars()
-                                .next()
-                        })
-                        .enumerate()
-                        .map(|(rank, ch)| (ch, rank))
-                        .collect(),
-                )
+                Arc::new(parse_ranking(public_data::INITIAL_RANKING).expect("內建常用字排名無效"))
             })
             .clone()
         })
@@ -216,7 +202,7 @@ impl Data {
         }
 
         let mut native_order: HashMap<String, Vec<Arc<Reading>>> = HashMap::new();
-        if dictionary.lines().eq(EMBEDDED_DICTIONARY.lines()) {
+        if dictionary.lines().eq(public_data::INITIAL_JYUTPING.lines()) {
             for line in EMBEDDED_ORDER.lines() {
                 let mut fields = line.split('\t');
                 let code = fields.next().expect("缺少無調查詢碼");

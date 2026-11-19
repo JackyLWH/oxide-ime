@@ -229,7 +229,7 @@ mod tests {
 
         std::fs::write(
             &custom,
-            include_str!("../../data/templates/cangjie3_custom.dict.yaml"),
+            include_str!("../../assets/templates/cangjie3_custom.dict.yaml"),
         )
         .unwrap();
         let dictionary = store.refresh().unwrap();

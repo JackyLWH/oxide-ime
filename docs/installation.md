@@ -9,8 +9,8 @@
 | 路徑 | 內容 |
 | --- | --- |
 | `C:\Program Files\OxideIME\` | 兩個 TSF DLL、字庫服務、維護程式、第三方授權及 Inno Setup 解除安裝工具。 |
-| `%LOCALAPPDATA%\RustIme\data\` | 公用詞庫、個人詞條、模糊音、剪貼簿簡轉繁規則、更新設定和紀錄，以及日誌輸出位置。 |
-| `%LOCALAPPDATA%\RustIme\docs\安裝及使用.md` | 安裝及使用說明。 |
+| `%LOCALAPPDATA%\OxideIME\data\` | 公用詞庫、個人詞條、模糊音、剪貼簿簡轉繁規則、更新設定和紀錄，以及日誌輸出位置。 |
+| `%LOCALAPPDATA%\OxideIME\docs\安裝及使用.md` | 安裝及使用說明。 |
 
 選擇其他資料目錄時，選取**直接存放詞庫的資料夾**。例如，詞庫在 `E:\OxideIME\data` 就選該資料夾。工作列的「開啟資料目錄」顯示實際使用位置。
 

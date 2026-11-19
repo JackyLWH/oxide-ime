@@ -45,19 +45,23 @@ fn initialise_at(
         (public_data::CANGJIE, cangjie),
         (
             "cangjie3_custom.dict.yaml",
-            include_bytes!("../../data/templates/cangjie3_custom.dict.yaml"),
+            include_bytes!("../../assets/templates/cangjie3_custom.dict.yaml"),
         ),
         (
             "homophone.fuzzy.yaml",
-            include_bytes!("../../data/homophone.fuzzy.yaml"),
+            include_bytes!("../../assets/templates/homophone.fuzzy.yaml"),
         ),
         (
             "clipboard_s2t/custom.txt",
-            include_bytes!("../../data/clipboard_s2t/custom.txt"),
+            include_bytes!("../../assets/templates/clipboard_s2t/custom.txt"),
         ),
         (
             "clipboard_s2t/standard.txt",
-            include_bytes!("../../data/clipboard_s2t/standard.txt"),
+            include_bytes!("../../assets/templates/clipboard_s2t/standard.txt"),
+        ),
+        (
+            public_data::RANKING,
+            public_data::INITIAL_RANKING.as_bytes(),
         ),
         ("startup-mode.txt", b"en\n"),
         (POLICY, policy.as_bytes()),
@@ -72,32 +76,17 @@ fn initialise_at(
     )?;
     let opencc = || {
         serde_json::to_vec(&OpenCc {
-            characters: include_str!("../../data/opencc/TSCharacters.txt").to_owned(),
-            phrases: include_str!("../../data/opencc/TSPhrases.txt").to_owned(),
+            characters: public_data::INITIAL_CHARACTERS.to_owned(),
+            phrases: public_data::INITIAL_PHRASES.to_owned(),
         })
         .map_err(error)
     };
     let jyutping = || {
         serde_json::to_vec(&Jyutping {
-            dictionary: include_str!("../../data/homophone/jyut6ping3.chars.dict.yaml").to_owned(),
-            pronunciation: include_str!("../../data/homophone/pronunciation.tsv").to_owned(),
+            dictionary: public_data::INITIAL_JYUTPING.to_owned(),
+            pronunciation: public_data::INITIAL_PRONUNCIATION.to_owned(),
         })
         .map_err(error)
-    };
-    let ranking = || {
-        let mut contents = String::new();
-        for line in include_str!("../../data/homophone/common_chars.lua").lines() {
-            if let Some((ch, _)) = line
-                .trim()
-                .strip_prefix('"')
-                .and_then(|line| line.split_once('"'))
-            {
-                contents.push_str(ch);
-                contents.push('\n');
-            }
-        }
-        crate::homophone::parse_ranking(&contents)?;
-        Ok(contents.into_bytes())
     };
     for (name, content) in [
         (
@@ -105,7 +94,6 @@ fn initialise_at(
             &opencc as &dyn Fn() -> Result<Vec<u8>, String>,
         ),
         (public_data::JYUTPING, &jyutping),
-        (public_data::RANKING, &ranking),
     ] {
         let path = data.join(name);
         if !path.is_file() {

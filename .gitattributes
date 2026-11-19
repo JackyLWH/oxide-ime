@@ -1,2 +1,5 @@
-# 來源清單核對檔案的原始位元組，包含換行格式。
-third_party/rime-data/** -text -whitespace
+# 公用快照、初始範本及授權保留發佈時的原始位元組。
+assets/public-data/** -text -whitespace
+assets/templates/** -text -whitespace
+data/** -text -whitespace
+licenses/** -text -whitespace

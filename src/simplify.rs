@@ -56,8 +56,8 @@ pub(crate) fn current() -> Arc<Converter> {
         .get_or_init(|| {
             Arc::new(
                 Converter::new(
-                    include_str!("../data/opencc/TSCharacters.txt"),
-                    include_str!("../data/opencc/TSPhrases.txt"),
+                    public_data::INITIAL_CHARACTERS,
+                    public_data::INITIAL_PHRASES,
                 )
                 .expect("內建 OpenCC 字詞表無效"),
             )

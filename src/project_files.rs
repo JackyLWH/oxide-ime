@@ -99,7 +99,7 @@ pub(crate) fn user_root() -> Result<PathBuf, String> {
         let len = (0..).take_while(|index| *path.add(*index) != 0).count();
         let directory = PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(path, len)));
         CoTaskMemFree(path.cast());
-        Ok(directory.join("RustIme"))
+        Ok(directory.join("OxideIME"))
     }
 }
 
@@ -142,22 +142,6 @@ pub(crate) fn configure_user_data(directory: &Path) -> Result<(), String> {
     let (key, _) = unsafe { registry::Key::create(registry::HKCU, DATA_KEY, 0, 2) }
         .map_err(|rc| format!("無法開啟資料目錄設定（{rc}）"))?;
     key.set_string("DataDirectory", directory.as_os_str())
-}
-
-pub(crate) fn update_settings(root: &Path) -> Result<PathBuf, String> {
-    if installed(root) {
-        user_data(root)
-    } else {
-        Ok(root.join("work"))
-    }
-}
-
-pub(crate) fn public_data_directory(root: &Path) -> Result<PathBuf, String> {
-    if installed(root) {
-        user_data(root)
-    } else {
-        Ok(root.join("work/public-updates"))
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

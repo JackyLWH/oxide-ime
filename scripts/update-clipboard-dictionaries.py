@@ -1,4 +1,4 @@
-"""由本專案 JSON 規則重建剪貼簿簡轉繁字典，不存取原 RIME。"""
+"""由指定的 JSON 規則重建剪貼簿簡轉繁字典。"""
 
 import argparse
 import json
@@ -41,7 +41,7 @@ def save_rules(path, rules):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source-dir", type=Path, default=DATA / "source")
+    parser.add_argument("--source-dir", type=Path, required=True, help="三份 JSON 規則的來源目錄")
     parser.add_argument("--output-dir", type=Path, default=DATA)
     args = parser.parse_args()
     custom = load_rules(args.source_dir / "custom.json")

@@ -13,6 +13,14 @@ pub(crate) const RANKING: &str = "common-rank.txt";
 pub(crate) const CANGJIE: &str = "cangjie3.dict.yaml";
 pub(crate) const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
+pub(crate) const INITIAL_CHARACTERS: &str = include_str!("../assets/public-data/TSCharacters.txt");
+pub(crate) const INITIAL_PHRASES: &str = include_str!("../assets/public-data/TSPhrases.txt");
+pub(crate) const INITIAL_JYUTPING: &str =
+    include_str!("../assets/public-data/jyut6ping3.chars.dict.yaml");
+pub(crate) const INITIAL_PRONUNCIATION: &str =
+    include_str!("../assets/public-data/pronunciation.tsv");
+pub(crate) const INITIAL_RANKING: &str = include_str!("../assets/public-data/common-rank.txt");
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct OpenCc {
     pub characters: String,
@@ -31,8 +39,7 @@ pub(crate) fn current_directory() -> Option<&'static Path> {
     static DIRECTORY_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
     DIRECTORY_PATH
         .get_or_init(|| {
-            project_files::runtime_root()
-                .and_then(|root| project_files::public_data_directory(root).ok())
+            project_files::runtime_root().and_then(|root| project_files::user_data(root).ok())
         })
         .as_deref()
 }

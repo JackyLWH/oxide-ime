@@ -129,7 +129,6 @@ fn spawn_self(argument: &str) -> Result<Child, String> {
 
 fn dialog(root: &Path, action: &OsStr, release: &OsStr, arch: &OsStr) -> Result<String, String> {
     let data = project_files::user_data(root)?;
-    let settings = project_files::update_settings(root)?;
     powershell(
         root,
         concat!(
@@ -142,11 +141,6 @@ fn dialog(root: &Path, action: &OsStr, release: &OsStr, arch: &OsStr) -> Result<
             ("OXIDE_IME_LOADED", release),
             ("OXIDE_IME_ARCH", arch),
             ("OXIDE_IME_DATA", data.as_os_str()),
-            ("OXIDE_IME_SETTINGS", settings.as_os_str()),
-            (
-                "OXIDE_IME_PUBLIC",
-                project_files::public_data_directory(root)?.as_os_str(),
-            ),
         ],
     )
 }

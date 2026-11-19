@@ -5,7 +5,7 @@ use num_rational::Ratio;
 use std::collections::{HashMap, HashSet};
 
 const WORDS_HK: &str = "https://words.hk/faiman/analysis";
-const CUHK: &str = include_str!("../../third_party/rime-data/common-ranking/cuhk-rank.txt");
+const CUHK: &str = include_str!("../../assets/public-data/cuhk-rank.txt");
 const GENRES: [&str; 4] = ["Written", "SpokenAdult", "SpokenChildren", "AdultToChild"];
 const WEIGHTS: [u128; 6] = [60, 30, 4, 4, 1, 1];
 
@@ -13,7 +13,7 @@ type Ranks = HashMap<char, usize>;
 type Counts = HashMap<char, u64>;
 
 fn unified(ch: char) -> bool {
-    // 與 tools/rime/build_data.py 使用的 Unicode 16.0 DerivedName 相同。
+    // Unicode 16.0 的統一漢字範圍。
     matches!(ch as u32,
         0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0x20000..=0x2A6DF | 0x2A700..=0x2B739
         | 0x2B740..=0x2B81D | 0x2B820..=0x2CEA1 | 0x2CEB0..=0x2EBE0 | 0x2EBF0..=0x2EE5D
@@ -220,25 +220,36 @@ pub(super) fn update(download: &Download) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write;
+
     #[test]
-    fn reproduces_the_manifest_ranking() {
-        let got = super::build(
-            include_str!("../../third_party/rime-data/common-ranking/wordshk-charcount.json"),
-            include_str!("../../third_party/rime-data/common-ranking/wordshk-charlist.json"),
-            include_str!("../../third_party/rime-data/common-ranking/Cifu-v1.txt"),
-            include_str!("../../third_party/rime-data/common-ranking/suppchara.txt"),
+    fn combines_frequency_ranks_and_keeps_unranked_supplements_in_grade_order() {
+        let mut counts = super::Counts::new();
+        let mut words = std::collections::HashMap::new();
+        let mut cifu = String::from("Word\tWritten\tSpokenAdult\tSpokenChildren\tAdultToChild\n");
+        for index in 0..4_000 {
+            let ch = char::from_u32(0x20100 + index).unwrap();
+            counts.insert(ch, if index == 0 { 2 } else { 1 });
+            words.insert(ch, ());
+            if index < 1_000 {
+                writeln!(cifu, "{ch}\t1\t1\t1\t1").unwrap();
+            }
+        }
+        let mut supplements = String::from("【B級】\n");
+        for code in 0x22000..0x22064 {
+            writeln!(supplements, "{code:X}\t{}", char::from_u32(code).unwrap()).unwrap();
+        }
+        supplements.push_str("【A級】\n22100\t\u{22100}\n");
+        let ranked = super::build(
+            &serde_json::to_string(&counts).unwrap(),
+            &serde_json::to_string(&words).unwrap(),
+            &cifu,
+            &supplements,
         )
         .unwrap();
-        let expected: String = include_str!("../../data/homophone/common_chars.lua")
-            .lines()
-            .filter_map(|line| {
-                line.trim()
-                    .strip_prefix('"')?
-                    .split_once('"')
-                    .map(|(ch, _)| ch)
-            })
-            .flat_map(|ch| ch.chars().chain(Some('\n')))
-            .collect();
-        assert!(got == expected, "重新計算的排名必須與原有排名完全一致");
+        let ranks = super::homophone::parse_ranking(&ranked).unwrap();
+        assert!(ranks[&'\u{20100}'] < ranks[&'\u{20101}']);
+        assert!(ranks[&'\u{20101}'] < ranks[&'\u{20102}']);
+        assert!(ranks[&'\u{22100}'] < ranks[&'\u{22000}']);
     }
 }
