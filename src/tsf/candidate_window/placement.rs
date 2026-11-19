@@ -130,22 +130,44 @@ pub(super) fn fit_to_monitor(
     (x, fit_vertical(anchor, height, gap, work))
 }
 
-pub(super) unsafe fn fit_above_right(anchor: Rect, width: i32, height: i32) -> (i32, i32) {
-    let point = Point {
-        x: anchor.right + 4,
-        y: anchor.top,
-    };
-    let Some(work) = work_area_at(point) else {
-        return (point.x, point.y - height - 4);
-    };
-    let x = point
-        .x
-        .clamp(work.left, (work.right - width).max(work.left));
-    let above = point.y - height - 4;
-    let y = if above >= work.top {
+pub(super) fn fit_toast(
+    anchor: Rect,
+    width: i32,
+    height: i32,
+    work: Option<Rect>,
+    avoid: Option<Rect>,
+) -> Option<(i32, i32)> {
+    const GAP: i32 = 4;
+    let x = anchor.right + GAP;
+    let above = anchor.top - height - GAP;
+    let y = if work.is_none_or(|work| above >= work.top) {
         above
     } else {
-        (anchor.bottom + 4).min((work.bottom - height).max(work.top))
+        anchor.bottom + GAP
     };
-    (x, y)
+    let fit = |(x, y): (i32, i32)| {
+        if let Some(work) = work {
+            (
+                x.clamp(work.left, (work.right - width).max(work.left)),
+                y.clamp(work.top, (work.bottom - height).max(work.top)),
+            )
+        } else {
+            (x, y)
+        }
+    };
+    let preferred = fit((x, y));
+    let Some(avoid) = avoid else {
+        return Some(preferred);
+    };
+    [
+        preferred,
+        fit((avoid.right + GAP, y)),
+        fit((avoid.left - width - GAP, y)),
+        fit((x, avoid.bottom + GAP)),
+        fit((x, avoid.top - height - GAP)),
+    ]
+    .into_iter()
+    .find(|&(x, y)| {
+        x + width <= avoid.left || x >= avoid.right || y + height <= avoid.top || y >= avoid.bottom
+    })
 }

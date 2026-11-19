@@ -267,6 +267,9 @@ impl Session {
     pub(crate) fn set_modes(&mut self, modes: crate::broker::Modes) {
         self.ascii_mode = modes.ascii;
         self.startup_ascii = modes.startup_ascii;
+        if !self.is_composing() {
+            self.reverse_exact = modes.reverse_exact;
+        }
         if self.simplification != modes.simplified {
             self.simplification = modes.simplified;
             if self.is_composing() {
@@ -750,9 +753,13 @@ impl Session {
         Outcome::handled(edit)
     }
 
-    pub(crate) fn reset_composition(&mut self) {
-        self.raw.clear();
+    fn reset_composition(&mut self) {
         self.reverse_exact = None;
+        self.reset_preedit();
+    }
+
+    pub(crate) fn reset_preedit(&mut self) {
+        self.raw.clear();
         self.punctuation = None;
         self.matches = Arc::default();
         self.lookup_failed = false;

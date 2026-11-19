@@ -1,7 +1,7 @@
-param(
+﻿param(
     [Parameter(Mandatory)]
     [ValidateSet('OpenData', 'CheckUpdates', 'UpdateSettings', 'ExportLogs', 'Diagnostics',
-        'About', 'Restart', 'SelectData', 'InitializeData', 'ApplyUpdates')]
+        'About', 'Restart', 'SelectData', 'InitializeData', 'ApplyUpdates', 'ClearLogs', 'ApplyClearLogs')]
     [string]$Action,
     [ValidatePattern('^stage[1-9][0-9]{0,2}$')][string]$LoadedRelease,
     [ValidateSet('x64', 'x86')][string]$Architecture,
@@ -23,9 +23,30 @@ $logScript = Join-Path $PSScriptRoot 'diagnostics.ps1'
 $admin = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 $elevated = $admin.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
-function Show-Result([string]$Message, [switch]$ErrorIcon) {
-    $icon = if ($ErrorIcon) { 'Error' } else { 'Information' }
-    [void][Windows.Forms.MessageBox]::Show($Message, 'Oxide IME', 'OK', $icon)
+function New-DialogOwner {
+    $owner = [Windows.Forms.Form]::new()
+    $owner.TopMost = $true
+    $owner.ShowInTaskbar = $false
+    $owner.FormBorderStyle = 'None'
+    $owner.Opacity = 0
+    $owner.StartPosition = 'Manual'
+    $screen = [Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).WorkingArea
+    $owner.SetBounds($screen.Left + [int]($screen.Width / 2), $screen.Top + [int]($screen.Height / 2), 1, 1)
+    $owner.Show()
+    $owner.Activate()
+    $owner
+}
+
+function Show-Result([string]$Message, [switch]$ErrorIcon, [switch]$Confirm) {
+    $owner = New-DialogOwner
+    try {
+        $icon = if ($Confirm) { 'Warning' } elseif ($ErrorIcon) { 'Error' } else { 'Information' }
+        if ($Confirm) {
+            return [Windows.Forms.MessageBox]::Show($owner, $Message, 'Oxide IME', 'YesNo', $icon,
+                'Button2') -eq 'Yes'
+        }
+        [void][Windows.Forms.MessageBox]::Show($owner, $Message, 'Oxide IME', 'OK', $icon)
+    } finally { $owner.Dispose() }
 }
 
 function Invoke-Elevated([string]$Operation, [string[]]$Options = @()) {
@@ -222,22 +243,24 @@ function Get-CurrentBroker {
 }
 
 function Restart-Ime {
-    $released = Start-Process -FilePath $release.Broker -ArgumentList '--release-profile' -WindowStyle Hidden -Wait -PassThru
-    try {
-        Restart-DictionaryBroker
-        $ready = $false
-        for ($attempt = 0; $attempt -lt 20; $attempt++) {
-            $running = @(Get-CurrentBroker)
-            if ($running.Count) {
-                $ping = Start-Process -FilePath $release.Broker -ArgumentList '--check' -WindowStyle Hidden -Wait -PassThru
-                if ($ping.ExitCode -eq 0 -and ($running | Where-Object { -not $_.HasExited })) {
-                    $ready = $true
-                    break
-                }
+    Restart-DictionaryBroker
+    $ready = $false
+    for ($attempt = 0; $attempt -lt 20; $attempt++) {
+        $running = @(Get-CurrentBroker)
+        if ($running.Count) {
+            $ping = Start-Process -FilePath $release.Broker -ArgumentList '--check' -WindowStyle Hidden -Wait -PassThru
+            if ($ping.ExitCode -eq 0 -and ($running | Where-Object { -not $_.HasExited })) {
+                $ready = $true
+                break
             }
-            Start-Sleep -Milliseconds 150
         }
-        if (-not $ready) { throw '字庫服務未能重新啟動。' }
+        Start-Sleep -Milliseconds 150
+    }
+    if (-not $ready) { throw '字庫服務未能重新啟動。' }
+
+    # 字庫服務就緒後才停用 TSF，隨即用獨立程序重新啟用，縮短 Windows 暫用其他輸入法的時間。
+    try {
+        $released = Start-Process -FilePath $release.Broker -ArgumentList '--release-profile' -WindowStyle Hidden -Wait -PassThru
     } finally {
         $activated = Start-Process -FilePath $release.Broker -ArgumentList '--activate-profile' -WindowStyle Hidden -Wait -PassThru
     }
@@ -286,30 +309,35 @@ try {
                 $picker.Title = '匯出 Oxide IME 日誌'
                 $picker.Filter = 'JSON Lines 日誌 (*.jsonl)|*.jsonl'
                 $picker.FileName = 'OxideIme-' + (Get-Date -Format yyyyMMdd-HHmmss) + '.jsonl'
-                if ($picker.ShowDialog() -eq 'OK') {
-                    $lines = @(& $logScript -Action Read -Hours 168 -Limit 10000)
-                    [IO.File]::WriteAllLines($picker.FileName, [string[]]$lines, [Text.UTF8Encoding]::new($false))
-                    Show-Result "已匯出 $($lines.Count) 筆事件。"
-                }
+                $owner = New-DialogOwner
+                try { $confirmed = $picker.ShowDialog($owner) -eq 'OK' }
+                finally { $owner.Dispose() }
+                if (-not $confirmed) { return }
+                $lines = @(& $logScript -Action Read -Hours 168 -Limit 10000)
+                [IO.File]::WriteAllLines($picker.FileName, [string[]]$lines, [Text.UTF8Encoding]::new($false))
+                Show-Result "已匯出 $($lines.Count) 筆事件。"
             } finally { $picker.Dispose() }
         }
         Diagnostics {
             $channel = Get-WinEvent -ListLog 'OxideIme/Diagnostic'
-            if ($elevated) {
-                if ($channel.IsEnabled) { & $logScript -Action Disable }
-                else { & $logScript -Action Enable }
-            } else {
-                $utility = Join-Path $env:WINDIR 'System32\wevtutil.exe'
-                $flag = if ($channel.IsEnabled) { '/e:false' } else { '/e:true' }
-                $adminArgs = @{
-                    FilePath = $utility; ArgumentList = @('sl', 'OxideIme/Diagnostic', $flag)
-                    Verb = 'RunAs'; WindowStyle = 'Hidden'; Wait = $true; PassThru = $true
-                }
-                $result = Start-Process @adminArgs
-                if ($result.ExitCode -ne 0) { throw 'Windows 無法更新詳細日誌設定。' }
-            }
+            $operation = if ($channel.IsEnabled) { 'Disable' } else { 'Enable' }
+            & $logScript -Action $operation -Elevate:(-not $elevated)
             if ($channel.IsEnabled) { Show-Result '已關閉詳細日誌。' }
             else { Show-Result '已開啟詳細日誌。' }
+        }
+        ClearLogs {
+            if (-not (Show-Result '確定清空 Oxide IME 的操作及詳細日誌？清空後無法復原。' -Confirm)) { return }
+            if ($installed -and -not $elevated) {
+                Invoke-Elevated 'ApplyClearLogs'
+            } else {
+                & $logScript -Action Clear -Elevate:(-not $elevated)
+                Show-Result '已清空 Oxide IME 的操作及詳細日誌。'
+            }
+        }
+        ApplyClearLogs {
+            if (-not $elevated) { throw '清空日誌需要管理員權限。' }
+            & $logScript -Action Clear
+            Show-Result '已清空 Oxide IME 的操作及詳細日誌。'
         }
         About {
             $activeRelease = if ($LoadedRelease) { Get-ImeRelease $LoadedRelease } else { $release }

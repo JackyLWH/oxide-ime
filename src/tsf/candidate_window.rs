@@ -3,7 +3,7 @@ use crate::win32::wide;
 use crate::win32::{GetAncestor, GetFocus};
 mod paint;
 mod placement;
-use placement::{fallback_rect, fit_above_right, fit_to_monitor, monitor_work_area};
+use placement::{fallback_rect, fit_to_monitor, fit_toast, monitor_work_area};
 
 use std::ptr;
 
@@ -23,6 +23,8 @@ const WM_SETTEXT: u32 = 0x000c;
 const SW_HIDE: i32 = 0;
 const SW_SHOWNOACTIVATE: i32 = 4;
 const SWP_NOACTIVATE: u32 = 0x0010;
+const SWP_NOSIZE: u32 = 0x0001;
+const SWP_NOZORDER: u32 = 0x0004;
 const LOGPIXELSY: i32 = 90;
 const GWLP_WNDPROC: i32 = -4;
 const GWLP_HWNDPARENT: i32 = -8;
@@ -33,6 +35,7 @@ const WM_ERASEBKGND: u32 = 0x0014;
 const WM_MOUSEACTIVATE: u32 = 0x0021;
 const WM_TIMER: u32 = 0x0113;
 const WM_LBUTTONDOWN: u32 = 0x0201;
+const WM_OXIDE_EVENT: u32 = 0x8000;
 const MA_NOACTIVATE: isize = 3;
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -117,6 +120,7 @@ struct PaintModel {
     clickable_count: usize,
     click_owner: Raw,
     click_handler: Option<unsafe fn(Raw, usize)>,
+    event_handler: Option<unsafe fn(Raw, usize, isize)>,
     timer_owner: Raw,
     timer_handler: Option<unsafe fn(Raw)>,
     #[cfg(test)]
@@ -169,6 +173,7 @@ extern "system" {
     fn EndPaint(window: Raw, paint: *const PaintStruct) -> i32;
     fn InvalidateRect(window: Raw, rect: *const Rect, erase: i32) -> i32;
     fn UpdateWindow(window: Raw) -> i32;
+    fn PostMessageW(window: Raw, message: u32, wparam: usize, lparam: isize) -> i32;
     fn SetTimer(window: Raw, id: usize, interval: u32, callback: Raw) -> usize;
     fn KillTimer(window: Raw, id: usize) -> i32;
 }
@@ -239,6 +244,10 @@ fn candidate_label(items: &[(String, bool)], page: usize) -> String {
 
 unsafe fn hide_window(window: Raw) {
     KillTimer(window, 1);
+    hide_visible_window(window);
+}
+
+unsafe fn hide_visible_window(window: Raw) {
     if IsWindowVisible(window) != 0 {
         ShowWindow(window, SW_HIDE);
         NotifyWinEvent(0x8028, window, -4, 0);
@@ -287,6 +296,12 @@ unsafe extern "system" fn window_proc(
             }
             return 0;
         }
+        if message == WM_OXIDE_EVENT {
+            if let Some(handler) = (*model).event_handler {
+                handler((*model).click_owner, wparam, lparam);
+            }
+            return 0;
+        }
         if message == WM_TIMER && wparam == 1 {
             hide_window(window);
             if let Some(handler) = (*model).timer_handler {
@@ -332,7 +347,7 @@ pub(crate) struct CandidateWindow {
 enum WindowContent {
     Candidates(usize),
     Switches,
-    Mode,
+    Mode(Option<Rect>),
 }
 
 impl CandidateWindow {
@@ -359,6 +374,7 @@ impl CandidateWindow {
                 clickable_count: 0,
                 click_owner: ptr::null_mut(),
                 click_handler: None,
+                event_handler: None,
                 timer_owner: ptr::null_mut(),
                 timer_handler: None,
                 #[cfg(test)]
@@ -372,7 +388,7 @@ impl CandidateWindow {
     }
 
     pub(crate) fn hide(&mut self) {
-        if !self.window.is_null() {
+        if self.has_window() {
             unsafe { hide_window(self.window) };
         }
     }
@@ -384,6 +400,29 @@ impl CandidateWindow {
 
     pub(crate) fn owns_window(&self, window: Raw) -> bool {
         !window.is_null() && self.window == window
+    }
+
+    pub(crate) fn set_event_handler(&mut self, handler: unsafe fn(Raw, usize, isize)) {
+        self.model.event_handler = Some(handler);
+    }
+
+    pub(crate) fn post_event(&self, kind: usize, token: isize) -> bool {
+        self.has_window() && unsafe { PostMessageW(self.window, WM_OXIDE_EVENT, kind, token) != 0 }
+    }
+
+    pub(crate) fn visible_rect(&self) -> Option<Rect> {
+        let mut rect = Rect::default();
+        (self.has_window()
+            && unsafe {
+                IsWindowVisible(self.window) != 0 && GetWindowRect(self.window, &mut rect) != 0
+            })
+        .then_some(rect)
+    }
+
+    fn has_window(&self) -> bool {
+        !self.window.is_null()
+            && unsafe { GetWindowLongPtrW(self.window, GWLP_USERDATA) }
+                == (&*self.model as *const PaintModel) as isize
     }
 
     pub(crate) fn set_timer_handler(&mut self, owner: Raw, handler: unsafe fn(Raw)) {
@@ -439,15 +478,40 @@ impl CandidateWindow {
         self.update_items(&items, WindowContent::Switches, &accessible, anchor);
     }
 
-    pub(crate) fn show_toast(&mut self, label: &str, anchor: Option<Rect>) {
+    pub(crate) fn show_toast(&mut self, label: &str, anchor: Option<Rect>, avoid: Option<Rect>) {
         self.anchor = None;
         self.update_items(
             &[(label.to_owned(), true)],
-            WindowContent::Mode,
+            WindowContent::Mode(avoid),
             label,
             anchor,
         );
         self.start_mode_timer();
+    }
+
+    pub(crate) fn reposition_toast(&self, avoid: Option<Rect>) {
+        let (Some(rect), Some(anchor)) = (self.visible_rect(), self.anchor) else {
+            return;
+        };
+        unsafe {
+            let work = monitor_work_area(anchor);
+            match fit_toast(anchor, self.model.width, self.model.height, work, avoid) {
+                Some((x, y)) if (x, y) != (rect.left, rect.top) => {
+                    SetWindowPos(
+                        self.window,
+                        ptr::null_mut(),
+                        x,
+                        y,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+                    );
+                    NotifyWinEvent(0x8029, self.window, -4, 0);
+                }
+                None => hide_visible_window(self.window),
+                _ => {}
+            }
+        }
     }
 
     fn update_items(
@@ -478,7 +542,7 @@ impl CandidateWindow {
                 }
             }
             let vertical = matches!(content, WindowContent::Switches);
-            let compact = matches!(content, WindowContent::Mode);
+            let compact = matches!(content, WindowContent::Mode(_));
             let dc = GetDC(self.window);
             if dc.is_null() {
                 return;
@@ -578,11 +642,7 @@ impl CandidateWindow {
                 self.hide();
                 return;
             };
-            let work = if compact {
-                None
-            } else {
-                monitor_work_area(rect)
-            };
+            let work = monitor_work_area(rect);
             let width = if matches!(content, WindowContent::Candidates(_)) {
                 work.map_or(width, |work| width.min((work.right - work.left).max(1)))
             } else {
@@ -615,8 +675,12 @@ impl CandidateWindow {
             self.model.border_width = scale(3).max(1);
             self.model.corner_diameter = scale(10).max(2);
             self.model.selection_corner_diameter = self.model.corner_diameter;
-            let (x, y) = if compact {
-                fit_above_right(rect, width, height)
+            let (x, y) = if let WindowContent::Mode(avoid) = content {
+                let Some(position) = fit_toast(rect, width, height, work, avoid) else {
+                    self.hide();
+                    return;
+                };
+                position
             } else {
                 let gap = if matches!(content, WindowContent::Candidates(_)) {
                     scale(6).max(1)
@@ -792,10 +856,16 @@ impl CandidateWindow {
         self.styled_fonts = Some(((dpi, points), fonts));
     }
 
-    unsafe fn ensure_window(&mut self) -> bool {
-        if !self.window.is_null() {
+    pub(crate) unsafe fn ensure_window(&mut self) -> bool {
+        if self.has_window() {
             return true;
         }
+        if !self.window.is_null() {
+            // Windows 會隨擁有者一併銷毀彈窗，宿主重建控制項後需重新建立。
+            crate::diagnostics::event(crate::diagnostics::Level::Detail, "window", "recreate", &[]);
+        }
+        self.rounded = false;
+        self.model.layered = true;
         self.window = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED,
             wide("STATIC").as_ptr(),
@@ -850,6 +920,12 @@ impl CandidateWindow {
         if !dc.is_null() {
             ReleaseDC(self.window, dc);
         }
+        if !self.model.font.is_null() {
+            DeleteObject(self.model.font);
+        }
+        if !self.model.page_font.is_null() {
+            DeleteObject(self.model.page_font);
+        }
         let height = -((17 * dpi.max(1) + 36) / 72);
         self.model.font = CreateFontW(
             height,
@@ -891,7 +967,7 @@ impl CandidateWindow {
 impl Drop for CandidateWindow {
     fn drop(&mut self) {
         unsafe {
-            if !self.window.is_null() {
+            if self.has_window() {
                 DestroyWindow(self.window);
             }
             if !self.model.font.is_null() {

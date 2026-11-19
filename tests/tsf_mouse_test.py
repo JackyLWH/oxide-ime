@@ -245,8 +245,16 @@ def worker(dll_path, ui_less=False):
         toast_id = ui_sink.opened[-1]
         toast = t.PTR()
         t.checked("Get mode UI element", t.call(ui_manager, 6, [t.DWORD, t.PPTR], toast_id, c.byref(toast)))
+        hr, reading = t.query(toast, t.guid("ea1ea139-19df-11d7-a6d2-00065b84435c"))
+        t.checked("Query standard reading UI", hr)
+        assert toast_id in ui_sink.updated
+        source_context = t.PTR()
+        t.checked("Get reading context", t.call(reading, 8, [t.PPTR], c.byref(source_context)))
+        assert source_context.value == context.value
+        t.release(source_context)
         label = t.PTR()
-        t.checked("Get mode description", t.call(toast, 3, [t.PPTR], c.byref(label)))
+        t.checked("Read mode text for host drawing", t.call(reading, 9, [t.PPTR], c.byref(label)))
+        t.release(reading)
         oleauto = c.WinDLL("oleaut32")
         oleauto.SysStringLen.argtypes = [t.PTR]
         oleauto.SysStringLen.restype = t.ULONG
@@ -406,10 +414,16 @@ def worker(dll_path, ui_less=False):
             raise RuntimeError("組字中的反引號不應切換倉頡或輸入標點")
         for label in ("簡", "繁"):
             ctrl_slash()
-            visible_toast(label)
+            toast = visible_toast(label)
             if store.content() != "日":
                 raise RuntimeError("組字中切換繁簡時，字碼不應提交或消失")
-            candidate_window()
+            candidate_rect, toast_rect = Rect(), Rect()
+            assert u.GetWindowRect(candidate_window(), c.byref(candidate_rect))
+            assert u.GetWindowRect(toast, c.byref(toast_rect))
+            assert (
+                toast_rect.right <= candidate_rect.left or toast_rect.left >= candidate_rect.right
+                or toast_rect.bottom <= candidate_rect.top or toast_rect.top >= candidate_rect.bottom
+            ), "狀態提示與候選窗重疊"
         before = store.write_count
         click(candidate_window(), 16, 16)
         if store.content() != "日" or store.write_count - before != 1:
@@ -475,6 +489,27 @@ def worker(dll_path, ui_less=False):
         if store.content() != before:
             raise RuntimeError("點擊候選框外時未取消粵拼")
         print("PASS: 粵拼用鍵盤或滑鼠選字、提交原碼或取消時，返回倉頡會顯示提示。", flush=True)
+
+        before = store.content()
+        store.defer_write_once = True
+        press(0x41)
+        assert store.deferred_lock and store.content() == before, "宿主應先延後編輯鎖"
+        result = t.HR()
+        flags, store.deferred_lock = store.deferred_lock, 0
+        t.checked("Grant deferred edit lock", store.request_lock(store.ptr, flags, c.pointer(result)))
+        t.checked("Deferred edit should run", result.value)
+        deadline = time.monotonic() + 2
+        while store.content() == before and time.monotonic() < deadline:
+            message = Message()
+            while u.PeekMessageW(c.byref(message), None, 0, 0, 1):
+                u.DispatchMessageW(c.byref(message))
+            time.sleep(0.01)
+        assert not store.defer_write_once, "未重現宿主拒絕同步編輯鎖"
+        assert store.content() == before + "日", "非同步重試應只寫入一次"
+        candidate_window()
+        press(0x1B)
+        assert store.content() == before
+        print("PASS: 拒絕第一次同步鎖後，TSF 重試一次並恢復候選。", flush=True)
 
     t.release(sink)
     t.checked("Deactivate text service", t.call(processor, 4, []))

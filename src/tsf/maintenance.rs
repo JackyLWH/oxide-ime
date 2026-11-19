@@ -15,7 +15,7 @@ struct Item {
     action: &'static str,
 }
 
-const ITEMS: [Item; 7] = [
+const ITEMS: [Item; 8] = [
     Item {
         label: "開啟資料目錄",
         action: "OpenData",
@@ -35,6 +35,10 @@ const ITEMS: [Item; 7] = [
     Item {
         label: "詳細日誌",
         action: "Diagnostics",
+    },
+    Item {
+        label: "清空 Oxide IME 日誌…",
+        action: "ClearLogs",
     },
     Item {
         label: "重新啟動輸入法",
@@ -67,6 +71,7 @@ extern "system" {
     fn DestroyMenu(menu: Raw) -> i32;
     fn TrackPopupMenuEx(menu: Raw, flags: u32, x: i32, y: i32, owner: Raw, params: Raw) -> u32;
     fn GetActiveWindow() -> Raw;
+    fn AllowSetForegroundWindow(process_id: u32) -> i32;
 }
 
 pub(super) unsafe fn initialize(menu: Raw) -> HResult {
@@ -207,7 +212,7 @@ fn launch(item: &Item) -> std::io::Result<()> {
         windows.join("System32")
     };
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    Command::new(system.join("WindowsPowerShell/v1.0/powershell.exe"))
+    let child = Command::new(system.join("WindowsPowerShell/v1.0/powershell.exe"))
         .args(["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(script)
         .args([
@@ -224,5 +229,9 @@ fn launch(item: &Item) -> std::io::Result<()> {
         ])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()?;
+    // 使用者剛從輸入法選單啟動維護工具，交予該程序前景啟用權限。
+    unsafe {
+        AllowSetForegroundWindow(child.id());
+    }
     Ok(())
 }

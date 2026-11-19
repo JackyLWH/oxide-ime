@@ -236,6 +236,8 @@ class MemoryTextStore:
         self.lock_id = 0
         self.writes = []
         self.fail_lock_once = False
+        self.defer_write_once = False
+        self.deferred_lock = 0
         self.fail_write_once = False
         self.fail_nonempty_write_once = False
         self.callbacks = []
@@ -311,6 +313,11 @@ class MemoryTextStore:
     def request_lock(self, this, flags, session):
         if not self.sink or self.locked:
             return E_FAIL
+        if self.defer_write_once and flags & 7 == 7:
+            self.defer_write_once = False
+            self.deferred_lock = flags & ~1  # 宿主稍後再以非同步鎖通知 TSF。
+            session[0] = 0x00040300  # TS_S_ASYNC
+            return c.c_int32(0x8000ffff).value  # E_UNEXPECTED
         if self.fail_lock_once:
             self.fail_lock_once = False
             session[0] = E_FAIL

@@ -1,4 +1,4 @@
-# 建置、註冊與測試共用發行版本及檔名。
+﻿# 建置、註冊與測試共用發行版本及檔名。
 function Get-ImeRelease([string]$Version) {
     $project = Split-Path -Parent $PSScriptRoot
     $outputs = Join-Path $project 'outputs'

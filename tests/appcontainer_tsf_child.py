@@ -231,27 +231,41 @@ def main():
     press(ord("A"))
     if store.content() != "日":
         raise RuntimeError("倉頡組字文字不正確")
-    if len(ui_sink.opened) != previous_opened + 2 or ui_sink.opened[-1] not in ui_sink.updated[previous_updates:]:
+    opened = ui_sink.opened[previous_opened:]
+    if len(opened) != 2 or not set(opened).issubset(ui_sink.updated[previous_updates:]):
         raise RuntimeError("沙盒宿主沒有收到首次沙盒提示、候選顯示和內容更新")
-    candidate_id = ui_sink.opened[-1]
-    element = t.PTR()
-    check("candidate UI element", t.call(ui_manager, 6, [t.DWORD, t.PPTR], candidate_id, c.byref(element)))
-    hr, candidates = t.query(element, t.guid("85fad185-58ce-497a-9460-355366b64b9a"))
-    check("candidate list", hr)
+    oleauto = c.WinDLL("oleaut32")
+    oleauto.SysStringLen.argtypes = [t.PTR]
+    oleauto.SysStringLen.restype = t.ULONG
+    oleauto.SysFreeString.argtypes = [t.PTR]
+    # 依標準介面辨識各 UI element。提示與候選的開啟次序可不同。
+    candidates, candidate_id, hint = None, None, None
+    for element_id in opened:
+        element = t.PTR()
+        check("host UI element", t.call(ui_manager, 6, [t.DWORD, t.PPTR], element_id, c.byref(element)))
+        hr, listing = t.query(element, t.guid("85fad185-58ce-497a-9460-355366b64b9a"))
+        if hr >= 0:
+            candidates, candidate_id = listing, element_id
+        else:
+            hr, reading = t.query(element, t.guid("ea1ea139-19df-11d7-a6d2-00065b84435c"))
+            check("sandbox reading UI", hr)
+            value = t.PTR()
+            check("sandbox hint", t.call(reading, 9, [t.PPTR], c.byref(value)))
+            hint = c.wstring_at(value, oleauto.SysStringLen(value))
+            oleauto.SysFreeString(value)
+            t.release(reading)
+        t.release(element)
+    if not candidates or hint != "沙盒應用":
+        raise RuntimeError("沙盒宿主應同時收到候選及可自行繪製的狀態提示")
     count = t.DWORD()
     check("candidate count", t.call(candidates, 9, [c.POINTER(t.DWORD)], c.byref(count)))
     if count.value < 2:
         raise RuntimeError("沙盒宿主收到的候選數量不正確")
     value = t.PTR()
     check("first candidate", t.call(candidates, 11, [t.DWORD, t.PPTR], 0, c.byref(value)))
-    oleauto = c.WinDLL("oleaut32")
-    oleauto.SysStringLen.argtypes = [t.PTR]
-    oleauto.SysStringLen.restype = t.ULONG
-    oleauto.SysFreeString.argtypes = [t.PTR]
     first = c.wstring_at(value, oleauto.SysStringLen(value))
     oleauto.SysFreeString(value)
     t.release(candidates)
-    t.release(element)
     if first != "日":
         raise RuntimeError("沙盒宿主收到的首個候選不正確")
     press(ord("2"))
@@ -315,6 +329,7 @@ def main():
     press(ord("1"))
     if not store.content().endswith("发"):
         raise RuntimeError("沙盒內繁轉簡失敗")
+    press(0xC0)  # 粵拼尚未輸入，另一個程序應可繼承。
     print("READY_SHARED", flush=True)
     if sys.stdin.readline().strip() != "shared" or event(4, ord("A")) != 0:
         raise RuntimeError("沙盒沒有繼承桌面宿主切換的英文模式。")

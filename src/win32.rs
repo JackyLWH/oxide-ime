@@ -16,5 +16,6 @@ extern "system" {
 #[link(name = "user32")]
 extern "system" {
     pub(crate) fn GetFocus() -> *mut c_void;
+    pub(crate) fn GetForegroundWindow() -> *mut c_void;
     pub(crate) fn GetAncestor(window: *mut c_void, flags: u32) -> *mut c_void;
 }

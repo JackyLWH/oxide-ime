@@ -173,7 +173,7 @@ pub(crate) fn clipboard_enabled() -> bool {
 fn mode_request(name: &[u16], action: ModeAction) -> Result<Modes, String> {
     let (count, body) = request(name, Operation::Modes, action as u8, &[])?;
     match body.as_slice() {
-        [bits @ 0..=7] if count == 0 => Ok(Modes::from_bits(u32::from(*bits))),
+        [bits @ 0..=31] if count == 0 => Ok(Modes::from_bits(u32::from(*bits))),
         _ => Err("輸入模式狀態無效".into()),
     }
 }

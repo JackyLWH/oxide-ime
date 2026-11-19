@@ -1,9 +1,11 @@
-//! 令短暫狀態提示遵守宿主的 TSF UIElement 顯示決定。
+//! 透過標準 TSF 閱讀提示公開狀態文字，亦允許宿主選擇自行繪製。
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::Registration;
-use crate::tsf::ffi::{self, Guid, HResult, Raw, UiElementVtbl, UnknownVtbl};
+use crate::tsf::ffi::{
+    self, ComPtr, Guid, HResult, Raw, ReadingUiVtbl, UiElementVtbl, UnknownVtbl,
+};
 use crate::OBJECTS;
 
 const GUID: Guid = Guid::new(
@@ -15,24 +17,33 @@ const GUID: Guid = Guid::new(
 
 #[repr(C)]
 struct Element {
-    vtbl: *const UiElementVtbl,
+    vtbl: *const ReadingUiVtbl,
     refs: AtomicU32,
     owner: Raw,
     callback: unsafe fn(Raw, bool),
     label: &'static str,
+    context: Option<ComPtr>,
     shown: bool,
 }
 
-static VTABLE: UiElementVtbl = UiElementVtbl {
-    base: UnknownVtbl {
-        query,
-        add_ref,
-        release,
+static VTABLE: ReadingUiVtbl = ReadingUiVtbl {
+    base: UiElementVtbl {
+        base: UnknownVtbl {
+            query,
+            add_ref,
+            release,
+        },
+        description,
+        guid,
+        show,
+        is_shown,
     },
-    description,
-    guid,
-    show,
-    is_shown,
+    flags,
+    context: get_context,
+    string: description,
+    max_length,
+    error_index,
+    vertical,
 };
 
 pub(crate) struct ToastUi {
@@ -62,28 +73,36 @@ impl ToastUi {
             owner,
             callback,
             label: "英",
+            context: None,
             shown: false,
         }))
         .cast();
         OBJECTS.fetch_add(1, Ordering::SeqCst);
     }
 
-    pub(crate) unsafe fn begin(this: *mut Self, label: &'static str) -> bool {
+    pub(crate) unsafe fn begin(this: *mut Self, label: &'static str, context: Raw) -> bool {
         Self::end(this);
         if (*this).element.is_null() {
             return (*this).registration.fallback_show();
         }
         let element = (*this).element as *mut Element;
         (*element).label = label;
-        (*element).shown =
-            Registration::begin(ptr::addr_of_mut!((*this).registration), (*this).element);
+        (*element).context = ((*this).registration.has_manager() && !context.is_null())
+            .then(|| ComPtr::retain(context));
+        let registration = ptr::addr_of_mut!((*this).registration);
+        (*element).shown = Registration::begin(registration, (*this).element);
+        if !(*element).shown {
+            Registration::update(registration);
+        }
         (*element).shown
     }
 
     pub(crate) unsafe fn end(this: *mut Self) {
         Registration::end(ptr::addr_of_mut!((*this).registration));
         if !(*this).element.is_null() {
-            (*((*this).element as *mut Element)).shown = false;
+            let element = (*this).element as *mut Element;
+            (*element).shown = false;
+            drop((*element).context.take());
         }
     }
 
@@ -107,11 +126,18 @@ impl Drop for ToastUi {
 }
 
 unsafe extern "system" fn query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
-    if iid.is_null() || out.is_null() {
+    if out.is_null() {
         return ffi::E_POINTER;
     }
     *out = ptr::null_mut();
-    if *iid != ffi::IID_IUnknown && *iid != ffi::IID_ITfUIElement {
+    if iid.is_null() {
+        return ffi::E_POINTER;
+    }
+    *out = ptr::null_mut();
+    if *iid != ffi::IID_IUnknown
+        && *iid != ffi::IID_ITfUIElement
+        && *iid != ffi::IID_ITfReadingInformationUIElement
+    {
         return ffi::E_NOINTERFACE;
     }
     *out = this;
@@ -158,5 +184,50 @@ unsafe extern "system" fn is_shown(this: Raw, out: *mut i32) -> HResult {
         return ffi::E_POINTER;
     }
     *out = (*(this as *mut Element)).shown as i32;
+    ffi::S_OK
+}
+
+unsafe extern "system" fn flags(_: Raw, out: *mut u32) -> HResult {
+    if out.is_null() {
+        return ffi::E_POINTER;
+    }
+    *out = 0x1f; // TF_RIUIE_*：新的提示可更新所有欄位。
+    ffi::S_OK
+}
+
+unsafe extern "system" fn get_context(this: Raw, out: *mut Raw) -> HResult {
+    if out.is_null() {
+        return ffi::E_POINTER;
+    }
+    *out = ptr::null_mut();
+    let Some(context) = (*(this as *const Element)).context.as_ref() else {
+        return ffi::S_FALSE;
+    };
+    *out = context.as_raw();
+    ffi::add_ref(*out);
+    ffi::S_OK
+}
+
+unsafe extern "system" fn max_length(this: Raw, out: *mut u32) -> HResult {
+    if out.is_null() {
+        return ffi::E_POINTER;
+    }
+    *out = (*(this as *const Element)).label.encode_utf16().count() as u32;
+    ffi::S_OK
+}
+
+unsafe extern "system" fn error_index(_: Raw, out: *mut u32) -> HResult {
+    if out.is_null() {
+        return ffi::E_POINTER;
+    }
+    *out = u32::MAX;
+    ffi::S_OK
+}
+
+unsafe extern "system" fn vertical(_: Raw, out: *mut i32) -> HResult {
+    if out.is_null() {
+        return ffi::E_POINTER;
+    }
+    *out = 0;
     ffi::S_OK
 }

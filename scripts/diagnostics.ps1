@@ -1,11 +1,12 @@
-param(
-    [ValidateSet('Read', 'Enable', 'Disable', 'Register', 'Unregister')]
+﻿param(
+    [ValidateSet('Read', 'Enable', 'Disable', 'Clear', 'Register', 'Unregister')]
     [string]$Action = 'Read',
     [string]$Dll,
     [ValidateRange(1, 720)]
     [int]$Hours = 24,
     [ValidateRange(1, 10000)]
-    [int]$Limit = 250
+    [int]$Limit = 250,
+    [switch]$Elevate
 )
 $ErrorActionPreference = 'Stop'
 $wevtutil = Join-Path $env:WINDIR 'System32\wevtutil.exe'
@@ -14,9 +15,15 @@ $operational = 'OxideIme/Operational'
 $diagnostic = 'OxideIme/Diagnostic'
 
 function Invoke-EventUtility([string[]]$Arguments) {
-    & $wevtutil @Arguments
-    if ($LASTEXITCODE -ne 0) {
-        throw "Windows 事件記錄設定失敗，wevtutil 結束碼 $LASTEXITCODE。"
+    if ($Elevate) {
+        $process = Start-Process -FilePath $wevtutil -ArgumentList $Arguments -Verb RunAs -WindowStyle Hidden -Wait -PassThru
+        $exitCode = $process.ExitCode
+    } else {
+        & $wevtutil @Arguments
+        $exitCode = $LASTEXITCODE
+    }
+    if ($exitCode -ne 0) {
+        throw "Windows 無法執行 wevtutil $($Arguments[0]) $($Arguments[1])（結束碼 $exitCode）。"
     }
 }
 
@@ -47,6 +54,11 @@ switch ($Action) {
     }
     Disable {
         Invoke-EventUtility @('sl', $diagnostic, '/e:false')
+        return
+    }
+    Clear {
+        Invoke-EventUtility @('cl', $operational)
+        Invoke-EventUtility @('cl', $diagnostic)
         return
     }
 }

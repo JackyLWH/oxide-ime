@@ -7,7 +7,10 @@ use std::sync::{
 };
 use std::time::Instant;
 
-use super::{processor_add_ref, processor_release, scintilla, TextService};
+use super::{
+    discard_pending_preedit, finish_pending_preedit, is_pending_preedit, processor_add_ref,
+    processor_release, scintilla, TextService,
+};
 use crate::diagnostics::{self, Level, WarningLimit};
 use crate::engine::Edit;
 use crate::tsf::{
@@ -24,8 +27,32 @@ struct EditSession {
     service: *mut TextService,
     edit: Edit,
     trace_id: u32,
-    anchor: Option<Rect>,
+    deferred: bool,
+    may_run: bool,
+    result: Option<Result<Option<Rect>, HResult>>,
 }
+
+pub(super) enum Preedit {
+    Applied(Option<Rect>),
+    Retry(u32),
+    Failed,
+}
+
+struct Attempt {
+    invoked: Option<Result<Option<Rect>, HResult>>,
+    request_hr: HResult,
+    session_hr: HResult,
+}
+
+impl Attempt {
+    fn retry_preedit(&self) -> bool {
+        self.invoked.is_none()
+            && (matches!(self.request_hr, ffi::E_UNEXPECTED | ffi::TF_E_SYNCHRONOUS)
+                || matches!(self.session_hr, ffi::TF_S_ASYNC | ffi::TF_E_SYNCHRONOUS))
+    }
+}
+
+static EDIT_ID: AtomicU32 = AtomicU32::new(1);
 
 static EDIT_VTBL: EditSessionVtbl = EditSessionVtbl {
     base: UnknownVtbl {
@@ -157,9 +184,50 @@ unsafe fn request_edit_session(
     if context.is_null() || (*service).client_id == 0 {
         return None;
     }
-    static EDIT_ID: AtomicU32 = AtomicU32::new(1);
-    static FAILED_EDIT: WarningLimit = WarningLimit::new();
     let trace_id = EDIT_ID.fetch_add(1, Ordering::Relaxed);
+    submit(service, context, edit, trace_id, false)
+        .invoked?
+        .ok()
+}
+
+pub(super) unsafe fn request_preedit(
+    service: *mut TextService,
+    context: Raw,
+    edit: Edit,
+) -> Preedit {
+    if (*service).client_id == 0 {
+        return Preedit::Failed;
+    }
+    let id = EDIT_ID.fetch_add(1, Ordering::Relaxed);
+    let attempt = submit(service, context, edit, id, false);
+    match attempt.invoked {
+        Some(Ok(anchor)) => Preedit::Applied(anchor),
+        _ if attempt.retry_preedit() => Preedit::Retry(id),
+        _ => Preedit::Failed,
+    }
+}
+
+pub(super) unsafe fn retry_preedit(
+    service: *mut TextService,
+    context: Raw,
+    edit: Edit,
+    trace_id: u32,
+) -> bool {
+    let attempt = submit(service, context, edit, trace_id, true);
+    match attempt.invoked {
+        Some(result) => result.is_ok(),
+        None => attempt.request_hr >= 0 && attempt.session_hr == ffi::TF_S_ASYNC,
+    }
+}
+
+unsafe fn submit(
+    service: *mut TextService,
+    context: Raw,
+    edit: Edit,
+    trace_id: u32,
+    deferred: bool,
+) -> Attempt {
+    static FAILED_EDIT: WarningLimit = WarningLimit::new();
     let operation = match edit {
         Edit::None => "none",
         Edit::Inspect => "inspect",
@@ -183,24 +251,32 @@ unsafe fn request_edit_session(
         service,
         edit,
         trace_id,
-        anchor: None,
+        deferred,
+        may_run: true,
+        result: None,
     }));
-    let mut result = ffi::E_FAIL;
+    let mut session_hr = ffi::E_FAIL;
     let hr = (ffi::vtable::<ContextVtbl>(context).request_edit_session)(
         context,
         (*service).client_id,
         session.cast(),
-        ffi::TF_ES_SYNC
-            | if (*session).edit == Edit::Inspect {
-                ffi::TF_ES_READ
-            } else {
-                ffi::TF_ES_READWRITE
-            },
-        &mut result,
+        (if deferred {
+            ffi::TF_ES_ASYNC
+        } else {
+            ffi::TF_ES_SYNC
+        }) | if (*session).edit == Edit::Inspect {
+            ffi::TF_ES_READ
+        } else {
+            ffi::TF_ES_READWRITE
+        },
+        &mut session_hr,
     );
-    let anchor = (*session).anchor;
+    let invoked = (*session).result;
+    let queued = deferred && hr >= 0 && session_hr == ffi::TF_S_ASYNC;
+    // 宿主意外延後同步要求時，丟棄舊回呼，只接受明確排程的非同步重試。
+    (*session).may_run = queued && invoked.is_none();
     ffi::release(session.cast());
-    let ok = hr >= 0 && result >= 0;
+    let ok = hr >= 0 && (queued || invoked.is_some_and(|result| result.is_ok()));
     let elapsed = started.elapsed();
     let slow = elapsed.as_millis() >= 250;
     if ok || FAILED_EDIT.ready() {
@@ -215,16 +291,21 @@ unsafe fn request_edit_session(
             &[
                 ("edit_id", i64::from(trace_id)),
                 ("request_hr", diagnostics::hresult(hr)),
-                ("session_hr", diagnostics::hresult(result)),
-                ("anchor", i64::from(anchor.is_some())),
+                ("session_hr", diagnostics::hresult(session_hr)),
+                ("callback_ran", i64::from(invoked.is_some())),
+                ("async", i64::from(deferred)),
+                (
+                    "anchor",
+                    i64::from(invoked.is_some_and(|result| matches!(result, Ok(Some(_))))),
+                ),
                 ("elapsed_ms", diagnostics::millis(elapsed)),
             ],
         );
     }
-    if ok {
-        Some(anchor)
-    } else {
-        None
+    Attempt {
+        invoked,
+        request_hr: hr,
+        session_hr,
     }
 }
 
@@ -254,6 +335,18 @@ unsafe extern "system" fn edit_release(this: Raw) -> u32 {
     let refs = (*edit).refs.fetch_sub(1, Ordering::Release) - 1;
     if refs == 0 {
         std::sync::atomic::fence(Ordering::Acquire);
+        if (*edit).deferred && (*edit).result.is_none() {
+            let service = (*edit).service;
+            let id = (*edit).trace_id;
+            if discard_pending_preedit(service, id) {
+                diagnostics::event(
+                    Level::Warning,
+                    "edit",
+                    "preedit_retry_discarded",
+                    &[("edit_id", i64::from(id))],
+                );
+            }
+        }
         ffi::release((*edit).context);
         processor_release((*edit).service.cast());
         drop(Box::from_raw(edit));
@@ -264,19 +357,34 @@ unsafe extern "system" fn edit_release(this: Raw) -> u32 {
 unsafe extern "system" fn do_edit_session(this: Raw, cookie: u32) -> HResult {
     let edit = this as *mut EditSession;
     let service = (*edit).service;
+    let id = (*edit).trace_id;
+    if !(*edit).may_run || ((*edit).deferred && !is_pending_preedit(service, id)) {
+        return ffi::S_OK;
+    }
+    (*edit).may_run = false;
     let sink = ptr::addr_of_mut!((*service).composition_sink_vtbl).cast();
-    match composition::apply(
+    let result = composition::apply(
         ptr::addr_of_mut!((*service).composition),
         (*edit).context,
         cookie,
         sink,
         &(*edit).edit,
-        (*edit).trace_id,
-    ) {
-        Ok(anchor) => {
-            (*edit).anchor = anchor;
-            ffi::S_OK
-        }
-        Err(hr) => hr,
+        id,
+    );
+    (*edit).result = Some(result);
+    let hr = result.err().unwrap_or(ffi::S_OK);
+    if (*edit).deferred {
+        diagnostics::event(
+            if hr >= 0 { Level::Info } else { Level::Warning },
+            "edit",
+            "preedit_retry_complete",
+            &[
+                ("edit_id", i64::from(id)),
+                ("hresult", diagnostics::hresult(hr)),
+                ("anchor", i64::from(matches!(result, Ok(Some(_))))),
+            ],
+        );
+        finish_pending_preedit(service, (*edit).context, id, result);
     }
+    hr
 }

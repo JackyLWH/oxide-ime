@@ -138,6 +138,8 @@ struct FakeContext {
     insert_vtbl: *const InsertAtSelectionVtbl,
     refs: AtomicU32,
     request_fails: bool,
+    defer_preedit: bool,
+    queued: Vec<(u32, Raw)>,
     insertion_fails: bool,
     writes: Vec<Vec<u16>>,
 }
@@ -205,8 +207,19 @@ unsafe extern "system" fn request_edit(
     result: *mut HResult,
 ) -> HResult {
     assert_eq!(id, 73);
+    let context = &mut *(this as *mut FakeContext);
+    if context.defer_preedit {
+        ffi::add_ref(edit);
+        context.queued.push((flags, edit));
+        *result = ffi::TF_S_ASYNC;
+        return if flags & ffi::TF_ES_SYNC != 0 {
+            ffi::E_UNEXPECTED
+        } else {
+            ffi::S_OK
+        };
+    }
     assert!(flags == ffi::TF_ES_SYNC | ffi::TF_ES_READWRITE || flags == ffi::TF_ES_SYNC | 0x2);
-    if (*(this as *mut FakeContext)).request_fails {
+    if context.request_fails {
         return ffi::E_FAIL;
     }
     *result = (ffi::vtable::<EditSessionVtbl>(edit).do_edit_session)(edit, 42);
@@ -331,6 +344,8 @@ fn text_service_lifecycle_and_native_tsf_manager() {
             insert_vtbl: &INSERT_VTBL,
             refs: AtomicU32::new(1),
             request_fails: true,
+            defer_preedit: false,
+            queued: Vec::new(),
             insertion_fails: false,
             writes: Vec::new(),
         };
@@ -368,6 +383,34 @@ fn text_service_lifecycle_and_native_tsf_manager() {
             ffi::S_OK
         );
         assert_eq!(eaten, 0);
+        assert!(context.writes.is_empty());
+        assert_eq!(context.refs.load(Ordering::SeqCst), 1);
+        // 同步要求回傳 E_UNEXPECTED / TF_S_ASYNC 時只接受明確重試。
+        context.defer_preedit = true;
+        assert_eq!(
+            (sink_vtbl.on_key_down)(sink, context_ptr, 0x41, 0, &mut eaten),
+            ffi::S_OK
+        );
+        assert_eq!(eaten, 1);
+        assert_eq!(context.queued.len(), 2);
+        let (sync_flags, sync_edit) = context.queued[0];
+        let (async_flags, async_edit) = context.queued[1];
+        assert_eq!(sync_flags, ffi::TF_ES_SYNC | ffi::TF_ES_READWRITE);
+        assert_eq!(async_flags, ffi::TF_ES_ASYNC | ffi::TF_ES_READWRITE);
+        assert_eq!(
+            (ffi::vtable::<EditSessionVtbl>(sync_edit).do_edit_session)(sync_edit, 42),
+            ffi::S_OK
+        );
+        ffi::release(sync_edit);
+        // 已切走的 context 上收到延遲回呼，也不可以寫入文件。
+        assert_eq!((sink_vtbl.on_set_focus)(sink, 0), ffi::S_OK);
+        assert_eq!(
+            (ffi::vtable::<EditSessionVtbl>(async_edit).do_edit_session)(async_edit, 42),
+            ffi::S_OK
+        );
+        ffi::release(async_edit);
+        context.queued.clear();
+        context.defer_preedit = false;
         assert!(context.writes.is_empty());
         assert_eq!(context.refs.load(Ordering::SeqCst), 1);
         // 有些宿主只送 OnKeyDown / OnKeyUp；組合鍵不應誤切換中英。

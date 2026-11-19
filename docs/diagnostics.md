@@ -4,7 +4,7 @@ Windows 安裝程式及開發註冊腳本會登錄兩個 ETW 事件記錄通道�
 
 | 通道 | 預設 | 記錄範圍 |
 | --- | --- | --- |
-| `OxideIme/Operational` | 開啟 | COM 登錄、TSF 啟用、中英及繁簡狀態變更、字庫載入與異常、服務啟動、資料更新及主要錯誤。 |
+| `OxideIme/Operational` | 開啟 | COM 登錄、TSF 啟用、共用輸入狀態變更、字庫載入與異常、服務啟動、資料更新及主要錯誤。 |
 | `OxideIme/Diagnostic` | 關閉 | 編輯鎖、提交次序、UTF-16 寫入及範圍讀回、候選介面、輸入焦點、字庫服務請求及 Windows 錯誤碼。 |
 
 stage49 起使用以上通道。已儲存的舊版事件仍可在事件檢視器的原通道查看。
@@ -27,11 +27,25 @@ stage49 起使用以上通道。已儲存的舊版事件仍可在事件檢視器
 2. 在出問題的程式只重現一次，記下大約時間及所用程式。
 3. 執行 `.\scripts\diagnostics.ps1 -Action Disable` 停止收集，然後用讀取指令查看已儲存的詳細事件。
 
+工作列的 **中／英 → 清空 Oxide IME 日誌…** 可清空兩個通道。請先匯出需要保留的事件。也可在系統管理員 PowerShell 執行 `.\scripts\diagnostics.ps1 -Action Clear`。
+
 相同 PID、TID 及 `edit_id` 可對照 `set_text`／`insert_at_selection`、`readback` 與編輯工作階段結果。`request_hr` 是請求編輯工作階段的 HRESULT，`session_hr` 是工作階段工作結果。兩者均為無號數值，`0` 代表成功。`readback.exact=1` 代表 TSF 寫入範圍當時與輸入法的 UTF-16 完全一致，宿主讀取並更新自己的文件模型可能在工作階段釋放後發生。
 
 字庫服務的 `phase` 依次為參數、連線、送出請求、讀取回應標頭及讀取回應內容（0 至 4）。字庫 `invalid_table.table` 為主碼表（0）或附加詞庫（1）。表格行號從 1 開始，標頭結束標記缺失時以 0 表示。可用事件時間對照正式安裝目錄的 `data/last-update.txt`，查看公開來源、修訂及下載細節。
 
 本機一般 AppContainer 可以寫入事件。更受限的 LPAC 測試宿主在註冊 ETW 時收到 Windows 錯誤 5。這類宿主可用詳細通道中的字庫服務事件及 `client_pid` 追查查詢。
+
+## 組字時出現 0x8000FFFF
+
+2026 年 11 月 19 日 09:59:16（台灣時間）Chrome 的 `edit/preedit` 同時記下 `request_hr=0x8000FFFF`（`E_UNEXPECTED`）及 `session_hr=0x00040300`（`TF_S_ASYNC`）。同步組字請求在取得文字編輯權限前失敗。記錄可定位到 TSF 請求，宿主內部的觸發條件仍待確認。
+
+stage50 對這類無法同步取得編輯鎖的組字要求排程一次非同步重試。原要求即使延遲回呼也會忽略，切走後的舊回呼亦會作廢。以同一 `edit_id` 對照 `preedit` 的 `callback_ran`、`async` 與 `preedit_retry_complete`，可確認重試有否寫入組字。候選視窗隨宿主視窗被銷毀時，下次顯示會重建。詳見 [Microsoft TSF 編輯工作階段](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcontext-requesteditsession)。
+
+## LoL 顯示及重載
+
+在 LoL 已實測用 **中／英 → 重新啟動輸入法** 恢復輸入。新版先備妥字庫服務，再立即停用、嘗試釋放和重新啟用 TSF。Windows 在停用一刻可能短暫顯示另一個輸入法。
+
+LoL 追蹤顯示，遊戲要求自行繪製輸入法介面。stage50 把中英、繁簡、粵拼／倉頡等狀態文字經標準閱讀提示介面交予宿主。遊戲的顯示效果由宿主決定。詳見 [Microsoft TSF UI-less 模式](https://learn.microsoft.com/en-us/windows/win32/tsf/uiless-mode-overview)。
 
 ## 多行候選的句號錯位
 

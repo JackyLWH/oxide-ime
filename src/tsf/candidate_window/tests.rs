@@ -141,6 +141,41 @@ fn candidate_gap_respects_screen_edges() {
 }
 
 #[test]
+fn toast_fits_around_candidates_at_the_top_and_right_edge() {
+    let work = Rect {
+        left: -500,
+        top: 0,
+        right: 0,
+        bottom: 300,
+    };
+    let anchor = Rect {
+        left: -15,
+        top: 0,
+        right: -14,
+        bottom: 24,
+    };
+    let right_aligned = Rect {
+        left: -160,
+        top: 30,
+        right: 0,
+        bottom: 76,
+    };
+    assert_eq!(
+        fit_toast(anchor, 64, 36, Some(work), Some(right_aligned)),
+        Some((-228, 28))
+    );
+    let full_width = Rect {
+        left: work.left,
+        ..right_aligned
+    };
+    assert_eq!(
+        fit_toast(anchor, 64, 36, Some(work), Some(full_width)),
+        Some((-64, 80))
+    );
+    assert_eq!(fit_toast(anchor, 64, 36, Some(work), Some(work)), None);
+}
+
+#[test]
 #[ignore = "需要 Windows 互動工作站；只在獨立且不可見的測試桌面建立視窗"]
 fn candidate_window_shows_and_hides_without_activation() {
     unsafe fn record_click(owner: Raw, index: usize) {
@@ -536,6 +571,7 @@ fn candidate_window_shows_and_hides_without_activation() {
                 right: 101,
                 bottom: 120,
             }),
+            None,
         );
         let len = GetWindowTextW(window.window, text.as_mut_ptr(), text.len() as i32);
         assert_eq!(String::from_utf16_lossy(&text[..len as usize]), "中");
@@ -554,6 +590,7 @@ fn candidate_window_shows_and_hides_without_activation() {
                     right: 101,
                     bottom: 120,
                 }),
+                None,
             );
             let len = GetWindowTextW(window.window, text.as_mut_ptr(), text.len() as i32);
             assert_eq!(String::from_utf16_lossy(&text[..len as usize]), label);
@@ -574,6 +611,9 @@ fn candidate_window_shows_and_hides_without_activation() {
         assert_eq!(IsWindowVisible(window.window), 0);
         window.reset();
         assert_eq!(IsWindowVisible(window.window), 0);
+        assert_ne!(DestroyWindow(window.window), 0);
+        window.update(&candidates, 0, Some(edge_anchor));
+        assert!(window.visible_rect().is_some(), "已銷毀的候選窗應重新建立");
         drop(window);
         assert_ne!(DestroyWindow(host), 0);
     }

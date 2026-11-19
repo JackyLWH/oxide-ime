@@ -20,6 +20,9 @@ pub const RPC_E_CHANGED_MODE: HResult = 0x80010106u32 as i32;
 pub const TF_ES_SYNC: u32 = 0x1;
 pub const TF_ES_READ: u32 = 0x2;
 pub const TF_ES_READWRITE: u32 = 0x6;
+pub const TF_ES_ASYNC: u32 = 0x8;
+pub const TF_E_SYNCHRONOUS: HResult = 0x80040208u32 as i32;
+pub const TF_S_ASYNC: HResult = 0x00040300;
 pub const TF_TMAE_UIELEMENTENABLEDONLY: u32 = 0x4;
 pub const TF_IAS_NO_DEFAULT_COMPOSITION: u32 = 0x80000000;
 
@@ -88,6 +91,17 @@ pub struct UiElementVtbl {
     pub guid: unsafe extern "system" fn(Raw, *mut Guid) -> HResult,
     pub show: unsafe extern "system" fn(Raw, i32) -> HResult,
     pub is_shown: unsafe extern "system" fn(Raw, *mut i32) -> HResult,
+}
+
+#[repr(C)]
+pub struct ReadingUiVtbl {
+    pub base: UiElementVtbl,
+    pub flags: unsafe extern "system" fn(Raw, *mut u32) -> HResult,
+    pub context: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
+    pub string: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
+    pub max_length: unsafe extern "system" fn(Raw, *mut u32) -> HResult,
+    pub error_index: unsafe extern "system" fn(Raw, *mut u32) -> HResult,
+    pub vertical: unsafe extern "system" fn(Raw, *mut i32) -> HResult,
 }
 
 #[repr(C)]
@@ -418,6 +432,7 @@ extern "system" {
     pub static IID_IEnumTfDisplayAttributeInfo: Guid;
     pub static IID_ITfUIElementMgr: Guid;
     pub static IID_ITfUIElement: Guid;
+    pub static IID_ITfReadingInformationUIElement: Guid;
     pub static IID_ITfCandidateListUIElement: Guid;
     pub static IID_ITfCandidateListUIElementBehavior: Guid;
     pub static IID_ITfLangBarItemMgr: Guid;

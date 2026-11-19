@@ -1,4 +1,4 @@
-# 公用資料更新的預設值、排程及設定檔，由安裝與維護共用。
+﻿# 公用資料更新的預設值、排程及設定檔，由安裝與維護共用。
 $ImeUpdateGroups = [ordered]@{
     opencc = 'OpenCC 繁轉簡字詞表'
     jyutping = 'Rime Cantonese 粵拼及 CanCLID 讀音'
