@@ -3,6 +3,8 @@
 #include <windows.h>
 #include <evntrace.h>
 #include <evntcons.h>
+#include <fcntl.h>
+#include <io.h>
 #include <tlhelp32.h>
 
 #include <algorithm>
@@ -12,19 +14,24 @@
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <atomic>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <system_error>
 #include <thread>
+#include <type_traits>
+#include <vector>
 
 namespace {
 
 using Ticks = unsigned long long; // Windows FILETIME，以 100 奈秒為單位。
-constexpr wchar_t session_name[] = L"OxideIme-LoL-EntryProbe";
-constexpr GUID session_guid = {0xb1dc1a3b, 0x3259, 0x4240, {0xb6, 0xa6, 0x07, 0x3e, 0xda, 0x60, 0x36, 0x8b}};
+constexpr wchar_t session_name[] = L"OxideIme-LoL-EntryProbe-v2";
+constexpr GUID session_guid = {0xc4ff1016, 0xe2af, 0x4e70, {0xa4, 0x6d, 0xfe, 0x54, 0xa8, 0xa2, 0x15, 0xc4}};
 constexpr GUID image_provider = {0x2cb15d1d, 0x5fc1, 0x11d2, {0xab, 0xe1, 0x00, 0xa0, 0xc9, 0x11, 0xf5, 0x18}};
 constexpr GUID fault_provider = {0x3d6fa8d3, 0xfe05, 0x11d0, {0x9d, 0xda, 0x00, 0xc0, 0x4f, 0xd7, 0xba, 0x7c}};
 constexpr DWORD sample_ms = 15;
+constexpr DWORD shutdown_grace_ms = 5000;
 
 class Handle {
 public:
@@ -164,7 +171,7 @@ struct Probe {
             page.error = GetLastError();
         }
         const auto now = current_time();
-        if (!samples.count || samples.page != page || now < samples.last) {
+        if (!samples.count || samples.page != page || now < samples.last || now - samples.first >= 10'000'000) {
             flush();
             samples = {page, now, now, 0, 1};
         } else {
@@ -180,12 +187,12 @@ struct Probe {
         pid = loaded_pid;
         base = address;
         ++attempt;
+        std::printf("{\"kind\":\"load\",\"attempt\":%u,\"pid\":%lu,\"tid\":%lu,\"filetime\":\"%llu\","
+                    "\"observed_filetime\":\"%llu\"}\n", attempt, pid, tid, time, current_time());
         // 只向 Windows 查詢登錄 DLL 入口的一頁中繼資料。
         process.reset(OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid));
         const DWORD error = process.valid() ? ERROR_SUCCESS : GetLastError();
-        std::printf("{\"kind\":\"load\",\"attempt\":%u,\"pid\":%lu,\"tid\":%lu,\"filetime\":\"%llu\","
-                    "\"observed_filetime\":\"%llu\",\"query_open_error\":%lu}\n",
-                    attempt, pid, tid, time, current_time(), error);
+        std::printf("{\"kind\":\"query_open\",\"attempt\":%u,\"win32\":%lu}\n", attempt, error);
         sample();
     }
 };
@@ -255,7 +262,25 @@ BOOL WINAPI cancel_capture(DWORD code) {
     return TRUE;
 }
 
-int capture(const Image& image, const wchar_t* executable, DWORD duration_ms) {
+struct CaptureState {
+    volatile LONG64 session = 0;
+};
+
+class SharedState {
+public:
+    explicit SharedState(HANDLE mapping)
+        : state_(static_cast<CaptureState*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(CaptureState)))) {}
+    ~SharedState() { if (state_) UnmapViewOfFile(state_); }
+    SharedState(const SharedState&) = delete;
+    SharedState& operator=(const SharedState&) = delete;
+    CaptureState* get() const { return state_; }
+
+private:
+    CaptureState* state_;
+};
+
+int capture(const Image& image, const wchar_t* executable, DWORD duration_ms,
+            HANDLE requested_stop = nullptr, CaptureState* shared = nullptr) {
     const Handle finished(CreateEventW(nullptr, TRUE, FALSE, nullptr));
     if (!finished.valid()) return 1;
     struct {
@@ -276,9 +301,16 @@ int capture(const Image& image, const wchar_t* executable, DWORD duration_ms) {
     CONTROLTRACE_ID session = 0;
     const auto start = StartTraceW(&session, session_name, &p);
     if (start != ERROR_SUCCESS) {
-        std::fprintf(stderr, "StartTraceW: %lu\n", start);
+        std::printf("{\"kind\":\"error\",\"operation\":\"StartTraceW\",\"win32\":%lu}\n", start);
         return 2;
     }
+    if (shared) InterlockedExchange64(&shared->session, static_cast<LONG64>(session));
+    const auto stop_session = [&] {
+        std::printf("{\"kind\":\"trace_stop\"}\n");
+        const auto stopped = ControlTraceW(session, nullptr, &p, EVENT_TRACE_CONTROL_STOP);
+        if (shared && stopped == ERROR_SUCCESS) InterlockedExchange64(&shared->session, 0);
+        return stopped;
+    };
     Probe probe(image, executable, finished.get());
     EVENT_TRACE_LOGFILEW stream{};
     stream.LoggerName = info.name;
@@ -288,8 +320,8 @@ int capture(const Image& image, const wchar_t* executable, DWORD duration_ms) {
     auto token = OpenTraceW(&stream);
     if (token == INVALID_PROCESSTRACE_HANDLE) {
         const auto error = GetLastError();
-        ControlTraceW(session, nullptr, &p, EVENT_TRACE_CONTROL_STOP);
-        std::fprintf(stderr, "OpenTraceW: %lu\n", error);
+        stop_session();
+        std::printf("{\"kind\":\"error\",\"operation\":\"OpenTraceW\",\"win32\":%lu}\n", error);
         return 2;
     }
 
@@ -297,17 +329,18 @@ int capture(const Image& image, const wchar_t* executable, DWORD duration_ms) {
     ULONG stopped = ERROR_SUCCESS;
     DWORD wait_error = ERROR_SUCCESS;
     cancel_event = finished.get();
-    const BOOL handler_set = SetConsoleCtrlHandler(cancel_capture, TRUE);
+    const BOOL handler_set = !requested_stop && SetConsoleCtrlHandler(cancel_capture, TRUE);
     try {
-        std::printf("{\"kind\":\"ready\",\"format\":1,\"entry_rva\":%lu,\"sample_ms\":%lu}\n", image.entry, sample_ms);
+        std::printf("{\"kind\":\"ready\",\"format\":2,\"entry_rva\":%lu,\"sample_ms\":%lu}\n", image.entry, sample_ms);
         std::fflush(stdout);
         std::thread reader([&] {
             processed = ProcessTrace(&token, 1, nullptr, nullptr);
             SetEvent(probe.finished);
         });
         const auto expires = GetTickCount64() + duration_ms;
+        const HANDLE waits[] = {finished.get(), requested_stop};
         while (GetTickCount64() < expires) {
-            const auto waited = WaitForSingleObject(finished.get(), sample_ms);
+            const auto waited = WaitForMultipleObjects(requested_stop ? 2 : 1, waits, FALSE, sample_ms);
             if (waited != WAIT_TIMEOUT) {
                 if (waited == WAIT_FAILED) wait_error = GetLastError();
                 break;
@@ -316,38 +349,173 @@ int capture(const Image& image, const wchar_t* executable, DWORD duration_ms) {
             probe.sample();
         }
         // 先停止追蹤工作階段，讓消費者讀完最後一批緩衝區。
-        stopped = ControlTraceW(session, nullptr, &p, EVENT_TRACE_CONTROL_STOP);
+        stopped = stop_session();
         if (stopped != ERROR_SUCCESS) CloseTrace(token);
         reader.join();
         if (stopped == ERROR_SUCCESS) CloseTrace(token);
     } catch (const std::system_error&) {
         CloseTrace(token);
-        ControlTraceW(session, nullptr, &p, EVENT_TRACE_CONTROL_STOP);
+        stop_session();
         if (handler_set) SetConsoleCtrlHandler(cancel_capture, FALSE);
         return 2;
     }
     if (handler_set) SetConsoleCtrlHandler(cancel_capture, FALSE);
     probe.flush();
-    std::printf("{\"kind\":\"done\",\"attempts\":%u,\"trace_error\":%lu,\"stop_error\":%lu,"
+    std::printf("{\"kind\":\"capture_end\",\"attempts\":%u,\"trace_error\":%lu,\"stop_error\":%lu,"
                 "\"wait_error\":%lu,\"events_lost\":%lu,\"buffers_lost\":%lu}\n",
                 probe.attempt, processed, stopped, wait_error, p.EventsLost, p.RealTimeBuffersLost);
     return processed == ERROR_SUCCESS && stopped == ERROR_SUCCESS && !wait_error
         && !p.EventsLost && !p.RealTimeBuffersLost ? 0 : 2;
 }
 
+// 若系統查詢或 ETW 收尾卡住，只停止這一次建立的追蹤工作階段。
+ULONG cleanup_trace(CONTROLTRACE_ID session) {
+    if (!session) return ERROR_SUCCESS;
+    try {
+        const auto result = std::make_shared<std::atomic<ULONG>>(ERROR_TIMEOUT);
+        std::thread cleanup([session, result] {
+            struct {
+                EVENT_TRACE_PROPERTIES properties{};
+                wchar_t name[std::size(session_name)]{};
+            } info;
+            info.properties.Wnode.BufferSize = sizeof(info);
+            info.properties.LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
+            result->store(ControlTraceW(session, nullptr, &info.properties, EVENT_TRACE_CONTROL_STOP));
+        });
+        if (WaitForSingleObject(cleanup.native_handle(), 2000) != WAIT_OBJECT_0) {
+            cleanup.detach();
+            return ERROR_TIMEOUT;
+        }
+        cleanup.join();
+        return result->load();
+    } catch (const std::system_error&) {
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+}
+
+bool forward_output(HANDLE pipe, std::string& pending) {
+    DWORD available = 0;
+    char chunk[4096];
+    if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr) || !available) return false;
+    DWORD count = 0;
+    if (!ReadFile(pipe, chunk, std::min<DWORD>(available, sizeof(chunk)), &count, nullptr) || !count) return false;
+    pending.append(chunk, count);
+    const auto newline = pending.rfind('\n');
+    if (newline != std::string::npos) {
+        std::fwrite(pending.data(), 1, newline + 1, stdout);
+        pending.erase(0, newline + 1);
+    }
+    return true;
+}
+
+bool start_worker(DWORD seconds, HANDLE stop, HANDLE mapping, HANDLE out, HANDLE input, PROCESS_INFORMATION& child) {
+    wchar_t path[32768];
+    const DWORD length = GetModuleFileNameW(nullptr, path, static_cast<DWORD>(std::size(path)));
+    if (!length || length >= std::size(path)) return false;
+    auto command = L"\"" + std::wstring(path, length) + L"\" --capture-worker " + std::to_wstring(seconds)
+        + L" " + std::to_wstring(reinterpret_cast<std::uintptr_t>(stop))
+        + L" " + std::to_wstring(reinterpret_cast<std::uintptr_t>(mapping));
+
+    SIZE_T bytes = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
+    std::vector<std::byte> storage(bytes);
+    auto* attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+    if (!InitializeProcThreadAttributeList(attributes, 1, 0, &bytes)) return false;
+    using Attributes = std::remove_pointer_t<LPPROC_THREAD_ATTRIBUTE_LIST>;
+    const std::unique_ptr<Attributes, decltype(&DeleteProcThreadAttributeList)> saved(attributes, DeleteProcThreadAttributeList);
+    HANDLE inherited[] = {stop, mapping, out, input};
+    if (!UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                   inherited, sizeof(inherited), nullptr, nullptr)) return false;
+    STARTUPINFOEXW info{};
+    info.StartupInfo.cb = sizeof(info);
+    info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    info.StartupInfo.hStdInput = input;
+    info.StartupInfo.hStdOutput = out;
+    info.StartupInfo.hStdError = out;
+    info.lpAttributeList = attributes;
+    return CreateProcessW(path, command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+                          nullptr, nullptr, &info.StartupInfo, &child) != 0;
+}
+
+int supervise(DWORD seconds) {
+    SECURITY_ATTRIBUTES inherited{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+    const Handle stop(CreateEventW(&inherited, TRUE, FALSE, nullptr));
+    const Handle mapping(CreateFileMappingW(INVALID_HANDLE_VALUE, &inherited, PAGE_READWRITE, 0, sizeof(CaptureState), nullptr));
+    const Handle input(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherited,
+                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    const SharedState shared(mapping.get());
+    HANDLE read_pipe = nullptr, write_pipe = nullptr;
+    if (!stop.valid() || !shared.get() || !input.valid() || !CreatePipe(&read_pipe, &write_pipe, &inherited, 0)) return 1;
+    const Handle reader(read_pipe);
+    Handle writer(write_pipe);
+    PROCESS_INFORMATION child{};
+    if (!start_worker(seconds, stop.get(), mapping.get(), writer.get(), input.get(), child)) {
+        std::printf("{\"kind\":\"error\",\"operation\":\"start_worker\"}\n");
+        return 1;
+    }
+    const Handle worker(child.hProcess);
+    const Handle thread(child.hThread);
+    writer.reset();
+    cancel_event = stop.get();
+    const BOOL handler_set = SetConsoleCtrlHandler(cancel_capture, TRUE);
+    const auto started = GetTickCount64();
+    auto progress = started + 10'000;
+    ULONGLONG stopping = 0;
+    bool canceled = false;
+    bool forced = false;
+    std::string pending;
+    while (WaitForSingleObject(worker.get(), 50) == WAIT_TIMEOUT) {
+        forward_output(reader.get(), pending);
+        const auto now = GetTickCount64();
+        if (!stopping) {
+            canceled = WaitForSingleObject(stop.get(), 0) == WAIT_OBJECT_0;
+            if (canceled || now - started >= static_cast<ULONGLONG>(seconds) * 1000) {
+                stopping = now;
+                SetEvent(stop.get());
+                std::printf("{\"kind\":\"stopping\",\"reason\":\"%s\"}\n", canceled ? "canceled" : "time_limit");
+            } else if (now >= progress) {
+                std::printf("{\"kind\":\"progress\",\"elapsed_ms\":%llu}\n", now - started);
+                progress = now + 10'000;
+            }
+        } else if (now - stopping >= shutdown_grace_ms) {
+            forced = true;
+            TerminateProcess(worker.get(), ERROR_TIMEOUT);
+            break;
+        }
+    }
+    if (handler_set) SetConsoleCtrlHandler(cancel_capture, FALSE);
+    for (unsigned chunk = 0; chunk < 16 && forward_output(reader.get(), pending); ++chunk) {}
+    DWORD worker_exit = ERROR_TIMEOUT;
+    if (!forced) GetExitCodeProcess(worker.get(), &worker_exit);
+    const auto session = static_cast<CONTROLTRACE_ID>(InterlockedCompareExchange64(&shared.get()->session, 0, 0));
+    const auto cleanup_error = worker_exit == ERROR_SUCCESS ? ERROR_SUCCESS : cleanup_trace(session);
+    std::printf("{\"kind\":\"done\",\"complete\":%s,\"canceled\":%s,\"forced_stop\":%s,\"exit_code\":%lu,\"cleanup_error\":%lu}\n",
+                worker_exit == ERROR_SUCCESS ? "true" : "false", canceled ? "true" : "false",
+                forced ? "true" : "false", worker_exit, cleanup_error);
+    return worker_exit == ERROR_SUCCESS ? 0 : 2;
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t* argv[]) {
+    _setmode(_fileno(stdout), _O_BINARY);
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    const bool worker = argc == 5 && wcscmp(argv[1], L"--capture-worker") == 0;
     wchar_t* end = nullptr;
-    const auto seconds = argc == 2 ? wcstoul(argv[1], &end, 10) : 90;
-    if (argc > 2 || (end && *end) || seconds < 5 || seconds > 120) {
-        std::fprintf(stderr, "OxideIme-LoL-EntryProbe.exe [5-120]\n");
+    const auto seconds = worker ? wcstoul(argv[2], &end, 10) : argc == 2 ? wcstoul(argv[1], &end, 10) : 90;
+    if ((!worker && argc > 2) || (end && *end) || seconds < 5 || seconds > 120) {
+        std::fprintf(stderr, "OxideIme-LoL-EntryProbe-v2.exe [5-120]\n");
         return 1;
     }
+    if (!worker) return supervise(seconds);
+
+    const Handle stop(reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(wcstoull(argv[3], nullptr, 10))));
+    const Handle mapping(reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(wcstoull(argv[4], nullptr, 10))));
+    const SharedState shared(mapping.get());
     Image image;
-    if (!registered_image(image)) {
-        std::fprintf(stderr, "Oxide IME: cannot open the registered x64 DLL.\n");
+    if (!stop.valid() || !shared.get() || !registered_image(image)) {
+        std::printf("{\"kind\":\"error\",\"operation\":\"registered_image\"}\n");
         return 1;
     }
-    return capture(image, L"League of Legends.exe", seconds * 1000);
+    return capture(image, L"League of Legends.exe", seconds * 1000, stop.get(), shared.get());
 }

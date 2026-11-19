@@ -55,15 +55,17 @@ stage52 的正式安裝版可在進入對戰前選擇 **中／英 → 監察 LoL
 
 ### 首次載入的入口頁面
 
-Stage49 與 stage52 的實體機追蹤均在各自的 PE 入口出現存取違規。可用 `OxideIme-LoL-EntryProbe.exe` 在同一段追蹤取樣已登錄 x64 DLL 入口頁面的狀態。工具只執行 Windows 事件追蹤及頁面屬性查詢。Windows 拒絕查詢時會記錄錯誤碼。
+Stage49 與 stage52 的實體機追蹤均在各自的 PE 入口出現存取違規。可用 `OxideIme-LoL-EntryProbe-v2.exe` 在同一段追蹤取樣已登錄 x64 DLL 入口頁面的狀態。工具只執行 Windows 事件追蹤及頁面屬性查詢。Windows 拒絕查詢時會記錄錯誤碼。
 
 1. 將工具放在有寫入權限的資料夾，從該處開啟系統管理員 PowerShell。選取 Oxide IME 後執行下列命令。
 
    ```powershell
-   .\OxideIme-LoL-EntryProbe.exe 120 | Tee-Object -FilePath .\OxideIme-LoL-Entry.jsonl
+   .\OxideIme-LoL-EntryProbe-v2.exe 120 | Tee-Object -FilePath .\OxideIme-LoL-Entry-v2.jsonl
    ```
 
-2. 看到 `"kind":"ready"` 後進入練習模式，首次開啟聊天並嘗試打字。等候追蹤完成後，保留 `OxideIme-LoL-Entry.jsonl`。
+2. 看到 `"kind":"ready"` 後進入練習模式，首次開啟聊天並嘗試打字。等候 `"kind":"done"` 後，保留 `OxideIme-LoL-Entry-v2.jsonl`。
+
+工具即時輸出載入、故障及卸載事件，並定期寫出已取得的頁面樣本。`progress` 表示追蹤仍在進行。時間到後，通常數秒內會出現 `done`。若取樣程序卡住，外層程序會停止該次取樣並輸出 `forced_stop: true`。這種情況仍可分析此前已輸出的記錄。
 
 以 `attempt` 對照載入、頁面取樣、故障及卸載的 `filetime`。`page` 每列收合連續相同的取樣結果。取樣時間應在載入和卸載之間，並核對 `same_allocation` 是否為 `true`，以及 `type` 是否為 `16777216`（`MEM_IMAGE`）。`protect` 的 `32` 代表可執行、可讀，`2` 代表唯讀。取樣間隔設為 15 毫秒，實際最大間隔記在 `max_gap_100ns`。只在故障兩側都取得足夠接近的同一映射樣本時，才以它們判斷當時可能的頁面狀態。 [Windows 頁面屬性查詢](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualqueryex)
 
