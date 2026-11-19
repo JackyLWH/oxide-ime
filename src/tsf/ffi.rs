@@ -149,6 +149,26 @@ pub struct ThreadManagerVtbl {
     pub deactivate: unsafe extern "system" fn(Raw) -> HResult,
     pub before_focus: [usize; 2],
     pub get_focus: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
+    pub before_global_compartment: [usize; 5],
+    pub get_global_compartment: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
+}
+
+#[repr(C)]
+pub struct CompartmentMgrVtbl {
+    pub base: UnknownVtbl,
+    pub get_compartment: unsafe extern "system" fn(Raw, *const Guid, *mut Raw) -> HResult,
+}
+
+#[repr(C)]
+pub struct CompartmentVtbl {
+    pub base: UnknownVtbl,
+    pub set_value: unsafe extern "system" fn(Raw, u32, *const Variant) -> HResult,
+}
+
+#[repr(C)]
+pub struct CompartmentSinkVtbl {
+    pub base: UnknownVtbl,
+    pub on_change: unsafe extern "system" fn(Raw, *const Guid) -> HResult,
 }
 
 #[repr(C)]
@@ -440,6 +460,7 @@ extern "system" {
     pub static IID_ITfLangBarItemButton: Guid;
     pub static IID_ITfLangBarItemSink: Guid;
     pub static IID_ITfSource: Guid;
+    pub static IID_ITfCompartmentEventSink: Guid;
     pub static GUID_LBI_INPUTMODE: Guid;
 }
 

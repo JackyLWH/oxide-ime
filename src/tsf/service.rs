@@ -340,11 +340,11 @@ unsafe fn activate_with_flags(this: Raw, manager: Raw, client_id: u32, flags: u3
         }
     };
     (*service).session = Some(dict.map_or_else(Session::sandboxed, Session::new));
-    let ascii = synchronize_modes(service);
     (*service).key_mgr = key_mgr;
     (*service).client_id = client_id;
     let sink = ptr::addr_of_mut!((*service).key_sink_vtbl).cast();
     let hr = (ffi::vtable::<KeyStrokeMgrVtbl>(key_mgr).advise)(key_mgr, client_id, sink, 1);
+    let ascii = synchronize_modes(service);
     if hr < 0 {
         (*service).session = None;
         (*service).key_mgr = ptr::null_mut();
@@ -630,9 +630,11 @@ unsafe fn complete_key(
     } else {
         None
     };
+    let mut shared_ascii_changed = false;
     if let Some(action) = shared_change {
         let result = broker::modes(action);
         let shared = result.is_ok();
+        shared_ascii_changed = shared && matches!(action, ModeAction::ToggleAscii);
         if let Ok(modes) = result {
             next.set_modes(modes);
         }
@@ -659,6 +661,11 @@ unsafe fn complete_key(
     (*service).session = Some(next);
     if previous.ascii != new_ascii {
         (*service).language_bar.set_ascii(new_ascii);
+    }
+    if shared_ascii_changed {
+        (*service)
+            .language_bar
+            .broadcast_ascii((*service).client_id, new_ascii);
     }
     let toast_label = if previous.ascii != new_ascii && key == Key::ToggleMode {
         Some(mode_label(new_ascii))

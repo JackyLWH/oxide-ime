@@ -1,18 +1,23 @@
 //! Windows 輸入指示器的原生中英文模式圖示。
+mod mode_notification;
+
+use crate::broker::{self, ModeAction};
+use crate::diagnostics::{self, Level};
 use crate::win32::{registry, wide};
 use std::mem::offset_of;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use super::ffi::{
-    self, Guid, HResult, LangBarButtonVtbl, LangBarInfo, LangBarMgrVtbl, LangBarSinkVtbl, Raw,
-    Rect, SourceVtbl, UnknownVtbl,
+    self, CompartmentSinkVtbl, Guid, HResult, LangBarButtonVtbl, LangBarInfo, LangBarMgrVtbl,
+    LangBarSinkVtbl, Raw, Rect, SourceVtbl, UnknownVtbl,
 };
 use super::gdi::{
     CreateFontW, DeleteObject, Dib, DrawTextW, GdiFlush, SelectObject, SetBkMode, SetTextColor,
     Surface,
 };
 use crate::{CLSID, OBJECTS};
+use mode_notification::{ModeNotification, MODE_CHANGED};
 
 const MODE_FACE: &str = "Microsoft YaHei";
 const CONNECT_E_ADVISELIMIT: HResult = 0x80040201u32 as i32;
@@ -31,6 +36,7 @@ pub(super) fn mode_label(ascii: bool) -> &'static str {
 struct Button {
     button_vtbl: *const LangBarButtonVtbl,
     source_vtbl: *const SourceVtbl,
+    mode_vtbl: *const CompartmentSinkVtbl,
     refs: AtomicU32,
     ascii: AtomicBool,
     owner: Raw,
@@ -64,10 +70,19 @@ static SOURCE_VTBL: SourceVtbl = SourceVtbl {
     advise,
     unadvise,
 };
+static MODE_VTBL: CompartmentSinkVtbl = CompartmentSinkVtbl {
+    base: UnknownVtbl {
+        query: mode_query,
+        add_ref: mode_add_ref,
+        release: mode_release,
+    },
+    on_change: mode_changed,
+};
 
 pub(crate) struct LanguageBar {
     manager: Raw,
     button: Raw,
+    notification: Option<ModeNotification>,
 }
 
 impl LanguageBar {
@@ -75,6 +90,7 @@ impl LanguageBar {
         Self {
             manager: ptr::null_mut(),
             button: ptr::null_mut(),
+            notification: None,
         }
     }
 
@@ -88,6 +104,7 @@ impl LanguageBar {
         if !self.button.is_null() {
             return;
         }
+        self.notification = ModeNotification::open(thread_manager).ok();
         let manager = match ffi::query(thread_manager, &ffi::IID_ITfLangBarItemMgr) {
             Ok(manager) => manager,
             Err(hr) => {
@@ -103,6 +120,7 @@ impl LanguageBar {
         let button = Box::into_raw(Box::new(Button {
             button_vtbl: &BUTTON_VTBL,
             source_vtbl: &SOURCE_VTBL,
+            mode_vtbl: &MODE_VTBL,
             refs: AtomicU32::new(1),
             ascii: AtomicBool::new(ascii),
             owner,
@@ -120,21 +138,28 @@ impl LanguageBar {
         }
         self.manager = manager;
         self.button = button.cast();
+        if let Some(notification) = self.notification.as_mut() {
+            let sink = ptr::addr_of_mut!((*button).mode_vtbl).cast();
+            if let Err(hr) = notification.subscribe(sink) {
+                diagnostics::event(
+                    Level::Detail,
+                    "language_bar",
+                    "mode_subscribe",
+                    &[("hresult", diagnostics::hresult(hr))],
+                );
+            }
+        }
     }
 
     pub(crate) unsafe fn set_ascii(&mut self, ascii: bool) {
-        if self.button.is_null() {
-            return;
+        if !self.button.is_null() {
+            update_ascii(self.button.cast(), ascii);
         }
-        let button = self.button as *mut Button;
-        if (*button).ascii.swap(ascii, Ordering::SeqCst) == ascii {
-            return;
-        }
-        let sink = (*button).sink;
-        if !sink.is_null() {
-            ffi::add_ref(sink);
-            let _ = (ffi::vtable::<LangBarSinkVtbl>(sink).on_update)(sink, 0x1 | 0x2 | 0x4);
-            ffi::release(sink);
+    }
+
+    pub(crate) unsafe fn broadcast_ascii(&self, client_id: u32, ascii: bool) {
+        if let Some(notification) = self.notification.as_ref() {
+            notification.publish(client_id, ascii);
         }
     }
 
@@ -143,6 +168,9 @@ impl LanguageBar {
         let manager = std::mem::replace(&mut self.manager, ptr::null_mut());
         if !button.is_null() {
             (*(button as *mut Button)).owner = ptr::null_mut();
+        }
+        drop(self.notification.take());
+        if !button.is_null() {
             if !manager.is_null() {
                 let _ = (ffi::vtable::<LangBarMgrVtbl>(manager).remove_item)(manager, button);
             }
@@ -152,6 +180,28 @@ impl LanguageBar {
             ffi::release(manager);
         }
     }
+}
+
+unsafe fn update_ascii(button: *mut Button, ascii: bool) -> bool {
+    if (*button).ascii.swap(ascii, Ordering::SeqCst) == ascii {
+        return false;
+    }
+    let sink = (*button).sink;
+    if !sink.is_null() {
+        ffi::add_ref(sink);
+        let _ = (ffi::vtable::<LangBarSinkVtbl>(sink).on_update)(sink, 0x1 | 0x2 | 0x4);
+        ffi::release(sink);
+    }
+    true
+}
+
+unsafe fn displayed_ascii(button: *mut Button) -> bool {
+    let cached = (*button).ascii.load(Ordering::SeqCst);
+    if (*button).owner.is_null() {
+        return cached;
+    }
+    // Windows 可隨時向仍在背景的程序取圖標。從同一來源取得目前的模式。
+    broker::modes(ModeAction::Read).map_or(cached, |modes| modes.ascii)
 }
 
 impl Drop for LanguageBar {
@@ -166,6 +216,9 @@ unsafe fn source_owner(this: Raw) -> Raw {
     (this as *mut u8)
         .sub(offset_of!(Button, source_vtbl))
         .cast()
+}
+unsafe fn mode_owner(this: Raw) -> Raw {
+    (this as *mut u8).sub(offset_of!(Button, mode_vtbl)).cast()
 }
 unsafe extern "system" fn query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
     if out.is_null() {
@@ -182,6 +235,8 @@ unsafe extern "system" fn query(this: Raw, iid: *const Guid, out: *mut Raw) -> H
         *out = this;
     } else if *iid == ffi::IID_ITfSource {
         *out = ptr::addr_of_mut!((*(this as *mut Button)).source_vtbl).cast();
+    } else if *iid == ffi::IID_ITfCompartmentEventSink {
+        *out = ptr::addr_of_mut!((*(this as *mut Button)).mode_vtbl).cast();
     } else {
         return ffi::E_NOINTERFACE;
     }
@@ -215,6 +270,31 @@ unsafe extern "system" fn source_add_ref(this: Raw) -> u32 {
 }
 unsafe extern "system" fn source_release(this: Raw) -> u32 {
     release(source_owner(this))
+}
+unsafe extern "system" fn mode_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
+    query(mode_owner(this), iid, out)
+}
+unsafe extern "system" fn mode_add_ref(this: Raw) -> u32 {
+    add_ref(mode_owner(this))
+}
+unsafe extern "system" fn mode_release(this: Raw) -> u32 {
+    release(mode_owner(this))
+}
+unsafe extern "system" fn mode_changed(this: Raw, guid: *const Guid) -> HResult {
+    let button = mode_owner(this) as *mut Button;
+    if !guid.is_null() && *guid == MODE_CHANGED && !(*button).owner.is_null() {
+        if let Ok(modes) = broker::modes(ModeAction::Read) {
+            if update_ascii(button, modes.ascii) {
+                diagnostics::event(
+                    Level::Detail,
+                    "language_bar",
+                    "mode_refresh",
+                    &[("ascii_mode", i64::from(modes.ascii))],
+                );
+            }
+        }
+    }
+    ffi::S_OK
 }
 
 unsafe extern "system" fn get_info(_this: Raw, info: *mut LangBarInfo) -> HResult {
@@ -279,7 +359,7 @@ unsafe extern "system" fn get_icon(this: Raw, icon: *mut Raw) -> HResult {
     if icon.is_null() {
         return ffi::E_POINTER;
     }
-    *icon = make_icon((*(this as *mut Button)).ascii.load(Ordering::SeqCst));
+    *icon = make_icon(displayed_ascii(this.cast()));
     if (*icon).is_null() {
         ffi::E_FAIL
     } else {
@@ -287,7 +367,7 @@ unsafe extern "system" fn get_icon(this: Raw, icon: *mut Raw) -> HResult {
     }
 }
 unsafe extern "system" fn get_text(this: Raw, result: *mut Raw) -> HResult {
-    let ascii = (*(this as *mut Button)).ascii.load(Ordering::SeqCst);
+    let ascii = displayed_ascii(this.cast());
     ffi::write_bstr(mode_label(ascii), result)
 }
 unsafe extern "system" fn advise(
@@ -549,6 +629,7 @@ mod tests {
             let button = Box::into_raw(Box::new(Button {
                 button_vtbl: &BUTTON_VTBL,
                 source_vtbl: &SOURCE_VTBL,
+                mode_vtbl: &MODE_VTBL,
                 refs: AtomicU32::new(1),
                 ascii: AtomicBool::new(true),
                 owner: ptr::null_mut(),
@@ -560,6 +641,7 @@ mod tests {
             let mut bar = LanguageBar {
                 manager: ptr::null_mut(),
                 button: button.cast(),
+                notification: None,
             };
             let mut sink = Sink {
                 vtbl: &SINK_VTBL,

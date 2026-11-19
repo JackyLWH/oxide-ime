@@ -331,8 +331,21 @@ def main():
         raise RuntimeError("沙盒內繁轉簡失敗")
     press(0xC0)  # 粵拼尚未輸入，另一個程序應可繼承。
     print("READY_SHARED", flush=True)
-    if sys.stdin.readline().strip() != "shared" or event(4, ord("A")) != 0:
+    if sys.stdin.readline().strip() != "shared":
+        raise RuntimeError("測試未收到桌面宿主切換中英模式的訊號。")
+    hr, language_bar = t.query(manager, t.guid("ba468c55-9956-4fb1-a59d-52a7dd7cc6aa"))
+    check("language bar manager", hr)
+    item, label = t.PTR(), t.PTR()
+    mode_id = t.guid("2c77a81e-41cc-4178-a3a7-5f8a987568e6")
+    check("mode indicator item", t.call(language_bar, 4, [c.POINTER(t.Guid), t.PPTR], c.byref(mode_id), c.byref(item)))
+    check("mode indicator after peer change", t.call(item, 11, [t.PPTR], c.byref(label)))
+    badge = c.wstring_at(label, oleauto.SysStringLen(label))
+    oleauto.SysFreeString(label)
+    t.release(item)
+    t.release(language_bar)
+    if badge != "英" or event(4, ord("A")) != 0:
         raise RuntimeError("沙盒沒有繼承桌面宿主切換的英文模式。")
+    print("PASS: 中英指示器在本程序再次按鍵前已採用其他程序的模式。", flush=True)
     event(4, 0x10)
     event(7, 0x10)
     press(0x73)
