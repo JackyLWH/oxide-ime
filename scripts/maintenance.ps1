@@ -1,7 +1,7 @@
 ﻿param(
     [Parameter(Mandatory)]
     [ValidateSet('OpenData', 'CheckUpdates', 'UpdateSettings', 'ExportLogs', 'Diagnostics',
-        'About', 'Restart', 'SelectData', 'InitializeData', 'ApplyUpdates', 'ClearLogs', 'ApplyClearLogs')]
+        'About', 'Restart', 'SelectData', 'InitializeData', 'ApplyUpdates', 'ClearLogs', 'ApplyClearLogs', 'WatchLoL')]
     [string]$Action,
     [ValidatePattern('^stage[1-9][0-9]{0,2}$')][string]$LoadedRelease,
     [ValidateSet('x64', 'x86')][string]$Architecture,
@@ -242,7 +242,14 @@ function Get-CurrentBroker {
         Where-Object { $_.SessionId -eq $session -and $_.Path -ieq $release.Broker -and -not $_.HasExited }
 }
 
-function Restart-Ime {
+function Test-LolRestart([int]$GameProcessId) {
+    $guard = Start-Process -FilePath $release.LolRecovery -ArgumentList '--can-restart', $GameProcessId `
+        -WindowStyle Hidden -Wait -PassThru
+    $guard.ExitCode -eq 0
+}
+
+function Restart-Ime([int]$GameProcessId = 0) {
+    if ($GameProcessId -and -not (Test-LolRestart $GameProcessId)) { return }
     Restart-DictionaryBroker
     $ready = $false
     for ($attempt = 0; $attempt -lt 20; $attempt++) {
@@ -257,6 +264,7 @@ function Restart-Ime {
         Start-Sleep -Milliseconds 150
     }
     if (-not $ready) { throw '字庫服務未能重新啟動。' }
+    if ($GameProcessId -and -not (Test-LolRestart $GameProcessId)) { return }
 
     # 字庫服務就緒後才停用 TSF，隨即用獨立程序重新啟用，縮短 Windows 暫用其他輸入法的時間。
     try {
@@ -266,6 +274,30 @@ function Restart-Ime {
     }
     if ($activated.ExitCode -ne 0) { throw 'Windows 未能重新啟用 Oxide IME。可從 Win+Space 重新選取。' }
     if ($released.ExitCode -ne 0) { throw 'Oxide IME 已啟用，Windows 未能釋放先前的輸入服務。' }
+}
+
+function Watch-LolInput {
+    $protectedRoot = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'OxideIME'
+    if (-not $installed -or $root -ine $protectedRoot -or -not [IO.File]::Exists($release.LolRecovery)) {
+        throw '請先安裝支援 LoL 故障監察的 Oxide IME 正式版。'
+    }
+    if ($elevated) { throw '請從一般權限的應用程式開啟 LoL 故障監察。' }
+
+    # 只有 ETW 監察程序需要提升權限。後續的字庫服務和 TSF 重啟仍由目前登入者執行。
+    $watch = Start-Process -FilePath $release.LolRecovery -ArgumentList '--watch' `
+        -Verb RunAs -WorkingDirectory $env:windir -WindowStyle Hidden -Wait -PassThru
+    switch ($watch.ExitCode) {
+        0 { return }
+        2 {
+            Show-Result 'LoL 故障監察已在執行。'
+            return
+        }
+        3 { throw 'Windows 遺失部分追蹤事件，無法確認 LoL 的載入故障。' }
+        4 { throw '未能讀取目前登錄的 64 位元 Oxide IME。' }
+    }
+    # 監察程序用 PID 加 8 回報匹配的對戰程序。
+    if ($watch.ExitCode -le 8) { throw '無法完成 LoL 載入監察。' }
+    Restart-Ime ($watch.ExitCode - 8)
 }
 
 try {
@@ -347,6 +379,7 @@ try {
             Show-Result $text
         }
         Restart { Restart-Ime }
+        WatchLoL { Watch-LolInput }
     }
 } catch {
     if ($Action -eq 'InitializeData') { [Console]::Error.WriteLine($_.Exception.Message) }

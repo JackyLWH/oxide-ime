@@ -15,7 +15,7 @@ struct Item {
     action: &'static str,
 }
 
-const ITEMS: [Item; 8] = [
+const ITEMS: [Item; 9] = [
     Item {
         label: "開啟資料目錄",
         action: "OpenData",
@@ -47,6 +47,10 @@ const ITEMS: [Item; 8] = [
     Item {
         label: "關於 Oxide IME",
         action: "About",
+    },
+    Item {
+        label: "監察 LoL 輸入法故障",
+        action: "WatchLoL",
     },
 ];
 

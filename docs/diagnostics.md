@@ -47,6 +47,12 @@ stage50 對這類無法同步取得編輯鎖的組字要求排程一次非同步
 
 在 LoL 已實測用 **中／英 → 重新啟動輸入法** 恢復輸入。新版先備妥字庫服務，再立即停用、嘗試釋放和重新啟用 TSF。Windows 在停用一刻可能短暫顯示另一個輸入法。
 
+stage52 的正式安裝版可在進入對戰前選擇 **中／英 → 監察 LoL 輸入法故障**。此前追蹤依序錄得對戰程序載入已登錄的 DLL、DLL 的 PE 入口指令發生存取違規，以及 DLL 隨即卸載。當時 TSF 尚未啟用輸入服務。監察以 Windows ETW 即時比對這組事件，最多等候 15 分鐘，資料只在記憶體中處理。三個事件齊備、同一登入工作階段的對戰仍在前景，且仍選用 Oxide IME 時，才會重啟一次。 [ETW 載入及卸載事件](https://learn.microsoft.com/en-us/windows/win32/etw/image-load) · [ETW 存取違規事件](https://learn.microsoft.com/en-us/windows/win32/etw/pagefault-typegroup1)
+
+管理員權限只供啟用這次 Windows 核心追蹤，實際重啟由一般權限的程序執行。可在事件檢視器核對 `profile/restart_deactivate`、`profile/restart_release` 和 `profile/restart_activate`。若監察是故障後才開始，可用「重新啟動輸入法」處理該次故障。
+
+需要調查新的載入問題時，可從系統管理員 PowerShell 執行進階追蹤腳本，加上 `-OutputDirectory` 指定診斷檔案的位置。 [LoL 進階追蹤工具](../tools/diagnostics/OxideIme-LoL-LoaderTrace.ps1)
+
 LoL 追蹤顯示，遊戲要求自行繪製輸入法介面。stage50 把中英、繁簡、粵拼／倉頡等狀態文字經標準閱讀提示介面交予宿主。遊戲的顯示效果由宿主決定。詳見 [Microsoft TSF UI-less 模式](https://learn.microsoft.com/en-us/windows/win32/tsf/uiless-mode-overview)。
 
 ## 多行候選的句號錯位

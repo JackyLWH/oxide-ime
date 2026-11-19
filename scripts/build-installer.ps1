@@ -14,7 +14,7 @@ $public = Join-Path $work 'cangjie-plus'
 foreach ($path in @('outputs', 'assets', 'data', 'licenses', 'scripts', 'installer/defaults/clipboard_s2t')) {
     New-Item -Path (Join-Path $payload $path) -ItemType Directory -Force | Out-Null
 }
-foreach ($file in @($release.Dll, $release.DllX86, $release.Broker)) {
+foreach ($file in @($release.Dll, $release.DllX86, $release.Broker, $release.LolRecovery)) {
     Copy-Item -LiteralPath $file -Destination (Join-Path $payload 'outputs')
 }
 $sourceArgs = @{

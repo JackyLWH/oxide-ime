@@ -540,7 +540,7 @@ def release_dll():
 
 def main():
     dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else release_dll()).resolve()
-    version = re.fullmatch(r"(?:rust|oxide)_ime_stage(\d+)\.dll", dll_path.name.lower())
+    version = re.fullmatch(r"(?:rust|oxide)_ime_stage(\d+)(?:_x86)?\.dll", dll_path.name.lower())
     stage = int(version.group(1)) if version else 0
     stage5 = "--stage5" in sys.argv or stage >= 5
     stage3 = stage5 or "--stage3" in sys.argv or stage >= 3
