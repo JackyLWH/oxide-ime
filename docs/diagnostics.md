@@ -13,7 +13,7 @@ stage49 起使用以上通道。已儲存的舊版事件仍可在事件檢視器
 
 ## 讀取及重現
 
-在專案或安裝目錄開啟 PowerShell。每行輸出一筆 JSON，較新的事件在前。如需保留開發測試結果，可將輸出寫入專案 `work/`。
+在開發專案根目錄開啟 PowerShell。每行輸出一筆 JSON，較新的事件在前。開發測試的記錄可寫入 `work/diagnostics/`。正式安裝後可從工作列的 **中／英 → 匯出日誌…** 取得相同的記錄。
 
 ```powershell
 .\scripts\diagnostics.ps1 -Hours 2 -Limit 300
@@ -53,7 +53,7 @@ stage52 曾在手動重啟時留下舊服務。新程序建立命名管道收到
 
 在 LoL 已實測用 **中／英 → 重新啟動輸入法** 恢復輸入。新版先備妥字庫服務，再立即停用、嘗試釋放和重新啟用 TSF。Windows 在停用一刻可能短暫顯示另一個輸入法。
 
-自 stage54 起，選擇 **中／英 → LoL 入場自動重啟**即可開關。設定按 Windows 帳戶保存。登入後字庫服務讀取此設定並啟動一般權限的監察程序。新的 `League of Legends.exe` 視窗在前景約 1.5 秒，且目前選用 Oxide IME 時，便執行一次重啟，以便遊戲重新載入輸入服務。監察啟動前已開啟的場次會略過。`Alt+Tab` 回到同一對戰程序時也會沿用原狀態。可在事件檢視器核對 `profile/restart_deactivate`、`profile/restart_release` 和 `profile/restart_activate`。
+正式版可在 **中／英 → 指定程式重啟設定…** 新增或移除規則，也可調整每個程式的前景等待時間。未儲存過規則時，預設為 `League of Legends.exe` 在前景持續 1.5 秒。登入後的維護程序會重新讀取設定。符合規則的新遊戲程序在前景達到指定時間，且正在使用 Oxide IME 時，便會重啟一次。`Alt+Tab` 回到同一對戰程序時會沿用原狀態。可在事件檢視器核對 `profile/restart_deactivate`、`profile/restart_release` 和 `profile/restart_activate`。
 
 此前追蹤依序錄得對戰程序載入已登錄的 DLL、DLL 的 PE 入口指令發生存取違規，以及 DLL 隨即卸載。當時 TSF 尚未啟用輸入服務。stage52、stage53 的監察以 Windows ETW 比對這組事件。 [ETW 載入及卸載事件](https://learn.microsoft.com/en-us/windows/win32/etw/image-load) · [ETW 存取違規事件](https://learn.microsoft.com/en-us/windows/win32/etw/pagefault-typegroup1)
 

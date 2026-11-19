@@ -34,10 +34,10 @@ ArchiveExtraction=full
 Name: "zhTW"; MessagesFile: "compiler:Languages\ChineseTraditional.isl"
 
 [Files]
-Source: "{#Payload}\bin\{#DLL}"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
-Source: "{#Payload}\bin\{#DLLx86}"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
-Source: "{#Payload}\bin\{#Broker}"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
-Source: "{#Payload}\bin\{#Maintenance}"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#Binaries}\{#DLL}"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#Binaries}\{#DLLx86}"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#Binaries}\{#Broker}"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#Binaries}\{#Maintenance}"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "{#Licenses}\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs
 Source: "{tmp}\texgyretermes-regular.otf"; DestDir: "{autofonts}"; FontInstall: "TeXGyreTermes-Regular (OpenType)"; Flags: external skipifsourcedoesntexist onlyifdoesntexist uninsneveruninstall fontisnttruetype; Check: InstallTermes
 Source: "{tmp}\TW-Kai.ttf"; DestDir: "{autofonts}"; FontInstall: "全字庫正楷體"; Flags: external skipifsourcedoesntexist onlyifdoesntexist uninsneveruninstall; Check: InstallKai
