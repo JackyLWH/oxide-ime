@@ -426,6 +426,17 @@ fn candidate_window_shows_and_hides_without_activation() {
         window.update(&candidates, 0, None);
         capture_if_requested(&window, "stage18-candidates.bmp");
         if std::env::var_os("RUST_IME_CAPTURE").is_some() {
+            for (selected, name) in [
+                (true, "candidate-selected.bmp"),
+                (false, "candidate-unselected.bmp"),
+            ] {
+                let sample = [CandidateView {
+                    text: "「輸入錯誤」".into(),
+                    selected,
+                }];
+                window.update(&sample, 0, None);
+                capture_if_requested(&window, name);
+            }
             let sample = [
                 CandidateView {
                     text: "你".into(),

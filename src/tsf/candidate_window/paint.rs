@@ -13,7 +13,7 @@ pub(super) const COLOR_HIGHLIGHT: u32 = 0x00ce_7539; // Weasel 的 BGR 色碼。
 const COLOR_TEXT: u32 = 0;
 const COLOR_PAGE: u32 = 0x0090_9090;
 const SRCCOPY: u32 = 0x00cc_0020;
-const SUPERSAMPLE: i32 = 4;
+const SUPERSAMPLE: i32 = 3;
 
 #[repr(C)]
 struct BlendFunction {
@@ -132,19 +132,18 @@ unsafe fn paint_background(dc: Raw, model: &PaintModel) {
     DeleteObject(background);
 }
 
-unsafe fn paint_text(dc: Raw, model: &PaintModel) {
+unsafe fn paint_items(dc: Raw, model: &PaintModel, mask: bool) {
     let mut old_font = if model.font.is_null() {
         ptr::null_mut()
     } else {
         SelectObject(dc, model.font)
     };
     SetBkMode(dc, 1); // TRANSPARENT
-                      // 第二次灰階繪字會溫和加深邊緣。
-    let text_passes = if model.strengthen_text { 2 } else { 1 };
+    let text_passes = if model.strengthen_text && !mask { 2 } else { 1 };
     for item in &model.items {
         SetTextColor(
             dc,
-            if item.selected {
+            if mask || item.selected {
                 COLOR_BACKGROUND
             } else {
                 COLOR_TEXT
@@ -176,31 +175,42 @@ unsafe fn paint_text(dc: Raw, model: &PaintModel) {
             x += run.width;
         }
     }
-    if let Some(page) = &model.page {
-        if !model.page_font.is_null() {
-            let previous = SelectObject(dc, model.page_font);
-            if old_font.is_null() {
-                old_font = previous;
-            }
-        }
-        SetTextColor(dc, COLOR_PAGE);
-        let mut rect = page.rect;
-        DrawTextW(
-            dc,
-            page.text.as_ptr(),
-            (page.text.len() - 1) as i32,
-            &mut rect,
-            0x0000_0020 | 0x0000_0002 | 0x0000_0008 | 0x0000_0800,
-        );
-    }
     if !old_font.is_null() {
         SelectObject(dc, old_font);
     }
 }
 
+unsafe fn paint_page(dc: Raw, model: &PaintModel) {
+    let Some(page) = &model.page else { return };
+    let font = if model.page_font.is_null() {
+        model.font
+    } else {
+        model.page_font
+    };
+    let previous = if font.is_null() {
+        ptr::null_mut()
+    } else {
+        SelectObject(dc, font)
+    };
+    SetBkMode(dc, 1);
+    SetTextColor(dc, COLOR_PAGE);
+    let mut rect = page.rect;
+    DrawTextW(
+        dc,
+        page.text.as_ptr(),
+        (page.text.len() - 1) as i32,
+        &mut rect,
+        0x0000_0020 | 0x0000_0002 | 0x0000_0008 | 0x0000_0800,
+    );
+    if !previous.is_null() {
+        SelectObject(dc, previous);
+    }
+}
+
 unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
     paint_background(dc, model);
-    paint_text(dc, model);
+    paint_items(dc, model, false);
+    paint_page(dc, model);
 }
 
 pub(super) unsafe fn paint_buffered(dc: Raw, model: &PaintModel) {
@@ -252,17 +262,71 @@ fn inside_round_rect(x: i32, y: i32, width: i32, height: i32, radius: i32) -> bo
     (dx as i64) * (dx as i64) + (dy as i64) * (dy as i64) <= (radius as i64) * (radius as i64)
 }
 
+fn composite_candidate_text(model: &PaintModel, mask: &[u32], output: &mut [u32]) {
+    let scale = SUPERSAMPLE as usize;
+    let width = model.width as usize;
+    let stride = width * scale;
+    let samples = (scale * scale) as u32;
+    // 取單一色頻作覆蓋率，讓後備字型也以灰階而非彩色子像素混合。
+    let gray = |pixel: u32| (pixel >> 8) & 255;
+    for item in &model.items {
+        let left = item.rect.left.max(1) as usize;
+        let right = item.rect.right.clamp(0, model.width) as usize;
+        // 上下各保留一列供字形擴張。文字區本身有邊距，不接觸視窗邊緣。
+        let top = item.rect.top.max(1) as usize;
+        let bottom = item.rect.bottom.clamp(0, model.height - 1) as usize;
+        for y in top..bottom {
+            for x in left..right {
+                let mut sum = 0;
+                for sample_y in y * scale..(y + 1) * scale {
+                    let row = sample_y * stride;
+                    for sample_x in x * scale..(x + 1) * scale {
+                        let index = row + sample_x;
+                        let center = gray(mask[index]);
+                        let east = row + (sample_x + 1).min(stride - 1);
+                        let expanded = center
+                            .max(gray(mask[index - 1]))
+                            .max(gray(mask[east]))
+                            .max(gray(mask[index - stride]))
+                            .max(gray(mask[index + stride]));
+                        // 四分之三的擴張樣本讓細筆畫每側約增加 1/4 像素。
+                        sum += center + 3 * expanded;
+                    }
+                }
+                let coverage = (sum + 2 * samples) / (4 * samples);
+                if coverage == 0 {
+                    continue;
+                }
+                let pixel = &mut output[y * width + x];
+                let alpha = *pixel >> 24;
+                let ink = if item.selected { alpha } else { 0 };
+                let blend = |shift: u32| {
+                    let base = (*pixel >> shift) & 255;
+                    (base * (255 - coverage) + ink * coverage + 127) / 255
+                };
+                *pixel = (alpha << 24) | (blend(16) << 16) | (blend(8) << 8) | blend(0);
+            }
+        }
+    }
+}
+
 pub(super) unsafe fn render_surface(model: &PaintModel) -> Option<Surface> {
     let width = model.width.checked_mul(SUPERSAMPLE)?;
     let height = model.height.checked_mul(SUPERSAMPLE)?;
-    let source = Surface::new(width, height)?;
+    let mut source = Surface::new(width, height)?;
     if SetMapMode(source.dc, 8) == 0 // MM_ANISOTROPIC
         || SetWindowExtEx(source.dc, 1, 1, ptr::null_mut()) == 0
         || SetViewportExtEx(source.dc, SUPERSAMPLE, SUPERSAMPLE, ptr::null_mut()) == 0
     {
         return None;
     }
-    paint_background(source.dc, model);
+    let candidates = model.page.is_some();
+    if candidates {
+        paint_background(source.dc, model);
+        paint_page(source.dc, model);
+    } else {
+        paint_contents(source.dc, model);
+    }
     GdiFlush();
     let mut output = Surface::new(model.width, model.height)?;
     let source_pixels = source.bitmap.pixels();
@@ -271,7 +335,6 @@ pub(super) unsafe fn render_surface(model: &PaintModel) -> Option<Surface> {
         .min(width / 2)
         .min(height / 2);
     let samples = (SUPERSAMPLE * SUPERSAMPLE) as u32;
-    let mut transparent_pixels = Vec::new();
     for y in 0..model.height {
         let top = y * SUPERSAMPLE;
         let corner_row = top < radius || top + SUPERSAMPLE > height - radius;
@@ -294,27 +357,18 @@ pub(super) unsafe fn render_surface(model: &PaintModel) -> Option<Surface> {
                 }
             }
             // UpdateLayeredWindow 要求各色彩預乘 alpha；透明區域不混入白色背景。
-            let index = (y * model.width + x) as usize;
-            let pixel = ((alpha / samples) << 24)
+            output_pixels[(y * model.width + x) as usize] = ((alpha / samples) << 24)
                 | ((red / samples) << 16)
                 | ((green / samples) << 8)
                 | (blue / samples);
-            output_pixels[index] = pixel;
-            if alpha < 255 * samples {
-                transparent_pixels.push((index, pixel));
-            }
         }
     }
-    // 字形在目標像素尺寸繪製，保留 GDI 的字形微調與灰階抗鋸齒。
-    paint_text(output.dc, model);
-    GdiFlush();
-    let pixels = output.bitmap.pixels_mut();
-    // GDI 寫入 DIB 時可能清除 alpha，補回不透明區並還原預乘的圓角。
-    for pixel in pixels.iter_mut() {
-        *pixel |= 0xff00_0000;
-    }
-    for (index, pixel) in transparent_pixels {
-        pixels[index] = pixel;
+    if candidates {
+        // 重用超取樣點陣圖，獨立繪製字形，避免加粗圓角及頁碼。
+        source.bitmap.pixels_mut().fill(0);
+        paint_items(source.dc, model, true);
+        GdiFlush();
+        composite_candidate_text(model, source.bitmap.pixels(), output_pixels);
     }
     Some(output)
 }
