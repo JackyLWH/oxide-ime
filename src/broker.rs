@@ -11,7 +11,7 @@ pub(crate) use client::{
     resolve_original, reverse, reverse_match,
 };
 pub(crate) use modes::{ModeAction, Modes};
-pub(crate) use pipe::is_appcontainer;
+pub(crate) use pipe::{current_logon_sid, is_appcontainer, is_elevated};
 pub(crate) use server::serve;
 #[cfg(feature = "integration-fixtures")]
 pub(crate) use server::set_test_permission;

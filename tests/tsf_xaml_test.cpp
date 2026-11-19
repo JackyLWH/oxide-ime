@@ -8,6 +8,9 @@
 #include <winrt/Windows.UI.Xaml.Hosting.h>
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 
@@ -86,7 +89,48 @@ void press(ITfKeyEventSink* sink, ITfContext* context, WPARAM key) {
     if (eaten) check("OnKeyUp", sink->OnKeyUp(context, key, 0, &eaten));
 }
 
-void run_test(bool registered, wchar_t const* dll_path) {
+std::wstring normalise_lines(std::wstring text) {
+    for (auto position = text.find(L"\r\n"); position != std::wstring::npos;
+            position = text.find(L"\r\n", position)) {
+        text.erase(position, 1);
+    }
+    std::replace(text.begin(), text.end(), L'\r', L'\n');
+    return text;
+}
+
+void check_long_text(TextBox const& box, ITfKeyEventSink* sink, ITfContext* context,
+                     wchar_t const* path) {
+    std::ifstream file(std::filesystem::path(path), std::ios::binary);
+    if (!file) throw std::runtime_error("無法讀取多行測試詞條");
+    std::string bytes(std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
+    if (bytes.starts_with("\xef\xbb\xbf")) bytes.erase(0, 3);
+    auto candidate = normalise_lines(to_hstring(bytes).c_str());
+    while (!candidate.empty() && candidate.back() == L'\n') candidate.pop_back();
+    const std::wstring prefix = L"開頭🙂。";
+    const std::wstring suffix = L"甲乙丙丁戊己庚辛壬癸原有後文。";
+    for (auto const selection : {L"", L"取代此處"}) {
+        box.Text(prefix + selection + suffix);
+        box.Select(static_cast<int>(prefix.size()), static_cast<int>(wcslen(selection)));
+        pump(100);
+        press(sink, context, 'Z');
+        press(sink, context, 'S');
+        press(sink, context, '1');
+        pump(150);
+        auto text = std::wstring(box.Text().c_str());
+        const auto caret = static_cast<size_t>(box.SelectionStart());
+        const bool exact = normalise_lines(text) == prefix + candidate + suffix;
+        if (!exact || box.SelectionLength() != 0 || caret > text.size() ||
+            normalise_lines(text.substr(0, caret)) != prefix + candidate) {
+            std::printf("zs: text=%d caret=%zu expected-normalised=%zu\n",
+                        exact, caret, prefix.size() + candidate.size());
+            throw std::runtime_error("多行 zs 插入點或前後文字不符");
+        }
+    }
+    std::printf("PASS: zs %zu UTF-16 units, XAML exact text and caret for insertion and replacement.\n",
+                candidate.size());
+}
+
+void run_test(bool registered, wchar_t const* dll_path, wchar_t const* long_text) {
     com_ptr<IClassFactory> proxy_owner;
     FactoryProxy* proxy = nullptr;
     ClassRegistration registration;
@@ -185,13 +229,8 @@ void run_test(bool registered, wchar_t const* dll_path) {
         press(sink.get(), context.get(), 'Z');
         press(sink.get(), context.get(), '1');
         pump(100);
-        auto text = std::wstring(box.Text().c_str());
         // XAML TextBox 可以把 TSF 的 LF 正規化為 CR 或 CRLF。
-        for (auto position = text.find(L"\r\n"); position != std::wstring::npos;
-                position = text.find(L"\r\n", position)) {
-            text.erase(position, 1);
-        }
-        std::replace(text.begin(), text.end(), L'\r', L'\n');
+        auto text = normalise_lines(box.Text().c_str());
         if (text != L"曰第一行。\n第二行🙂。\n最後一行。") {
             std::printf("XAML UTF-16 (%zu):", text.size());
             for (wchar_t unit : text) std::printf(" %04X", static_cast<unsigned>(unit));
@@ -200,6 +239,7 @@ void run_test(bool registered, wchar_t const* dll_path) {
             throw std::runtime_error("XAML 多行提交未保留標點、補充平面字元或換行");
         }
         std::puts("PASS: XAML 保留多行候選文字的全部標點及換行。");
+        if (long_text) check_long_text(box, sink.get(), context.get(), long_text);
     }
     std::fflush(stdout);
     source.Close();
@@ -208,8 +248,9 @@ void run_test(bool registered, wchar_t const* dll_path) {
 }
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 3 || (wcscmp(argv[1], L"--registered") && wcscmp(argv[1], L"--fixture"))) {
-        std::fputs("Usage: tsf_xaml_test.exe --registered|--fixture DLL\n", stderr);
+    if ((argc != 3 && argc != 4) ||
+        (wcscmp(argv[1], L"--registered") && wcscmp(argv[1], L"--fixture"))) {
+        std::fputs("Usage: tsf_xaml_test.exe --registered|--fixture DLL [long-text.txt]\n", stderr);
         return 1;
     }
     auto desktop_name = std::wstring(L"oxide-ime-xaml-test-") + std::to_wstring(GetCurrentProcessId());
@@ -221,7 +262,7 @@ int wmain(int argc, wchar_t** argv) {
     int result = 0;
     try {
         init_apartment(apartment_type::single_threaded);
-        run_test(wcscmp(argv[1], L"--registered") == 0, argv[2]);
+        run_test(wcscmp(argv[1], L"--registered") == 0, argv[2], argc == 4 ? argv[3] : nullptr);
         uninit_apartment();
     } catch (hresult_error const& error) {
         std::printf("HRESULT: 0x%08lX\n", static_cast<unsigned long>(error.code().value));

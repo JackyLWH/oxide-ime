@@ -1,4 +1,4 @@
-//! Windows TSF 原型。
+//! Oxide IME 的 Windows 文字服務及共用輸入引擎。
 
 #[cfg(not(all(windows, any(target_arch = "x86_64", target_arch = "x86"))))]
 compile_error!("此原型只支援 x64 或 x86 Windows。");
@@ -10,6 +10,7 @@ mod diagnostics;
 mod dictionary;
 mod engine;
 mod homophone;
+mod maintenance;
 mod project_files;
 mod public_data;
 mod punctuation;
@@ -19,8 +20,12 @@ mod update;
 mod win32;
 
 #[doc(hidden)]
-pub fn update_public_data() -> Result<(), String> {
-    let result = project_files::executable_root().and_then(|root| update::run(&root));
+pub fn run_maintenance() -> Result<(), String> {
+    maintenance::run()
+}
+
+fn update_public_data(root: &std::path::Path) -> Result<(), String> {
+    let result = update::run(root);
     diagnostics::event(
         if result.is_ok() {
             diagnostics::Level::Info
@@ -32,11 +37,6 @@ pub fn update_public_data() -> Result<(), String> {
         &[("ok", i64::from(result.is_ok()))],
     );
     result
-}
-
-#[doc(hidden)]
-pub fn stage_public_cangjie(destination: &std::path::Path) -> Result<(), String> {
-    update::stage_cangjie(destination)
 }
 
 #[cfg(test)]
@@ -56,8 +56,7 @@ pub fn check_dictionary_broker(expected_pid: Option<u32>) -> Result<(), String> 
     broker::check(expected_pid)
 }
 
-#[doc(hidden)]
-pub fn change_input_profile(activate: bool) -> Result<(), String> {
+fn change_input_profile(activate: bool) -> Result<(), String> {
     let operation = if activate { "啟用" } else { "釋放" };
     registration::change_profile(activate)
         .map_err(|hr| format!("無法{operation}輸入法（0x{:08X}）", hr as u32))

@@ -254,7 +254,7 @@ fn current_user_sid() -> Result<String, String> {
     sid_string(unsafe { (*(info.as_ptr() as *const SidAndAttributes)).sid })
 }
 
-pub(super) fn current_logon_sid() -> Result<String, String> {
+pub(crate) fn current_logon_sid() -> Result<String, String> {
     let token = token()?;
     let info = token_information(&token, 2)?;
     let groups = info.as_ptr() as *const TokenGroups;
@@ -274,6 +274,10 @@ pub(super) fn current_logon_sid() -> Result<String, String> {
         }
     }
     Err("找不到登入工作階段 SID".into())
+}
+
+pub(crate) fn is_elevated() -> Result<bool, String> {
+    Ok(token_information(&token()?, 20)?[0] as u32 != 0) // TokenElevation
 }
 
 pub(crate) fn is_appcontainer() -> Result<bool, String> {

@@ -1,74 +1,98 @@
 param(
-    [ValidatePattern('^stage[1-9][0-9]{0,2}$')]
-    [string]$Version
+    [string]$Version,
+    [switch]$Offline,
+    [string]$PublicSnapshot
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'release-info.ps1')
 $release = Get-ImeRelease $Version
 $compiler = (Get-Command ISCC.exe -ErrorAction Stop).Source
-$setup = Join-Path $release.Outputs "OxideIme-Setup-$($release.Version).exe"
-if (Test-Path -LiteralPath $setup) { throw "此版本已有安裝程式：$setup" }
 $work = Join-Path $release.Project "work\installer-$($release.Version)"
 $payload = Join-Path $work 'payload'
-$public = Join-Path $work 'cangjie-plus'
-foreach ($path in @('outputs', 'assets', 'data', 'licenses', 'scripts', 'installer/defaults/clipboard_s2t')) {
-    New-Item -Path (Join-Path $payload $path) -ItemType Directory -Force | Out-Null
+$licenses = Join-Path $payload 'licenses'
+$bin = Join-Path $payload 'bin'
+$target = Join-Path $release.Project 'work\target'
+New-Item -Path $bin,$licenses -ItemType Directory -Force | Out-Null
+foreach ($file in $release.Dll,$release.DllX86,$release.Broker) {
+    Copy-Item -LiteralPath $file -Destination $bin -Force
 }
-foreach ($file in @($release.Dll, $release.DllX86, $release.Broker, $release.LolRecovery)) {
-    Copy-Item -LiteralPath $file -Destination (Join-Path $payload 'outputs')
+if ($PublicSnapshot) {
+    $public = (Resolve-Path -LiteralPath $PublicSnapshot).Path
+} else {
+    $public = Join-Path $work 'cangjie-plus'
+    $settings = @{
+        FilePath = $release.Maintenance
+        ArgumentList = @('--stage-cangjie', ('"{0}"' -f $public))
+        WindowStyle = 'Hidden'; Wait = $true; PassThru = $true
+        RedirectStandardError = (Join-Path $work 'upstream.log')
+    }
+    if ((Start-Process @settings).ExitCode -ne 0) {
+        throw "無法取得有效的 Cangjie3-Plus 公用字庫。見 $work\upstream.log"
+    }
 }
-$sourceArgs = @{
-    FilePath = $release.Broker; ArgumentList = @('--stage-cangjie', ('"{0}"' -f $public))
-    WindowStyle = 'Hidden'; Wait = $true; PassThru = $true
-    RedirectStandardError = (Join-Path $work 'upstream.log')
+$dictionary = Join-Path $public 'cangjie3.dict.yaml'
+$license = Join-Path $public 'LICENSE.txt'
+$header = @(Get-Content -LiteralPath $dictionary -TotalCount 1)
+if ($header -cnotmatch '^# Cangjie3-Plus，來源修訂 [0-9a-f]{40}$' -or
+    -not ([IO.File]::ReadAllText($license).StartsWith('MIT License'))) {
+    throw '公用倉頡來源必須由 --stage-cangjie 產生。'
 }
-$stage = Start-Process @sourceArgs
-if ($stage.ExitCode -ne 0) {
-    throw "無法取得有效的 Cangjie3-Plus 公用字庫。見 $work\upstream.log"
+if ((Get-FileHash -LiteralPath $dictionary).Hash -eq
+    (Get-FileHash -LiteralPath (Join-Path $release.Project 'data\cangjie3.dict.yaml')).Hash) {
+    throw '安裝包必須使用上游快照。'
 }
-Copy-Item -LiteralPath (Join-Path $public 'cangjie3.dict.yaml') -Destination (Join-Path $payload 'data')
-Copy-Item -LiteralPath (Join-Path $public 'LICENSE.txt') -Destination (Join-Path $payload 'licenses\Cangjie3-Plus-MIT.txt')
-foreach ($file in 'homophone.fuzzy.yaml','clipboard_s2t\custom.txt','clipboard_s2t\standard.txt') {
-    Copy-Item -LiteralPath (Join-Path $release.Project "data/$file") -Destination (Join-Path $payload "installer/defaults/$file")
-}
-Copy-Item -LiteralPath (Join-Path $release.Project 'installer/defaults/cangjie3_custom.dict.yaml') -Destination (Join-Path $payload 'installer/defaults')
+Copy-Item -LiteralPath $license -Destination (Join-Path $licenses 'Cangjie3-Plus-MIT.txt') -Force
 
-# 只複製指定的公用資料和安裝檔案。
-$licenses = [ordered]@{
+$licenseFiles = [ordered]@{
     'data/opencc/LICENSE.txt' = 'OpenCC-Apache-2.0.txt'
     'data/homophone/README.md' = '粵拼資料來源.md'
-    'tools/rime/librime-LICENSE' = 'librime-BSD.txt'
-    'tools/rime/sources/pronunciation/README.md' = 'CanCLID-README.md'
-    'tools/rime/sources/common-ranking/Cifu-LICENSE' = 'Cifu-GPL-3.0.txt'
-    'tools/rime/sources/common-ranking/Cifu-README.md' = 'Cifu-README.md'
-    'tools/rime/sources/common-ranking/manifest.json' = 'common-ranking-manifest.json'
-    'tools/rime/sources/common-ranking/suppchara-license.md' = '香港外字表授權.md'
-    'installer/data-licenses.md' = '公用資料及字型授權.md'
+    'third_party/librime/LICENSE' = 'librime-BSD.txt'
+    'third_party/rime-data/pronunciation/README.md' = 'CanCLID-README.md'
+    'third_party/rime-data/common-ranking/Cifu-LICENSE' = 'Cifu-GPL-3.0.txt'
+    'third_party/rime-data/common-ranking/Cifu-README.md' = 'Cifu-README.md'
+    'third_party/rime-data/common-ranking/manifest.json' = 'common-ranking-manifest.json'
+    'third_party/rime-data/common-ranking/suppchara-license.md' = '香港外字表授權.md'
+    'licenses/公用資料及字型授權.md' = '公用資料及字型授權.md'
 }
-foreach ($relative in $licenses.Keys) {
-    Copy-Item -LiteralPath (Join-Path $release.Project $relative) -Destination (Join-Path $payload "licenses/$($licenses[$relative])")
+foreach ($relative in $licenseFiles.Keys) {
+    Copy-Item -LiteralPath (Join-Path $release.Project $relative) -Destination (Join-Path $licenses $licenseFiles[$relative]) -Force
 }
-$scriptFiles = @(
-    'scripts/register.ps1', 'scripts/update-dll.ps1', 'scripts/unregister.ps1',
-    'scripts/sandbox-broker.ps1', 'scripts/x86-registry.ps1', 'scripts/release-info.ps1',
-    'scripts/diagnostics.ps1', 'scripts/maintenance.ps1', 'scripts/public-updates.ps1',
-    'installer/manage.ps1'
-)
-foreach ($relative in $scriptFiles) {
-    # Windows 隨附 PowerShell 5 需要 BOM 才能可靠地辨認 UTF-8 原始碼。
-    $source = [IO.File]::ReadAllText((Join-Path $release.Project $relative))
-    [IO.File]::WriteAllText((Join-Path $payload $relative), $source, [Text.UTF8Encoding]::new($true))
+
+$activeVersion = $env:RUST_IME_RELEASE
+$activePublic = $env:OXIDE_IME_PUBLIC_CANGJIE
+$env:RUST_IME_RELEASE = $release.Version
+$env:OXIDE_IME_PUBLIC_CANGJIE = $dictionary
+Push-Location -LiteralPath $release.Project
+try {
+    $cargoArgs = @('build','--release','--locked','--target-dir',$target)
+    if ($Offline) { $cargoArgs += '--offline' }
+    & cargo @cargoArgs --target x86_64-pc-windows-msvc --bin oxide-ime-maintenance
+    if ($LASTEXITCODE -ne 0) { throw '安裝版維護程式建置失敗。' }
+    $metadata = & cargo metadata --format-version 1 --locked --offline | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0) { throw '取得 Cargo 相依套件資料失敗。' }
+    foreach ($crate in $metadata.packages | Where-Object source) {
+        $files = @(Get-ChildItem -LiteralPath ([IO.Path]::GetDirectoryName($crate.manifest_path)) -File |
+            Where-Object Name -Match '^(LICENSE|LICENCE|COPYING|NOTICE)([.-]|$)|-LICENSE(\.txt)?$')
+        if ($crate.license_file -and $crate.license_file -notin $files.Name) {
+            $files += Get-Item -LiteralPath (Join-Path ([IO.Path]::GetDirectoryName($crate.manifest_path)) $crate.license_file)
+        }
+        if (-not $files.Count) { throw "找不到 $($crate.name) 的授權檔案。" }
+        $destination = Join-Path $licenses "Rust\$($crate.name)-$($crate.version)"
+        New-Item -Path $destination -ItemType Directory -Force | Out-Null
+        $files | Copy-Item -Destination $destination -Force
+    }
+} finally {
+    Pop-Location
+    $env:RUST_IME_RELEASE = $activeVersion
+    $env:OXIDE_IME_PUBLIC_CANGJIE = $activePublic
 }
-Copy-Item -LiteralPath (Join-Path $release.Project 'assets/oxide-ime-events.man') -Destination (Join-Path $payload 'assets')
-[IO.File]::WriteAllText((Join-Path $payload 'release-version.txt'), $release.Version, [Text.Encoding]::ASCII)
-Copy-Item -LiteralPath (Join-Path $release.Project 'docs/installation.md') -Destination (Join-Path $payload '安裝及使用.md')
+Copy-Item -LiteralPath (Join-Path $target 'x86_64-pc-windows-msvc\release\oxide-ime-maintenance.exe') -Destination (
+    Join-Path $bin ([IO.Path]::GetFileName($release.Maintenance))) -Force
 $compilerArgs = @(
-    "/DRelease=$($release.Version)", "/DStage=$($release.Stage)", "/DPayload=$payload",
-    "/DArtifactPrefix=$($release.Prefix)",
-    "/DOutputFolder=$($release.Outputs)", (Join-Path $release.Project 'installer/setup.iss')
+    "/DRelease=$($release.Version)", "/DAppNumber=$($release.Number)",
+    "/DPayload=$payload", "/DOutputFolder=$work", (Join-Path $release.Project 'installer/setup.iss')
 )
 & $compiler @compilerArgs
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $setup -PathType Leaf)) {
-    throw '安裝程式編譯失敗。'
-}
-$setup
+if ($LASTEXITCODE -ne 0) { throw '安裝程式編譯失敗。' }
+Copy-Item -LiteralPath (Join-Path $work 'OxideIme-Setup.exe') -Destination $release.Setup -Force
+$release.Setup

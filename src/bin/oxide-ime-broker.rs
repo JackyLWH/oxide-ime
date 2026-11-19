@@ -14,10 +14,6 @@ fn main() {
             .filter(|pid| *pid != 0)
             .ok_or_else(|| "無效的字庫服務 PID".to_owned())
             .and_then(|pid| oxide_ime::check_dictionary_broker(Some(pid))),
-        [arg] if arg == "--update-public" => oxide_ime::update_public_data(),
-        [arg] if arg == "--release-profile" => oxide_ime::change_input_profile(false),
-        [arg] if arg == "--activate-profile" => oxide_ime::change_input_profile(true),
-        [arg, path] if arg == "--stage-cangjie" => oxide_ime::stage_public_cangjie(path.as_ref()),
         #[cfg(feature = "integration-fixtures")]
         [arg, sid] if arg == "--test-allow" || arg == "--test-deny" => {
             oxide_ime::set_test_sandbox_permission(&sid.to_string_lossy(), arg == "--test-allow")

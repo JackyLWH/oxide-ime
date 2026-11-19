@@ -1,4 +1,4 @@
-//! 只同步公開來源，獨立於 TSF 宿主，由 Windows 排程執行。
+//! 由維護程序以登入者權限同步已選擇的公開來源。
 mod ranking;
 
 use std::collections::HashSet;
@@ -325,7 +325,7 @@ pub(super) fn run(root: &Path) -> Result<(), String> {
         ("cangjie", "倉頡", cangjie),
     ];
     let config = match fs::read_to_string(
-        crate::project_files::update_settings(root).join("update-policy.txt"),
+        crate::project_files::update_settings(root)?.join("update-policy.txt"),
     ) {
         Ok(config) => config,
         Err(error)
@@ -343,7 +343,7 @@ pub(super) fn run(root: &Path) -> Result<(), String> {
     {
         return Err("公用資料更新選項無效".into());
     }
-    let folder = crate::project_files::public_data_directory(root);
+    let folder = crate::project_files::public_data_directory(root)?;
     let _lock = exclusive(&folder)?;
     let download = Download::new(&folder)?;
     let timestamp = SystemTime::now()

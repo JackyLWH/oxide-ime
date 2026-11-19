@@ -87,7 +87,14 @@ pub(super) unsafe fn request_edit(
                     if focus_epoch == (*service).focus_epoch {
                         let _ = request_edit_session(service, context, Edit::ConfirmMultilineCaret);
                     }
-                    (*service).composition.forget_inserted_range();
+                    let correction = (*service).composition.take_caret_correction();
+                    if focus_epoch == (*service).focus_epoch {
+                        if let (Some(correction), Ok(root)) =
+                            (correction, crate::project_files::dll_root())
+                        {
+                            correction.apply(&root);
+                        }
+                    }
                     return Some(anchor);
                 }
             }

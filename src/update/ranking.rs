@@ -5,7 +5,7 @@ use num_rational::Ratio;
 use std::collections::{HashMap, HashSet};
 
 const WORDS_HK: &str = "https://words.hk/faiman/analysis";
-const CUHK: &str = include_str!("../../tools/rime/sources/common-ranking/cuhk-rank.txt");
+const CUHK: &str = include_str!("../../third_party/rime-data/common-ranking/cuhk-rank.txt");
 const GENRES: [&str; 4] = ["Written", "SpokenAdult", "SpokenChildren", "AdultToChild"];
 const WEIGHTS: [u128; 6] = [60, 30, 4, 4, 1, 1];
 
@@ -223,10 +223,10 @@ mod tests {
     #[test]
     fn reproduces_the_manifest_ranking() {
         let got = super::build(
-            include_str!("../../tools/rime/sources/common-ranking/wordshk-charcount.json"),
-            include_str!("../../tools/rime/sources/common-ranking/wordshk-charlist.json"),
-            include_str!("../../tools/rime/sources/common-ranking/Cifu-v1.txt"),
-            include_str!("../../tools/rime/sources/common-ranking/suppchara.txt"),
+            include_str!("../../third_party/rime-data/common-ranking/wordshk-charcount.json"),
+            include_str!("../../third_party/rime-data/common-ranking/wordshk-charlist.json"),
+            include_str!("../../third_party/rime-data/common-ranking/Cifu-v1.txt"),
+            include_str!("../../third_party/rime-data/common-ranking/suppchara.txt"),
         )
         .unwrap();
         let expected: String = include_str!("../../data/homophone/common_chars.lua")

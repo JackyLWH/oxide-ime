@@ -107,13 +107,19 @@ stage53 檔案的入口位於可執行、可讀的 `.text`，入口所在的 4 K
 
 `-At` 讀取指定時間前後各 30 秒已寫入的 Windows 事件，產生 `OxideIme-LoL-Windows-*.jsonl`。回查涵蓋 Code Integrity、Security Mitigations、WER、應用程式錯誤及電腦原有的 Sysmon。Sysmon 事件 10 記錄哪個程序開啟了遊戲程序，可提供後續檢查的線索。各通道的 `read` 與 `matches` 分別表示能否讀取及有幾筆相關事件。歷史記錄可能已輪替，零筆只能用於描述查詢結果。 [Windows 防護事件](https://learn.microsoft.com/en-us/defender-endpoint/exploit-protection#review-exploit-protection-events-in-windows-event-viewer) · [Microsoft Sysmon 事件](https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon)
 
-## 多行候選的句號錯位
+## 多行候選的句號與游標
 
 使用回報的 873 字、7 行候選測試。stage34 的原生 Chromium 多行富文字欄逐字與原文一致。在同版本 Chromium 的 ProseMirror 測試欄，`compositionend` 仍回報原有的五個換行前句號，編輯器的文件模型則把它們移到最後一行。模型結果與回報的錯位完全一致。
 
 相容性修正在第一個 TSF 編輯工作階段清除並結束字根組字，再以 `InsertTextAtSelection` 整段插入原本的選字內容，並指定 `TF_IAS_NO_DEFAULT_COMPOSITION`。這讓 Chromium 以普通文字插入傳遞多行文字。每次選字只提交一次完整內容。補充平面字元、原有換行及標點皆沿用原字串。測試亦覆蓋宿主拒絕寫入時還原原先選取的文字。
 
-stage42 在多行文字提交後以另一個 TSF 編輯工作階段核對游標。若宿主在釋放前一個編輯鎖後將游標放回剛插入的範圍，輸入法會再次將游標置於該範圍的末端。事件 edit/confirm_inserted_caret 記錄 Windows 的結果碼。
+使用 Chromium 157 重現另一個狀況。候選全文和後方原文均正確，ProseMirror 的文件模型和 DOM 游標卻停在預期位置之前 6 格。沒有使用段落節點的富文字欄和一般多行文字欄位置正確。插入前保留開頭及 15 字後文，插入和替換選取範圍均可重現。
+
+六格與候選的六個換行吻合。Chromium 用提交字串的 UTF-16 長度計算插入點，富文字段落在該位置映射可能佔用額外的分隔位置。將 LF 換成 CRLF 的對照測試會讓 ProseMirror 的游標回到末端，但同時令普通文字欄多走六格。 [Chromium 插入點計算](https://chromium.googlesource.com/chromium/src/+/cad6126a9d04a7cab94a776d74721933f36cf01e/third_party/blink/renderer/core/editing/ime/input_method_controller.cc#897)
+
+v1.0 保留整段 TSF 寫入和宿主接受的 TSF 插入點核對。Chromium 忽略部分輸入法在組字完結後的純選取變更，因此另由 Maintenance 用 Windows UI Automation 比對游標附近的候選末段和原有後文。仍屬同一個焦點且位置吻合時才移動插入點。詳細日誌的 `edit/chromium_caret_checked` 只記錄數值。`result` 由 0 至 4 依次表示無法建立介面、未找到焦點、未找到文字介面、未找到單一插入點、文字位置未吻合。5 表示焦點或選取已改動，6 表示宿主拒絕，7 表示宿主接受選取更新。 [Chromium TSF 文字儲存](https://chromium.googlesource.com/chromium/src/+/HEAD/ui/base/ime/win/tsf_text_store.cc) [Windows UI Automation 文字模型](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-understandingtheuiautomationtextobjectmodel)
+
+重用 stage38 的 Chromium 測試頁，以同一個 `zs` 詞條比對文件模型及 DOM。v1.0 的 Maintenance 將 ProseMirror 的插入點由 872 移到預期的 878，直接插入和替換選取範圍都通過。普通文字框及原生富文字欄的位置維持正確。另以 x64 和 x86 Windows TSF 接駁隔離 XAML 宿主，驗證原文、句號、換行、後文及插入點。
 
 介面參考可查閱 [Microsoft TSF 的插入旗標](https://learn.microsoft.com/en-us/windows/win32/tsf/tf-ias--constants)、[Chromium 的 TSF 文字儲存實作](https://chromium.googlesource.com/chromium/src/+/HEAD/ui/base/ime/win/tsf_text_store.cc) 及 [ProseMirror 的 DOM 變更處理](https://github.com/ProseMirror/prosemirror-view/blob/master/src/domchange.ts)。
 

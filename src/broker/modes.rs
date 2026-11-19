@@ -1,5 +1,9 @@
 //! 每個登入工作階段的即時模式，以及下次登入使用的預設值。
-use crate::win32::registry::{Key, HKCU};
+use crate::{
+    project_files,
+    win32::registry::{Key, HKCU},
+};
+use std::path::{Path, PathBuf};
 
 use super::pipe::{current_logon_sid, Raw};
 
@@ -98,16 +102,28 @@ fn mode_key(parent: Raw, path: &str, volatile: bool) -> Result<Key, String> {
 
 pub(super) struct ModeStore {
     settings: Key,
+    startup_file: Option<PathBuf>,
+    startup: u32,
     login: Key,
     live: u32,
 }
 
 impl ModeStore {
-    pub(super) fn new(project_id: u64) -> Result<Self, String> {
-        let settings = mode_key(HKCU, &format!(r"Software\RustIme\{project_id:016x}"), false)?;
+    pub(super) fn new(project_id: u64, root: &Path) -> Result<Self, String> {
+        let startup_file = if project_files::installed(root) {
+            Some(project_files::user_data(root)?.join("startup-mode.txt"))
+        } else {
+            None
+        };
+        let namespace = if startup_file.is_some() {
+            r"Software\OxideIME\Runtime"
+        } else {
+            r"Software\RustIme"
+        };
+        let settings = mode_key(HKCU, &format!(r"{namespace}\{project_id:016x}"), false)?;
         let sessions = mode_key(settings.0, "Logons", true)?;
         let login = mode_key(sessions.0, &current_logon_sid()?, true)?;
-        let startup = settings.dword("StartupAscii").unwrap_or(1) & 1;
+        let startup = Self::startup(&settings, startup_file.as_deref());
         let live = match login.dword("Modes") {
             Some(live) => live & LIVE,
             None => {
@@ -117,23 +133,44 @@ impl ModeStore {
         };
         Ok(Self {
             settings,
+            startup_file,
+            startup,
             login,
             live,
         })
     }
 
     pub(super) fn apply(&mut self, action: ModeAction) -> Result<Modes, String> {
-        let mut startup = self.settings.dword("StartupAscii").unwrap_or(1) & 1;
         if matches!(action, ModeAction::ToggleStartup) {
-            startup ^= 1;
-            self.settings.set_dword("StartupAscii", startup)?;
+            let startup = Self::startup(&self.settings, self.startup_file.as_deref()) ^ 1;
+            if let Some(path) = &self.startup_file {
+                let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+                let result = std::fs::write(&temporary, if startup == 1 { "en\n" } else { "zh\n" })
+                    .and_then(|()| std::fs::rename(&temporary, path));
+                if let Err(error) = result {
+                    let _ = std::fs::remove_file(temporary);
+                    return Err(format!("無法儲存預設輸入模式（{error}）"));
+                }
+            } else {
+                self.settings.set_dword("StartupAscii", startup)?;
+            }
+            self.startup = startup;
         }
         let live = action.update_live(self.live);
         if live != self.live {
             self.login.set_dword("Modes", live)?;
             self.live = live;
         }
-        Ok(Modes::from_bits(live | (startup * STARTUP_ASCII)))
+        Ok(Modes::from_bits(live | (self.startup * STARTUP_ASCII)))
+    }
+
+    fn startup(settings: &Key, file: Option<&Path>) -> u32 {
+        match file {
+            Some(path) => {
+                u32::from(!std::fs::read_to_string(path).is_ok_and(|value| value.trim() == "zh"))
+            }
+            None => settings.dword("StartupAscii").unwrap_or(1) & 1,
+        }
     }
 }
 

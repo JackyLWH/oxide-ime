@@ -11,13 +11,12 @@ use crate::project_files::{self, FileStamp};
 
 #[derive(PartialEq, Eq)]
 struct Tables {
-    base: (PathBuf, FileStamp),
+    base: FileStamp,
     custom: Option<FileStamp>,
 }
 
 pub(crate) struct DictionaryStore {
     directory: PathBuf,
-    public_table: PathBuf,
     installed: bool,
     attempted: Option<Tables>,
     current: Option<Arc<Dictionary>>,
@@ -29,23 +28,19 @@ pub(crate) struct DictionaryStore {
 impl DictionaryStore {
     #[cfg(test)]
     pub(crate) fn new(directory: PathBuf) -> Self {
-        Self::with_paths(directory.join(DICTIONARY_FILES[0]), directory, false)
+        Self::at(directory, false)
     }
 
     pub(crate) fn for_root(root: &Path) -> Result<Self, String> {
-        let directory = project_files::user_data(root)?;
-        let public_table = root.join("data").join(DICTIONARY_FILES[0]);
-        Ok(Self::with_paths(
-            public_table,
-            directory,
+        Ok(Self::at(
+            project_files::user_data(root)?,
             project_files::installed(root),
         ))
     }
 
-    fn with_paths(public_table: PathBuf, directory: PathBuf, installed: bool) -> Self {
+    fn at(directory: PathBuf, installed: bool) -> Self {
         Self {
             directory,
-            public_table,
             installed,
             attempted: None,
             current: None,
@@ -55,15 +50,8 @@ impl DictionaryStore {
         }
     }
 
-    fn stamps(&self, custom: &Path) -> Result<Tables, String> {
-        let user_base = self.directory.join(DICTIONARY_FILES[0]);
-        let base = if let Ok(stamp) = FileStamp::read(&user_base) {
-            (user_base, stamp)
-        } else {
-            let stamp = FileStamp::read(&self.public_table)
-                .map_err(|error| format!("無法讀取公用字庫：{error}"))?;
-            (self.public_table.clone(), stamp)
-        };
+    fn stamps(base: &Path, custom: &Path) -> Result<Tables, String> {
+        let base = FileStamp::read(base).map_err(|error| format!("無法讀取倉頡字庫（{error}）"))?;
         let custom = match FileStamp::read(custom) {
             Ok(stamp) => Some(stamp),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -112,8 +100,9 @@ impl DictionaryStore {
 
     pub(crate) fn refresh(&mut self) -> Result<Arc<Dictionary>, String> {
         static FAILED_STAMP: WarningLimit = WarningLimit::new();
+        let base = self.directory.join(DICTIONARY_FILES[0]);
         let custom = self.directory.join(DICTIONARY_FILES[1]);
-        let before = match self.stamps(&custom) {
+        let before = match Self::stamps(&base, &custom) {
             Ok(stamps) => stamps,
             Err(error) => {
                 if FAILED_STAMP.ready() {
@@ -134,29 +123,19 @@ impl DictionaryStore {
         }
         let custom_path = before.custom.as_ref().map(|_| custom.as_path());
         let started = Instant::now();
-        let mut loaded = Dictionary::load(&before.base.0, custom_path);
-        if loaded.is_err() && self.current.is_none() && self.installed {
-            if before.base.0 != self.public_table {
-                diagnostics::event(Level::Warning, "dictionary", "use_public_table", &[]);
-                loaded = Dictionary::load(&self.public_table, custom_path);
-            }
-            if loaded.is_err() && custom_path.is_some() {
-                loaded = Dictionary::load(&self.public_table, None);
-            }
+        let mut loaded = Dictionary::load(&base, custom_path);
+        if loaded.is_err() && custom_path.is_some() && self.current.is_none() && self.installed {
+            diagnostics::event(Level::Warning, "dictionary", "use_base_table", &[]);
+            loaded = Dictionary::load(&base, None);
         }
         // 編輯器可能正在覆寫或替換檔案；不要發佈讀取期間改變的半成品。
-        if self.stamps(&custom).ok().as_ref() != Some(&before) {
+        if Self::stamps(&base, &custom).ok().as_ref() != Some(&before) {
             diagnostics::event(Level::Detail, "dictionary", "changed_during_read", &[]);
             return self
                 .current
                 .clone()
                 .ok_or_else(|| "字庫正在更新，請再試一次".into());
         }
-        let source = if before.base.0 == self.public_table {
-            0
-        } else {
-            2
-        };
         let has_custom = before.custom.is_some();
         self.attempted = Some(before);
         match loaded {
@@ -166,7 +145,6 @@ impl DictionaryStore {
                     "dictionary",
                     "loaded",
                     &[
-                        ("base_source", source),
                         ("custom_available", i64::from(has_custom)),
                         ("entries", dictionary.entries.len() as i64),
                         ("elapsed_ms", diagnostics::millis(started.elapsed())),
@@ -246,12 +224,12 @@ mod tests {
         let base = dir.join(DICTIONARY_FILES[0]);
         let custom = dir.join(DICTIONARY_FILES[1]);
         std::fs::write(&base, "---\n...\n日\ta\n").unwrap();
-        let mut store = DictionaryStore::with_paths(base, dir.clone(), true);
+        let mut store = DictionaryStore::at(dir.clone(), true);
         assert!(store.refresh().unwrap().lookup("z", true, None).is_empty());
 
         std::fs::write(
             &custom,
-            include_str!("../../installer/defaults/cangjie3_custom.dict.yaml"),
+            include_str!("../../data/templates/cangjie3_custom.dict.yaml"),
         )
         .unwrap();
         let dictionary = store.refresh().unwrap();
@@ -272,30 +250,23 @@ mod tests {
     }
 
     #[test]
-    fn full_user_table_takes_priority_over_a_new_public_update() {
-        let dir = crate::tests::fixture_dir("dictionary-user-override");
-        let user = dir.join("user");
-        std::fs::create_dir(&user).unwrap();
-        let public_table = dir.join(DICTIONARY_FILES[0]);
-        let replacement = user.join(DICTIONARY_FILES[0]);
-        std::fs::write(&public_table, "---\n...\n初\ta\n").unwrap();
-        let mut store = DictionaryStore::with_paths(public_table.clone(), user, true);
+    fn installed_store_reloads_a_replaced_table_and_keeps_its_last_good_copy() {
+        let dir = crate::tests::fixture_dir("installed-dictionary");
+        let table = dir.join(DICTIONARY_FILES[0]);
+        std::fs::write(&table, "---\n...\n初\ta\n").unwrap();
+        let mut store = DictionaryStore::at(dir.clone(), true);
         let get = |store: &mut DictionaryStore| {
             let dictionary = store.refresh().unwrap();
             let candidate = dictionary.lookup("a", true, None)[0];
             dictionary.text(candidate, None).into_owned()
         };
         assert_eq!(get(&mut store), "初");
-        std::fs::write(&public_table, "---\n...\n更新\ta\n").unwrap();
+        std::fs::write(&table, "---\n...\n更新\ta\n").unwrap();
         assert_eq!(get(&mut store), "更新");
-        std::fs::write(&replacement, "---\n...\n自訂\ta\n").unwrap();
-        assert_eq!(get(&mut store), "自訂");
-        std::fs::write(&public_table, "---\n...\n再更新\ta\n").unwrap();
-        assert_eq!(get(&mut store), "自訂");
-        std::fs::remove_file(replacement).unwrap();
-        assert_eq!(get(&mut store), "再更新");
-        std::fs::remove_file(public_table).unwrap();
-        std::fs::remove_dir(dir.join("user")).unwrap();
-        std::fs::remove_dir(dir).unwrap();
+        std::fs::write(&table, "---\n...\n使用者版本\ta\n").unwrap();
+        assert_eq!(get(&mut store), "使用者版本");
+        std::fs::write(&table, "格式無效").unwrap();
+        assert_eq!(get(&mut store), "使用者版本");
+        crate::tests::remove_fixture(&dir);
     }
 }

@@ -7,7 +7,7 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parent
 PROJECT = TOOLS.parents[1]
 HOMOPHONE = PROJECT / "data" / "homophone"
-SOURCES = TOOLS / "sources"
+SOURCES = PROJECT / "third_party" / "rime-data"
 
 
 def verified_source(group):

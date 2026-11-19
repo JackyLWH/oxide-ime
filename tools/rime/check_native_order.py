@@ -7,7 +7,7 @@ import re
 import shutil
 from tempfile import TemporaryDirectory
 
-from project import HOMOPHONE, TOOLS, workspace, write_result
+from project import HOMOPHONE, PROJECT, workspace, write_result
 
 
 SCHEMA = """schema:
@@ -71,7 +71,7 @@ def queries(schema):
 
 
 def export(dll_dir, profile, schemas):
-    header = (TOOLS / "rime_api.h").read_text(encoding="utf-8")
+    header = (PROJECT / "third_party" / "librime" / "rime_api.h").read_text(encoding="utf-8")
     block = header.split("typedef struct RIME_FLAVORED(rime_api_t) {", 1)[1].split("} RIME_FLAVORED(RimeApi)", 1)[0]
     names = re.findall(r"\(\*(\w+)\)\s*\(", block)
     api_type = type("RimeApi", (c.Structure,), {
@@ -128,7 +128,7 @@ def main():
     dll_dir = args.dll_dir.resolve(strict=True)
     with TemporaryDirectory(prefix="native-", dir=workspace()) as directory:
         profile = Path(directory)
-        memory_schema = HOMOPHONE / "sorted_jyutping_no_tone.schema.yaml"
+        memory_schema = PROJECT / "tests" / "fixtures" / "rime" / "sorted_jyutping_no_tone.schema.yaml"
         codes = queries(memory_schema.read_text(encoding="utf-8"))
         for source in (memory_schema, HOMOPHONE / "jyut6ping3.chars.dict.yaml"):
             shutil.copyfile(source, profile / source.name)

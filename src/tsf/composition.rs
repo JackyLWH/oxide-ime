@@ -10,6 +10,7 @@ use super::ffi::{
 };
 use crate::diagnostics::{self, Level};
 use crate::engine::Edit;
+use crate::maintenance::caret::Correction;
 
 const MAX_ORIGINAL_UTF16: usize = 8 * 1024 * 1024;
 const MAX_DIAGNOSTIC_UTF16: usize = 32 * 1024;
@@ -24,6 +25,7 @@ struct ActiveComposition {
 pub(crate) struct CompositionState {
     active: Option<ActiveComposition>,
     inserted: Option<ComPtr>,
+    correction: Option<Correction>,
     display_atom: u32,
 }
 
@@ -32,6 +34,7 @@ impl CompositionState {
         Self {
             active: None,
             inserted: None,
+            correction: None,
             display_atom: 0,
         }
     }
@@ -50,8 +53,9 @@ impl CompositionState {
         self.active.as_ref().map(|active| active.original.clone())
     }
 
-    pub(crate) fn forget_inserted_range(&mut self) {
+    pub(crate) fn take_caret_correction(&mut self) -> Option<Correction> {
         self.inserted.take();
+        self.correction.take()
     }
 
     fn object(&self) -> Raw {
@@ -123,6 +127,44 @@ unsafe fn read_range(range: Raw, cookie: u32, limit: usize) -> Result<Vec<u16>, 
         text.extend_from_slice(&buffer[..count as usize]);
     }
     Ok(text)
+}
+
+unsafe fn following_text(context: Raw, cookie: u32) -> Option<String> {
+    let selection = selection_range(context, cookie).ok()?;
+    let tail = caret_at_end(selection.as_raw(), cookie)?;
+    let raw = tail.as_raw();
+    let vtbl = ffi::vtable::<RangeVtbl>(raw);
+    let mut movement = 0;
+    if (vtbl.shift_end)(raw, cookie, 16, &mut movement, ptr::null_mut()) < 0 {
+        return None;
+    }
+    let mut buffer = [0; 16];
+    let mut count = 0;
+    let hr = (vtbl.get_text)(
+        raw,
+        cookie,
+        0,
+        buffer.as_mut_ptr(),
+        buffer.len() as u32,
+        &mut count,
+    );
+    if hr < 0 || count > buffer.len() as u32 {
+        return None;
+    }
+    let mut text = &buffer[..count as usize];
+    if text
+        .last()
+        .is_some_and(|unit| (0xD800..=0xDBFF).contains(unit))
+    {
+        text = &text[..text.len() - 1];
+    }
+    Some(
+        String::from_utf16(text)
+            .ok()?
+            .split(['\r', '\n'])
+            .next()?
+            .to_owned(),
+    )
 }
 
 fn write_details(text: &[u16]) -> [(&'static str, i64); 5] {
@@ -492,6 +534,14 @@ pub(crate) unsafe fn apply(
             } else {
                 0
             };
+            let correction = if flags == ffi::TF_IAS_NO_DEFAULT_COMPOSITION {
+                Correction::prepare(text).and_then(|mut correction| {
+                    correction.following(following_text(context, cookie)?);
+                    Some(correction)
+                })
+            } else {
+                None
+            };
             let inserted = insert_at_selection(
                 context,
                 cookie,
@@ -501,6 +551,7 @@ pub(crate) unsafe fn apply(
             )?;
             if flags == ffi::TF_IAS_NO_DEFAULT_COMPOSITION && !(*state).is_active() {
                 (*state).inserted = inserted;
+                (*state).correction = correction;
             }
             Ok(None)
         }

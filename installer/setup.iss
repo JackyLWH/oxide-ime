@@ -1,12 +1,14 @@
 #define AppName "Oxide IME"
-#define Broker ArtifactPrefix + "_broker_" + Release + ".exe"
-#define PS "{sys}\WindowsPowerShell\v1.0\powershell.exe"
+#define DLL "oxide_ime_" + Release + ".dll"
+#define DLLx86 "oxide_ime_" + Release + "_x86.dll"
+#define Broker "oxide_ime_broker_" + Release + ".exe"
+#define Maintenance "oxide_ime_maintenance_" + Release + ".exe"
 
 [Setup]
-AppId={{D80BB84C-CB47-4AAB-A65D-CE3B93CD1AD3}
+AppId={{4F7BC212-59FE-424E-80CF-B13713B28EDA}
 AppName={#AppName}
-AppVersion=0.1.{#Stage}
-VersionInfoVersion=0.1.{#Stage}.0
+AppVersion={#Release}
+VersionInfoVersion={#AppNumber}.0
 DefaultDirName={autopf}\OxideIME
 UsePreviousAppDir=no
 DisableDirPage=yes
@@ -19,10 +21,10 @@ MinVersion=10.0.19041
 CloseApplications=no
 RestartApplications=no
 SetupIconFile=..\assets\oxide-ime.ico
-UninstallDisplayIcon={app}\outputs\{#ArtifactPrefix}_{#Release}.dll
+UninstallDisplayIcon={app}\bin\{#DLL}
 WizardStyle=modern
 OutputDir={#OutputFolder}
-OutputBaseFilename=OxideIme-Setup-{#Release}
+OutputBaseFilename=OxideIme-Setup
 Compression=lzma2
 SolidCompression=yes
 SetupLogging=yes
@@ -32,35 +34,13 @@ ArchiveExtraction=full
 Name: "zhTW"; MessagesFile: "compiler:Languages\ChineseTraditional.isl"
 
 [Files]
-Source: "{#Payload}\outputs\{#ArtifactPrefix}_{#Release}.dll"; DestDir: "{app}\outputs"; Flags: onlyifdoesntexist uninsrestartdelete
-Source: "{#Payload}\outputs\{#ArtifactPrefix}_{#Release}_x86.dll"; DestDir: "{app}\outputs"; Flags: onlyifdoesntexist uninsrestartdelete
-Source: "{#Payload}\outputs\{#Broker}"; DestDir: "{app}\outputs"; Flags: onlyifdoesntexist uninsrestartdelete
-Source: "{#Payload}\outputs\OxideIme-LoL-Recovery-{#Release}.exe"; DestDir: "{app}\outputs"; Flags: onlyifdoesntexist uninsrestartdelete
-Source: "{#Payload}\scripts\*.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
-Source: "{#Payload}\assets\oxide-ime-events.man"; DestDir: "{app}\assets"; Flags: ignoreversion
-Source: "{#Payload}\installer\manage.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion
-Source: "{#Payload}\installer\defaults\cangjie3_custom.dict.yaml"; DestDir: "{app}\installer\defaults"; Flags: ignoreversion
-Source: "{#Payload}\installer\defaults\homophone.fuzzy.yaml"; DestDir: "{app}\installer\defaults"; Flags: ignoreversion
-Source: "{#Payload}\installer\defaults\clipboard_s2t\custom.txt"; DestDir: "{app}\installer\defaults\clipboard_s2t"; Flags: ignoreversion
-Source: "{#Payload}\installer\defaults\clipboard_s2t\standard.txt"; DestDir: "{app}\installer\defaults\clipboard_s2t"; Flags: ignoreversion
-Source: "{#Payload}\release-version.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Payload}\data\cangjie3.dict.yaml"; DestDir: "{app}\data"; Flags: onlyifdoesntexist
-Source: "{#Payload}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
-Source: "{#Payload}\安裝及使用.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Payload}\bin\{#DLL}"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#Payload}\bin\{#DLLx86}"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#Payload}\bin\{#Broker}"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#Payload}\bin\{#Maintenance}"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#Payload}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs
 Source: "{tmp}\texgyretermes-regular.otf"; DestDir: "{autofonts}"; FontInstall: "TeXGyreTermes-Regular (OpenType)"; Flags: external skipifsourcedoesntexist onlyifdoesntexist uninsneveruninstall fontisnttruetype; Check: InstallTermes
 Source: "{tmp}\TW-Kai.ttf"; DestDir: "{autofonts}"; FontInstall: "全字庫正楷體"; Flags: external skipifsourcedoesntexist onlyifdoesntexist uninsneveruninstall; Check: InstallKai
-
-[UninstallDelete]
-Type: files; Name: "{app}\update-policy.txt"
-Type: files; Name: "{app}\update-interval.txt"
-Type: files; Name: "{app}\data\opencc.json"
-Type: files; Name: "{app}\data\jyutping.json"
-Type: files; Name: "{app}\data\common-rank.txt"
-Type: files; Name: "{app}\data\last-update.txt"
-Type: files; Name: "{app}\data\.update-lock"
-Type: files; Name: "{app}\data\.publish"
-Type: files; Name: "{app}\data\.download"
-Type: dirifempty; Name: "{app}\data"
 
 [Messages]
 FinishedLabel=已完成 Oxide IME 安裝。重新開啟要輸入的程式，按 Win+Space 選 Oxide IME。如未列出，請到 Windows 繁體中文語言選項新增鍵盤。
@@ -68,6 +48,7 @@ FinishedLabel=已完成 Oxide IME 安裝。重新開啟要輸入的程式，按 
 [Code]
 const
   ClassKey = 'SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\InprocServer32';
+  RunKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Run';
   TermesUrl = 'https://mirrors.mit.edu/CTAN/fonts/tex-gyre/opentype/texgyretermes-regular.otf';
   TermesHash = 'cc3fe7c707b81428d23d54df3eadd9228a2bf6a4d43125d94df56f5f63134659';
   KaiUrl = 'https://data.cns11643.gov.tw/opendata/Fonts_Kai.zip';
@@ -80,6 +61,8 @@ var
   TermesIndex, KaiIndex: Integer;
   TermesReady, KaiReady: Boolean;
   InstallError: String;
+  PreviousMaintenance: String;
+  Upgrade, RestartForCleanup: Boolean;
 
 function HasTermes: Boolean;
 begin
@@ -93,12 +76,14 @@ end;
 
 procedure InitializeWizard;
 var
-  Existing: TArrayOfString;
-  I, J: Integer;
+  I: Integer;
+  OldPath: String;
 begin
+  Upgrade := RegQueryStringValue(HKLM64, ClassKey, '', OldPath) and
+    (CompareText(ExtractFileDir(OldPath), ExpandConstant('{autopf}\OxideIME\bin')) = 0);
   DataPage := CreateInputOptionPage(wpWelcome, '使用者資料目錄',
     '選擇詞庫及模糊音設定的存放位置',
-    '預設儲存於 %LOCALAPPDATA%\OxideIme\data。勾選後可另選資料夾。',
+    '預設儲存於 %LOCALAPPDATA%\RustIme\data。勾選後可另選資料夾。',
     False, False);
   DataPage.Add('選擇其他資料目錄');
   SetArrayLength(Keys, 4);
@@ -114,12 +99,7 @@ begin
   UpdatesPage.Add('Rime Cantonese 粵拼及 CanCLID 讀音');
   UpdatesPage.Add('香港常用字及字頻');
   UpdatesPage.Add('Cangjie3-Plus 公用倉頡字庫');
-  if LoadStringsFromFile(AddBackslash(WizardDirValue) + 'update-policy.txt', Existing) then begin
-    for I := 0 to 3 do
-      for J := 0 to GetArrayLength(Existing) - 1 do
-        if Trim(Existing[J]) = Keys[I] then UpdatesPage.Values[I] := True;
-  end else
-    for I := 0 to 3 do UpdatesPage.Values[I] := True;
+  for I := 0 to 3 do UpdatesPage.Values[I] := True;
 
   FontsPage := CreateInputOptionPage(UpdatesPage.ID, '選用字型',
     '按需要下載並安裝缺少的字型',
@@ -136,7 +116,8 @@ end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
-  Result := (PageID = FontsPage.ID) and (TermesIndex = -1) and (KaiIndex = -1);
+  Result := ((PageID = FontsPage.ID) and (TermesIndex = -1) and (KaiIndex = -1)) or
+    (Upgrade and ((PageID = DataPage.ID) or (PageID = UpdatesPage.ID)));
 end;
 
 function InstallTermes: Boolean;
@@ -202,25 +183,6 @@ begin
     end;
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
-var
-  AppDir, Prefix, Path: String;
-begin
-  Result := '';
-  AppDir := ExpandConstant('{app}');
-  if CompareText(AppDir, ExpandConstant('{autopf}\OxideIME')) <> 0 then begin
-    Result := '請使用 Program Files 下的 OxideIME 安裝目錄。';
-    exit;
-  end;
-  Prefix := AppDir + '\outputs\';
-  if RegQueryStringValue(HKLM64, ClassKey, '', Path) then
-    if CompareText(Copy(Path, 1, Length(Prefix)), Prefix) <> 0 then begin
-      Result := '已有經開發腳本註冊的輸入法。請先解除開發版登錄後再執行安裝程式。';
-      exit;
-    end;
-  if not WizardSilent then RequestFonts;
-end;
-
 function SelectedUpdates: String;
 var
   I: Integer;
@@ -234,59 +196,113 @@ begin
   if Result = '' then Result := '-';
 end;
 
-procedure ManageInstall(const Arguments: String);
+procedure ManageInstall(const Exe, Arguments: String);
 var
   Code, I: Integer;
   Output: TExecOutput;
   ErrorText: String;
 begin
-  if not ExecAndCaptureOutputWithNativeSysDir(ExpandConstant('{#PS}'),
-    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
-    ExpandConstant('{app}\installer\manage.ps1') + '" -Action ' + Arguments,
+  if not ExecAndCaptureOutputWithNativeSysDir(Exe, Arguments,
     ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code, Output) then
     RaiseException('無法啟動輸入法安裝工具。');
-  for I := 0 to GetArrayLength(Output.StdOut) - 1 do Log(Output.StdOut[I]);
+  for I := 0 to GetArrayLength(Output.StdOut) - 1 do begin
+    Log(Output.StdOut[I]);
+    if Output.StdOut[I] = 'OXIDE_IME_RESTART_REQUIRED' then RestartForCleanup := True;
+  end;
   if Code <> 0 then begin
     ErrorText := '';
     for I := 0 to GetArrayLength(Output.StdErr) - 1 do begin
       Log(Output.StdErr[I]);
       if ErrorText = '' then ErrorText := Output.StdErr[I];
     end;
-    RaiseException('輸入法登錄或更新排程設定失敗。' + #13#10 + ErrorText);
+    RaiseException('輸入法安裝操作未完成。' + #13#10 + ErrorText);
   end;
 end;
 
-function RunUserDataAction(const Action: String): Boolean;
+function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Code: Integer;
+  AppDir, BinDir, Path: String;
+  EndQuote: Integer;
+  Found: TFindRec;
 begin
-  Result := ExecAsOriginalUser(ExpandConstant('{#PS}'),
-    '-NoProfile -STA -NonInteractive -ExecutionPolicy Bypass -File "' +
-    ExpandConstant('{app}\scripts\maintenance.ps1') + '" -Action ' + Action,
-    ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  Result := '';
+  PreviousMaintenance := '';
+  AppDir := ExpandConstant('{app}');
+  BinDir := AppDir + '\bin';
+  if CompareText(AppDir, ExpandConstant('{autopf}\OxideIME')) <> 0 then begin
+    Result := '請使用 Program Files 下的 OxideIME 安裝目錄。';
+    exit;
+  end;
+  if RegQueryStringValue(HKLM64, ClassKey, '', Path) then
+    if CompareText(ExtractFileDir(Path), BinDir) <> 0 then begin
+      Result := 'Windows 已登記另一套 Oxide IME。請先移除該安裝或解除登錄。';
+      exit;
+    end;
+  if FindFirst(AppDir + '\*', Found) then
+    try
+      repeat
+        if (Found.Name <> '.') and (Found.Name <> '..') then
+          if (Found.Attributes and $400 <> 0) or
+            ((CompareText(Found.Name, 'bin') <> 0) and (CompareText(Found.Name, 'licenses') <> 0) and
+             (CompareText(Found.Name, 'unins000.exe') <> 0) and (CompareText(Found.Name, 'unins000.dat') <> 0)) then begin
+            Result := '正式安裝目錄含有其他檔案。請先移除原有安裝或整理該目錄。';
+            exit;
+          end;
+      until not FindNext(Found);
+    finally
+      FindClose(Found);
+    end;
+  if RegQueryStringValue(HKLM64, RunKey, 'OxideIme', Path) then begin
+    if Copy(Path, 1, 1) = '"' then Path := Copy(Path, 2, Length(Path) - 1) else Path := '';
+    EndQuote := Pos('"', Path);
+    PreviousMaintenance := Copy(Path, 1, EndQuote - 1);
+    if (CompareText(ExtractFileDir(PreviousMaintenance), BinDir) <> 0) or
+      (CompareText(Copy(ExtractFileName(PreviousMaintenance), 1, 23), 'oxide_ime_maintenance_v') <> 0) or
+      (Copy(Path, EndQuote, Length(Path)) <> '" --session') then begin
+      Result := '同名登入啟動項目由其他程式持有。';
+      exit;
+    end;
+  end;
+  if not WizardSilent then RequestFonts;
+  if FileExists(PreviousMaintenance) then
+    try
+      ManageInstall(PreviousMaintenance, '--prepare-upgrade');
+    except
+      Result := GetExceptionMessage;
+    end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Code: Integer;
+  Exe, InitArgs: String;
 begin
   if CurStep = ssPostInstall then begin
+    Exe := ExpandConstant('{app}\bin\{#Maintenance}');
     try
-      ManageInstall('Install -Version {#Release} -Updates "' + SelectedUpdates + '"');
+      ManageInstall(Exe, '--register');
     except
       InstallError := GetExceptionMessage;
+      if FileExists(PreviousMaintenance) then
+        ExecAsOriginalUser(PreviousMaintenance, '--session', ExpandConstant('{app}'), SW_HIDE, ewNoWait, Code);
       SuppressibleMsgBox(InstallError, mbError, MB_OK, IDOK);
       exit;
     end;
-    if (not WizardSilent) and DataPage.Values[0] then
-      if not RunUserDataAction('SelectData') then
-        SuppressibleMsgBox('未能套用新資料目錄，會沿用目前的資料目錄。', mbInformation, MB_OK, IDOK);
-    if not RunUserDataAction('InitializeData') then
-      Log('未能建立私人資料目錄。');
-    if not ExecAsOriginalUser(ExpandConstant('{app}\outputs\{#Broker}'), '',
+    InitArgs := '--initialize ' + SelectedUpdates;
+    if (not WizardSilent) and (not Upgrade) and DataPage.Values[0] then
+      InitArgs := InitArgs + ' --select-data';
+    if not ExecAsOriginalUser(Exe, InitArgs, ExpandConstant('{app}'), SW_HIDE,
+      ewWaitUntilTerminated, Code) or (Code <> 0) then
+        SuppressibleMsgBox('未能初始化目前登入者的資料。下次以一般權限登入時會再試。', mbInformation, MB_OK, IDOK);
+    if not ExecAsOriginalUser(Exe, '--session',
       ExpandConstant('{app}'), SW_HIDE, ewNoWait, Code) then
       Log('字庫服務會在下一次登入時啟動。');
   end;
+end;
+
+function NeedRestart: Boolean;
+begin
+  Result := RestartForCleanup;
 end;
 
 function GetCustomSetupExitCode: Integer;
@@ -303,5 +319,6 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  if CurUninstallStep = usUninstall then ManageInstall('Uninstall');
+  if CurUninstallStep = usUninstall then
+    ManageInstall(ExpandConstant('{app}\bin\{#Maintenance}'), '--unregister');
 end;

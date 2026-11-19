@@ -1,15 +1,13 @@
 //! 已安裝的 DLL、字庫服務及資料目錄共用的路徑規則。
-use crate::win32::{
-    registry::{read_dword, RegGetValueW, HKCU},
-    wide,
-};
+use crate::win32::{registry, wide};
+use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
 use std::time::SystemTime;
 
-use crate::tsf::ffi::{self, HResult};
+use crate::tsf::ffi::{self, Guid, HResult, Raw};
 use crate::MODULE;
 
 pub(crate) fn dll_path() -> Result<String, HResult> {
@@ -56,12 +54,53 @@ pub(crate) fn runtime_root() -> Option<&'static Path> {
 }
 
 pub(crate) fn installed(root: &Path) -> bool {
-    root.join("update-policy.txt").is_file()
+    root.join("bin").is_dir()
 }
 
-pub(crate) fn lol_restart_enabled() -> bool {
-    let key = wide(r"Software\RustIme");
-    unsafe { read_dword(HKCU, key.as_ptr(), "LolRestartOnEntry") == Some(1) }
+pub(crate) fn binaries(root: &Path) -> PathBuf {
+    root.join(if installed(root) { "bin" } else { "outputs" })
+}
+
+pub(crate) fn maintenance(root: &Path) -> PathBuf {
+    let release = crate::diagnostics::RELEASE.trim();
+    binaries(root).join(format!("oxide_ime_maintenance_{release}.exe"))
+}
+
+const DATA_KEY: &str = r"Software\OxideIME";
+const LOCAL_APP_DATA: Guid = Guid::new(
+    0xf1b32785,
+    0x6fba,
+    0x4fcf,
+    [0x9d, 0x55, 0x7b, 0x8e, 0x7f, 0x15, 0x70, 0x91],
+);
+
+#[link(name = "shell32")]
+extern "system" {
+    fn SHGetKnownFolderPath(
+        folder: *const Guid,
+        flags: u32,
+        token: Raw,
+        path: *mut *mut u16,
+    ) -> HResult;
+}
+
+#[link(name = "ole32")]
+extern "system" {
+    fn CoTaskMemFree(memory: Raw);
+}
+
+pub(crate) fn user_root() -> Result<PathBuf, String> {
+    unsafe {
+        let mut path = std::ptr::null_mut();
+        let hr = SHGetKnownFolderPath(&LOCAL_APP_DATA, 0, std::ptr::null_mut(), &mut path);
+        if hr < 0 || path.is_null() {
+            return Err(format!("找不到使用者資料目錄（0x{:08X}）", hr as u32));
+        }
+        let len = (0..).take_while(|index| *path.add(*index) != 0).count();
+        let directory = PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(path, len)));
+        CoTaskMemFree(path.cast());
+        Ok(directory.join("RustIme"))
+    }
 }
 
 pub(crate) fn user_data(root: &Path) -> Result<PathBuf, String> {
@@ -71,22 +110,17 @@ pub(crate) fn user_data(root: &Path) -> Result<PathBuf, String> {
     if let Some(directory) = configured_data_directory() {
         return Ok(directory);
     }
-    // 使用實際登入者的本機目錄，與 Program Files 的公用資料分開。
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .map(|path| path.join("OxideIme/data"))
-        .ok_or_else(|| "找不到使用者資料目錄".into())
+    Ok(user_root()?.join("data"))
 }
 
 fn configured_data_directory() -> Option<PathBuf> {
-    let key = wide(r"Software\RustIme");
+    let key = wide(DATA_KEY);
     let name = wide("DataDirectory");
     let mut path = vec![0u16; 32768];
     let mut size = (path.len() * 2) as u32;
     let result = unsafe {
-        RegGetValueW(
-            HKCU,
+        registry::RegGetValueW(
+            registry::HKCU,
             key.as_ptr(),
             name.as_ptr(),
             2, // RRF_RT_REG_SZ
@@ -104,19 +138,25 @@ fn configured_data_directory() -> Option<PathBuf> {
     directory.is_absolute().then_some(directory)
 }
 
-pub(crate) fn update_settings(root: &Path) -> PathBuf {
+pub(crate) fn configure_user_data(directory: &Path) -> Result<(), String> {
+    let (key, _) = unsafe { registry::Key::create(registry::HKCU, DATA_KEY, 0, 2) }
+        .map_err(|rc| format!("無法開啟資料目錄設定（{rc}）"))?;
+    key.set_string("DataDirectory", directory.as_os_str())
+}
+
+pub(crate) fn update_settings(root: &Path) -> Result<PathBuf, String> {
     if installed(root) {
-        root.to_owned()
+        user_data(root)
     } else {
-        root.join("work")
+        Ok(root.join("work"))
     }
 }
 
-pub(crate) fn public_data_directory(root: &Path) -> PathBuf {
+pub(crate) fn public_data_directory(root: &Path) -> Result<PathBuf, String> {
     if installed(root) {
-        root.join("data")
+        user_data(root)
     } else {
-        root.join("work/public-updates")
+        Ok(root.join("work/public-updates"))
     }
 }
 

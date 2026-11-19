@@ -77,6 +77,29 @@ unsafe fn profiles() -> Result<ComPtr, HResult> {
     )
 }
 
+pub(crate) fn profile_is_active() -> bool {
+    unsafe {
+        let Ok(_apartment) = ComApartment::enter() else {
+            return false;
+        };
+        let Ok(manager) = profiles() else {
+            return false;
+        };
+        let manager = manager.as_raw();
+        let mut active = std::mem::MaybeUninit::<ffi::InputProcessorProfile>::uninit();
+        let hr = (ffi::vtable::<ProfileMgrVtbl>(manager).get_active_profile)(
+            manager,
+            &ffi::GUID_TFCAT_TIP_KEYBOARD,
+            active.as_mut_ptr(),
+        );
+        if hr != ffi::S_OK {
+            return false;
+        }
+        let active = active.assume_init();
+        active.clsid == CLSID && active.profile == PROFILE
+    }
+}
+
 pub(crate) fn change_profile(activate: bool) -> Result<(), HResult> {
     const INPUT_PROCESSOR: u32 = 1;
     const FOR_SESSION: u32 = 0x2000_0000;
@@ -128,7 +151,11 @@ pub(crate) fn change_profile(activate: bool) -> Result<(), HResult> {
             // 讓 TSF 放開已停用的服務。由另一個程序重新啟用，讓 COM 重建介面。
             let released = (vtbl.release_processor)(raw, &CLSID, FREE_UNUSED_LIBRARIES);
             crate::diagnostics::result("profile", "restart_release", released);
-            released
+            if hr < 0 {
+                hr
+            } else {
+                released
+            }
         };
         (thread_vtbl.deactivate)(thread.as_raw());
         if result < 0 {

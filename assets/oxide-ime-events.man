@@ -5,7 +5,7 @@
   <instrumentation>
     <events>
       <provider name="OxideIme" guid="{9D7644E6-4F13-49A1-91CF-2F64C80C24B7}"
-          symbol="OxideImeEvents" resourceFileName="oxide_ime.dll" messageFileName="oxide_ime.dll">
+          symbol="OxideImeEvents" resourceFileName="oxide-ime-maintenance.exe" messageFileName="oxide-ime-maintenance.exe">
         <channels>
           <channel name="OxideIme/Operational" chid="Operational" symbol="OxideImeOperational"
               value="16" type="Operational" enabled="true">

@@ -317,7 +317,9 @@ pub struct RangeVtbl {
     pub base: UnknownVtbl,
     pub get_text: unsafe extern "system" fn(Raw, u32, u32, *mut u16, u32, *mut u32) -> HResult,
     pub set_text: unsafe extern "system" fn(Raw, u32, u32, *const u16, i32) -> HResult,
-    pub before_is_empty: [usize; 9],
+    pub before_shift_end: [usize; 4],
+    pub shift_end: unsafe extern "system" fn(Raw, u32, i32, *mut i32, Raw) -> HResult,
+    pub before_is_empty: [usize; 4],
     pub is_empty: unsafe extern "system" fn(Raw, u32, *mut i32) -> HResult,
     pub collapse: unsafe extern "system" fn(Raw, u32, i32) -> HResult,
     pub before_compare_start: [usize; 2],
@@ -410,6 +412,21 @@ pub struct ProfileMgrVtbl {
     ) -> HResult,
     pub unregister_profile:
         unsafe extern "system" fn(Raw, *const Guid, u16, *const Guid, u32) -> HResult,
+    pub get_active_profile:
+        unsafe extern "system" fn(Raw, *const Guid, *mut InputProcessorProfile) -> HResult,
+}
+
+#[repr(C)]
+pub struct InputProcessorProfile {
+    pub kind: u32,
+    pub langid: u16,
+    pub clsid: Guid,
+    pub profile: Guid,
+    pub category: Guid,
+    pub substitute: Raw,
+    pub capabilities: u32,
+    pub layout: Raw,
+    pub flags: u32,
 }
 
 #[repr(C)]

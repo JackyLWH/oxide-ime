@@ -1,4 +1,4 @@
-//! 將 Windows 圖示與事件記錄資源編入 DLL。
+//! 為輸入法 DLL 編譯圖示，為維護程式編譯 Windows 事件資源。
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -28,6 +28,12 @@ fn sdk_resource_compiler() -> Option<PathBuf> {
 }
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=OXIDE_IME_PUBLIC_CANGJIE");
+    println!("cargo:rustc-check-cfg=cfg(packaged_cangjie)");
+    if let Some(path) = std::env::var_os("OXIDE_IME_PUBLIC_CANGJIE") {
+        println!("cargo:rerun-if-changed={}", Path::new(&path).display());
+        println!("cargo:rustc-cfg=packaged_cangjie");
+    }
     println!("cargo:rerun-if-changed=assets/oxide-ime.rc");
     println!("cargo:rerun-if-changed=assets/oxide-ime.ico");
     println!("cargo:rerun-if-changed=assets/oxide-ime.def");
@@ -61,7 +67,10 @@ fn main() {
         .status()
         .expect("無法執行 Windows SDK 資源編譯器");
     assert!(status.success(), "編譯事件訊息資源失敗");
-    println!("cargo:rustc-link-arg-cdylib={}", output.display());
+    println!(
+        "cargo:rustc-link-arg-bin=oxide-ime-maintenance={}",
+        output.display()
+    );
     // COM 入口只供動態載入，毋須產生匯入程式庫。
     println!("cargo:rustc-link-arg-cdylib=/NOIMPLIB");
     let exports = Path::new(env!("CARGO_MANIFEST_DIR"))

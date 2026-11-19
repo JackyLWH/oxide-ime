@@ -30,7 +30,10 @@ pub(crate) fn current_directory() -> Option<&'static Path> {
     use std::sync::OnceLock;
     static DIRECTORY_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
     DIRECTORY_PATH
-        .get_or_init(|| project_files::runtime_root().map(project_files::public_data_directory))
+        .get_or_init(|| {
+            project_files::runtime_root()
+                .and_then(|root| project_files::public_data_directory(root).ok())
+        })
         .as_deref()
 }
 

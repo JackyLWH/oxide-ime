@@ -1,7 +1,6 @@
 //! 「中／英」右鍵選單。維護視窗及更新在宿主之外執行。
 use crate::win32::{wide, GetFocus};
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
 use std::process::Command;
 use std::ptr;
 
@@ -49,17 +48,13 @@ const ITEMS: [Item; 9] = [
         action: "About",
     },
     Item {
-        label: "LoL 入場自動重啟",
-        action: "WatchLoL",
+        label: "指定程式重啟設定…",
+        action: "RestartSettings",
     },
 ];
 
 fn checked(item: &Item) -> bool {
-    match item.action {
-        "Diagnostics" => diagnostics::detailed(),
-        "WatchLoL" => project_files::lol_restart_enabled(),
-        _ => false,
-    }
+    item.action == "Diagnostics" && diagnostics::detailed()
 }
 
 #[repr(C)]
@@ -203,32 +198,15 @@ pub(super) fn select(id: u32) -> HResult {
 }
 
 fn launch(item: &Item) -> std::io::Result<()> {
-    let script = project_files::dll_root()
-        .map_err(std::io::Error::other)?
-        .join("scripts/maintenance.ps1");
-    if !script.is_file() {
-        return Err(std::io::ErrorKind::NotFound.into());
-    }
-    let windows = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .ok_or(std::io::ErrorKind::NotFound)?;
-    let sysnative = windows.join("Sysnative");
-    let system = if cfg!(target_arch = "x86") && sysnative.is_dir() {
-        sysnative
-    } else {
-        windows.join("System32")
-    };
+    let root = project_files::dll_root().map_err(std::io::Error::other)?;
+    let release = diagnostics::RELEASE.trim();
+    let executable = project_files::maintenance(&root);
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let child = Command::new(system.join("WindowsPowerShell/v1.0/powershell.exe"))
-        .args(["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(script)
+    let child = Command::new(executable)
         .args([
-            "-Action",
+            "--action",
             item.action,
-            "-LoadedRelease",
-            diagnostics::RELEASE.trim(),
-            "-Architecture",
+            release,
             if cfg!(target_arch = "x86") {
                 "x86"
             } else {

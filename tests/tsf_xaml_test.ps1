@@ -1,6 +1,7 @@
 param(
     [string]$Dll,
     [ValidateSet('x64', 'x86')][string]$Architecture = 'x64',
+    [string]$LongText,
     [switch]$FixtureOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -11,17 +12,12 @@ if (-not $Dll) { $Dll = if ($Architecture -eq 'x86') { $release.DllX86 } else { 
 $dllPath = (Resolve-Path -LiteralPath $Dll).Path
 if (-not $FixtureOnly) {
     $class = 'SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}'
-    if ($Architecture -eq 'x86') {
-        . (Join-Path $root 'scripts\x86-registry.ps1')
-        $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry32')
-        try { $registered = Get-ImeX86Server $base $class } finally { $base.Dispose() }
-    } else {
-        $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
-        try {
-            $key = $base.OpenSubKey("$class\InprocServer32")
-            if ($key) { try { $registered = $key.GetValue('') } finally { $key.Dispose() } }
-        } finally { $base.Dispose() }
-    }
+    $view = if ($Architecture -eq 'x86') { 'Registry32' } else { 'Registry64' }
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $view)
+    try {
+        $key = $base.OpenSubKey("$class\InprocServer32")
+        if ($key) { try { $registered = $key.GetValue('') } finally { $key.Dispose() } }
+    } finally { $base.Dispose() }
     if (-not $registered -or [IO.Path]::GetFullPath($registered) -ne $dllPath) {
         throw "$Architecture 測試 DLL 與目前註冊的輸入法不同。"
     }
@@ -56,10 +52,18 @@ $fixtureDll = Join-Path $fixture 'outputs\rust_ime_fixture.dll'
 Copy-Item -LiteralPath $dllPath -Destination $fixtureDll -Force
 $utf8 = [Text.UTF8Encoding]::new($false)
 [IO.File]::WriteAllText((Join-Path $fixture 'data\cangjie3.dict.yaml'), "---`n...`n日`ta`n曰`ta`n", $utf8)
-[IO.File]::WriteAllText((Join-Path $fixture 'data\cangjie3_custom.dict.yaml'), "---`n...`n第一行。\n第二行🙂。\n最後一行。`tz`n", $utf8)
+$custom = "---`n...`n第一行。\n第二行🙂。\n最後一行。`tz`n"
+$argsList = @('--fixture', $fixtureDll)
+if ($LongText) {
+    $LongText = (Resolve-Path -LiteralPath $LongText).Path
+    $source = [IO.File]::ReadAllText($LongText).Replace("`r`n", "`n").TrimEnd([char]10)
+    $custom += $source.Replace('\','\\').Replace("`n", '\n') + "`tzs`n"
+    $argsList += $LongText
+}
+[IO.File]::WriteAllText((Join-Path $fixture 'data\cangjie3_custom.dict.yaml'), $custom, $utf8)
 if (-not $FixtureOnly) {
     & $exe --registered $dllPath
     if ($LASTEXITCODE -ne 0) { throw '已註冊的輸入法未通過沉浸式載入測試。' }
 }
-& $exe --fixture $fixtureDll
+& $exe @argsList
 if ($LASTEXITCODE -ne 0) { throw '沉浸式 XAML 輸入測試失敗。' }

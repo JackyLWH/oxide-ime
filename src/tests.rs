@@ -56,7 +56,7 @@ pub(crate) fn fixture_dir(prefix: &str) -> std::path::PathBuf {
     dir
 }
 
-/// 只移除測試建立的兩個合成字典及其空目錄，不遞迴刪除其他資料。
+/// 只清理此程序在 work 內建立的隔離測試目錄。
 pub(crate) fn remove_fixture(dir: &std::path::Path) {
     let work = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("work")
@@ -64,10 +64,12 @@ pub(crate) fn remove_fixture(dir: &std::path::Path) {
         .unwrap();
     let dir = dir.canonicalize().unwrap();
     assert_eq!(dir.parent(), Some(work.as_path()));
-    for name in ["cangjie3.dict.yaml", "cangjie3_custom.dict.yaml"] {
-        std::fs::remove_file(dir.join(name)).unwrap();
-    }
-    std::fs::remove_dir(dir).unwrap();
+    let name = dir.file_name().and_then(|name| name.to_str()).unwrap();
+    let (prefix_and_pid, nonce) = name.rsplit_once('-').unwrap();
+    let (_, pid) = prefix_and_pid.rsplit_once('-').unwrap();
+    assert_eq!(pid.parse::<u32>().unwrap(), std::process::id());
+    assert!(nonce.parse::<u128>().is_ok());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[repr(C)]

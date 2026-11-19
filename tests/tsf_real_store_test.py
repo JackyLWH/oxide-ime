@@ -532,16 +532,17 @@ def run_with_fixture(dll_path):
 def release_dll():
     root = Path(__file__).resolve().parent.parent
     version = (root / "release-version.txt").read_text(encoding="utf-8").strip()
-    if not re.fullmatch(r"stage[1-9][0-9]{0,2}", version):
+    if not re.fullmatch(r"v[1-9][0-9]*\.[0-9]+(?:\.[0-9]+)?", version):
         raise ValueError("release-version.txt 的發行版本無效")
-    prefix = "oxide_ime" if int(version[5:]) >= 42 else "rust_ime"
-    return root / "outputs" / f"{prefix}_{version}.dll"
+    return root / "outputs" / f"oxide_ime_{version}.dll"
 
 
 def main():
     dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else release_dll()).resolve()
     version = re.fullmatch(r"(?:rust|oxide)_ime_stage(\d+)(?:_x86)?\.dll", dll_path.name.lower())
-    stage = int(version.group(1)) if version else 0
+    formal = re.fullmatch(r"oxide_ime_v\d+\.\d+(?:\.\d+)?(?:_x86)?\.dll", dll_path.name.lower())
+    # 正式版涵蓋各開發階段已交付的功能。保留舊版作回歸對照。
+    stage = 54 if formal else int(version.group(1)) if version else 0
     stage5 = "--stage5" in sys.argv or stage >= 5
     stage3 = stage5 or "--stage3" in sys.argv or stage >= 3
     if "--test-fixture" not in sys.argv:
