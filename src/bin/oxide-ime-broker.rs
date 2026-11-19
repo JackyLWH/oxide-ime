@@ -3,8 +3,17 @@
 fn main() {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     let result = match args.as_slice() {
-        [] => oxide_ime::run_dictionary_broker(),
-        [arg] if arg == "--check-base" || arg == "--check" => oxide_ime::check_dictionary_broker(),
+        [] => oxide_ime::run_dictionary_broker(false),
+        [arg] if arg == "--restart-broker" => oxide_ime::run_dictionary_broker(true),
+        [arg] if arg == "--check-base" || arg == "--check" => {
+            oxide_ime::check_dictionary_broker(None)
+        }
+        [arg, pid] if arg == "--check" => pid
+            .to_str()
+            .and_then(|pid| pid.parse::<u32>().ok())
+            .filter(|pid| *pid != 0)
+            .ok_or_else(|| "無效的字庫服務 PID".to_owned())
+            .and_then(|pid| oxide_ime::check_dictionary_broker(Some(pid))),
         [arg] if arg == "--update-public" => oxide_ime::update_public_data(),
         [arg] if arg == "--release-profile" => oxide_ime::change_input_profile(false),
         [arg] if arg == "--activate-profile" => oxide_ime::change_input_profile(true),

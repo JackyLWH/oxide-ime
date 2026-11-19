@@ -43,8 +43,8 @@ pub fn stage_public_cangjie(destination: &std::path::Path) -> Result<(), String>
 mod tests;
 
 #[doc(hidden)]
-pub fn run_dictionary_broker() -> Result<(), String> {
-    let result = broker::serve();
+pub fn run_dictionary_broker(replace: bool) -> Result<(), String> {
+    let result = broker::serve(replace);
     if result.is_err() {
         diagnostics::event(diagnostics::Level::Error, "broker", "start_failed", &[]);
     }
@@ -52,8 +52,8 @@ pub fn run_dictionary_broker() -> Result<(), String> {
 }
 
 #[doc(hidden)]
-pub fn check_dictionary_broker() -> Result<(), String> {
-    broker::check()
+pub fn check_dictionary_broker(expected_pid: Option<u32>) -> Result<(), String> {
+    broker::check(expected_pid)
 }
 
 #[doc(hidden)]

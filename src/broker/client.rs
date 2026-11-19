@@ -2,7 +2,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::pipe::{client_pipe_name, open_client, pipe_name, read_all, write_all};
+use super::pipe::{client_pipe_name, open_client, pipe_name, read_all, server_process, write_all};
 use super::protocol::{
     decode_response, decode_single, read_u32, Operation, MAGIC, MAX_BODY, MAX_PREFIX, TIMEOUT,
 };
@@ -16,10 +16,20 @@ fn request(
     flags: u8,
     payload: &[u8],
 ) -> Result<(usize, Vec<u8>), String> {
+    request_from(name, operation, flags, payload, None)
+}
+
+fn request_from(
+    name: &[u16],
+    operation: Operation,
+    flags: u8,
+    payload: &[u8],
+    expected_pid: Option<u32>,
+) -> Result<(usize, Vec<u8>), String> {
     static FAILED: WarningLimit = WarningLimit::new();
     let started = Instant::now();
     let mut phase = 0;
-    let result = exchange(name, operation, flags, payload, &mut phase);
+    let result = exchange(name, operation, flags, payload, expected_pid, &mut phase);
     if result.is_ok() || FAILED.ready() {
         let (count, bytes) = result
             .as_ref()
@@ -50,6 +60,7 @@ fn exchange(
     operation: Operation,
     flags: u8,
     payload: &[u8],
+    expected_pid: Option<u32>,
     phase: &mut i64,
 ) -> Result<(usize, Vec<u8>), String> {
     let clipboard = operation == Operation::ConvertClipboard;
@@ -70,6 +81,7 @@ fn exchange(
         };
     *phase = 1;
     let pipe = open_client(name, deadline)?;
+    let responding_pid = expected_pid.map(|_| server_process(&pipe)).transpose()?;
     let extended = clipboard && payload.len() > u16::MAX as usize;
     let mut request = Vec::with_capacity(12 + payload.len());
     request.extend_from_slice(MAGIC);
@@ -96,6 +108,9 @@ fn exchange(
     let mut body = vec![0; length];
     *phase = 4;
     read_all(&pipe, &mut body, deadline)?;
+    if responding_pid != expected_pid {
+        return Err("命名管道尚未由新字庫服務接手".into());
+    }
     Ok((count, body))
 }
 
@@ -161,7 +176,7 @@ pub(crate) fn reverse_match(snapshot: u64, index: u32) -> Result<String, String>
 }
 
 pub(crate) fn modes(action: ModeAction) -> Result<Modes, String> {
-    mode_request(client_pipe_name()?, action)
+    mode_request(client_pipe_name()?, action, None)
 }
 
 pub(crate) fn clipboard_enabled() -> bool {
@@ -170,8 +185,12 @@ pub(crate) fn clipboard_enabled() -> bool {
         .is_ok_and(|(count, body)| count == 0 && body == [1])
 }
 
-fn mode_request(name: &[u16], action: ModeAction) -> Result<Modes, String> {
-    let (count, body) = request(name, Operation::Modes, action as u8, &[])?;
+fn mode_request(
+    name: &[u16],
+    action: ModeAction,
+    expected_pid: Option<u32>,
+) -> Result<Modes, String> {
+    let (count, body) = request_from(name, Operation::Modes, action as u8, &[], expected_pid)?;
     match body.as_slice() {
         [bits @ 0..=31] if count == 0 => Ok(Modes::from_bits(u32::from(*bits))),
         _ => Err("輸入模式狀態無效".into()),
@@ -236,7 +255,7 @@ fn snapshot_text(
     decode_single(&body, count, "選取的候選無效")
 }
 
-pub(crate) fn check() -> Result<(), String> {
+pub(crate) fn check(expected_pid: Option<u32>) -> Result<(), String> {
     let name = pipe_name(&project_files::executable_root()?)?;
-    mode_request(&name, ModeAction::Read).map(|_| ())
+    mode_request(&name, ModeAction::Read, expected_pid).map(|_| ())
 }

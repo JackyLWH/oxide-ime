@@ -5,15 +5,19 @@ use std::ffi::c_void;
 use std::path::Path;
 use std::ptr;
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::project_files;
 
 pub(super) type Raw = *mut c_void;
 const INVALID: Raw = -1isize as Raw;
+const ERROR_FILE_NOT_FOUND: u32 = 2;
+const ERROR_ACCESS_DENIED: u32 = 5;
+const ERROR_ALREADY_EXISTS: u32 = 183;
 const ERROR_PIPE_BUSY: u32 = 231;
 const ERROR_PIPE_CONNECTED: u32 = 535;
 const ERROR_IO_PENDING: u32 = 997;
+const WAIT_TIMEOUT: u32 = 258;
 #[repr(C)]
 struct SecurityAttributes {
     length: u32,
@@ -49,7 +53,7 @@ struct OverlappedIo {
 
 impl OverlappedIo {
     fn new() -> Result<Self, String> {
-        let event = Handle::new(unsafe { CreateEventW(ptr::null_mut(), 1, 0, ptr::null()) })?;
+        let event = Handle::new(unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) })?;
         let data = UnsafeCell::new(Overlapped {
             internal: 0,
             high: 0,
@@ -63,17 +67,22 @@ impl OverlappedIo {
     fn complete(&self, pipe: &Handle, pending: bool, timeout: u32) -> Result<usize, String> {
         let mut transferred = 0;
         if pending && unsafe { WaitForSingleObject(self.event.0, timeout) } != 0 {
-            unsafe {
-                CancelIoEx(pipe.0, self.data.get());
-                // 等待取消完成後，Windows 才不會再存取呼叫端的緩衝區。
-                GetOverlappedResult(pipe.0, self.data.get(), &mut transferred, 1);
-            }
+            self.cancel(pipe);
             return Err("字庫連線逾時或等待失敗".into());
         }
         if unsafe { GetOverlappedResult(pipe.0, self.data.get(), &mut transferred, 0) } == 0 {
             return Err(last_error());
         }
         Ok(transferred as usize)
+    }
+
+    fn cancel(&self, pipe: &Handle) {
+        let mut transferred = 0;
+        unsafe {
+            CancelIoEx(pipe.0, self.data.get());
+            // Windows 完成取消之前仍會存取 OVERLAPPED 及緩衝區。
+            GetOverlappedResult(pipe.0, self.data.get(), &mut transferred, 1);
+        }
     }
 }
 
@@ -84,8 +93,17 @@ extern "system" {
     fn ProcessIdToSessionId(pid: u32, session: *mut u32) -> i32;
     fn CloseHandle(handle: Raw) -> i32;
     fn LocalFree(memory: Raw) -> Raw;
-    fn CreateEventW(attributes: Raw, manual: i32, initial: i32, name: *const u16) -> Raw;
+    fn SetLastError(error: u32);
+    fn CreateEventW(
+        attributes: *const SecurityAttributes,
+        manual: i32,
+        initial: i32,
+        name: *const u16,
+    ) -> Raw;
+    fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> Raw;
+    fn SetEvent(event: Raw) -> i32;
     fn WaitForSingleObject(handle: Raw, milliseconds: u32) -> u32;
+    fn WaitForMultipleObjects(count: u32, handles: *const Raw, all: i32, milliseconds: u32) -> u32;
     fn CreateFileW(
         name: *const u16,
         access: u32,
@@ -130,6 +148,7 @@ extern "system" {
     fn WaitNamedPipeW(name: *const u16, timeout: u32) -> i32;
     fn GetNamedPipeClientSessionId(pipe: Raw, session: *mut u32) -> i32;
     fn GetNamedPipeClientProcessId(pipe: Raw, process: *mut u32) -> i32;
+    fn GetNamedPipeServerProcessId(pipe: Raw, process: *mut u32) -> i32;
 }
 
 #[link(name = "advapi32")]
@@ -174,7 +193,10 @@ impl Drop for LocalMemory {
 }
 
 pub(super) fn last_error() -> String {
-    let error = unsafe { GetLastError() };
+    win32_error(unsafe { GetLastError() })
+}
+
+fn win32_error(error: u32) -> String {
     crate::diagnostics::event(
         crate::diagnostics::Level::Detail,
         "broker_pipe",
@@ -276,17 +298,20 @@ pub(super) fn project_id(root: &Path) -> u64 {
     hash
 }
 
-pub(super) fn pipe_name(root: &Path) -> Result<Vec<u16>, String> {
+fn broker_name(root: &Path) -> Result<String, String> {
     let mut session = 0;
     if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) } == 0 {
         return Err(last_error());
     }
     let hash = project_id(root);
-    let name = format!(
-        r"\\.\pipe\rust-ime-v1-{}-{session}-{hash:016x}",
+    Ok(format!(
+        "rust-ime-v1-{}-{session}-{hash:016x}",
         current_user_sid()?
-    );
-    Ok(wide(&name))
+    ))
+}
+
+pub(super) fn pipe_name(root: &Path) -> Result<Vec<u16>, String> {
+    Ok(wide(&format!(r"\\.\pipe\{}", broker_name(root)?)))
 }
 
 pub(super) fn client_pipe_name() -> Result<&'static [u16], String> {
@@ -370,7 +395,11 @@ pub(super) fn make_security() -> Result<LocalMemory, String> {
         current_logon_sid()?,
         current_user_sid()?
     );
-    let sddl = wide(&sddl);
+    security_descriptor(&sddl)
+}
+
+fn security_descriptor(sddl: &str) -> Result<LocalMemory, String> {
+    let sddl = wide(sddl);
     let mut descriptor = ptr::null_mut();
     if unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -386,10 +415,60 @@ pub(super) fn make_security() -> Result<LocalMemory, String> {
     Ok(LocalMemory(descriptor))
 }
 
+fn stop_event_name(root: &Path) -> Result<Vec<u16>, String> {
+    Ok(wide(&format!(r"Local\{}-stop", broker_name(root)?)))
+}
+
+pub(super) fn create_stop_event(root: &Path) -> Result<Handle, String> {
+    let name = stop_event_name(root)?;
+    // 同一帳戶的一般程序可停止升權後啟動的字庫服務；低完整性程序不能寫入此事件。
+    let security = security_descriptor(&format!(
+        "D:(A;;GA;;;SY)(A;;GA;;;{})S:(ML;;NW;;;ME)",
+        current_user_sid()?
+    ))?;
+    let attributes = SecurityAttributes {
+        length: std::mem::size_of::<SecurityAttributes>() as u32,
+        descriptor: security.0,
+        inherit: 0,
+    };
+    let raw = unsafe {
+        SetLastError(0);
+        CreateEventW(&attributes, 1, 0, name.as_ptr())
+    };
+    let error = unsafe { GetLastError() };
+    if raw.is_null() {
+        return Err(win32_error(error));
+    }
+    let event = Handle(raw);
+    if error == ERROR_ALREADY_EXISTS {
+        return Err("字庫服務的停止事件已被佔用".into());
+    }
+    Ok(event)
+}
+
+pub(super) fn request_stop(root: &Path) -> Result<(), String> {
+    let name = stop_event_name(root)?;
+    let raw = unsafe { OpenEventW(2, 0, name.as_ptr()) }; // EVENT_MODIFY_STATE
+    if raw.is_null() {
+        let error = unsafe { GetLastError() };
+        return if error == ERROR_FILE_NOT_FOUND {
+            Ok(())
+        } else {
+            Err(win32_error(error))
+        };
+    }
+    let event = Handle(raw);
+    if unsafe { SetEvent(event.0) } == 0 {
+        return Err(last_error());
+    }
+    Ok(())
+}
+
 pub(super) fn create_pipe(
     name: &[u16],
     security: &LocalMemory,
     first: bool,
+    retry_until: Option<Instant>,
 ) -> Result<Handle, String> {
     let attributes = SecurityAttributes {
         length: std::mem::size_of::<SecurityAttributes>() as u32,
@@ -397,30 +476,75 @@ pub(super) fn create_pipe(
         inherit: 0,
     };
     let flags = 0x0000_0003 | 0x4000_0000 | if first { 0x0008_0000 } else { 0 };
-    Handle::new(unsafe {
-        CreateNamedPipeW(
-            name.as_ptr(),
-            flags,
-            0x0000_0008,
-            12,
-            65536,
-            4096,
-            0,
-            &attributes,
-        )
-    })
+    loop {
+        let raw = unsafe {
+            CreateNamedPipeW(
+                name.as_ptr(),
+                flags,
+                0x0000_0008,
+                12,
+                65536,
+                4096,
+                0,
+                &attributes,
+            )
+        };
+        if raw != INVALID {
+            return Ok(Handle(raw));
+        }
+        let error = unsafe { GetLastError() };
+        if error != ERROR_ACCESS_DENIED
+            || !retry_until.is_some_and(|deadline| Instant::now() < deadline)
+        {
+            return Err(win32_error(error));
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
 }
 
-pub(super) fn connect(pipe: &Handle) -> Result<(), String> {
-    let operation = OverlappedIo::new()?;
-    if unsafe { ConnectNamedPipe(pipe.0, operation.data.get()) } != 0 {
-        return Ok(());
-    }
-    match unsafe { GetLastError() } {
-        ERROR_PIPE_CONNECTED => Ok(()),
-        ERROR_IO_PENDING => operation.complete(pipe, true, u32::MAX).map(|_| ()),
+pub(super) fn stopped(event: &Handle) -> Result<bool, String> {
+    match unsafe { WaitForSingleObject(event.0, 0) } {
+        0 => Ok(true),
+        WAIT_TIMEOUT => Ok(false),
         _ => Err(last_error()),
     }
+}
+
+pub(super) fn connect(pipe: &Handle, stop: Option<&Handle>) -> Result<bool, String> {
+    let operation = OverlappedIo::new()?;
+    if unsafe { ConnectNamedPipe(pipe.0, operation.data.get()) } != 0 {
+        return Ok(true);
+    }
+    match unsafe { GetLastError() } {
+        ERROR_PIPE_CONNECTED => Ok(true),
+        ERROR_IO_PENDING => {
+            let Some(stop) = stop else {
+                return operation.complete(pipe, true, u32::MAX).map(|_| true);
+            };
+            let handles = [stop.0, operation.event.0];
+            match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, u32::MAX) } {
+                0 => {
+                    operation.cancel(pipe);
+                    Ok(false)
+                }
+                1 => operation.complete(pipe, false, 0).map(|_| true),
+                _ => {
+                    let error = last_error();
+                    operation.cancel(pipe);
+                    Err(error)
+                }
+            }
+        }
+        _ => Err(last_error()),
+    }
+}
+
+pub(super) fn server_process(pipe: &Handle) -> Result<u32, String> {
+    let mut pid = 0;
+    if unsafe { GetNamedPipeServerProcessId(pipe.0, &mut pid) } == 0 {
+        return Err(last_error());
+    }
+    Ok(pid)
 }
 
 pub(super) fn open_client(name: &[u16], deadline: Instant) -> Result<Handle, String> {

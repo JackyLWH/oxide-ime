@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use super::modes::{ModeAction, ModeStore};
 use super::permissions;
 use super::pipe::{
-    client_process, connect, create_pipe, make_security, open_anchor, pipe_name, project_id,
-    read_all, write_all, Handle, Raw,
+    client_process, connect, create_pipe, create_stop_event, make_security, open_anchor, pipe_name,
+    project_id, read_all, request_stop, stopped, write_all, Handle, Raw,
 };
 use super::protocol::{add_text, read_u32, Operation, MAGIC, MAX_BODY, MAX_COUNT, MAX_PREFIX};
 use crate::diagnostics::{self, Level, WarningLimit};
@@ -331,15 +331,20 @@ pub(crate) fn set_test_permission(sid: &str, enabled: bool) -> Result<(), String
         .write(sid, enabled)
 }
 
-pub(crate) fn serve() -> Result<(), String> {
+pub(crate) fn serve(replace: bool) -> Result<(), String> {
     let root = project_files::executable_root()?;
     let name = pipe_name(&root)?;
     let security = make_security()?;
+    if replace {
+        request_stop(&root)?;
+    }
     // 保留第一個實例直至程序結束，避免其他程序在請求之間佔用管道名稱。
     // 它必須先接上本程序的客戶端，否則外來查詢可能連到無人處理的保留實例。
-    let anchor = create_pipe(&name, &security, true)?;
+    let deadline = replace.then(|| Instant::now() + Duration::from_secs(5));
+    let anchor = create_pipe(&name, &security, true, deadline)?;
     let _anchor_client = open_anchor(&name)?;
-    connect(&anchor)?;
+    connect(&anchor, None)?;
+    let stop = create_stop_event(&root)?;
     let id = project_id(&root);
     let state = Arc::new(BrokerState {
         dictionary: Mutex::new(DictionaryStore::for_root(&root)?),
@@ -352,8 +357,8 @@ pub(crate) fn serve() -> Result<(), String> {
     static CLIENT_LIMIT: WarningLimit = WarningLimit::new();
     static REQUEST_FAILURE: WarningLimit = WarningLimit::new();
     let clients = Arc::new(AtomicUsize::new(0));
-    loop {
-        let pipe = match create_pipe(&name, &security, false) {
+    while !stopped(&stop)? {
+        let pipe = match create_pipe(&name, &security, false, None) {
             Ok(pipe) => pipe,
             Err(_) => {
                 if PIPE_FAILURE.ready() {
@@ -363,11 +368,15 @@ pub(crate) fn serve() -> Result<(), String> {
                 continue;
             }
         };
-        if connect(&pipe).is_err() {
-            if PIPE_FAILURE.ready() {
-                diagnostics::event(Level::Warning, "broker", "connect_failed", &[]);
+        match connect(&pipe, Some(&stop)) {
+            Ok(true) => (),
+            Ok(false) => break,
+            Err(_) => {
+                if PIPE_FAILURE.ready() {
+                    diagnostics::event(Level::Warning, "broker", "connect_failed", &[]);
+                }
+                continue;
             }
-            continue;
         }
         if clients.load(Ordering::Relaxed) >= MAX_CLIENTS {
             if CLIENT_LIMIT.ready() {
@@ -390,4 +399,6 @@ pub(crate) fn serve() -> Result<(), String> {
             clients.fetch_sub(1, Ordering::Relaxed);
         });
     }
+    diagnostics::event(Level::Info, "broker", "stop_requested", &[]);
+    Ok(())
 }

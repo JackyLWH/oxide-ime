@@ -215,6 +215,9 @@ function Restart-DictionaryBroker {
             return
         }
     }
+    if ($release.Stage -ge 53) {
+        return (Start-Process -FilePath $release.Broker -ArgumentList '--restart-broker' -WindowStyle Hidden -PassThru)
+    }
     $session = (Get-Process -Id $PID).SessionId
     $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     # 只停止此安裝、目前登入工作階段且沒有更新或檢查參數的字庫服務。
@@ -248,32 +251,51 @@ function Test-LolRestart([int]$GameProcessId) {
     $guard.ExitCode -eq 0
 }
 
-function Restart-Ime([int]$GameProcessId = 0) {
-    if ($GameProcessId -and -not (Test-LolRestart $GameProcessId)) { return }
-    Restart-DictionaryBroker
-    $ready = $false
-    for ($attempt = 0; $attempt -lt 20; $attempt++) {
-        $running = @(Get-CurrentBroker)
+function Wait-ImeBroker($Replacement) {
+    $arguments = @('--check')
+    if ($Replacement) { $arguments += [string]$Replacement.Id }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ($Replacement -and $Replacement.HasExited) {
+            throw "新字庫服務未能啟動（結束碼 $($Replacement.ExitCode)）。"
+        }
+        $running = if ($Replacement) { @($Replacement) } else { @(Get-CurrentBroker) }
         if ($running.Count) {
-            $ping = Start-Process -FilePath $release.Broker -ArgumentList '--check' -WindowStyle Hidden -Wait -PassThru
+            $ping = Start-Process -FilePath $release.Broker -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
             if ($ping.ExitCode -eq 0 -and ($running | Where-Object { -not $_.HasExited })) {
-                $ready = $true
-                break
+                return
             }
         }
         Start-Sleep -Milliseconds 150
-    }
-    if (-not $ready) { throw '字庫服務未能重新啟動。' }
-    if ($GameProcessId -and -not (Test-LolRestart $GameProcessId)) { return }
+    } while ($timer.Elapsed.TotalSeconds -lt 10)
+    throw '字庫服務未能重新啟動。'
+}
 
-    # 字庫服務就緒後才停用 TSF，隨即用獨立程序重新啟用，縮短 Windows 暫用其他輸入法的時間。
+function Restart-Ime([int]$GameProcessId = 0) {
+    if ($GameProcessId -and -not (Test-LolRestart $GameProcessId)) { return }
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $mutex = [Threading.Mutex]::new($false, ('Local\OxideIme-Restart-' + $user + '-' + (Get-ImeProjectSuffix $root)))
+    $acquired = $false
     try {
-        $released = Start-Process -FilePath $release.Broker -ArgumentList '--release-profile' -WindowStyle Hidden -Wait -PassThru
+        try { $acquired = $mutex.WaitOne(0) }
+        catch [Threading.AbandonedMutexException] { $acquired = $true }
+        if (-not $acquired) { return }
+        $replacement = Restart-DictionaryBroker
+        Wait-ImeBroker $replacement
+        if ($GameProcessId -and -not (Test-LolRestart $GameProcessId)) { return }
+
+        # 字庫服務就緒後才停用 TSF，隨即用獨立程序重新啟用，縮短 Windows 暫用其他輸入法的時間。
+        try {
+            $released = Start-Process -FilePath $release.Broker -ArgumentList '--release-profile' -WindowStyle Hidden -Wait -PassThru
+        } finally {
+            $activated = Start-Process -FilePath $release.Broker -ArgumentList '--activate-profile' -WindowStyle Hidden -Wait -PassThru
+        }
+        if ($activated.ExitCode -ne 0) { throw 'Windows 未能重新啟用 Oxide IME。可從 Win+Space 重新選取。' }
+        if ($released.ExitCode -ne 0) { throw 'Oxide IME 已啟用，Windows 未能釋放先前的輸入服務。' }
     } finally {
-        $activated = Start-Process -FilePath $release.Broker -ArgumentList '--activate-profile' -WindowStyle Hidden -Wait -PassThru
+        if ($acquired) { $mutex.ReleaseMutex() }
+        $mutex.Dispose()
     }
-    if ($activated.ExitCode -ne 0) { throw 'Windows 未能重新啟用 Oxide IME。可從 Win+Space 重新選取。' }
-    if ($released.ExitCode -ne 0) { throw 'Oxide IME 已啟用，Windows 未能釋放先前的輸入服務。' }
 }
 
 function Watch-LolInput {

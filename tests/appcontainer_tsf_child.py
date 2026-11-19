@@ -25,6 +25,8 @@ def main():
     kernel.CreateFileW.restype = t.PTR
     kernel.CreateNamedPipeW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, w.DWORD, w.DWORD, w.DWORD, w.DWORD, t.PTR]
     kernel.CreateNamedPipeW.restype = t.PTR
+    kernel.OpenEventW.argtypes = [w.DWORD, w.BOOL, w.LPCWSTR]
+    kernel.OpenEventW.restype = t.PTR
     kernel.GetModuleHandleW.argtypes = [w.LPCWSTR]
     kernel.GetModuleHandleW.restype = t.PTR
     kernel.ReadFile.argtypes = [t.PTR, t.PTR, w.DWORD, c.POINTER(w.DWORD), t.PTR]
@@ -62,6 +64,13 @@ def main():
         raise RuntimeError("AppContainer 不應能夠建立字庫服務的管道實例")
     if c.get_last_error() != 5:
         raise RuntimeError("管道建立權限測試沒有取得預期的拒絕存取")
+    stop_name = "Local\\" + pipe_name.rsplit("\\", 1)[-1] + "-stop"
+    stop = kernel.OpenEventW(2, False, stop_name)  # EVENT_MODIFY_STATE
+    if stop:
+        kernel.CloseHandle(stop)
+        raise RuntimeError("AppContainer 不應能夠通知字庫服務停止")
+    if c.get_last_error() not in (2, 5):
+        raise RuntimeError("字庫服務停止事件沒有以命名空間或存取權限隔離")
 
     def convert(text, allowed):
         payload = text.encode("utf-8")
