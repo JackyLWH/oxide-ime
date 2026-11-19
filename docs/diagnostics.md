@@ -95,6 +95,8 @@ LoL 追蹤顯示，遊戲要求自行繪製輸入法介面。stage50 把中英�
 
 stage53 檔案的入口位於可執行、可讀的 `.text`，入口所在的 4 KiB 頁面沒有 PE 基底重定位目標。以本機獨立 Windows 測試程序載入成品三次均成功，映射中的入口取樣均為可執行、可讀。此前 stage49 與 stage52 的追蹤在 Windows Code Integrity、Security Mitigations 及 WER 通道沒有相關事件。權限變更發起者及有否涉及簽署規則仍待查證。 [Microsoft PE 格式](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)
 
+同一場的 `_r3dlog.txt` 於 18:24:28.671 開始記錄。首次入口違規約在開啟日誌後 0.783 秒，早於渲染器初始化記錄（1.031 秒）及聊天工作階段載入記錄（2.492 秒）。三份對戰日誌沒有記錄 DLL 頁面權限變更；`_netlog.txt` 及 `_netstats.csv` 記載的是對戰網絡與統計資料。可按 18:24:29（UTC+8）對照同一場的 Vanguard 記錄。 [Riot Windows 日誌位置](https://support.riotgames.com/en-us/riot/performance/network-system-and-logs-windows#vanguard-logs)
+
 ## 多行候選的句號錯位
 
 使用回報的 873 字、7 行候選測試。stage34 的原生 Chromium 多行富文字欄逐字與原文一致。在同版本 Chromium 的 ProseMirror 測試欄，`compositionend` 仍回報原有的五個換行前句號，編輯器的文件模型則把它們移到最後一行。模型結果與回報的錯位完全一致。
