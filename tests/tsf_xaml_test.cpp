@@ -240,6 +240,37 @@ void run_test(bool registered, wchar_t const* dll_path, wchar_t const* long_text
         }
         std::puts("PASS: XAML 保留多行候選文字的全部標點及換行。");
         if (long_text) check_long_text(box, sink.get(), context.get(), long_text);
+
+        box.Text(L"");
+        box.Select(0, 0);
+        pump(100);
+        BYTE keyboard_state[256]{};
+        if (!GetKeyboardState(keyboard_state)) throw hresult_error(HRESULT_FROM_WIN32(GetLastError()));
+        auto ctrl_slash = [&] {
+            BYTE modified[256]{};
+            std::copy_n(keyboard_state, 256, modified);
+            modified[VK_CONTROL] |= 0x80;
+            if (!SetKeyboardState(modified)) throw hresult_error(HRESULT_FROM_WIN32(GetLastError()));
+            try {
+                press(sink.get(), context.get(), VK_OEM_2);
+            } catch (...) {
+                SetKeyboardState(keyboard_state);
+                throw;
+            }
+            if (!SetKeyboardState(keyboard_state)) throw hresult_error(HRESULT_FROM_WIN32(GetLastError()));
+        };
+        ctrl_slash();
+        press(sink.get(), context.get(), 'S');
+        press(sink.get(), context.get(), '1');
+        pump(100);
+        if (box.Text() != L"測") throw std::runtime_error("XAML 未從新目錄載入自訂繁轉簡詞表");
+        ctrl_slash();
+        press(sink.get(), context.get(), VK_OEM_3);
+        for (auto key : {'N', 'G', 'O', 'X', 'X'}) press(sink.get(), context.get(), key);
+        press(sink.get(), context.get(), '1');
+        pump(100);
+        if (box.Text() != L"測測") throw std::runtime_error("XAML 未按新 JSON 原有順序選取粵拼同級候選");
+        std::puts("PASS: XAML loads t2s files and ranks Jyutping using the installed JSON order.");
     }
     std::fflush(stdout);
     source.Close();

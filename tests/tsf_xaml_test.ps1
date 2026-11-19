@@ -51,7 +51,16 @@ if ($Architecture -eq 'x86') {
 $fixtureDll = Join-Path $fixture 'outputs\rust_ime_fixture.dll'
 Copy-Item -LiteralPath $dllPath -Destination $fixtureDll -Force
 $utf8 = [Text.UTF8Encoding]::new($false)
-[IO.File]::WriteAllText((Join-Path $fixture 'data\dictionaries\cangjie3.dict.yaml'), "---`n...`n日`ta`n曰`ta`n", $utf8)
+$dictionaries = Join-Path $fixture 'data\dictionaries'
+[IO.File]::WriteAllText((Join-Path $dictionaries 'cangjie3.dict.yaml'), "---`n...`n日`ta`n曰`ta`n髮`ts`n", $utf8)
+[IO.File]::WriteAllText((Join-Path $dictionaries 'jyut6ping3.chars.dict.csv.json'),
+    '{"測":{"ngo5":"常用"},"我":{"ngo5":"預設"}}', $utf8)
+$t2s = Join-Path $dictionaries 't2s'
+New-Item -ItemType Directory -Force -Path $t2s | Out-Null
+$tables = Join-Path $root 'assets\templates\t2s'
+$characters = [IO.File]::ReadAllText((Join-Path $tables 'TSCharacters.txt'))
+[IO.File]::WriteAllText((Join-Path $t2s 'TSCharacters.txt'), $characters.Replace("髮`t发", "髮`t測"), $utf8)
+Copy-Item -LiteralPath (Join-Path $tables 'TSPhrases.txt') -Destination $t2s -Force
 $custom = "---`n...`n第一行。\n第二行🙂。\n最後一行。`tz`n"
 $argsList = @('--fixture', $fixtureDll)
 if ($LongText) {
