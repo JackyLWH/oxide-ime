@@ -155,12 +155,14 @@ function Show-RestartSettings {
         $delay.Increment = [decimal]0.25
         $delay.Maximum = 600
         $delay.Value = [decimal]1.5
+        $delay.Enabled = $false
         $save = New-Button '儲存' 448 296
         $save.DialogResult = 'OK'
         $cancel = New-Button '取消' 542 296
         $cancel.DialogResult = 'Cancel'
         $list.Add_SelectedIndexChanged({
-            if ($list.SelectedItems.Count) {
+            $delay.Enabled = $list.SelectedItems.Count -gt 0
+            if ($delay.Enabled) {
                 $delay.Value = [decimal]::Parse($list.SelectedItems[0].SubItems[1].Text, [Globalization.CultureInfo]::InvariantCulture)
             }
         })
@@ -190,7 +192,13 @@ function Show-RestartSettings {
         $form.Controls.AddRange(@($list, $add, $remove, $label, $delay, $save, $cancel))
         $form.AcceptButton = $save
         $form.CancelButton = $cancel
+        $form.Add_Shown({
+            if ($list.Items.Count) { $list.Items[0].Selected = $true }
+        })
         if ($form.ShowDialog() -eq 'OK') {
+            if ($list.SelectedItems.Count) {
+                $list.SelectedItems[0].SubItems[1].Text = $delay.Value.ToString([Globalization.CultureInfo]::InvariantCulture)
+            }
             $rules = @(foreach ($item in $list.Items) {
                 [ordered]@{
                     path = $item.Text
