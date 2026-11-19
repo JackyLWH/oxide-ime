@@ -1,9 +1,29 @@
 //! 將 OpenCC 簡轉繁詞組按同文堂的香港用字規則重建為 JSON。
 use std::collections::{BTreeMap, HashSet};
 
+use serde::{Deserialize, Serialize};
+
 use super::message;
 
 const TAI_EXCEPTIONS: [&str; 6] = ["臺灣", "臺北", "臺中", "臺南", "臺東", "臺西"];
+
+#[derive(Deserialize, PartialEq, Eq, Serialize)]
+pub(super) struct Choice {
+    candidates: [String; 2],
+    pub(super) output: String,
+}
+
+pub(super) type Choices = BTreeMap<String, Choice>;
+
+struct Resolved {
+    phrases: BTreeMap<String, String>,
+    choices: Choices,
+}
+
+pub(super) struct Build {
+    pub(super) json: String,
+    pub(super) choices: Choices,
+}
 
 struct Rules {
     overrides: BTreeMap<String, String>,
@@ -29,9 +49,10 @@ impl Rules {
         })
     }
 
-    fn apply(&self, source: &str) -> Result<BTreeMap<String, String>, String> {
+    fn apply(&self, source: &str) -> Result<Resolved, String> {
         let mut seen = HashSet::new();
-        let mut result = BTreeMap::new();
+        let mut phrases = BTreeMap::new();
+        let mut choices = Choices::new();
         for line in source.trim_start_matches('\u{feff}').lines().map(str::trim) {
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -49,10 +70,13 @@ impl Rules {
             if self.exclusions.contains(key) {
                 continue;
             }
-            let mut value = match self.overrides.get(key) {
-                Some(value) => value.clone(),
-                None if values.next().is_none() => first.to_owned(),
-                None => return Err(format!("同文堂規則需要為 OpenCC 詞組「{key}」指定單一候選")),
+            let (mut value, alternative) = match (self.overrides.get(key), values.next()) {
+                (Some(value), _) => (value.clone(), None),
+                (None, None) => (first.to_owned(), None),
+                (None, Some(second)) if values.next().is_none() => (first.to_owned(), Some(second)),
+                (None, Some(_)) => {
+                    return Err(format!("同文堂規則需要為 OpenCC 詞組「{key}」指定單一候選"));
+                }
             };
             for (old, new) in &self.replacements {
                 value = value.replace(old, new);
@@ -60,24 +84,34 @@ impl Rules {
             if !TAI_EXCEPTIONS.iter().any(|part| value.contains(part)) {
                 value = value.replace('檯', "枱").replace('臺', "台");
             }
+            if let Some(second) = alternative {
+                choices.insert(
+                    key.to_owned(),
+                    Choice {
+                        candidates: [first.to_owned(), second.to_owned()],
+                        output: value.clone(),
+                    },
+                );
+            }
             // 相同的原文及結果仍可保護完整詞組，避免匹配較短的詞。
-            result.insert(key.to_owned(), value);
+            phrases.insert(key.to_owned(), value);
         }
         for key in self.overrides.keys().chain(&self.exclusions) {
             if !seen.contains(key.as_str()) {
                 return Err(format!("同文堂規則的詞組「{key}」已從 OpenCC 上游移除"));
             }
         }
-        Ok(result)
+        Ok(Resolved { phrases, choices })
     }
 }
 
-pub(super) fn build(source: &str) -> Result<String, String> {
-    let phrases = Rules::load()?.apply(source)?;
+pub(super) fn build(source: &str) -> Result<Build, String> {
+    let Resolved { phrases, choices } = Rules::load()?.apply(source)?;
     if phrases.len() < 40_000 {
         return Err("OpenCC 簡轉繁詞組表不完整".into());
     }
-    serde_json::to_string(&phrases).map_err(message)
+    let json = serde_json::to_string(&phrases).map_err(message)?;
+    Ok(Build { json, choices })
 }
 
 #[cfg(test)]
@@ -92,15 +126,21 @@ mod tests {
             exclusions: HashSet::from(["换发".into()]),
         };
         let source =
-            "升平\t昇平 升平\n换发\t換發 換髮\n出外\t出外\n干燥\t乾燥\n台北\t臺北\n台面\t檯面\n";
-        let result = rules.apply(source).unwrap();
+            "升平\t升平 昇平\n换发\t換發 換髮\n出外\t出外\n干燥\t乾燥 干燥\n台北\t臺北\n台面\t檯面\n";
+        let Resolved {
+            phrases: result,
+            choices,
+        } = rules.apply(source).unwrap();
         assert_eq!(result["升平"], "昇平");
         assert!(!result.contains_key("换发"));
         assert_eq!(result["出外"], "出外");
         assert_eq!(result["干燥"], "幹燥");
         assert_eq!(result["台北"], "臺北");
         assert_eq!(result["台面"], "枱面");
-        assert!(rules.apply(&format!("{source}新增\t甲 乙\n")).is_err());
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices["干燥"].candidates, ["乾燥", "干燥"]);
+        assert_eq!(choices["干燥"].output, "幹燥");
+        assert!(rules.apply(&format!("{source}新增\t甲 乙 丙\n")).is_err());
         assert!(rules.apply(&format!("{source}出外\t出外\n")).is_err());
         assert!(rules.apply("出外\t出外\n").is_err());
     }

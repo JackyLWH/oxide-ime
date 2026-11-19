@@ -1,4 +1,5 @@
 //! 由維護程序以登入者權限同步已選擇的公開來源。
+mod discord;
 mod files;
 mod jyutping;
 mod ranking;
@@ -172,9 +173,19 @@ fn opencc(update: &Update<'_>) -> Result<String, Failure> {
 
 fn s2t(update: &Update<'_>) -> Result<String, Failure> {
     let source = update.source.latest(OPENCC, "master")?;
-    let contents = s2t::build(&source.file("data/dictionary/STPhrases.txt")?)?;
-    let changed = update.publish(&[(public_data::S2T_PHRASES, contents.as_bytes())])?;
-    Ok(status(changed, &source.sha))
+    let build = s2t::build(&source.file("data/dictionary/STPhrases.txt")?)?;
+    let changed = update.publish(&[(public_data::S2T_PHRASES, build.json.as_bytes())])?;
+    let mut report = status(changed, &source.sha);
+    let notice = discord::notify_s2t(update.setting, &update.source.curl, &build.choices);
+    match notice {
+        Ok(Some(count)) => report.push_str(&format!("。已向 Discord 通知 {count} 個雙候選詞組")),
+        Ok(None) => (),
+        Err(error) => {
+            diagnostics::event(Level::Warning, "update", "s2t_discord_notify_failed", &[]);
+            report.push_str(&format!("。Discord 通知未完成（{error}）"));
+        }
+    }
+    Ok(report)
 }
 
 fn jyutping(update: &Update<'_>) -> Result<String, Failure> {

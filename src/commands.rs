@@ -71,27 +71,11 @@ pub(crate) struct WindowsCommands {
     pub sandboxed: bool,
 }
 
-#[repr(C)]
-#[derive(Default)]
-struct SystemTime {
-    year: u16,
-    month: u16,
-    day_of_week: u16,
-    day: u16,
-    hour: u16,
-    minute: u16,
-    second: u16,
-    milliseconds: u16,
-}
-
+#[cfg(not(feature = "integration-fixtures"))]
 #[link(name = "kernel32")]
 extern "system" {
-    fn GetLocalTime(time: *mut SystemTime);
-    #[cfg(not(feature = "integration-fixtures"))]
     fn GlobalSize(memory: *mut c_void) -> usize;
-    #[cfg(not(feature = "integration-fixtures"))]
     fn GlobalLock(memory: *mut c_void) -> *mut c_void;
-    #[cfg(not(feature = "integration-fixtures"))]
     fn GlobalUnlock(memory: *mut c_void) -> i32;
 }
 
@@ -152,14 +136,12 @@ impl CommandProvider for WindowsCommands {
     }
 
     fn time(&self) -> String {
-        let mut now = SystemTime::default();
-        unsafe { GetLocalTime(&mut now) };
+        let now = crate::win32::LocalTime::now();
         format!("{:02}:{:02}:{:02}", now.hour, now.minute, now.second)
     }
 
     fn date(&self) -> String {
-        let mut now = SystemTime::default();
-        unsafe { GetLocalTime(&mut now) };
+        let now = crate::win32::LocalTime::now();
         format!("{:02}/{:02}/{:04}", now.day, now.month, now.year)
     }
 }
