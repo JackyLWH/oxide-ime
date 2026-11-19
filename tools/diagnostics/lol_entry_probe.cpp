@@ -26,11 +26,12 @@
 namespace {
 
 using Ticks = unsigned long long; // Windows FILETIME，以 100 奈秒為單位。
-constexpr wchar_t session_name[] = L"OxideIme-LoL-EntryProbe-v2";
-constexpr GUID session_guid = {0xc4ff1016, 0xe2af, 0x4e70, {0xa4, 0x6d, 0xfe, 0x54, 0xa8, 0xa2, 0x15, 0xc4}};
+constexpr wchar_t session_name[] = L"OxideIme-LoL-EntryProbe-v3";
+constexpr GUID session_guid = {0xbacead85, 0xf944, 0x4b01, {0xb4, 0x5b, 0xae, 0x1d, 0x56, 0xa6, 0x1d, 0x80}};
 constexpr GUID image_provider = {0x2cb15d1d, 0x5fc1, 0x11d2, {0xab, 0xe1, 0x00, 0xa0, 0xc9, 0x11, 0xf5, 0x18}};
 constexpr GUID fault_provider = {0x3d6fa8d3, 0xfe05, 0x11d0, {0x9d, 0xda, 0x00, 0xc0, 0x4f, 0xd7, 0xba, 0x7c}};
 constexpr DWORD sample_ms = 15;
+constexpr DWORD initial_flush_ms = 40;
 constexpr DWORD shutdown_grace_ms = 5000;
 
 class Handle {
@@ -327,17 +328,20 @@ int capture(const Image& image, const wchar_t* executable, DWORD duration_ms,
 
     ULONG processed = ERROR_SUCCESS;
     ULONG stopped = ERROR_SUCCESS;
+    ULONG flush_error = ERROR_SUCCESS;
     DWORD wait_error = ERROR_SUCCESS;
     cancel_event = finished.get();
     const BOOL handler_set = !requested_stop && SetConsoleCtrlHandler(cancel_capture, TRUE);
     try {
-        std::printf("{\"kind\":\"ready\",\"format\":2,\"entry_rva\":%lu,\"sample_ms\":%lu}\n", image.entry, sample_ms);
+        std::printf("{\"kind\":\"ready\",\"format\":3,\"entry_rva\":%lu,\"sample_ms\":%lu,\"initial_flush_ms\":%lu}\n",
+                    image.entry, sample_ms, initial_flush_ms);
         std::fflush(stdout);
         std::thread reader([&] {
             processed = ProcessTrace(&token, 1, nullptr, nullptr);
             SetEvent(probe.finished);
         });
         const auto expires = GetTickCount64() + duration_ms;
+        auto next_flush = GetTickCount64() + initial_flush_ms;
         const HANDLE waits[] = {finished.get(), requested_stop};
         while (GetTickCount64() < expires) {
             const auto waited = WaitForMultipleObjects(requested_stop ? 2 : 1, waits, FALSE, sample_ms);
@@ -345,8 +349,17 @@ int capture(const Image& image, const wchar_t* executable, DWORD duration_ms,
                 if (waited == WAIT_FAILED) wait_error = GetLastError();
                 break;
             }
-            std::lock_guard lock(probe.mutex);
-            probe.sample();
+            bool awaiting_first_load = false;
+            {
+                std::lock_guard lock(probe.mutex);
+                probe.sample();
+                awaiting_first_load = probe.attempt == 0;
+            }
+            // 對戰程序的首次映射可能不足一秒。縮短第一筆載入事件留在 ETW 緩衝區的時間。
+            if (awaiting_first_load && flush_error == ERROR_SUCCESS && GetTickCount64() >= next_flush) {
+                flush_error = ControlTraceW(session, nullptr, &p, EVENT_TRACE_CONTROL_FLUSH);
+                next_flush = GetTickCount64() + initial_flush_ms;
+            }
         }
         // 先停止追蹤工作階段，讓消費者讀完最後一批緩衝區。
         stopped = stop_session();
@@ -362,8 +375,8 @@ int capture(const Image& image, const wchar_t* executable, DWORD duration_ms,
     if (handler_set) SetConsoleCtrlHandler(cancel_capture, FALSE);
     probe.flush();
     std::printf("{\"kind\":\"capture_end\",\"attempts\":%u,\"trace_error\":%lu,\"stop_error\":%lu,"
-                "\"wait_error\":%lu,\"events_lost\":%lu,\"buffers_lost\":%lu}\n",
-                probe.attempt, processed, stopped, wait_error, p.EventsLost, p.RealTimeBuffersLost);
+                "\"wait_error\":%lu,\"early_flush_error\":%lu,\"events_lost\":%lu,\"buffers_lost\":%lu}\n",
+                probe.attempt, processed, stopped, wait_error, flush_error, p.EventsLost, p.RealTimeBuffersLost);
     return processed == ERROR_SUCCESS && stopped == ERROR_SUCCESS && !wait_error
         && !p.EventsLost && !p.RealTimeBuffersLost ? 0 : 2;
 }
@@ -504,7 +517,7 @@ int wmain(int argc, wchar_t* argv[]) {
     wchar_t* end = nullptr;
     const auto seconds = worker ? wcstoul(argv[2], &end, 10) : argc == 2 ? wcstoul(argv[1], &end, 10) : 90;
     if ((!worker && argc > 2) || (end && *end) || seconds < 5 || seconds > 120) {
-        std::fprintf(stderr, "OxideIme-LoL-EntryProbe-v2.exe [5-120]\n");
+        std::fprintf(stderr, "OxideIme-LoL-EntryProbe-v3.exe [5-120]\n");
         return 1;
     }
     if (!worker) return supervise(seconds);
