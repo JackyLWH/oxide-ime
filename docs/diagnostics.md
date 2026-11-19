@@ -97,6 +97,8 @@ stage53 檔案的入口位於可執行、可讀的 `.text`，入口所在的 4 K
 
 同一場的 `_r3dlog.txt` 於 18:24:28.671 開始記錄。首次入口違規約在開啟日誌後 0.783 秒，早於渲染器初始化記錄（1.031 秒）及聊天工作階段載入記錄（2.492 秒）。三份對戰日誌沒有記錄 DLL 頁面權限變更；`_netlog.txt` 及 `_netstats.csv` 記載的是對戰網絡與統計資料。可按 18:24:29（UTC+8）對照同一場的 Vanguard 記錄。 [Riot Windows 日誌位置](https://support.riotgames.com/en-us/riot/performance/network-system-and-logs-windows#vanguard-logs)
 
+收到的 `vgc_2026-11-19_18-21-58.log` 最後修改於 18:43:12。故障時間介乎檔名所示時間與最後修改時間。檔案為二進位格式，未能核對個別事件。可向 Riot 支援提供原始 `vgc` 日誌及 v3 追蹤，請對照 18:24:29.454（UTC+8）的 DLL 入口違規。 [Riot 日誌收集及提交指引](https://support.riotgames.com/en-us/riot/performance/gathering-logs-riot-repair-tool-rrt)
+
 ## 多行候選的句號錯位
 
 使用回報的 873 字、7 行候選測試。stage34 的原生 Chromium 多行富文字欄逐字與原文一致。在同版本 Chromium 的 ProseMirror 測試欄，`compositionend` 仍回報原有的五個換行前句號，編輯器的文件模型則把它們移到最後一行。模型結果與回報的錯位完全一致。
