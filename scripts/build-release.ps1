@@ -15,9 +15,7 @@ $artifacts = [ordered]@{
 $cargoArgs = @('build', '--release', '--locked', '--target-dir', $target)
 if ($Offline) { $cargoArgs += '--offline' }
 $activeVersion = $env:RUST_IME_RELEASE
-$public = $env:OXIDE_IME_PUBLIC_CANGJIE
 $env:RUST_IME_RELEASE = $release.Version
-$env:OXIDE_IME_PUBLIC_CANGJIE = $null
 Push-Location -LiteralPath $release.Project
 try {
     & cargo @cargoArgs --target x86_64-pc-windows-msvc --lib --bins
@@ -27,7 +25,6 @@ try {
 } finally {
     Pop-Location
     $env:RUST_IME_RELEASE = $activeVersion
-    $env:OXIDE_IME_PUBLIC_CANGJIE = $public
 }
 New-Item -ItemType Directory -Path $release.Outputs -Force | Out-Null
 foreach ($source in $artifacts.Keys) {

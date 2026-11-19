@@ -97,7 +97,7 @@ fn multiline_is_not_truncated_when_selected() {
 #[test]
 fn real_dictionary_matches_observed_rime_candidates() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("data")
+        .join("data/dictionaries")
         .join(DICTIONARY_FILES[0]);
     let base = std::fs::read_to_string(path).unwrap();
     let dictionary = Dictionary::parse([(DICTIONARY_FILES[0], base.as_str())]).unwrap();
@@ -292,58 +292,28 @@ fn punctuation_candidates_and_full_width_follow_switches() {
 }
 
 #[test]
-fn homophone_sessions_match_rime_candidates_and_readings() {
-    let base = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("data")
-            .join(DICTIONARY_FILES[0]),
-    )
-    .unwrap();
-    let dictionary = Arc::new(Dictionary::parse([("base", base.as_str())]).unwrap());
-    let mut case = None;
-    let mut expected = Vec::<(String, String)>::new();
-    let check = |case: Option<(&str, bool, bool)>, expected: &[(String, String)]| {
-        let Some((code, restricted, simplified)) = case else {
-            return;
-        };
-        let mut session = Session::new(dictionary.clone());
+fn homophone_sessions_keep_source_comments_and_check_exact_tones() {
+    let table = "---\n...\n日\ta\n";
+    let make_session = |code: &str| {
+        let mut session = Session::new(Arc::new(Dictionary::parse([("test", table)]).unwrap()));
         session.ascii_mode = false;
-        session.limit_chars = restricted;
-        session.simplification = simplified;
         for ch in code.chars() {
             session.handle(Key::Letter(ch));
         }
-        let actual = session
-            .matches
-            .iter()
-            .map(|item| match item {
-                Match::Homophone { text, comment, .. } => (text.to_string(), comment.to_string()),
-                _ => panic!("{code} 沒有進入同音搜尋"),
-            })
-            .collect::<Vec<_>>();
-        if expected.len() == 1 && expected[0].0 == "「輸入錯誤」" {
-            assert!(actual.is_empty(), "{code} 應為無效讀音");
-            assert_eq!(session.candidates()[0].text, "「輸入錯誤」");
-        } else {
-            assert_eq!(actual, expected, "參考碼 {code}");
-        }
+        session
     };
-    for line in include_str!("../../tests/fixtures/homophone-rime.tsv").lines() {
-        if let Some(header) = line.strip_prefix("@\t") {
-            check(case, &expected);
-            expected.clear();
-            let mut fields = header.split('\t');
-            case = Some((
-                fields.next().unwrap(),
-                fields.next().unwrap() == "1",
-                fields.next().unwrap() == "1",
-            ));
-        } else {
-            let (text, comment) = line.split_once('\t').unwrap();
-            expected.push((text.to_owned(), comment.to_owned()));
-        }
-    }
-    check(case, &expected);
+    let common = make_session("az");
+    assert!(common
+        .ui_text(0)
+        .unwrap()
+        .starts_with("日 \"jat6, jat2, mik6\""));
+    let exact = make_session("azx");
+    assert!(exact.ui_text(0).unwrap().starts_with("日 \"jat6\""));
+    assert!(!exact
+        .matches
+        .iter()
+        .any(|item| matches!(item, Match::Homophone { text, .. } if &**text == "一")));
+    assert_eq!(make_session("azxxxx").candidates()[0].text, "「輸入錯誤」");
 }
 
 #[test]
@@ -368,19 +338,28 @@ fn homophone_history_restores_highlights_and_nested_sources() {
     session.handle(Key::Letter('z'));
     assert_eq!(session.preedit(), "日z");
     session.handle(Key::Next);
-    assert_eq!(session.match_text(&session.matches[session.selected]), "一");
+    let nested = session
+        .match_text(&session.matches[session.selected])
+        .into_owned();
+    assert_ne!(nested, "日");
     session.handle(Key::Letter('z'));
-    assert_eq!(session.preedit(), "一zz");
-    assert!(session.ui_text(0).unwrap().starts_with("一 "));
+    assert!(session.preedit().ends_with("zz"));
+    assert_eq!(&*session.homophone_anchor().unwrap().source, nested);
+    assert!(session
+        .ui_text(0)
+        .unwrap()
+        .starts_with(&format!("{nested} ")));
     session.handle(Key::Backspace);
     assert_eq!(session.ui_selection(), Some(1));
     session.handle(Key::Letter('x'));
     assert!(session.ui_text(0).unwrap().starts_with("日 \"jat6\""));
     session.handle(Key::Letter('x'));
+    assert!(session.ui_text(0).unwrap().starts_with("日 \"jat2\""));
+    session.handle(Key::Letter('x'));
     assert!(session.ui_text(0).unwrap().starts_with("日 \"mik6\""));
     assert_eq!(
         session.handle(Key::Letter('x')).edit,
-        Edit::Preedit("日重難難難".into())
+        Edit::Preedit("日重難難難難".into())
     );
     assert_eq!(session.candidates()[0].text, "「輸入錯誤」");
     session.handle(Key::Backspace);
@@ -580,7 +559,7 @@ fn dynamic_command_order_matches_isolated_rime() {
     }
     let base = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("data")
+            .join("data/dictionaries")
             .join(DICTIONARY_FILES[0]),
     )
     .unwrap();

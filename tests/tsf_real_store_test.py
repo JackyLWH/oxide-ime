@@ -495,17 +495,22 @@ def create_com(ole, class_text, interface_text):
 
 def run_with_fixture(dll_path):
     """使用合成詞條測試長文和重載，不複製使用者的自訂字典。"""
-    data_dir = dll_path.parent.parent / "data"
+    data_dir = dll_path.parent.parent / "data" / "dictionaries"
     workspace = (Path(__file__).resolve().parent.parent / "work").resolve()
     workspace.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="tsf-fixture-", dir=workspace) as directory:
         fixture = Path(directory).resolve()
         if fixture.parent != workspace:
             raise RuntimeError("測試副本不在 work 目錄內")
-        (fixture / "data").mkdir()
+        (fixture / "data" / "dictionaries").mkdir(parents=True)
         (fixture / "outputs").mkdir()
-        shutil.copy2(data_dir / "cangjie3.dict.yaml", fixture / "data")
-        copied_custom = fixture / "data" / "cangjie3_custom.dict.yaml"
+        shutil.copy2(data_dir / "cangjie3.dict.yaml", fixture / "data" / "dictionaries")
+        if re.fullmatch(r"oxide_ime_v\d+\.\d+(?:\.\d+)?(?:_x86)?\.dll", dll_path.name.lower()):
+            templates = Path(__file__).resolve().parent.parent / "assets" / "templates"
+            dictionaries = fixture / "data" / "dictionaries"
+            shutil.copy2(templates / "jyut6ping3.chars.dict.csv.json", dictionaries)
+            shutil.copytree(templates / "t2s", dictionaries / "t2s")
+        copied_custom = fixture / "data" / "dictionaries" / "cangjie3_custom.dict.yaml"
         long_text = ("測" * 140 + "。\\n") * 6 + "😀" + "試" * 32 + "。"
         code = "z" * 20
         if "--long-text" in sys.argv:
@@ -518,10 +523,11 @@ def run_with_fixture(dll_path):
                 raise RuntimeError("Lua 功能測試必須使用合成剪貼簿測試 DLL")
             markers = ("__rime_clipboard_raw__\tzv\n__rime_clipboard_s2t__\tzv\n"
                        "__rime_time__\tztime\n__rime_date__\tzdate\n")
-            conversion = fixture / "data" / "clipboard_s2t"
+            conversion = fixture / "data" / "dictionaries" / "s2t"
             conversion.mkdir()
-            (conversion / "custom.txt").write_text("简体\t繁體\n", encoding="utf-8")
-            (conversion / "standard.txt").write_text("简\t簡\n体\t體\n", encoding="utf-8")
+            (conversion / "custom.json").write_text('{"简体":"繁體"}', encoding="utf-8")
+            (conversion / "s2t-char.min.json").write_text('{"简":"簡","体":"體"}', encoding="utf-8")
+            (conversion / "s2t-phrase.min.json").write_text("{}", encoding="utf-8")
         copied_custom.write_text("---\n...\n" + long_text + "\t" + code + "\n" + markers, encoding="utf-8")
         copied_dll = fixture / "outputs" / dll_path.name
         shutil.copy2(dll_path, copied_dll)
@@ -761,7 +767,7 @@ def main():
                 i += 1
         return "".join(result)
 
-    data_dir = dll_path.parent.parent / "data"
+    data_dir = dll_path.parent.parent / "data" / "dictionaries"
     base = dictionary_rows(data_dir / "cangjie3.dict.yaml")
     custom = dictionary_rows(data_dir / "cangjie3_custom.dict.yaml")
     long_text, long_code = next((text, code) for text, code in custom if "\\n" in text and len(text) > 20)
@@ -1046,7 +1052,7 @@ def main():
         print("PASS: 真正 TSF 的 Ctrl+/ 可在組字中及無組字時切換繁簡。", flush=True)
 
     if stage >= 30:
-        fuzzy_path = dll_path.parent.parent / "data" / "homophone.fuzzy.yaml"
+        fuzzy_path = dll_path.parent.parent / "data" / "dictionaries" / "homophone.fuzzy.yaml"
 
         def reverse_code(code):
             press(0xC0)
@@ -1058,10 +1064,11 @@ def main():
         if store.content() != before + "ngoxx":
             raise RuntimeError("粵拼組字應顯示英文字母")
         press(0x31)
-        if store.content() != before + "我":
-            raise RuntimeError("第五聲反查未選出「我」")
+        first = "㦱" if formal else "我"
+        if store.content() != before + first:
+            raise RuntimeError("第五聲反查次序與字庫不符")
         press(ord("A"))
-        if store.content() != before + "我日":
+        if store.content() != before + first + "日":
             raise RuntimeError("反查選字後未返回倉頡")
         press(0x1B)
 
@@ -1074,7 +1081,7 @@ def main():
             raise RuntimeError("精確反查不應選取模糊拼法")
         ctrl_key(0xC0)
         press(0x31)
-        if store.content() != before + "我":
+        if store.content() != before + first:
             raise RuntimeError("反查沒有採用已儲存的自訂模糊音")
         print("PASS: 真正 TSF 的粵拼聲調、精確切換、規則重載及返回倉頡。", flush=True)
 
@@ -1088,7 +1095,7 @@ def main():
         for letter in "azx":
             press(ord(letter.upper()))
         press(0x32)
-        if store.content() != before + "逸":
+        if store.content() != before + ("㳑" if formal else "逸"):
             raise RuntimeError("TSF 同音完整音的第二候選未正確上屏")
         before = store.content()
         for letter in "zdate":

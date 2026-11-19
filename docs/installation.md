@@ -12,19 +12,21 @@
 | `%LOCALAPPDATA%\OxideIME\data\` | 公用詞庫、個人詞條、模糊音、剪貼簿簡轉繁規則、更新設定和紀錄，以及日誌輸出位置。 |
 | `%LOCALAPPDATA%\OxideIME\docs\安裝及使用.md` | 安裝及使用說明。 |
 
-選擇其他資料目錄時，選取**直接存放詞庫的資料夾**。例如，詞庫在 `E:\OxideIME\data` 就選該資料夾。工作列的「開啟資料目錄」顯示實際使用位置。
+選擇其他資料目錄時，選取**包含 `dictionaries` 和 `setting` 的上層資料夾**。例如詞庫在 `E:\OxideIME\data\dictionaries`，就選 `E:\OxideIME\data`。也可以選取空資料夾，安裝程式會建立所需目錄。工作列的「開啟資料目錄」顯示實際使用位置。
 
-首次初始化才放入公用快照及範本。已有同名檔案時會直接沿用。重裝、升級或重新登入後會沿用已初始化的目錄及設定。
+首次初始化會複製所有範本，並在 `.initialized` 記錄範本的 SHA-256。已有同名檔案會沿用，安裝程式會指出與範本有差異的檔案。重裝、升級或重新登入會沿用已初始化的資料目錄。每次公開字庫更新成功，會更新相應的比對基準。檔案與基準不符或已刪除時，會保留現況並通知你哪組更新已取消。兩份繁轉簡詞表同組更新。
 
-| 檔案 | 用途 |
+| 資料目錄內的路徑 | 用途 |
 | --- | --- |
-| `cangjie3.dict.yaml` | 完整倉頡碼表，起始版本來自 Cangjie3-Plus。若要換成自己的完整碼表，先在「定期更新設定」取消勾選 Cangjie3-Plus，再替換同名檔案。 |
-| `cangjie3_custom.dict.yaml` | 個人附加詞條。初始範本提供剪貼簿原文、剪貼簿簡轉繁、日期和時間四個指令標記。 |
-| `homophone.fuzzy.yaml` | 同音及粵拼的模糊音規則。 |
-| `clipboard_s2t\custom.txt`、`clipboard_s2t\standard.txt` | 剪貼簿簡轉繁規則，自訂規則優先。 |
-| `opencc.json`、`jyutping.json`、`common-rank.txt` | 繁轉簡、粵拼及香港常用字的公用快照。 |
-| `startup-mode.txt`、`update-policy.txt`、`update-interval.txt`、`restart-programs.json` | 預設中英模式、更新選項和指定程式重啟設定。 |
-| `last-update.txt` | 上次檢查公用資料的時間和結果。 |
+| `dictionaries/cangjie3.dict.yaml` | 完整倉頡碼表，起始版本來自 Cangjie3-Plus。可用自己的完整碼表替換。 |
+| `dictionaries/cangjie3_custom.dict.yaml` | 個人附加詞條。初始範本提供剪貼簿原文、剪貼簿簡轉繁、日期和時間四個指令標記。 |
+| `dictionaries/homophone.fuzzy.yaml` | 同音及粵拼的模糊音規則。 |
+| `dictionaries/s2t/custom.json`、`s2t-char.min.json`、`s2t-phrase.min.json` | 剪貼簿簡轉繁規則，自訂詞優先，其次比對標準詞組及單字。 |
+| `dictionaries/t2s/TSCharacters.txt`、`TSPhrases.txt` | OpenCC 繁轉簡字表和詞組表。 |
+| `dictionaries/jyut6ping3.chars.dict.csv.json` | 同音搜尋和粵拼反查共用字庫。先比分級，同級按 JSON 原有次序。 |
+| `dictionaries/common-rank.txt` | 香港常用字排名快照，獨立更新。 |
+| `setting/startup-mode.txt`、`update-policy.txt`、`update-interval.txt` | 預設中英模式、公開字庫更新選項及週期。 |
+| `setting/restart-programs.json`、`setting/last-update.txt` | 設定指定程式重啟或執行更新後建立。 |
 
 字典採 UTF-8。表頭的 `...` 之後，每行依次填詞條、Tab 和小寫編碼。詞條內用 `\n` 表示換行。儲存後，下次輸入會檢查更新。AppContainer 應用程式由同一登入者的本機字庫服務取得候選及選字結果。
 
@@ -35,7 +37,7 @@
 在工作列右鍵點擊 **中／英**。
 
 - **開啟資料目錄**會開啟目前使用的資料夾。
-- **檢查詞庫更新**會檢查已選擇的公開來源。驗證通過後才套用。
+- **檢查詞庫更新**會檢查已選擇的公開來源。驗證來源與檔案基準後才套用。被取消的組別會顯示相關檔名。
 - **定期更新設定**可選擇四類公用資料及檢查週期。預設每七天檢查一次，由登入維護程序執行。停用的項目保留現有檔案。
 - **匯出日誌**可選擇 JSON Lines 檔名及儲存位置，預設開啟使用者資料目錄的 `logs\`。
 - **詳細日誌**的勾號顯示現時狀態。按一下可開啟或關閉，Windows 可能要求管理員確認。
@@ -48,7 +50,7 @@
 
 ## 升級與解除安裝
 
-v1.0 是正式安裝的起點。如果 Windows 已登記其他時期的開發版，可先用該版的解除安裝工具或解除登錄腳本清理，再安裝 v1.0。個人詞庫可自行放回使用者資料目錄。
+v1.0 是正式安裝的起點。如果 Windows 已登記其他時期的開發版，可先用該版的解除安裝工具或解除登錄腳本清理，再安裝 v1.0。個人詞庫可自行放入新資料目錄的 `dictionaries/`。
 
 後續正式版升級會保留使用者資料，移除已取代的程式檔。若應用程式仍載入舊 DLL，Windows 會待重新啟動後清理。
 

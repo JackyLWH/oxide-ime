@@ -21,8 +21,8 @@ pub(super) fn run(root: &Path) -> Result<(), String> {
     let Some(_lock) = windows::Lock::acquire("Session")? else {
         return Ok(());
     };
-    initialise(root, data::DEFAULT_POLICY, false)?;
-    let directory = project_files::user_data(root)?;
+    initialise(root, data::DEFAULT_POLICY, false, false)?;
+    let directory = project_files::user_data(root)?.join("setting");
     if broker::check(None).is_err() {
         broker_command(root)
             .spawn()
@@ -64,7 +64,7 @@ pub(super) fn run(root: &Path) -> Result<(), String> {
                 updater.take();
             }
             if updater.is_none() && update_due(&directory, SystemTime::now()) {
-                match spawn_self("--update-public") {
+                match spawn_self("--update-scheduled") {
                     Ok(child) => {
                         updater = Some(child);
                         // 如果無法寫下檢查紀錄，也留時間給網路或資料目錄恢復。

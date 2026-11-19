@@ -24,7 +24,15 @@ pub(super) fn run() -> Result<(), String> {
         [command] if command == "--correct-caret" => caret::run(),
         [command] if command == "--update-public" => {
             require_normal_user()?;
-            crate::update_public_data(&root)
+            crate::update_public_data(&root, |_| {})
+        }
+        [command] if command == "--update-scheduled" => {
+            require_normal_user()?;
+            crate::update_public_data(&root, windows::warning_dialog)
+        }
+        [command, csv, words, output] if command == "--rebuild-jyutping" => {
+            require_normal_user()?;
+            crate::update::rebuild_jyutping(Path::new(csv), Path::new(words), Path::new(output))
         }
         [command, folder] if command == "--stage-cangjie" => {
             require_normal_user()?;
@@ -38,7 +46,7 @@ pub(super) fn run() -> Result<(), String> {
                 Some(option) if option == "--select-data" => true,
                 _ => return Err("無效的初始化參數".into()),
             };
-            initialise(&root, updates, choose)
+            initialise(&root, updates, choose, true)
         }
         [command] if command == "--release-profile" => crate::change_input_profile(false),
         [command] if command == "--activate-profile" => crate::change_input_profile(true),
@@ -78,7 +86,7 @@ fn require_normal_user() -> Result<(), String> {
     }
 }
 
-fn initialise(root: &Path, updates: &str, choose: bool) -> Result<(), String> {
+fn initialise(root: &Path, updates: &str, choose: bool, notify: bool) -> Result<(), String> {
     if !project_files::installed(root) {
         return Err("初始化需要正式安裝版".into());
     }
@@ -99,11 +107,17 @@ fn initialise(root: &Path, updates: &str, choose: bool) -> Result<(), String> {
     if !directory.is_absolute() {
         return Err("請選擇完整的資料目錄路徑".into());
     }
-    data::initialise(
+    let notices = data::initialise(
         directory,
         &project_files::user_root()?.join("docs"),
         updates,
     )?;
+    if notify && !notices.is_empty() {
+        windows::warning_dialog(&format!(
+            "已保留資料目錄中修改過嘅檔案：\n{}",
+            notices.join("、")
+        ));
+    }
     if chosen.is_some() {
         project_files::configure_user_data(directory)?;
     }

@@ -1,6 +1,5 @@
 //! 動態命令；剪貼簿只由目前宿主以 Windows 權限讀取，永不透過字庫服務讀取。
 use crate::conversion::{replace_prefixes, PhraseTable};
-use crate::project_files::{self, FileStamp};
 use std::collections::HashMap;
 #[cfg(not(feature = "integration-fixtures"))]
 use std::ffi::c_void;
@@ -220,74 +219,58 @@ fn read_clipboard() -> Option<String> {
 }
 
 struct Converter {
-    groups: [PhraseTable; 2],
+    custom: PhraseTable,
+    phrases: PhraseTable,
+    characters: PhraseTable,
 }
 
 impl Converter {
-    fn parse(custom: &str, standard: &str) -> Self {
-        let groups = [custom, standard].map(|source| {
-            let mut entries = HashMap::new();
-            for line in source.lines() {
-                if let Some((key, value)) = line.split_once('\t') {
-                    if !key.is_empty() && !value.is_empty() {
-                        entries.insert(key.to_owned(), value.to_owned());
-                    }
-                }
+    fn parse([custom, phrases, characters]: [&str; 3]) -> Result<Self, String> {
+        fn table(source: &str, single: bool) -> Result<PhraseTable, String> {
+            let entries: HashMap<String, String> =
+                serde_json::from_str(source.trim_start_matches('\u{feff}'))
+                    .map_err(|error| error.to_string())?;
+            if entries.iter().any(|(key, value)| {
+                key.is_empty()
+                    || value.is_empty()
+                    || key.contains('\0')
+                    || value.contains('\0')
+                    || (single && key.chars().count() != 1)
+            }) {
+                return Err("簡轉繁 JSON 有無效詞條".into());
             }
-            PhraseTable::new(entries)
-        });
-        Self { groups }
+            Ok(PhraseTable::new(entries))
+        }
+        Ok(Self {
+            custom: table(custom, false)?,
+            phrases: table(phrases, false)?,
+            characters: table(characters, true)?,
+        })
     }
 
     fn convert(&self, text: &str) -> String {
         replace_prefixes(text, |rest, first| {
-            // 私人詞表優先；當中相符的短詞也優先於標準詞表的長詞。
-            self.groups
-                .iter()
-                .find_map(|group| group.longest(rest, first))
+            self.custom
+                .longest(rest, first)
+                .or_else(|| self.phrases.longest(rest, first))
+                .or_else(|| {
+                    let len = first.len_utf8();
+                    self.characters.get(&rest[..len]).map(|value| (len, value))
+                })
         })
     }
 }
 
-#[derive(Default)]
-struct ConverterCache {
-    stamp: Option<[FileStamp; 2]>,
-    current: Option<Arc<Converter>>,
-}
-
 fn converter() -> Option<Arc<Converter>> {
-    static CACHE: OnceLock<Mutex<ConverterCache>> = OnceLock::new();
-    let mut cache = CACHE
-        .get_or_init(|| Mutex::new(ConverterCache::default()))
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let reload = || {
-        let root = project_files::runtime_root()?;
-        let dir = project_files::user_data(root).ok()?.join("clipboard_s2t");
-        let paths = [dir.join("custom.txt"), dir.join("standard.txt")];
-        let before = [
-            FileStamp::read(&paths[0]).ok()?,
-            FileStamp::read(&paths[1]).ok()?,
-        ];
-        if cache.stamp.as_ref() == Some(&before) {
-            return None;
-        }
-        let custom = std::fs::read_to_string(&paths[0]).ok()?;
-        let standard = std::fs::read_to_string(&paths[1]).ok()?;
-        if [
-            FileStamp::read(&paths[0]).ok()?,
-            FileStamp::read(&paths[1]).ok()?,
-        ] != before
-        {
-            return None;
-        }
-        Some((before, Arc::new(Converter::parse(&custom, &standard))))
-    };
-    if let Some((stamp, value)) = reload() {
-        cache.stamp = Some(stamp);
-        cache.current = Some(value);
-    }
-    cache.current.clone()
+    use crate::public_data::{self, Cache};
+    static CACHE: Mutex<Cache<Converter, 3>> = Mutex::new(Cache::empty());
+    let dir = public_data::current_directory()?;
+    let paths = public_data::S2T.map(|name| dir.join(name));
+    CACHE.lock().unwrap_or_else(|error| error.into_inner()).get(
+        paths.each_ref().map(|path| path.as_path()),
+        "s2t",
+        Converter::parse,
+    )
 }
 
 pub(crate) fn convert_clipboard_text(text: &str) -> Option<String> {
@@ -300,10 +283,12 @@ mod tests {
 
     #[test]
     fn converter_uses_longest_match_custom_priority_and_no_second_pass() {
-        let converter = Converter::parse(
-            "甲乙\t自訂\n保留\t保留\n",
-            "甲\t一\n甲乙\t二\n自訂\t錯\n甲乙丙\t最長\n",
-        );
+        let converter = Converter::parse([
+            r#"{"甲乙":"自訂","保留":"保留"}"#,
+            r#"{"甲乙":"二","自訂":"錯","甲乙丙":"最長"}"#,
+            r#"{"甲":"一"}"#,
+        ])
+        .unwrap();
         assert_eq!(
             converter.convert("甲乙丙甲乙甲保留🙂\n"),
             "自訂丙自訂一保留🙂\n"

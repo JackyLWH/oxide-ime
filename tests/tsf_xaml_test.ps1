@@ -28,7 +28,7 @@ $vcvars = Get-ImeMsvcEnvironment -Architecture $Architecture
 $testWork = Join-Path $root "work\tsf-xaml-test\$Architecture"
 $bin = Join-Path $testWork 'bin'
 $fixture = Join-Path $testWork 'fixture'
-New-Item -ItemType Directory -Force -Path $bin, (Join-Path $fixture 'outputs'), (Join-Path $fixture 'data') | Out-Null
+New-Item -ItemType Directory -Force -Path $bin, (Join-Path $fixture 'outputs'), (Join-Path $fixture 'data\dictionaries') | Out-Null
 $exe = Join-Path $bin 'tsf_xaml_test.exe'
 $obj = Join-Path $bin 'tsf_xaml_test.obj'
 $source = Join-Path $PSScriptRoot 'tsf_xaml_test.cpp'
@@ -51,7 +51,7 @@ if ($Architecture -eq 'x86') {
 $fixtureDll = Join-Path $fixture 'outputs\rust_ime_fixture.dll'
 Copy-Item -LiteralPath $dllPath -Destination $fixtureDll -Force
 $utf8 = [Text.UTF8Encoding]::new($false)
-[IO.File]::WriteAllText((Join-Path $fixture 'data\cangjie3.dict.yaml'), "---`n...`n日`ta`n曰`ta`n", $utf8)
+[IO.File]::WriteAllText((Join-Path $fixture 'data\dictionaries\cangjie3.dict.yaml'), "---`n...`n日`ta`n曰`ta`n", $utf8)
 $custom = "---`n...`n第一行。\n第二行🙂。\n最後一行。`tz`n"
 $argsList = @('--fixture', $fixtureDll)
 if ($LongText) {
@@ -60,7 +60,7 @@ if ($LongText) {
     $custom += $source.Replace('\','\\').Replace("`n", '\n') + "`tzs`n"
     $argsList += $LongText
 }
-[IO.File]::WriteAllText((Join-Path $fixture 'data\cangjie3_custom.dict.yaml'), $custom, $utf8)
+[IO.File]::WriteAllText((Join-Path $fixture 'data\dictionaries\cangjie3_custom.dict.yaml'), $custom, $utf8)
 if (-not $FixtureOnly) {
     & $exe --registered $dllPath
     if ($LASTEXITCODE -ne 0) { throw '已註冊的輸入法未通過沉浸式載入測試。' }

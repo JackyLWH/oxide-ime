@@ -1,9 +1,10 @@
 //! 由維護程序以登入者權限同步已選擇的公開來源。
+mod files;
+mod jyutping;
 mod ranking;
 
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -12,9 +13,11 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::diagnostics::{self, Level};
 use crate::dictionary::Dictionary;
-use crate::homophone::{self, Data};
-use crate::public_data::{self, Jyutping, OpenCc};
+use crate::public_data;
+
 use crate::simplify::Converter;
+pub(crate) use files::{initialize_baseline, publication_reader};
+use files::{write_atomic, Failure};
 
 const OPENCC: &str = "BYVoid/OpenCC";
 const RIME: &str = "rime/rime-cantonese";
@@ -131,27 +134,6 @@ impl Revision<'_> {
     }
 }
 
-// 每組資料只有一份可見檔案，讀取者只會看見更新前或更新後的完整版本。
-fn publish(folder: &Path, name: &str, contents: &[u8]) -> Result<bool, String> {
-    let destination = folder.join(name);
-    if fs::read(&destination).is_ok_and(|old| old == contents) {
-        return Ok(false);
-    }
-    let stage = folder.join(".publish");
-    let result = (|| {
-        let mut file = File::create(&stage).map_err(message)?;
-        file.write_all(contents).map_err(message)?;
-        file.sync_all().map_err(message)?;
-        drop(file);
-        fs::rename(&stage, &destination).map_err(message)?;
-        Ok(true)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(stage);
-    }
-    result
-}
-
 fn exclusive(folder: &Path) -> Result<File, String> {
     fs::create_dir_all(folder).map_err(message)?;
     OpenOptions::new()
@@ -163,92 +145,56 @@ fn exclusive(folder: &Path) -> Result<File, String> {
         .map_err(|error| format!("無法取得公用資料更新鎖：{error}"))
 }
 
-#[cfg(test)]
-#[test]
-fn public_table_replacement_preserves_the_current_file_if_it_fails() {
-    let folder = crate::tests::fixture_dir("public-table-publication");
-    let table = folder.join(public_data::CANGJIE);
-    assert!(publish(&folder, public_data::CANGJIE, b"old table").unwrap());
-    let reader = OpenOptions::new()
-        .read(true)
-        .share_mode(0)
-        .open(&table)
-        .unwrap();
-    assert!(publish(&folder, public_data::CANGJIE, b"new table").is_err());
-    drop(reader);
-    assert_eq!(fs::read(&table).unwrap(), b"old table");
-    assert!(!folder.join(".publish").exists());
-    assert!(publish(&folder, public_data::CANGJIE, b"new table").unwrap());
-    assert_eq!(fs::read(&table).unwrap(), b"new table");
-    fs::remove_file(table).unwrap();
-    fs::remove_dir(folder).unwrap();
+struct Update<'a> {
+    data: &'a Path,
+    setting: &'a Path,
+    source: Download,
 }
 
-fn opencc(download: &Download) -> Result<String, String> {
-    let source = download.latest(OPENCC, "master")?;
-    let bundle = OpenCc {
-        characters: source.file("data/dictionary/TSCharacters.txt")?,
-        phrases: source.file("data/dictionary/TSPhrases.txt")?,
-    };
-    Converter::new(&bundle.characters, &bundle.phrases)?;
-    let bytes = serde_json::to_vec(&bundle).map_err(message)?;
-    let changed = publish(&download.folder, public_data::OPENCC, &bytes)?;
+impl Update<'_> {
+    fn publish(&self, files: &[(&str, &[u8])]) -> Result<bool, Failure> {
+        files::replace(self.data, self.setting, files)
+    }
+}
+
+fn opencc(update: &Update<'_>) -> Result<String, Failure> {
+    let source = update.source.latest(OPENCC, "master")?;
+    let characters = source.file("data/dictionary/TSCharacters.txt")?;
+    let phrases = source.file("data/dictionary/TSPhrases.txt")?;
+    Converter::new(&characters, &phrases)?;
+    let changed = update.publish(&[
+        (public_data::CHARACTERS, characters.as_bytes()),
+        (public_data::PHRASES, phrases.as_bytes()),
+    ])?;
     Ok(status(changed, &source.sha))
 }
 
-fn pronunciation(source: &str) -> Result<String, String> {
-    let mut out = String::new();
-    let mut reader = csv::ReaderBuilder::new()
-        .has_headers(false)
-        .from_reader(source.trim_start_matches('\u{feff}').as_bytes());
-    for (index, row) in reader.records().enumerate() {
-        let row = row.map_err(message)?;
-        if index == 0
-            && row.len() == 6
-            && &row[0] == "char"
-            && &row[1] == "jyutping"
-            && &row[2] == "pron_rank"
-        {
-            continue; // 新版 CSV 有表頭，舊版快照則直接以詞條起首。
-        }
-        if row.len() != 6
-            || row[0].chars().count() != 1
-            || row[0].contains(['\t', '\r', '\n', '\0'])
-            || !homophone::valid_reading(&row[1])
-        {
-            return Err("CanCLID 讀音列無效".into());
-        }
-        let rank = match &row[2] {
-            "預設" => '1',
-            "常用" => '2',
-            "罕見" => '3',
-            "棄用" => '4',
-            _ => return Err("CanCLID 讀音分類無效".into()),
-        };
-        out.push_str(&row[0]);
-        out.push('\t');
-        out.push_str(&row[1]);
-        out.push('\t');
-        out.push(rank);
-        out.push('\n');
-    }
-    Ok(out)
-}
-
-fn jyutping(download: &Download) -> Result<String, String> {
-    let rime = download.latest(RIME, "main")?;
-    let canclid = download.latest(CANCLID, "main")?;
-    let bundle = Jyutping {
-        dictionary: rime.file("jyut6ping3.chars.dict.yaml")?,
-        pronunciation: pronunciation(&canclid.file("char.csv")?)?,
-    };
-    Data::from_sources(&bundle.dictionary, &bundle.pronunciation)?;
-    let bytes = serde_json::to_vec(&bundle).map_err(message)?;
-    let changed = publish(&download.folder, public_data::JYUTPING, &bytes)?;
+fn jyutping(update: &Update<'_>) -> Result<String, Failure> {
+    let rime = update.source.latest(RIME, "main")?;
+    let canclid = update.source.latest(CANCLID, "main")?;
+    let contents = jyutping::build(
+        &canclid.file("char.csv")?,
+        &rime.file("jyut6ping3.words.dict.yaml")?,
+    )?;
+    let changed = update.publish(&[(public_data::JYUTPING, contents.as_bytes())])?;
     Ok(status(
         changed,
         &format!("Rime {}，CanCLID {}", rime.sha, canclid.sha),
     ))
+}
+
+pub(super) fn rebuild_jyutping(csv: &Path, words: &Path, destination: &Path) -> Result<(), String> {
+    let read = |path: &Path| fs::read_to_string(path).map_err(message);
+    let contents = jyutping::build(&read(csv)?, &read(words)?)?;
+    // 開發用匯出只接受新路徑。正式更新由資料保護流程發佈。
+    use std::io::Write as _;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+        .map_err(message)?
+        .write_all(contents.as_bytes())
+        .map_err(message)
 }
 
 fn cangjie_yaml(source: &str, sha: &str) -> Result<String, String> {
@@ -290,10 +236,10 @@ fn cangjie_yaml(source: &str, sha: &str) -> Result<String, String> {
     Ok(yaml)
 }
 
-fn cangjie(download: &Download) -> Result<String, String> {
-    let source = download.latest(CANGJIE, "master")?;
+fn cangjie(update: &Update<'_>) -> Result<String, Failure> {
+    let source = update.source.latest(CANGJIE, "master")?;
     let contents = cangjie_yaml(&source.file("cj3.txt")?, &source.sha)?;
-    let changed = publish(&download.folder, public_data::CANGJIE, contents.as_bytes())?;
+    let changed = update.publish(&[(public_data::CANGJIE, contents.as_bytes())])?;
     Ok(status(changed, &source.sha))
 }
 
@@ -306,8 +252,8 @@ pub(super) fn stage_cangjie(folder: &Path) -> Result<(), String> {
     if !license.starts_with("MIT License") {
         return Err("Cangjie3-Plus 授權檔案與預期不符".into());
     }
-    publish(folder, "LICENSE.txt", license.as_bytes())?;
-    publish(folder, public_data::CANGJIE, contents.as_bytes())?;
+    write_atomic(&folder.join("LICENSE.txt"), license.as_bytes())?;
+    write_atomic(&folder.join(public_data::CANGJIE), contents.as_bytes())?;
     Ok(())
 }
 
@@ -316,16 +262,17 @@ fn status(changed: bool, revision: &str) -> String {
     format!("{verb}（{revision}）")
 }
 
-pub(super) fn run(root: &Path) -> Result<(), String> {
-    type Update = fn(&Download) -> Result<String, String>;
-    let groups: [(&str, &str, Update); 4] = [
+pub(super) fn run(root: &Path, notify: impl FnOnce(&str)) -> Result<(), String> {
+    type Refresh = fn(&Update<'_>) -> Result<String, Failure>;
+    let groups: [(&str, &str, Refresh); 4] = [
         ("opencc", "繁轉簡", opencc),
         ("jyutping", "粵拼", jyutping),
         ("ranking", "常用字及字頻", ranking::update),
         ("cangjie", "倉頡", cangjie),
     ];
-    let folder = crate::project_files::user_data(root)?;
-    let config = match fs::read_to_string(folder.join("update-policy.txt")) {
+    let data = crate::project_files::user_data(root)?;
+    let setting = data.join("setting");
+    let config = match fs::read_to_string(setting.join("update-policy.txt")) {
         Ok(config) => config,
         Err(error)
             if error.kind() == std::io::ErrorKind::NotFound
@@ -342,24 +289,37 @@ pub(super) fn run(root: &Path) -> Result<(), String> {
     {
         return Err("公用資料更新選項無效".into());
     }
-    let _lock = exclusive(&folder)?;
-    let download = Download::new(&folder)?;
+    let _lock = exclusive(&setting)?;
+    files::recover(&data, &setting)?;
+    let context = Update {
+        data: &data,
+        setting: &setting,
+        source: Download::new(&setting)?,
+    };
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(message)?
         .as_secs();
     let mut log = format!("UTC Unix 時間 {timestamp}\n");
     let mut failed = false;
+    let mut changed_files = Vec::new();
     for (key, label, update) in groups {
         let started = Instant::now();
         let mut applied = true;
         let result = if active.contains(key) {
-            match update(&download) {
+            match update(&context) {
                 Ok(result) => result,
-                Err(error) => {
+                Err(Failure::Other(error)) => {
                     failed = true;
                     applied = false;
                     format!("沿用上一版（{error}）")
+                }
+                Err(Failure::Changed(files)) => {
+                    failed = true;
+                    applied = false;
+                    let summary = format!("{label}：{}", files.join("、"));
+                    changed_files.push(summary);
+                    format!("已取消此組更新，檔案已更改或刪除：{}", files.join("、"))
                 }
             }
         } else {
@@ -377,7 +337,14 @@ pub(super) fn run(root: &Path) -> Result<(), String> {
         );
         log.push_str(&format!("{label}　{result}\n"));
     }
-    publish(&folder, "last-update.txt", log.as_bytes())?;
+    write_atomic(&setting.join("last-update.txt"), log.as_bytes())?;
+    drop(_lock);
+    if !changed_files.is_empty() {
+        notify(&format!(
+            "已保留你更改或刪除嘅詞庫，並取消以下組別嘅更新：\n{}",
+            changed_files.join("\n")
+        ));
+    }
     if failed {
         Err("部分公用資料更新失敗，詳見 last-update.txt".into())
     } else {

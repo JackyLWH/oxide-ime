@@ -33,7 +33,7 @@ impl DictionaryStore {
 
     pub(crate) fn for_root(root: &Path) -> Result<Self, String> {
         Ok(Self::at(
-            project_files::user_data(root)?,
+            project_files::user_data(root)?.join("dictionaries"),
             project_files::installed(root),
         ))
     }
@@ -61,7 +61,7 @@ impl DictionaryStore {
     }
 
     pub(crate) fn fuzzy(&mut self) -> Arc<Fuzzy> {
-        let path = self.directory.join("homophone.fuzzy.yaml");
+        let path = self.directory.join(crate::public_data::FUZZY);
         let data = crate::homophone::current();
         let stamp = FileStamp::read(&path)
             .ok()

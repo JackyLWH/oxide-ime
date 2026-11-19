@@ -111,7 +111,7 @@ pub(super) struct ModeStore {
 impl ModeStore {
     pub(super) fn new(project_id: u64, root: &Path) -> Result<Self, String> {
         let installed = project_files::installed(root);
-        let startup_file = project_files::user_data(root)?.join("startup-mode.txt");
+        let startup_file = project_files::user_data(root)?.join("setting/startup-mode.txt");
         let startup_file = (installed || startup_file.is_file()).then_some(startup_file);
         let namespace = if installed {
             r"Software\OxideIME\Runtime"

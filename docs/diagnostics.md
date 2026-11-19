@@ -31,7 +31,7 @@ stage49 起使用以上通道。已儲存的舊版事件仍可在事件檢視器
 
 相同 PID、TID 及 `edit_id` 可對照 `set_text`／`insert_at_selection`、`readback` 與編輯工作階段結果。`request_hr` 是請求編輯工作階段的 HRESULT，`session_hr` 是工作階段工作結果。兩者均為無號數值，`0` 代表成功。`readback.exact=1` 代表 TSF 寫入範圍當時與輸入法的 UTF-16 完全一致，宿主讀取並更新自己的文件模型可能在工作階段釋放後發生。
 
-字庫服務的 `phase` 依次為參數、連線、送出請求、讀取回應標頭及讀取回應內容（0 至 4）。字庫 `invalid_table.table` 為主碼表（0）或附加詞庫（1）。表格行號從 1 開始，標頭結束標記缺失時以 0 表示。可用事件時間對照正式安裝目錄的 `data/last-update.txt`，查看公開來源、修訂及下載細節。
+字庫服務的 `phase` 依次為參數、連線、送出請求、讀取回應標頭及讀取回應內容（0 至 4）。字庫 `invalid_table.table` 為主碼表（0）或附加詞庫（1）。表格行號從 1 開始，標頭結束標記缺失時以 0 表示。可用事件時間對照使用者資料目錄的 `setting/last-update.txt`，查看公開來源、修訂及下載細節。
 
 若工作列的「中／英」與實際輸入不同，可對照 `tsf/mode_change`、`language_bar/mode_notify` 和 `language_bar/mode_refresh`。stage51 將中英變更透過 TSF 全域通知交予其他執行緒。各指示器以字庫服務的共用狀態更新工作列。詳見 [Microsoft TSF Compartments](https://learn.microsoft.com/en-us/windows/win32/tsf/compartments)。
 

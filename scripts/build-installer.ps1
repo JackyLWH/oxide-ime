@@ -1,7 +1,6 @@
 param(
     [string]$Version,
-    [switch]$Offline,
-    [string]$PublicSnapshot
+    [switch]$Offline
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'release-info.ps1')
@@ -11,54 +10,26 @@ $work = Join-Path $release.Project "work\installer-$($release.Version)"
 $payload = Join-Path $work 'payload'
 $licenses = Join-Path $release.Project 'licenses'
 $bin = Join-Path $payload 'bin'
-$target = Join-Path $release.Project 'work\target'
+$dictionary = Join-Path $release.Project 'assets\templates\cangjie3.dict.yaml'
+$header = Get-Content -LiteralPath $dictionary -TotalCount 1
+if ($header -cnotmatch '^# Cangjie3-Plus，來源修訂 [0-9a-f]{40}$' -or
+    -not ([IO.File]::ReadAllText((Join-Path $licenses 'Cangjie3-Plus-MIT.txt')).StartsWith('MIT License'))) {
+    throw '公用倉頡範本及授權必須取自 Cangjie3-Plus。'
+}
+$commands = @(
+    '---', '...',
+    "__rime_clipboard_raw__`tzv", "__rime_clipboard_s2t__`tzv",
+    "__rime_time__`tztime", "__rime_date__`tzdate"
+)
+$custom = [IO.File]::ReadAllLines((Join-Path $release.Project 'assets\templates\cangjie3_custom.dict.yaml'))
+if (($custom -join "`n") -cne ($commands -join "`n")) {
+    throw '公開倉頡附加詞庫的範本必須只含四個指令標記。'
+}
+& (Join-Path $PSScriptRoot 'build-release.ps1') -Version $release.Version -Offline:$Offline
 New-Item -Path $bin -ItemType Directory -Force | Out-Null
-foreach ($file in $release.Dll,$release.DllX86,$release.Broker) {
+foreach ($file in $release.Dll,$release.DllX86,$release.Broker,$release.Maintenance) {
     Copy-Item -LiteralPath $file -Destination $bin -Force
 }
-if ($PublicSnapshot) {
-    $public = (Resolve-Path -LiteralPath $PublicSnapshot).Path
-} else {
-    $public = Join-Path $work 'cangjie-plus'
-    $settings = @{
-        FilePath = $release.Maintenance
-        ArgumentList = @('--stage-cangjie', ('"{0}"' -f $public))
-        WindowStyle = 'Hidden'; Wait = $true; PassThru = $true
-        RedirectStandardError = (Join-Path $work 'upstream.log')
-    }
-    if ((Start-Process @settings).ExitCode -ne 0) {
-        throw "無法取得有效的 Cangjie3-Plus 公用字庫。見 $work\upstream.log"
-    }
-}
-$dictionary = Join-Path $public 'cangjie3.dict.yaml'
-$license = Join-Path $public 'LICENSE.txt'
-$header = @(Get-Content -LiteralPath $dictionary -TotalCount 1)
-if ($header -cnotmatch '^# Cangjie3-Plus，來源修訂 [0-9a-f]{40}$' -or
-    -not ([IO.File]::ReadAllText($license).StartsWith('MIT License'))) {
-    throw '公用倉頡來源必須由 --stage-cangjie 產生。'
-}
-if ((Get-FileHash -LiteralPath $license).Hash -ne
-    (Get-FileHash -LiteralPath (Join-Path $licenses 'Cangjie3-Plus-MIT.txt')).Hash) {
-    throw '上游倉頡授權有變，請核對並更新 licenses\Cangjie3-Plus-MIT.txt。'
-}
-
-$activeVersion = $env:RUST_IME_RELEASE
-$activePublic = $env:OXIDE_IME_PUBLIC_CANGJIE
-$env:RUST_IME_RELEASE = $release.Version
-$env:OXIDE_IME_PUBLIC_CANGJIE = $dictionary
-Push-Location -LiteralPath $release.Project
-try {
-    $cargoArgs = @('build','--release','--locked','--target-dir',$target)
-    if ($Offline) { $cargoArgs += '--offline' }
-    & cargo @cargoArgs --target x86_64-pc-windows-msvc --bin oxide-ime-maintenance
-    if ($LASTEXITCODE -ne 0) { throw '安裝版維護程式建置失敗。' }
-} finally {
-    Pop-Location
-    $env:RUST_IME_RELEASE = $activeVersion
-    $env:OXIDE_IME_PUBLIC_CANGJIE = $activePublic
-}
-Copy-Item -LiteralPath (Join-Path $target 'x86_64-pc-windows-msvc\release\oxide-ime-maintenance.exe') -Destination (
-    Join-Path $bin ([IO.Path]::GetFileName($release.Maintenance))) -Force
 $compilerArgs = @(
     "/DRelease=$($release.Version)", "/DAppNumber=$($release.Number)",
     "/DPayload=$payload", "/DLicenses=$licenses", "/DOutputFolder=$work",

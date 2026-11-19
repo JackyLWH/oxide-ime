@@ -24,8 +24,8 @@ pub fn run_maintenance() -> Result<(), String> {
     maintenance::run()
 }
 
-fn update_public_data(root: &std::path::Path) -> Result<(), String> {
-    let result = update::run(root);
+fn update_public_data(root: &std::path::Path, notify: impl FnOnce(&str)) -> Result<(), String> {
+    let result = update::run(root, notify);
     diagnostics::event(
         if result.is_ok() {
             diagnostics::Level::Info

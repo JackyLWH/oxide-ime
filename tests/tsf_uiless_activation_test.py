@@ -15,9 +15,9 @@ def run_isolated(source, project):
     work.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="tsf-uiless-", dir=work) as directory:
         fixture = Path(directory)
-        data = fixture / "data"
+        data = fixture / "data" / "dictionaries"
         outputs = fixture / "outputs"
-        data.mkdir()
+        data.mkdir(parents=True)
         outputs.mkdir()
         (data / "cangjie3.dict.yaml").write_text("---\n...\n日\ta\n", encoding="utf-8")
         (data / "cangjie3_custom.dict.yaml").write_text("---\n...\n", encoding="utf-8")

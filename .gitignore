@@ -4,3 +4,9 @@
 /data/logs/
 __pycache__/
 *.py[cod]
+/data/setting/.dictionary-update*
+/data/setting/.download
+/data/setting/.update-lock
+/data/setting/.oxide-*.tmp
+/data/setting/last-update.txt
+/data/setting/restart-programs.json

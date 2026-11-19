@@ -18,7 +18,6 @@ pub(crate) struct Fuzzy {
     syllables: HashMap<Arc<str>, Vec<String>>,
     pub(super) aliases: HashMap<String, Vec<Arc<Reading>>>,
     pub(super) data: Arc<Data>,
-    pub(super) baseline: bool,
 }
 
 const DEFAULT_RULES: [&str; 7] = [
@@ -104,7 +103,6 @@ impl Fuzzy {
                 _ => return Err(format!("無效模糊音規則：{value}")),
             }
         }
-        let baseline = enabled && definitions == DEFAULT_RULES;
         if !enabled {
             rules.clear();
         }
@@ -126,7 +124,6 @@ impl Fuzzy {
             rules,
             syllables,
             aliases,
-            baseline,
         })
     }
 

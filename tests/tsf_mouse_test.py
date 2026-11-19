@@ -562,10 +562,10 @@ def main():
     work.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="tsf-mouse-", dir=work) as name:
         root = Path(name)
-        (root / "data").mkdir()
+        (root / "data" / "dictionaries").mkdir(parents=True)
         (root / "outputs").mkdir()
-        (root / "data" / "cangjie3.dict.yaml").write_text("---\n...\n日\ta\n曰\ta\n", encoding="utf-8")
-        (root / "data" / "cangjie3_custom.dict.yaml").write_text("---\n...\n" + "長" * 30 + "\\n第二行\tzzz\n", encoding="utf-8")
+        (root / "data" / "dictionaries" / "cangjie3.dict.yaml").write_text("---\n...\n日\ta\n曰\ta\n", encoding="utf-8")
+        (root / "data" / "dictionaries" / "cangjie3_custom.dict.yaml").write_text("---\n...\n" + "長" * 30 + "\\n第二行\tzzz\n", encoding="utf-8")
         dll = root / "outputs" / "rust_ime_fixture.dll"
         shutil.copy2(source, dll)
         # 讓宿主程序先結束，Windows 便能釋放測試 DLL，再由父程序清理目錄。

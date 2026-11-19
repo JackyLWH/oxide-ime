@@ -3,9 +3,10 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $exe = $env:OXIDE_IME_EXE
 $data = $env:OXIDE_IME_DATA
-$policy = Join-Path $data 'update-policy.txt'
-$interval = Join-Path $data 'update-interval.txt'
-$programs = Join-Path $data 'restart-programs.json'
+$setting = Join-Path $data 'setting'
+$policy = Join-Path $setting 'update-policy.txt'
+$interval = Join-Path $setting 'update-interval.txt'
+$programs = Join-Path $setting 'restart-programs.json'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 $elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -230,7 +231,7 @@ switch ($env:OXIDE_IME_ACTION) {
         if (-not @(Selected-Updates).Count) {
             Show-Result '請先在定期更新設定選擇要檢查的公用資料。'
         } else {
-            $report = Join-Path $data 'last-update.txt'
+            $report = Join-Path $setting 'last-update.txt'
             $start = [datetime]::UtcNow
             $run = Start-Process -FilePath $exe -ArgumentList '--update-public' -WindowStyle Hidden -Wait -PassThru
             if ([IO.File]::Exists($report) -and [IO.File]::GetLastWriteTimeUtc($report) -ge $start) {

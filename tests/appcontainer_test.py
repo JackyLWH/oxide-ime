@@ -355,8 +355,9 @@ def main():
         with tempfile.TemporaryDirectory(prefix="appcontainer-tsf-", dir=ROOT / "work") as tmp:
             fixture = Path(tmp).resolve()
             outputs, data, tests, runtime = [fixture / name for name in ("outputs", "data", "tests", "runtime")]
+            data /= "dictionaries"
             for path in (outputs, data, tests):
-                path.mkdir()
+                path.mkdir(parents=True)
             prepare_runtime(runtime, args.python_root)
             for name in ("appcontainer_tsf_child.py", "tsf_real_store_test.py"):
                 shutil.copy2(ROOT / "tests" / name, tests / name)
@@ -371,10 +372,11 @@ def main():
             (data / "cangjie3.dict.yaml").write_text("---\n...\n日\ta\n曰\ta\n昌\taa\n髮\ts\n𠀀\tsx\n", encoding="utf-8")
             private = data / "cangjie3_custom.dict.yaml"
             private.write_text("---\n...\n這是一條長文測試詞條超過二十個字元測試完整輸出" + "長" * 100 + "\\n第二行\tz\n" + COMMAND_MARKERS, encoding="utf-8")
-            conversion = data / "clipboard_s2t"
+            conversion = data / "s2t"
             conversion.mkdir()
-            (conversion / "custom.txt").write_text("简体\t繁體\n", encoding="utf-8")
-            (conversion / "standard.txt").write_text("简\t簡\n体\t體\n", encoding="utf-8")
+            (conversion / "custom.json").write_text('{"简体":"繁體"}', encoding="utf-8")
+            (conversion / "s2t-char.min.json").write_text('{"简":"簡","体":"體"}', encoding="utf-8")
+            (conversion / "s2t-phrase.min.json").write_text("{}", encoding="utf-8")
             ordinary_only = fixture / "ordinary-only.txt"
             ordinary_only.write_text("synthetic", encoding="utf-8")
             subprocess.run(["icacls", str(ordinary_only), "/grant", "*S-1-15-2-1:(RX)"], check=True, capture_output=True)

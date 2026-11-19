@@ -1,42 +1,106 @@
-//! 根據現用粵拼字音、模糊音及香港用字次序查詢同音字。
+//! 從單一粵拼 JSON 查讀音、同音字和反查候選。
 mod fuzzy;
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::public_data::{self, Cache, Jyutping};
-use std::sync::Mutex;
+use serde::de::{self, MapAccess, Visitor};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::public_data::{self, Cache};
 
 pub(crate) use fuzzy::Fuzzy;
 
-const EMBEDDED_ORDER: &str = include_str!("../assets/public-data/native-order.tsv");
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+pub(crate) enum Status {
+    #[serde(rename = "預設")]
+    Default,
+    #[serde(rename = "常用")]
+    Common,
+    #[serde(rename = "罕見")]
+    Rare,
+    #[serde(rename = "棄用")]
+    Obsolete,
+}
+
+impl Status {
+    pub(crate) fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "預設" => Some(Self::Default),
+            "常用" => Some(Self::Common),
+            "罕見" => Some(Self::Rare),
+            "棄用" => Some(Self::Obsolete),
+            _ => None,
+        }
+    }
+
+    fn tier(self) -> u8 {
+        match self {
+            Self::Default | Self::Common => 1,
+            Self::Rare => 2,
+            Self::Obsolete => 3,
+        }
+    }
+}
+
+// JSON 物件嘅欄位次序就係同級候選嘅次序。
+pub(crate) struct Ordered<T>(pub Vec<(String, T)>);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Ordered<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Object<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
+            type Value = Ordered<T>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("字庫 JSON 物件")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut rows = Vec::new();
+                let mut keys = HashSet::new();
+                while let Some((key, value)) = map.next_entry::<String, T>()? {
+                    if !keys.insert(key.clone()) {
+                        return Err(de::Error::custom("字庫 JSON 有重複欄位"));
+                    }
+                    rows.push((key, value));
+                }
+                Ok(Ordered(rows))
+            }
+        }
+        deserializer.deserialize_map(Object(std::marker::PhantomData))
+    }
+}
+
+impl<T: Serialize> Serialize for Ordered<T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (key, value) in &self.0 {
+            map.serialize_entry(key, value)?;
+        }
+        map.end()
+    }
+}
 
 struct Reading {
     text: Arc<str>,
     reading: Arc<str>,
-    rank: u8,
+    tier: u8,
     order: usize,
-    weight: f64,
 }
 
 pub(crate) struct Data {
     readings: HashMap<Arc<str>, Vec<Arc<Reading>>>,
     multisyllable: Vec<Arc<Reading>>,
     canonical: Vec<Arc<Reading>>,
-    native_order: HashMap<String, Vec<Arc<Reading>>>,
 }
 
 fn embedded() -> Arc<Data> {
     static DATA: OnceLock<Arc<Data>> = OnceLock::new();
     DATA.get_or_init(|| {
-        Arc::new(
-            Data::from_sources(
-                public_data::INITIAL_JYUTPING,
-                public_data::INITIAL_PRONUNCIATION,
-            )
-            .expect("內建粵拼讀音資料無效"),
-        )
+        Arc::new(Data::from_public_json(public_data::INITIAL_JYUTPING).expect("內建粵拼字庫無效"))
     })
     .clone()
 }
@@ -46,59 +110,12 @@ pub(crate) fn current() -> Arc<Data> {
     public_data::current_directory()
         .and_then(|path| {
             CACHE.lock().unwrap_or_else(|error| error.into_inner()).get(
-                &path.join(public_data::JYUTPING),
-                |source| {
-                    let data: Jyutping =
-                        serde_json::from_str(source).map_err(|error| error.to_string())?;
-                    Data::from_sources(&data.dictionary, &data.pronunciation)
-                },
+                [&path.join(public_data::JYUTPING)],
+                "jyutping",
+                |[source]| Data::from_json(source),
             )
         })
         .unwrap_or_else(embedded)
-}
-
-type Ranks = HashMap<char, usize>;
-
-fn common_ranks() -> Arc<Ranks> {
-    static DATA: OnceLock<Arc<Ranks>> = OnceLock::new();
-    static CACHE: Mutex<Cache<Ranks>> = Mutex::new(Cache::empty());
-    public_data::current_directory()
-        .and_then(|path| {
-            CACHE
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .get(&path.join(public_data::RANKING), parse_ranking)
-        })
-        .unwrap_or_else(|| {
-            DATA.get_or_init(|| {
-                Arc::new(parse_ranking(public_data::INITIAL_RANKING).expect("內建常用字排名無效"))
-            })
-            .clone()
-        })
-}
-
-pub(crate) fn parse_ranking(source: &str) -> Result<Ranks, String> {
-    let mut ranks = HashMap::new();
-    for (rank, line) in source.lines().enumerate() {
-        let mut chars = line.chars();
-        let ch = chars.next().ok_or("排名有空白列")?;
-        if chars.next().is_some() || ch.is_control() || ranks.insert(ch, rank).is_some() {
-            return Err("排名有無效或重複的字".into());
-        }
-    }
-    if ranks.len() < 4_000 {
-        return Err("常用字排名不完整".into());
-    }
-    Ok(ranks)
-}
-
-fn common(ranks: &Ranks, text: &str) -> usize {
-    let mut chars = text.chars();
-    if let (Some(ch), None) = (chars.next(), chars.next()) {
-        ranks.get(&ch).copied().unwrap_or(usize::MAX)
-    } else {
-        usize::MAX
-    }
 }
 
 pub(crate) fn valid_reading(code: &str) -> bool {
@@ -112,118 +129,90 @@ pub(crate) fn valid_reading(code: &str) -> bool {
 }
 
 impl Data {
-    pub(crate) fn from_sources(dictionary: &str, pronunciation: &str) -> Result<Self, String> {
-        let (header, body) = dictionary.split_once("\n...").ok_or("缺少粵拼字典表頭")?;
-        let by_weight = header.lines().any(|line| line.trim() == "sort: by_weight");
-        let mut rows: HashMap<&str, HashMap<&str, (usize, f64)>> = HashMap::new();
-        let mut count = 0;
-        for line in body
-            .lines()
-            .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
-        {
-            let mut fields = line.split('\t');
-            let (text, reading) = fields.next().zip(fields.next()).ok_or("粵拼字典缺少欄位")?;
-            let weight: f64 = match fields.next().filter(|value| !value.is_empty()) {
-                Some(token) => {
-                    let parsed: f64 = token
-                        .trim_end_matches('%')
-                        .parse()
-                        .map_err(|_| "粵拼權重無效")?;
-                    if !parsed.is_finite() || parsed < 0.0 {
-                        return Err("粵拼權重無效".into());
-                    }
-                    // 無預設詞頻時，百分比乘以零；直接權重照原值使用。
-                    if by_weight && !token.ends_with('%') {
-                        parsed
-                    } else {
-                        0.0
-                    }
-                }
-                None => 0.0,
-            };
-            if text.chars().count() != 1
-                || text.contains('\0')
-                || !valid_reading(reading)
-                || fields.next().is_some()
-                || rows
-                    .entry(text)
-                    .or_default()
-                    .insert(reading, (count, weight))
-                    .is_some()
+    pub(crate) fn from_public_json(source: &str) -> Result<Self, String> {
+        let data = Self::from_json(source)?;
+        if data.readings.len() < 20_000 {
+            return Err("粵拼字庫不完整".into());
+        }
+        Ok(data)
+    }
+
+    fn from_json(source: &str) -> Result<Self, String> {
+        let Ordered(rows): Ordered<Ordered<Status>> =
+            serde_json::from_str(source.trim_start_matches('\u{feff}'))
+                .map_err(|error| error.to_string())?;
+        let mut data = Self {
+            readings: HashMap::with_capacity(rows.len()),
+            multisyllable: Vec::new(),
+            canonical: Vec::new(),
+        };
+        let mut order = 0;
+        for (text, Ordered(values)) in rows {
+            if text.chars().count() != 1 || text.chars().any(char::is_control) || values.is_empty()
             {
-                return Err("粵拼字典有無效或重複的讀音".into());
+                return Err("粵拼字庫有無效字或空白讀音".into());
             }
-            count += 1;
-        }
-        if count < 20_000 {
-            return Err("粵拼字典不完整".into());
-        }
-
-        let mut readings: HashMap<Arc<str>, Vec<Arc<Reading>>> = HashMap::new();
-        let mut multisyllable = Vec::new();
-        let mut canonical = vec![None; count];
-        for (order, line) in pronunciation.lines().enumerate() {
-            let mut fields = line.split('\t');
-            let (text, reading) = fields.next().zip(fields.next()).ok_or("讀音資料缺少欄位")?;
-            let rank = fields
-                .next()
-                .and_then(|rank| rank.parse().ok())
-                .filter(|rank| (1..=4).contains(rank))
-                .ok_or("讀音分類無效")?;
-            if fields.next().is_some() {
-                return Err("讀音資料欄位無效".into());
-            }
-            let (index, weight) = rows
-                .get_mut(text)
-                .and_then(|values| values.remove(reading))
-                .ok_or("粵拼字典與 CanCLID 讀音不相容")?;
-            let entry = Arc::new(Reading {
-                text: Arc::from(text),
-                reading: Arc::from(reading),
-                rank,
-                order,
-                weight,
-            });
-            readings
-                .entry(entry.text.clone())
-                .or_default()
-                .push(entry.clone());
-            if reading.contains(' ') {
-                multisyllable.push(entry);
-            } else {
-                canonical[index] = Some(entry);
-            }
-        }
-        if rows.values().any(|values| !values.is_empty()) {
-            return Err("CanCLID 讀音不足以覆蓋粵拼字典".into());
-        }
-        for values in readings.values_mut() {
-            values.sort_by_key(|entry| (entry.rank, entry.order));
-        }
-
-        let mut native_order: HashMap<String, Vec<Arc<Reading>>> = HashMap::new();
-        if dictionary.lines().eq(public_data::INITIAL_JYUTPING.lines()) {
-            for line in EMBEDDED_ORDER.lines() {
-                let mut fields = line.split('\t');
-                let code = fields.next().expect("缺少無調查詢碼");
-                let (text, reading) = fields.next().zip(fields.next()).expect("缺少本機讀音");
-                if let Some(entry) = readings
-                    .get(text)
-                    .and_then(|values| values.iter().find(|entry| &*entry.reading == reading))
-                {
-                    native_order
-                        .entry(code.to_owned())
-                        .or_default()
-                        .push(entry.clone());
+            let text: Arc<str> = Arc::from(text);
+            let mut entries = Vec::with_capacity(values.len());
+            for (reading, status) in values {
+                if !valid_reading(&reading) {
+                    return Err(format!("粵拼字庫有無效讀音：{text} {reading}"));
+                }
+                let multisyllable = reading.contains(' ');
+                let entry = Arc::new(Reading {
+                    text: text.clone(),
+                    reading: Arc::from(reading),
+                    tier: status.tier(),
+                    order,
+                });
+                order += 1;
+                entries.push(entry.clone());
+                if multisyllable {
+                    data.multisyllable.push(entry);
+                } else {
+                    data.canonical.push(entry);
                 }
             }
+            entries.sort_by_key(|entry| entry.tier);
+            data.readings.insert(text, entries);
         }
-        Ok(Self {
-            readings,
-            multisyllable,
-            canonical: canonical.into_iter().flatten().collect(),
-            native_order,
-        })
+        if data.readings.is_empty() {
+            return Err("粵拼字庫沒有字音".into());
+        }
+        Ok(data)
+    }
+
+    fn group<'a>(
+        &'a self,
+        fuzzy: &'a Fuzzy,
+        reading: &str,
+        exact: bool,
+        out: &mut Vec<&'a Reading>,
+    ) {
+        if reading.contains(' ') {
+            let parts: Vec<_> = reading.split(' ').map(|part| fuzzy.codes(part)).collect();
+            out.extend(self.multisyllable.iter().map(Arc::as_ref).filter(|entry| {
+                if exact {
+                    &*entry.reading == reading
+                } else {
+                    multisyllable_matches(fuzzy, &parts, &entry.reading)
+                }
+            }));
+            return;
+        }
+        let codes = if exact {
+            Cow::Owned(vec![strip_tone(reading)])
+        } else {
+            fuzzy.codes(reading)
+        };
+        out.extend(
+            codes
+                .iter()
+                .filter_map(|code| fuzzy.aliases.get(code))
+                .flatten()
+                .map(Arc::as_ref)
+                .filter(|entry| !exact || &*entry.reading == reading),
+        );
     }
 }
 
@@ -244,84 +233,16 @@ fn multisyllable_matches(fuzzy: &Fuzzy, left: &[Cow<'_, [String]>], right: &str)
     }) && right.next().is_none()
 }
 
-impl Data {
-    fn group<'a>(
-        &'a self,
-        fuzzy: &'a Fuzzy,
-        ranks: &Ranks,
-        reading: &str,
-        exact: bool,
-    ) -> Vec<&'a str> {
-        struct Ranked<'a> {
-            text: &'a str,
-            level: u8,
-            common_rank: usize,
-            weight: f64,
-        }
-        let mut entries: Vec<Ranked<'_>> = Vec::new();
-        let mut seen: HashMap<&str, usize> = HashMap::new();
-        let use_native = (exact || fuzzy.baseline) && !self.native_order.is_empty();
-        let mut add = |entry: &'a Reading| {
-            if exact && &*entry.reading != reading {
-                return;
-            }
-            let text = &*entry.text;
-            let level = if entry.rank <= 2 { 1 } else { entry.rank - 1 };
-            let weight = if use_native { 0.0 } else { entry.weight };
-            if let Some(&index) = seen.get(text) {
-                entries[index].weight = entries[index].weight.max(weight);
-                entries[index].level = entries[index].level.min(level);
-            } else {
-                seen.insert(text, entries.len());
-                entries.push(Ranked {
-                    text,
-                    level,
-                    common_rank: common(ranks, text),
-                    weight,
-                });
-            }
-        };
-        if reading.contains(' ') {
-            let query: Option<Vec<_>> =
-                (!exact).then(|| reading.split(' ').map(|part| fuzzy.codes(part)).collect());
-            for entry in &self.multisyllable {
-                if query.as_ref().map_or(&*entry.reading == reading, |parts| {
-                    multisyllable_matches(fuzzy, parts, &entry.reading)
-                }) {
-                    add(entry);
-                }
-            }
-        } else {
-            let codes = if exact {
-                Cow::Owned(vec![strip_tone(reading)])
-            } else {
-                fuzzy.codes(reading)
-            };
-            for code in codes.iter() {
-                let values = if use_native {
-                    self.native_order.get(code)
-                } else {
-                    fuzzy.aliases.get(code)
-                };
-                if let Some(values) = values {
-                    for entry in values {
-                        add(entry);
-                    }
-                }
-            }
-        }
-        // 同級、同排名及同權重時，保留原表次序。
-        entries.sort_by(|a, b| {
-            a.level
-                .cmp(&b.level)
-                .then_with(|| a.common_rank.cmp(&b.common_rank))
-                .then_with(|| b.weight.total_cmp(&a.weight))
-        });
-        entries.into_iter().map(|entry| entry.text).collect()
-    }
+fn ranked<'a>(entries: &'a mut [&Reading]) -> impl Iterator<Item = (String, String)> + 'a {
+    entries.sort_unstable_by_key(|entry| (entry.tier, entry.order));
+    let mut seen = HashSet::new();
+    entries
+        .iter()
+        .filter(move |entry| seen.insert(&entry.text))
+        .map(|entry| (entry.text.to_string(), String::new()))
 }
 
-/// `tone_index` 為零時查普通同音；由一開始依來源字的讀音次序查完整音。
+/// 音序為零時查所有同音；其餘按來源字的讀音次序查完整音。
 pub(crate) fn lookup(fuzzy: &Fuzzy, source: &str, tone_index: usize) -> Vec<(String, String)> {
     let data = &fuzzy.data;
     let readings = data.readings.get(source).map(Vec::as_slice).unwrap_or(&[]);
@@ -336,77 +257,46 @@ pub(crate) fn lookup(fuzzy: &Fuzzy, source: &str, tone_index: usize) -> Vec<(Str
     } else {
         &readings[tone_index - 1..tone_index]
     };
+    let exact = tone_index != 0;
     let label = selected
         .iter()
         .map(|entry| &*entry.reading)
         .collect::<Vec<_>>()
         .join(", ");
-    let comment = format!(
-        "\"{label}\"嘅{}同音字",
-        if tone_index == 0 { "" } else { "完全" }
-    );
-    let mut result = vec![(source.to_owned(), comment)];
-    let mut seen = HashSet::from([source]);
-    let mut groups = HashSet::new();
-    let ranks = common_ranks();
+    let comment = format!("\"{label}\"嘅{}同音字", if exact { "完全" } else { "" });
+    let mut entries = Vec::new();
     for entry in selected {
-        if !groups.insert(strip_tone(&entry.reading)) {
-            continue;
-        }
-        for text in data.group(fuzzy, &ranks, &entry.reading, tone_index != 0) {
-            if seen.insert(text) {
-                result.push((text.to_owned(), String::new()));
-            }
-        }
+        data.group(fuzzy, &entry.reading, exact, &mut entries);
     }
-    result
+    std::iter::once((source.to_owned(), comment))
+        .chain(ranked(&mut entries).filter(|(text, _)| text != source))
+        .collect()
 }
 
-/// 反查用字頻、權重和字典次序；同等字頻時優先標準拼法。
 pub(crate) fn reverse(fuzzy: &Fuzzy, code: &str, exact: bool) -> Vec<(String, String)> {
-    let mut stem = code;
-    let mut tone = None;
-    for (suffix, number) in [
+    let (stem, tone) = [
         ("vv", b'4'),
         ("xx", b'5'),
         ("qq", b'6'),
         ("v", b'1'),
         ("x", b'2'),
         ("q", b'3'),
-    ] {
-        if let Some(value) = code.strip_suffix(suffix) {
-            stem = value;
-            tone = Some(number);
-            break;
-        }
-    }
-    let Some(entries) = fuzzy.aliases.get(stem) else {
-        return Vec::new();
-    };
-    let ranks = common_ranks();
-    let mut entries: Vec<_> = entries
-        .iter()
+    ]
+    .into_iter()
+    .find_map(|(suffix, tone)| code.strip_suffix(suffix).map(|stem| (stem, Some(tone))))
+    .unwrap_or((code, None));
+    let mut entries: Vec<_> = fuzzy
+        .aliases
+        .get(stem)
+        .into_iter()
+        .flatten()
         .filter_map(|entry| {
             let (last, spelling) = entry.reading.as_bytes().split_last()?;
-            let canonical = spelling == stem.as_bytes();
-            if (exact && !canonical) || tone.is_some_and(|tone| tone != *last) {
-                return None;
-            }
-            Some((entry, common(&ranks, &entry.text), canonical))
+            ((!exact || spelling == stem.as_bytes()) && tone.is_none_or(|tone| tone == *last))
+                .then_some(entry.as_ref())
         })
         .collect();
-    entries.sort_by(|(a, rank_a, canonical_a), (b, rank_b, canonical_b)| {
-        rank_a
-            .cmp(rank_b)
-            .then_with(|| b.weight.total_cmp(&a.weight))
-            .then_with(|| canonical_b.cmp(canonical_a))
-    });
-    let mut seen = HashSet::new();
-    entries
-        .into_iter()
-        .filter(|(entry, _, _)| seen.insert(&entry.text))
-        .map(|(entry, _, _)| (entry.text.to_string(), String::new()))
-        .collect()
+    ranked(&mut entries).collect()
 }
 
 #[cfg(test)]
@@ -436,7 +326,7 @@ mod tests {
                 .iter()
                 .any(|(value, _)| value == text)
         };
-        assert_eq!(reverse(&ordinary, "ngo", false)[0].0, "我");
+        assert!(reverse_contains(&ordinary, "ngo", false, "我"));
         assert!(reverse_contains(&ordinary, "ngoxx", true, "我"));
         assert!(!reverse_contains(&ordinary, "ngov", true, "我"));
         let custom = Fuzzy::from_config("enabled: true\nrules: ['derive/^ngo/xyz/']\n").unwrap();
@@ -450,99 +340,52 @@ mod tests {
     #[test]
     fn lookup_keeps_source_tones_and_exact_candidates() {
         let normal = lookup("日", 0);
-        assert_eq!(normal[0], ("日".into(), "\"jat6, mik6\"嘅同音字".into()));
-        assert_eq!(normal[1].0, "一");
+        assert_eq!(
+            normal[0],
+            ("日".into(), "\"jat6, jat2, mik6\"嘅同音字".into())
+        );
+        assert!(normal.iter().any(|candidate| candidate.0 == "一"));
         let exact = lookup("日", 1);
         assert_eq!(exact[0], ("日".into(), "\"jat6\"嘅完全同音字".into()));
         assert!(!exact.iter().any(|candidate| candidate.0 == "一"));
-        assert_eq!(lookup("日", 3)[0].0, "「輸入錯誤」");
+        assert_eq!(lookup("日", 4)[0].0, "「輸入錯誤」");
         assert_eq!(lookup("測試無讀音", 0)[0].1, "無拼音數據");
     }
 
     #[test]
-    fn candidates_match_isolated_rime_reference() {
-        let mut case = None;
-        let mut expected = Vec::new();
-        let check = |case: Option<(&str, bool, bool)>, expected: &Vec<(String, String)>| {
-            let Some((code, restricted, simplified)) = case else {
-                return;
-            };
-            let (source, suffix) = code.split_once('z').unwrap();
-            let source = match source {
-                "a" => "日",
-                "hqi" => "我",
-                "mf" => "不",
-                "onf" => "你",
-                "ygrv" => "遠",
-                "wirm" => "國",
-                _ => panic!("未知參考碼：{source}"),
-            };
-            let mut seen = HashSet::new();
-            let actual: Vec<_> = lookup(source, suffix.len())
+    fn matches_across_tones_and_fuzzy_aliases_use_tier_then_json_order() {
+        let data = Data::from_json(
+            r#"{
+            "罕":{"ngo5":"罕見"},
+            "先":{"o5":"常用"},
+            "次":{"ngo5":"預設"},
+            "字":{"ngo5":"棄用","o5":"預設"},
+            "末":{"ngo5":"棄用"},
+            "多":{"aa1 ji1":"預設"},
+            "音":{"aa6 ji4":"常用"}
+        }"#,
+        )
+        .unwrap();
+        let fuzzy = Fuzzy::standard_for(Arc::new(data));
+        let texts = |results: Vec<(String, String)>| {
+            results
                 .into_iter()
-                .filter(|(text, _)| {
-                    !restricted
-                        || text.chars().all(|ch| {
-                            (ch as u32) <= 0xffff || (0x1f000..=0x1ffff).contains(&(ch as u32))
-                        })
-                })
-                .flat_map(|(text, comment)| {
-                    let forms = if simplified {
-                        crate::simplify::current()
-                            .candidate_forms(&text)
-                            .map(Cow::into_owned)
-                            .collect()
-                    } else {
-                        vec![text]
-                    };
-                    forms.into_iter().map(move |text| (text, comment.clone()))
-                })
-                .filter(|(text, _)| seen.insert(text.clone()))
-                .collect();
-            assert_eq!(&actual, expected, "參考碼 {code}");
+                .map(|(text, _)| text)
+                .collect::<Vec<_>>()
         };
-        for line in include_str!("../tests/fixtures/homophone-rime.tsv").lines() {
-            if let Some(header) = line.strip_prefix("@\t") {
-                check(case, &expected);
-                expected.clear();
-                let mut fields = header.split('\t');
-                case = Some((
-                    fields.next().unwrap(),
-                    fields.next().unwrap() == "1",
-                    fields.next().unwrap() == "1",
-                ));
-            } else {
-                let (text, comment) = line.split_once('\t').unwrap();
-                expected.push((text.to_owned(), comment.to_owned()));
-            }
-        }
-        check(case, &expected);
-    }
-
-    #[test]
-    fn multisyllable_readings_match_isolated_rime() {
-        let mut case = None;
-        let mut expected = Vec::new();
-        let check = |case: Option<(&str, usize)>, expected: &Vec<(String, String)>| {
-            if let Some((source, tone)) = case {
-                assert_eq!(
-                    &lookup(source, tone),
-                    expected,
-                    "來源 {source}，音序 {tone}"
-                );
-            }
-        };
-        for line in include_str!("../tests/fixtures/homophone-multisyllable-rime.tsv").lines() {
-            if let Some(header) = line.strip_prefix("@\t") {
-                check(case, &expected);
-                expected.clear();
-                let (source, tone) = header.split_once('\t').unwrap();
-                case = Some((source, tone.parse().unwrap()));
-            } else {
-                let (text, comment) = line.split_once('\t').unwrap();
-                expected.push((text.to_owned(), comment.to_owned()));
-            }
-        }
-        check(case, &expected);
+        assert_eq!(
+            texts(reverse(&fuzzy, "ngoxx", false)),
+            ["先", "次", "字", "罕", "末"]
+        );
+        assert_eq!(
+            texts(reverse(&fuzzy, "ngoxx", true)),
+            ["次", "罕", "字", "末"]
+        );
+        assert_eq!(
+            texts(super::lookup(&fuzzy, "次", 0)),
+            ["次", "先", "字", "罕", "末"]
+        );
+        assert_eq!(texts(super::lookup(&fuzzy, "多", 0)), ["多", "音"]);
+        assert!(Data::from_json(r#"{"甲":{"gaap3":"常用","gaap3":"棄用"}}"#).is_err());
     }
 }

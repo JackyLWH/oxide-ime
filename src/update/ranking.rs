@@ -1,11 +1,11 @@
 //! 沿用原來香港常用字排名的加權倒數名次。
-use super::{message, publish, status, Download};
-use crate::{homophone, public_data};
+use super::{message, status, Failure, Update};
+use crate::public_data;
 use num_rational::Ratio;
 use std::collections::{HashMap, HashSet};
 
 const WORDS_HK: &str = "https://words.hk/faiman/analysis";
-const CUHK: &str = include_str!("../../assets/public-data/cuhk-rank.txt");
+const CUHK: &str = include_str!("../../assets/cuhk-rank.txt");
 const GENRES: [&str; 4] = ["Written", "SpokenAdult", "SpokenChildren", "AdultToChild"];
 const WEIGHTS: [u128; 6] = [60, 30, 4, 4, 1, 1];
 
@@ -193,11 +193,27 @@ fn build(counts: &str, words: &str, cifu: &str, supp: &str) -> Result<String, St
         result.push(ch);
         result.push('\n');
     }
-    homophone::parse_ranking(&result)?;
+    parse_ranking(&result)?;
     Ok(result)
 }
 
-pub(super) fn update(download: &Download) -> Result<String, String> {
+fn parse_ranking(source: &str) -> Result<HashMap<char, usize>, String> {
+    let mut ranks = HashMap::new();
+    for (rank, line) in source.lines().enumerate() {
+        let mut chars = line.chars();
+        let ch = chars.next().ok_or("排名有空白列")?;
+        if chars.next().is_some() || ch.is_control() || ranks.insert(ch, rank).is_some() {
+            return Err("排名有無效或重複的字".into());
+        }
+    }
+    if ranks.len() < 4_000 {
+        return Err("常用字排名不完整".into());
+    }
+    Ok(ranks)
+}
+
+pub(super) fn update(update: &Update<'_>) -> Result<String, Failure> {
+    let download = &update.source;
     let count = download.get(&format!("{WORDS_HK}/charcount.json"))?;
     let list = download.get(&format!("{WORDS_HK}/charlist.json"))?;
     let cifu = download.latest("gwinterstein/Cifu", "master")?;
@@ -208,7 +224,7 @@ pub(super) fn update(download: &Download) -> Result<String, String> {
         &cifu.file("Lexicon/Cifu-v1.txt")?,
         &supplement.file("suppchara.txt")?,
     )?;
-    let changed = publish(&download.folder, public_data::RANKING, contents.as_bytes())?;
+    let changed = update.publish(&[(public_data::RANKING, contents.as_bytes())])?;
     Ok(status(
         changed,
         &format!(
@@ -247,7 +263,7 @@ mod tests {
             &supplements,
         )
         .unwrap();
-        let ranks = super::homophone::parse_ranking(&ranked).unwrap();
+        let ranks = super::parse_ranking(&ranked).unwrap();
         assert!(ranks[&'\u{20100}'] < ranks[&'\u{20101}']);
         assert!(ranks[&'\u{20101}'] < ranks[&'\u{20102}']);
         assert!(ranks[&'\u{22100}'] < ranks[&'\u{22000}']);

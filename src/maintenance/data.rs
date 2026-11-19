@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use super::windows;
-use crate::public_data::{self, Jyutping, OpenCc};
+use crate::public_data;
 
 pub(super) const GROUPS: [&str; 4] = ["opencc", "jyutping", "ranking", "cangjie"];
 pub(super) const DEFAULT_POLICY: &str = "opencc,jyutping,ranking,cangjie";
@@ -12,7 +12,7 @@ pub(super) const POLICY: &str = "update-policy.txt";
 pub(super) const INTERVAL: &str = "update-interval.txt";
 pub(super) const REPORT: &str = "last-update.txt";
 
-pub(super) fn initialise(data: &Path, docs: &Path, selection: &str) -> Result<(), String> {
+pub(super) fn initialise(data: &Path, docs: &Path, selection: &str) -> Result<Vec<String>, String> {
     let policy = if selection == "-" {
         String::new()
     } else {
@@ -22,85 +22,46 @@ pub(super) fn initialise(data: &Path, docs: &Path, selection: &str) -> Result<()
         }
         groups.join("\n") + "\n"
     };
-    #[cfg(packaged_cangjie)]
-    let cangjie = Some(include_bytes!(env!("OXIDE_IME_PUBLIC_CANGJIE")).as_slice());
-    #[cfg(not(packaged_cangjie))]
-    let cangjie = None;
-    initialise_at(data, docs, &policy, cangjie)
+    initialise_at(data, docs, &policy)
 }
 
-fn initialise_at(
-    data: &Path,
-    docs: &Path,
-    policy: &str,
-    cangjie: Option<&[u8]>,
-) -> Result<(), String> {
-    fs::create_dir_all(data.join("logs")).map_err(error)?;
-    let initialized = data.join(".initialized");
-    if initialized.is_file() {
-        return Ok(());
+fn initialise_at(data: &Path, docs: &Path, policy: &str) -> Result<Vec<String>, String> {
+    if data.join(".initialized").is_file() {
+        return Ok(Vec::new());
     }
-    let cangjie = cangjie.ok_or("此開發組建未包含公用倉頡字庫")?;
-    let files: &[(&str, &[u8])] = &[
-        (public_data::CANGJIE, cangjie),
-        (
-            "cangjie3_custom.dict.yaml",
-            include_bytes!("../../assets/templates/cangjie3_custom.dict.yaml"),
-        ),
-        (
-            "homophone.fuzzy.yaml",
-            include_bytes!("../../assets/templates/homophone.fuzzy.yaml"),
-        ),
-        (
-            "clipboard_s2t/custom.txt",
-            include_bytes!("../../assets/templates/clipboard_s2t/custom.txt"),
-        ),
-        (
-            "clipboard_s2t/standard.txt",
-            include_bytes!("../../assets/templates/clipboard_s2t/standard.txt"),
-        ),
-        (
-            public_data::RANKING,
-            public_data::INITIAL_RANKING.as_bytes(),
-        ),
-        ("startup-mode.txt", b"en\n"),
+    let Some(_lock) = windows::Lock::acquire_for("InitializeData", 5_000)? else {
+        return Err("另一個維護程序正在初始化使用者資料".into());
+    };
+    if data.join(".initialized").is_file() {
+        return Ok(Vec::new());
+    }
+    let mut notices = Vec::new();
+    let dictionaries = data.join("dictionaries");
+    for &(name, bytes) in public_data::TEMPLATES {
+        let path = dictionaries.join(name);
+        write_new(&path, bytes)?;
+        if !same_contents(&path, bytes) {
+            notices.push(name.to_owned());
+        }
+    }
+    for (name, bytes) in [
+        ("startup-mode.txt", &b"en\n"[..]),
         (POLICY, policy.as_bytes()),
-        (INTERVAL, b"7\n"),
-    ];
-    for (relative, content) in files {
-        write_new(&data.join(relative), content)?;
+        (INTERVAL, &b"7\n"[..]),
+    ] {
+        write_new(&data.join("setting").join(name), bytes)?;
     }
     write_new(
         &docs.join("安裝及使用.md"),
         include_bytes!("../../docs/installation.md"),
     )?;
-    let opencc = || {
-        serde_json::to_vec(&OpenCc {
-            characters: public_data::INITIAL_CHARACTERS.to_owned(),
-            phrases: public_data::INITIAL_PHRASES.to_owned(),
-        })
-        .map_err(error)
-    };
-    let jyutping = || {
-        serde_json::to_vec(&Jyutping {
-            dictionary: public_data::INITIAL_JYUTPING.to_owned(),
-            pronunciation: public_data::INITIAL_PRONUNCIATION.to_owned(),
-        })
-        .map_err(error)
-    };
-    for (name, content) in [
-        (
-            public_data::OPENCC,
-            &opencc as &dyn Fn() -> Result<Vec<u8>, String>,
-        ),
-        (public_data::JYUTPING, &jyutping),
-    ] {
-        let path = data.join(name);
-        if !path.is_file() {
-            write_new(&path, &content()?)?;
-        }
-    }
-    write_new(&initialized, super::RELEASE.as_bytes())
+    crate::update::initialize_baseline(data)?;
+    Ok(notices)
+}
+
+fn same_contents(path: &Path, expected: &[u8]) -> bool {
+    fs::metadata(path).is_ok_and(|metadata| metadata.len() == expected.len() as u64)
+        && fs::read(path).is_ok_and(|bytes| bytes == expected)
 }
 
 fn error(error: impl std::fmt::Display) -> String {
@@ -140,25 +101,81 @@ mod tests {
     use super::*;
 
     #[test]
-    fn initialisation_preserves_existing_files_and_does_not_restore_deleted_templates() {
+    fn fresh_initialisation_creates_only_the_dictionaries_and_settings() {
+        let root = crate::tests::fixture_dir("fresh-data-structure");
+        let data = root.join("data");
+        let docs = root.join("docs");
+        assert!(initialise(&data, &docs, DEFAULT_POLICY).unwrap().is_empty());
+        let names = |dir: &Path| {
+            let mut files: Vec<_> = fs::read_dir(dir)
+                .unwrap()
+                .map(|item| item.unwrap().file_name().into_string().unwrap())
+                .collect();
+            files.sort();
+            files
+        };
+        assert_eq!(names(&data), [".initialized", "dictionaries", "setting"]);
+        assert_eq!(
+            names(&data.join("setting")),
+            [
+                "startup-mode.txt",
+                "update-interval.txt",
+                "update-policy.txt"
+            ]
+        );
+        assert_eq!(
+            fs::read(data.join("setting").join(POLICY)).unwrap(),
+            b"opencc\njyutping\nranking\ncangjie\n"
+        );
+        assert_eq!(
+            fs::read(data.join("setting").join(INTERVAL)).unwrap(),
+            b"7\n"
+        );
+        assert_eq!(
+            fs::read(data.join("setting/startup-mode.txt")).unwrap(),
+            b"en\n"
+        );
+        assert_eq!(
+            fs::read(docs.join("安裝及使用.md")).unwrap(),
+            include_bytes!("../../docs/installation.md")
+        );
+        crate::tests::remove_fixture(&root);
+    }
+
+    #[test]
+    fn initialisation_seeds_all_templates_and_preserves_edits_and_deletions() {
         let root = crate::tests::fixture_dir("installation-data");
         let data = root.join("data");
         let docs = root.join("docs");
-        fs::create_dir(&data).unwrap();
-        let private = data.join("cangjie3_custom.dict.yaml");
+        let dictionaries = data.join("dictionaries");
+        fs::create_dir_all(&dictionaries).unwrap();
+        let private = dictionaries.join(public_data::CUSTOM);
         fs::write(&private, "私人詞條").unwrap();
-        initialise_at(&data, &docs, "opencc\n", Some(b"cangjie")).unwrap();
-        assert_eq!(fs::read_to_string(private).unwrap(), "私人詞條");
-        assert!(data.join("logs").is_dir());
-        assert!(docs.join("安裝及使用.md").is_file());
-        assert_eq!(fs::read(data.join(POLICY)).unwrap(), b"opencc\n");
-        fs::remove_file(data.join("homophone.fuzzy.yaml")).unwrap();
-        initialise_at(&data, &docs, "ranking\n", Some(b"upgraded")).unwrap();
-        assert!(!data.join("homophone.fuzzy.yaml").exists());
-        assert_eq!(fs::read(data.join(POLICY)).unwrap(), b"opencc\n");
         assert_eq!(
-            fs::read(data.join(public_data::CANGJIE)).unwrap(),
-            b"cangjie"
+            initialise_at(&data, &docs, "opencc\n").unwrap(),
+            [public_data::CUSTOM]
+        );
+        assert_eq!(fs::read_to_string(private).unwrap(), "私人詞條");
+        for &(name, expected) in public_data::TEMPLATES {
+            if name != public_data::CUSTOM {
+                assert_eq!(
+                    fs::read(dictionaries.join(name)).unwrap(),
+                    expected,
+                    "{name}"
+                );
+            }
+        }
+        assert!(docs.join("安裝及使用.md").is_file());
+        assert_eq!(
+            fs::read(data.join("setting").join(POLICY)).unwrap(),
+            b"opencc\n"
+        );
+        fs::remove_file(dictionaries.join(public_data::FUZZY)).unwrap();
+        initialise_at(&data, &docs, "ranking\n").unwrap();
+        assert!(!dictionaries.join(public_data::FUZZY).exists());
+        assert_eq!(
+            fs::read(data.join("setting").join(POLICY)).unwrap(),
+            b"opencc\n"
         );
         crate::tests::remove_fixture(&root);
     }

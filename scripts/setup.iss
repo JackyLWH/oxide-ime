@@ -82,7 +82,7 @@ begin
   Upgrade := RegQueryStringValue(HKLM64, ClassKey, '', OldPath) and
     (CompareText(ExtractFileDir(OldPath), ExpandConstant('{autopf}\OxideIME\bin')) = 0);
   DataPage := CreateInputOptionPage(wpWelcome, '使用者資料目錄',
-    '選擇詞庫及模糊音設定的存放位置',
+    '選擇資料目錄，詞庫與設定會分放在 dictionaries 和 setting',
     '預設儲存於 %LOCALAPPDATA%\OxideIME\data。勾選後可另選資料夾。',
     False, False);
   DataPage.Add('選擇其他資料目錄');

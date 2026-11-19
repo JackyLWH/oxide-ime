@@ -38,14 +38,21 @@ pub(super) fn system_directory() -> Result<PathBuf, String> {
 }
 
 pub(super) fn error_dialog(message: &str) {
-    const MB_ICONERROR: u32 = 0x10;
+    message_dialog(message, 0x10); // MB_ICONERROR
+}
+
+pub(super) fn warning_dialog(message: &str) {
+    message_dialog(message, 0x30); // MB_ICONWARNING
+}
+
+fn message_dialog(message: &str, icon: u32) {
     const MB_TOPMOST: u32 = 0x40000;
     unsafe {
         MessageBoxW(
             ptr::null_mut(),
             wide(message).as_ptr(),
             wide(crate::PRODUCT_NAME).as_ptr(),
-            MB_ICONERROR | MB_TOPMOST,
+            icon | MB_TOPMOST,
         );
     }
 }
@@ -64,6 +71,10 @@ pub(super) struct Lock {
 
 impl Lock {
     pub(super) fn acquire(operation: &str) -> Result<Option<Self>, String> {
+        Self::acquire_for(operation, 0)
+    }
+
+    pub(super) fn acquire_for(operation: &str, timeout_ms: u32) -> Result<Option<Self>, String> {
         let name = format!(
             r"Local\OxideIme.{operation}.{}",
             crate::broker::current_logon_sid()?
@@ -73,7 +84,7 @@ impl Lock {
             return Err(io::Error::last_os_error().to_string());
         }
         let handle = Handle(raw);
-        match unsafe { WaitForSingleObject(handle.0, 0) } {
+        match unsafe { WaitForSingleObject(handle.0, timeout_ms) } {
             0 | 0x80 => Ok(Some(Self { handle })),
             0x102 => Ok(None),
             _ => Err(io::Error::last_os_error().to_string()),

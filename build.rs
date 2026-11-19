@@ -28,12 +28,6 @@ fn sdk_resource_compiler() -> Option<PathBuf> {
 }
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=OXIDE_IME_PUBLIC_CANGJIE");
-    println!("cargo:rustc-check-cfg=cfg(packaged_cangjie)");
-    if let Some(path) = std::env::var_os("OXIDE_IME_PUBLIC_CANGJIE") {
-        println!("cargo:rerun-if-changed={}", Path::new(&path).display());
-        println!("cargo:rustc-cfg=packaged_cangjie");
-    }
     println!("cargo:rerun-if-changed=assets/oxide-ime.rc");
     println!("cargo:rerun-if-changed=assets/oxide-ime.ico");
     println!("cargo:rerun-if-changed=assets/oxide-ime.def");

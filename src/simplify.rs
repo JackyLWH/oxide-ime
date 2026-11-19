@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::conversion::{replace_prefixes, PhraseTable};
-use crate::public_data::{self, Cache, OpenCc};
+use crate::public_data::{self, Cache};
 
 pub(crate) struct Converter {
     characters: HashMap<String, String>,
@@ -39,16 +39,28 @@ fn parse(source: &str, single: bool) -> Result<HashMap<String, String>, String> 
 
 pub(crate) fn current() -> Arc<Converter> {
     static EMBEDDED: OnceLock<Arc<Converter>> = OnceLock::new();
-    static CACHE: Mutex<Cache<Converter>> = Mutex::new(Cache::empty());
+    static CACHE: Mutex<Cache<Converter, 2>> = Mutex::new(Cache::empty());
     if let Some(path) = public_data::current_directory() {
-        if let Some(value) = CACHE.lock().unwrap_or_else(|error| error.into_inner()).get(
-            &path.join(public_data::OPENCC),
-            |source| {
-                let tables: OpenCc =
-                    serde_json::from_str(source).map_err(|error| error.to_string())?;
-                Converter::new(&tables.characters, &tables.phrases)
-            },
-        ) {
+        let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+        let value = match crate::update::publication_reader(path) {
+            Ok(_guard) => cache.get(
+                [
+                    &path.join(public_data::CHARACTERS),
+                    &path.join(public_data::PHRASES),
+                ],
+                "t2s",
+                |[characters, phrases]| {
+                    let _late_guard = if _guard.is_none() {
+                        crate::update::publication_reader(path)?
+                    } else {
+                        None
+                    };
+                    Converter::new(characters, phrases)
+                },
+            ),
+            Err(_) => cache.saved(),
+        };
+        if let Some(value) = value {
             return value;
         }
     }
