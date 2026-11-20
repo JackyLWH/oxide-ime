@@ -15,7 +15,7 @@ pub(super) const REPORT: &str = "last-update.txt";
 pub(super) fn initialise(
     data: &Path,
     docs: &Path,
-    templates: &Path,
+    templates: Option<&Path>,
     selection: &str,
 ) -> Result<Vec<String>, String> {
     let policy = if selection == "-" {
@@ -33,14 +33,19 @@ pub(super) fn initialise(
 fn initialise_at(
     data: &Path,
     docs: &Path,
-    templates: &Path,
+    templates: Option<&Path>,
     policy: &str,
 ) -> Result<Vec<String>, String> {
     let Some(_lock) = windows::Lock::acquire_for("InitializeData", 5_000)? else {
         return Err("另一個維護程序正在初始化使用者資料".into());
     };
     if data.join(".initialized").is_file() {
-        return crate::update::register_build_sources(data, templates, false, write_new);
+        return match templates {
+            Some(templates) => {
+                crate::update::register_build_sources(data, Some(templates), false, write_new)
+            }
+            None => Ok(Vec::new()),
+        };
     }
     let mut notices = Vec::new();
     let dictionaries = data.join("dictionaries");
@@ -118,7 +123,7 @@ mod tests {
         let root = crate::tests::fixture_dir("fresh-data-structure");
         let data = root.join("data");
         let docs = root.join("docs");
-        assert!(initialise(&data, &docs, templates(), DEFAULT_POLICY)
+        assert!(initialise(&data, &docs, Some(templates()), DEFAULT_POLICY)
             .unwrap()
             .is_empty());
         let names = |dir: &Path| {
@@ -167,7 +172,7 @@ mod tests {
         let private = dictionaries.join(public_data::CUSTOM);
         fs::write(&private, "私人詞條").unwrap();
         assert_eq!(
-            initialise_at(&data, &docs, templates(), "opencc\n").unwrap(),
+            initialise_at(&data, &docs, Some(templates()), "opencc\n").unwrap(),
             [public_data::CUSTOM]
         );
         assert_eq!(fs::read_to_string(private).unwrap(), "私人詞條");
@@ -188,7 +193,7 @@ mod tests {
         fs::remove_file(dictionaries.join(public_data::FUZZY)).unwrap();
         let removed = dictionaries.join(public_data::CUHK_RANK);
         fs::remove_file(&removed).unwrap();
-        initialise_at(&data, &docs, templates(), "ranking\n").unwrap();
+        initialise_at(&data, &docs, Some(templates()), "ranking\n").unwrap();
         assert!(!removed.exists());
         assert!(!dictionaries.join(public_data::FUZZY).exists());
         assert_eq!(
@@ -215,7 +220,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            initialise_at(&data, &docs, templates(), "opencc\n").unwrap(),
+            initialise_at(&data, &docs, Some(templates()), "opencc\n").unwrap(),
             [public_data::CUHK_RANK],
         );
         assert_eq!(fs::read_to_string(edited).unwrap(), "原有自訂排名");

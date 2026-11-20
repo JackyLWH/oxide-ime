@@ -39,10 +39,10 @@ Source: "{#Binaries}\{#DLLx86}"; DestDir: "{app}\bin"; Flags: ignoreversion rest
 Source: "{#Binaries}\{#Broker}"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "{#Binaries}\{#Maintenance}"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "{#Licenses}\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs
-Source: "{#BuildTemplates}\cuhk-rank.txt"; DestDir: "{app}\templates\build"; Flags: ignoreversion
-Source: "{#BuildTemplates}\s2t-rules\STPhrasesMultiOverrideHK.json"; DestDir: "{app}\templates\build\s2t-rules"; Flags: ignoreversion
-Source: "{#BuildTemplates}\s2t-rules\uncommon-fonts.json"; DestDir: "{app}\templates\build\s2t-rules"; Flags: ignoreversion
-Source: "{#BuildTemplates}\s2t-rules\exclusions.json"; DestDir: "{app}\templates\build\s2t-rules"; Flags: ignoreversion
+Source: "{#BuildTemplates}\cuhk-rank.txt"; DestDir: "{tmp}\oxide-seed\build"; Flags: deleteafterinstall
+Source: "{#BuildTemplates}\s2t-rules\STPhrasesMultiOverrideHK.json"; DestDir: "{tmp}\oxide-seed\build\s2t-rules"; Flags: deleteafterinstall
+Source: "{#BuildTemplates}\s2t-rules\uncommon-fonts.json"; DestDir: "{tmp}\oxide-seed\build\s2t-rules"; Flags: deleteafterinstall
+Source: "{#BuildTemplates}\s2t-rules\exclusions.json"; DestDir: "{tmp}\oxide-seed\build\s2t-rules"; Flags: deleteafterinstall
 Source: "{tmp}\texgyretermes-regular.otf"; DestDir: "{autofonts}"; FontInstall: "TeXGyreTermes-Regular (OpenType)"; Flags: external skipifsourcedoesntexist onlyifdoesntexist uninsneveruninstall fontisnttruetype; Check: InstallTermes
 Source: "{tmp}\TW-Kai.ttf"; DestDir: "{autofonts}"; FontInstall: "全字庫正楷體"; Flags: external skipifsourcedoesntexist onlyifdoesntexist uninsneveruninstall; Check: InstallKai
 
@@ -295,12 +295,12 @@ begin
       SuppressibleMsgBox(InstallError, mbError, MB_OK, IDOK);
       exit;
     end;
-    InitArgs := '--initialize ' + SelectedUpdates;
+    InitArgs := '--initialize ' + SelectedUpdates + ' "' + ExpandConstant('{tmp}\oxide-seed') + '"';
     if (not WizardSilent) and (not Upgrade) and DataPage.Values[0] then
       InitArgs := InitArgs + ' --select-data';
     if not ExecAsOriginalUser(Exe, InitArgs, ExpandConstant('{app}'), SW_HIDE,
       ewWaitUntilTerminated, Code) or (Code <> 0) then
-        SuppressibleMsgBox('未能初始化目前登入者的資料。下次以一般權限登入時會再試。', mbInformation, MB_OK, IDOK);
+        SuppressibleMsgBox('未能初始化目前登入者的資料。請以平常使用輸入法的帳戶重新執行安裝程式。', mbInformation, MB_OK, IDOK);
     if not ExecAsOriginalUser(Exe, '--session',
       ExpandConstant('{app}'), SW_HIDE, ewNoWait, Code) then
       Log('字庫服務會在下一次登入時啟動。');

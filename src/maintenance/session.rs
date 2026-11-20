@@ -21,7 +21,7 @@ pub(super) fn run(root: &Path) -> Result<(), String> {
     let Some(_lock) = windows::Lock::acquire("Session")? else {
         return Ok(());
     };
-    initialise(root, data::DEFAULT_POLICY, false, false)?;
+    initialise(root, data::DEFAULT_POLICY, false, None)?;
     let directory = project_files::user_data(root)?.join("setting");
     if broker::check(None).is_err() {
         broker_command(root)

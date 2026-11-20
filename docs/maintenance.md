@@ -23,7 +23,7 @@ pwsh -NoProfile -File .\scripts\build-release.ps1 -Offline
 pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline
 ~~~
 
-第二個命令將四個發行元件、授權及 `assets/templates/build/` 的四個重建來源檔封裝成 `OxideIme-Setup.exe`。重建來源以實體檔安裝到 `C:\Program Files\OxideIME\templates\build\`，初次初始化或從舊版升級時補到使用者的 `data/dictionaries/build/`。Maintenance 更新字庫時，讀取使用者目錄的副本並比對 `.initialized`。其餘公用字庫初始範本仍由 Maintenance 內嵌。
+第二個命令將四個發行元件、授權及 `assets/templates/build/` 的四個重建來源檔封裝成 `OxideIme-Setup.exe`。安裝期間會將重建來源解壓至暫存目錄，初次初始化或從舊版升級時補到登入者的 `data/dictionaries/build/`。其他 Windows 帳戶可各自執行安裝程式取得這些來源。Maintenance 更新字庫時，讀取使用者目錄的副本並比對 `.initialized`。其餘公用字庫初始範本仍由 Maintenance 內嵌。
 
 ## 重建字庫範本
 
@@ -31,7 +31,7 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline
 - 粵拼用 Maintenance 的 `--rebuild-jyutping <char.csv> <jyut6ping3.words.dict.yaml> <新輸出檔案>`。用同一批來源執行 `Documents/tools` 中的 CSV 轉換及補音工具，核對兩份輸出，再替換範本。使用者更新會下載 CanCLID 原始字音與 Rime Cantonese 詞庫，再執行同一套重建流程。
 - 同文堂的詞組表使用 `Documents/tongwentang/tools/dictionary.py build --output <work/新輸出檔案>`，從 OpenCC 詞組來源重建。可用該工具的 `check --dictionary <範本路徑>` 驗證。手改過的單字表與自訂 JSON 使用同文堂原檔。定期更新會以 OpenCC 官方 `STPhrases.txt` 和 `data/dictionaries/build/s2t-rules/` 的同文堂規則重建詞組。同文堂的指定選詞優先。其餘詞組如有兩個候選，採用 OpenCC 第一個候選，再套用同文堂的字形規則。三個或更多候選仍需在 `STPhrasesMultiOverrideHK.json` 指定選詞。這組更新僅發佈詞組 JSON。
 - 繁轉簡兩份 OpenCC TXT 及常用字排名可各按原有公用資料更新管道另行更新。常用字更新讀取 `data/dictionaries/build/cuhk-rank.txt`。發佈前確認範本是公用版本，並同步核對 `licenses/`。
-- 開發用的原始資料與設定可在隔離目錄以 `--initialize` 重新建立。正式安裝在使用者資料目錄的 `.initialized` 保存 SHA-256。更新只替換符合基準的檔案。
+- 正式安裝在使用者資料目錄的 `.initialized` 保存 SHA-256。更新只替換符合基準的檔案。安裝程式以 `--initialize <更新選項> <暫存範本目錄>` 交給 Maintenance 設定登入者的資料。
 
 ## PowerShell 腳本
 

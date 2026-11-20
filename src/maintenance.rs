@@ -38,15 +38,15 @@ pub(super) fn run() -> Result<(), String> {
             require_normal_user()?;
             crate::update::stage_cangjie(Path::new(folder))
         }
-        [command, updates] | [command, updates, _] if command == "--initialize" => {
+        [command, updates, templates, rest @ ..] if command == "--initialize" => {
             require_normal_user()?;
             let updates = updates.to_str().ok_or("無效的公用資料選項")?;
-            let choose = match args.get(2) {
-                None => false,
-                Some(option) if option == "--select-data" => true,
+            let choose = match rest {
+                [] => false,
+                [option] if option == "--select-data" => true,
                 _ => return Err("無效的初始化參數".into()),
             };
-            initialise(&root, updates, choose, true)
+            initialise(&root, updates, choose, Some(Path::new(templates)))
         }
         [command] if command == "--release-profile" => change_input_profile(false),
         [command] if command == "--activate-profile" => change_input_profile(true),
@@ -92,7 +92,12 @@ fn require_normal_user() -> Result<(), String> {
     }
 }
 
-fn initialise(root: &Path, updates: &str, choose: bool, notify: bool) -> Result<(), String> {
+fn initialise(
+    root: &Path,
+    updates: &str,
+    choose: bool,
+    templates: Option<&Path>,
+) -> Result<(), String> {
     if !project_files::installed(root) {
         return Err("初始化需要正式安裝版".into());
     }
@@ -116,10 +121,10 @@ fn initialise(root: &Path, updates: &str, choose: bool, notify: bool) -> Result<
     let notices = data::initialise(
         directory,
         &project_files::user_root()?.join("docs"),
-        &project_files::templates(root),
+        templates,
         updates,
     )?;
-    if notify && !notices.is_empty() {
+    if templates.is_some() && !notices.is_empty() {
         windows::warning_dialog(&format!(
             "已保留資料目錄中修改過嘅檔案：\n{}",
             notices.join("、")

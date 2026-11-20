@@ -106,7 +106,7 @@ fn initial_baseline() -> Result<Baseline, String> {
 
 pub(crate) fn register_build_sources(
     data: &Path,
-    templates: &Path,
+    templates: Option<&Path>,
     fresh: bool,
     seed: impl Fn(&Path, &[u8]) -> Result<(), String>,
 ) -> Result<Vec<String>, String> {
@@ -114,6 +114,10 @@ pub(crate) fn register_build_sources(
         initial_baseline()?
     } else {
         Baseline::read(data)?
+    };
+    let Some(templates) = templates else {
+        baseline.write(data)?;
+        return Ok(Vec::new());
     };
     if BUILD_TEMPLATES
         .iter()
