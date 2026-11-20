@@ -239,8 +239,6 @@ unsafe fn complete_key(
     let returned_to_cangjie = previous.reverse.is_some() && reverse.is_none() && !next.ascii_mode;
     let new_ascii = next.ascii_mode;
     let new_simplification = next.simplification;
-    let sandbox_hint =
-        next.is_sandboxed() && !(*service).sandbox_hint_shown && matches!(key, Key::Letter(_));
     (*service).session = Some(next);
     if previous.ascii != new_ascii {
         (*service).language_bar.set_ascii(new_ascii);
@@ -264,9 +262,6 @@ unsafe fn complete_key(
         } else {
             "模糊拼音"
         })
-    } else if sandbox_hint {
-        (*service).sandbox_hint_shown = true;
-        Some("沙盒應用")
     } else {
         None
     };

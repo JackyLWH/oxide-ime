@@ -1,16 +1,9 @@
-# 由維護程式提供的 WinForms 視窗。使用者選項及路徑以資料傳入。
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
+# 維護程式的公用操作。共用 WinForms 設定由 dialog-support.ps1 提供。
 $exe = $env:OXIDE_IME_EXE
 $root = $env:OXIDE_IME_ROOT
-$data = $env:OXIDE_IME_DATA
-$setting = Join-Path $data 'setting'
 $policy = Join-Path $setting 'update-policy.txt'
 $interval = Join-Path $setting 'update-interval.txt'
 $programs = Join-Path $setting 'restart-programs.json'
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-$principal = [Security.Principal.WindowsPrincipal]::new($identity)
-$elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $groups = [ordered]@{
     opencc = 'OpenCC 繁轉簡字詞表'
     s2t = 'OpenCC／同文堂 簡轉繁詞組表'
@@ -24,62 +17,6 @@ $days = [ordered]@{
     '14' = '每 14 天'
     '30' = '每 30 天'
     '0' = '只手動檢查'
-}
-
-function New-Dialog([string]$Title, [int]$Width, [int]$Height) {
-    $form = [Windows.Forms.Form]::new()
-    $form.Text = $Title
-    $form.TopMost = $true
-    $form.StartPosition = 'CenterScreen'
-    $form.FormBorderStyle = 'FixedDialog'
-    $form.MaximizeBox = $false
-    $form.MinimizeBox = $false
-    $form.Font = [Drawing.Font]::new('Microsoft JhengHei UI', 10)
-    $form.ClientSize = [Drawing.Size]::new($Width, $Height)
-    $form.AutoScaleMode = 'Dpi'
-    $form
-}
-
-function New-Button([string]$Text, [int]$X, [int]$Y, [int]$Width = 82) {
-    $button = [Windows.Forms.Button]::new()
-    $button.Text = $Text
-    $button.SetBounds($X, $Y, $Width, 30)
-    $button
-}
-
-function New-DialogOwner {
-    $owner = New-Dialog 'Oxide IME' 1 1
-    $owner.ShowInTaskbar = $false
-    $owner.Opacity = 0
-    $owner.Show()
-    $owner.Activate()
-    $owner
-}
-
-function Show-Result([string]$Message, [switch]$ErrorIcon, [switch]$Confirm) {
-    $owner = New-DialogOwner
-    try {
-        if ($Confirm) {
-            return [Windows.Forms.MessageBox]::Show($owner, $Message, 'Oxide IME', 'YesNo', 'Warning', 'Button2') -eq 'Yes'
-        }
-        $icon = if ($ErrorIcon) { 'Error' } else { 'Information' }
-        [void][Windows.Forms.MessageBox]::Show($owner, $Message, 'Oxide IME', 'OK', $icon)
-    } finally { $owner.Dispose() }
-}
-
-function Require-User {
-    if ($elevated) { throw '請從一般權限的應用程式修改使用者資料。' }
-}
-
-function Save-Setting([string]$Path, [string]$Value) {
-    Require-User
-    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path))
-    $temporary = $Path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
-    try {
-        [IO.File]::WriteAllText($temporary, $Value, [Text.UTF8Encoding]::new($false))
-        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temporary, $Path, [System.Management.Automation.Language.NullString]::Value) }
-        else { [IO.File]::Move($temporary, $Path) }
-    } finally { [IO.File]::Delete($temporary) }
 }
 
 function Selected-Updates {

@@ -17,5 +17,7 @@ serde_json = "1.0.154"
 yaml-rust2 = "0.10"
 
 [features]
+# 僅供自用安裝包啟用 Discord 設定及通知。
+private-discord = []
 # 僅供隔離整合測試，正式發行絕不啟用。
 integration-fixtures = []

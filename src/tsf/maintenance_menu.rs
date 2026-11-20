@@ -16,12 +16,14 @@ const fn item(label: &'static str, action: &'static str) -> Option<Item> {
     Some(Item { label, action })
 }
 
-const ITEMS: [Option<Item>; 14] = [
+const ITEMS: &[Option<Item>] = &[
     item("開啟資料目錄", "OpenData"),
     item("開啟程式目錄", "OpenProgram"),
     None,
     item("檢查詞庫更新", "CheckUpdates"),
     item("定期更新設定…", "UpdateSettings"),
+    #[cfg(feature = "private-discord")]
+    item("輸入 Discord Webhook 網址…", "DiscordSettings"),
     None,
     item("重新啟動輸入法", "Restart"),
     item("指定程式重啟設定…", "RestartSettings"),

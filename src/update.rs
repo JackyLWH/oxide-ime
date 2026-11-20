@@ -1,4 +1,5 @@
 //! 由維護程序以登入者權限同步已選擇的公開來源。
+#[cfg(feature = "private-discord")]
 mod discord;
 mod files;
 mod jyutping;
@@ -184,16 +185,23 @@ fn s2t(update: &Update<'_>) -> Result<String, Failure> {
         &[(public_data::S2T_PHRASES, build.json.as_bytes())],
         &inputs,
     )?;
-    let mut report = status(changed, &source.sha);
-    let notice = discord::notify_s2t(update.setting, &update.source.curl, &build.choices);
-    match notice {
-        Ok(Some(count)) => report.push_str(&format!("。已向 Discord 通知 {count} 個雙候選詞組")),
-        Ok(None) => (),
-        Err(error) => {
-            diagnostics::event(Level::Warning, "update", "s2t_discord_notify_failed", &[]);
-            report.push_str(&format!("。Discord 通知未完成（{error}）"));
+    let report = status(changed, &source.sha);
+    #[cfg(feature = "private-discord")]
+    let report = {
+        let mut report = report;
+        let notice = discord::notify_s2t(update.setting, &update.source.curl, &build.choices);
+        match notice {
+            Ok(Some(count)) => {
+                report.push_str(&format!("。已向 Discord 通知 {count} 個雙候選詞組"))
+            }
+            Ok(None) => (),
+            Err(error) => {
+                diagnostics::event(Level::Warning, "update", "s2t_discord_notify_failed", &[]);
+                report.push_str(&format!("。Discord 通知未完成（{error}）"));
+            }
         }
-    }
+        report
+    };
     Ok(report)
 }
 
