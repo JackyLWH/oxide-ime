@@ -224,6 +224,7 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
         snapshot_checked = False
         offline_checked = False
         restarted = False
+        stale_checked = False
         clipboard_checked = False
         shared_checked = False
         sent = set()
@@ -289,6 +290,22 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
                 if not kernel.WriteFile(input_write, data, 10, c.byref(written), None) or written.value != 10:
                     raise c.WinError(c.get_last_error())
                 restarted = True
+            if not stale_checked and b"READY_STALE" in output:
+                server_ref[0].terminate()
+                server_ref[0].wait(timeout=5)
+                server_ref[0] = subprocess.Popen([str(broker)], creationflags=subprocess.CREATE_NO_WINDOW, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                for _ in range(20):
+                    probe = subprocess.run([str(broker), "--check", str(server_ref[0].pid)], timeout=5)
+                    if probe.returncode == 0:
+                        break
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError("重啟後未能核對新字庫服務身分")
+                reply = b"stale\n"
+                written = w.DWORD()
+                if not kernel.WriteFile(input_write, c.create_string_buffer(reply), len(reply), c.byref(written), None):
+                    raise c.WinError(c.get_last_error())
+                stale_checked = True
             if restarted and not clipboard_checked and b"READY_CLIPBOARD" in output:
                 set_permission(broker, "--test-allow", sid_text(kernel, sid))
                 reply = b"clipboard\n"
@@ -362,7 +379,8 @@ def main():
             for name in ("appcontainer_tsf_child.py", "tsf_real_store_test.py"):
                 shutil.copy2(ROOT / "tests" / name, tests / name)
             test_dll = outputs / "rust_ime_sandbox_fixture.dll"
-            broker = outputs / "rust-ime-broker.exe"
+            version = (ROOT / "release-version.txt").read_text(encoding="utf-8").strip()
+            broker = outputs / f"oxide_ime_broker_{version}.exe"
             shutil.copy2(dll, test_dll)
             desktop_dll = test_dll
             if args.desktop_dll:

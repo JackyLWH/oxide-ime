@@ -283,6 +283,12 @@ fn win32_result(status: u32) -> io::Result<()> {
 }
 
 fn stop_owned(bin: &Path) -> Result<(), String> {
+    // 先停止可能啟動 Broker 的維護程序，再重新取得程序清單。
+    stop_binary(bin, Binary::Maintenance)?;
+    stop_binary(bin, Binary::Broker)
+}
+
+fn stop_binary(bin: &Path, binary: Binary) -> Result<(), String> {
     let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if raw == INVALID_HANDLE_VALUE {
         return Err(format!(
@@ -305,33 +311,27 @@ fn stop_owned(bin: &Path) -> Result<(), String> {
                 .next()
                 .unwrap_or(&[]),
         );
-        if entry.th32ProcessID != std::process::id() {
-            if let Some(binary) = [Binary::Broker, Binary::Maintenance]
-                .into_iter()
-                .find(|binary| binary.matches(Path::new(&name)))
-            {
-                let raw = unsafe {
-                    OpenProcess(
-                        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE,
-                        0,
-                        entry.th32ProcessID,
+        if entry.th32ProcessID != std::process::id() && binary.matches(Path::new(&name)) {
+            let raw = unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE,
+                    0,
+                    entry.th32ProcessID,
+                )
+            };
+            if !raw.is_null() {
+                let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+                let handle = process.as_raw_handle();
+                let mut length = image.len() as u32;
+                if unsafe { QueryFullProcessImageNameW(handle, 0, image.as_mut_ptr(), &mut length) }
+                    != 0
+                    && owned(
+                        bin,
+                        Path::new(&OsString::from_wide(&image[..length as usize])),
+                        binary,
                     )
-                };
-                if !raw.is_null() {
-                    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
-                    let handle = process.as_raw_handle();
-                    let mut length = image.len() as u32;
-                    if unsafe {
-                        QueryFullProcessImageNameW(handle, 0, image.as_mut_ptr(), &mut length)
-                    } != 0
-                        && owned(
-                            bin,
-                            Path::new(&OsString::from_wide(&image[..length as usize])),
-                            binary,
-                        )
-                    {
-                        stop_process(handle)?;
-                    }
+                {
+                    stop_process(handle)?;
                 }
             }
         }

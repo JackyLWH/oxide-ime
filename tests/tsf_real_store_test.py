@@ -3,6 +3,7 @@ import ctypes as c
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -272,7 +273,8 @@ class MemoryTextStore:
         self.defer_write_once = False
         self.deferred_lock = 0
         self.fail_write_once = False
-        self.fail_nonempty_write_once = False
+        self.reject_next_insert = False
+        self.selection_after_write = None
         self.callbacks = []
         methods = [
             (HR, [c.POINTER(Guid), PPTR], self.query),
@@ -351,19 +353,34 @@ class MemoryTextStore:
             self.deferred_lock = flags & ~1  # 宿主稍後再以非同步鎖通知 TSF。
             session[0] = 0x00040300  # TS_S_ASYNC
             return c.c_int32(0x8000ffff).value  # E_UNEXPECTED
+        if self.deferred_lock and flags & 7 == 6:
+            session[0] = 0x00040300
+            return S_OK
         if self.fail_lock_once:
             self.fail_lock_once = False
             session[0] = E_FAIL
             return S_OK
         self.locked = flags
         self.lock_id += 1
+        before_write = self.write_count
         session[0] = call(self.sink, 8, [DWORD], flags)
         self.locked = 0
         if getattr(self, "rewind_to", None) is not None:
             self.start = self.end = self.rewind_to
             self.rewind_to = None
             checked("Host updates caret after lock", call(self.sink, 4, []))
+        if self.selection_after_write is not None and self.write_count > before_write:
+            self.start, self.end = self.selection_after_write
+            self.selection_after_write = None
+            checked("Host changes selection after lock", call(self.sink, 4, []))
         return S_OK
+
+    def grant_deferred_write(self):
+        flags, self.deferred_lock = self.deferred_lock, 0
+        if not flags:
+            raise RuntimeError("沒有等待中的寫入鎖")
+        result = HR()
+        checked("Host grants deferred write lock", self.request_lock(None, flags, c.pointer(result)))
 
     def status(self, this, result):
         result[0] = Status(0, 0x8 | 0x80)
@@ -416,12 +433,9 @@ class MemoryTextStore:
         if change:
             change[0] = Change(start, end, start + len(chars))
 
-    def reject_write(self, count):
+    def reject_write(self):
         if self.fail_write_once:
             self.fail_write_once = False
-            return True
-        if count and self.fail_nonempty_write_once:
-            self.fail_nonempty_write_once = False
             return True
         return False
 
@@ -434,15 +448,19 @@ class MemoryTextStore:
                 writes[1][1] == units and writes[0][0] != writes[1][0])
 
     def set_text(self, this, flags, start, end, text, count, change):
-        if self.reject_write(count):
+        if self.reject_write():
             return E_FAIL
         self.replace(start, end, text, count, change)
         return S_OK
 
     def insert_text(self, this, flags, text, count, start_out, end_out, change):
         start, end = self.start, self.end
-        if not flags & 0x2 and self.reject_write(count):
-            return E_FAIL
+        if not flags & 0x2:
+            if self.reject_next_insert:
+                self.reject_next_insert = False
+                return E_FAIL
+            if self.reject_write():
+                return E_FAIL
         if start_out:
             start_out[0] = start
         if end_out:
@@ -579,7 +597,7 @@ def release_dll():
 def main():
     dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else release_dll()).resolve()
     version = re.fullmatch(r"(?:rust|oxide)_ime_stage(\d+)(?:_x86)?\.dll", dll_path.name.lower())
-    formal = re.fullmatch(r"oxide_ime_v\d+\.\d+(?:\.\d+)?(?:_x86)?\.dll", dll_path.name.lower())
+    formal = re.fullmatch(r"oxide_ime_v(\d+)\.\d+(?:\.\d+)?(?:_x86)?\.dll", dll_path.name.lower())
     completion = "時" if formal else "昌"
     moon_completion = "同" if formal else "㸓"
     # 正式版涵蓋各開發階段已交付的功能。保留舊版作回歸對照。
@@ -679,6 +697,35 @@ def main():
     toggle()
     if mode_button and mode_text() != "中":
         raise RuntimeError("Shift 後輸入模式未同步更新")
+    if formal:
+        # 非同步寫入還未獲准時，後續按鍵已由輸入法接管。
+        store.defer_write_once = True
+        press(0x41)
+        press(0x42)
+        store.grant_deferred_write()
+        press(0x20)
+        if store.content() != "明":
+            raise RuntimeError(f"非同步組字的按鍵順序不正確：{store.content()!r}")
+        store.text.clear()
+        store.start = store.end = 0
+        checked("Reset the synthetic document", call(store.sink, 4, []))
+
+        store.defer_write_once = True
+        press(0x41)
+        press(0x42)
+        store.fail_write_once = True
+        store.grant_deferred_write()
+        if store.content() or store.fail_write_once:
+            raise RuntimeError("未能安全取消遭宿主拒絕的組字")
+
+        store.defer_write_once = True
+        press(0x41)
+        for _ in range(65):
+            press(0x42)
+        store.grant_deferred_write()
+        if store.content():
+            raise RuntimeError("佇列已取消，不應再寫入等候中的組字")
+        print("PASS: 非同步組字維持順序，寫入遭拒或佇列滿載後可安全取消。", flush=True)
     # 拿不到編輯鎖時不得吞掉按鍵，也不能留下半成品組字。
     store.fail_lock_once = True
     if key_event(4, 0x41) != 1 or key_event(6, 0x41) != 0 or store.content():
@@ -862,18 +909,40 @@ def main():
     if surrogate is not None:
         full_text = store.content()
         if stage >= 36:
-            store.start, store.end = surrogate, surrogate + 2
-            checked("OnSelectionChange", call(store.sink, 4, []))
-            for letter in long_code:
-                press(ord(letter.upper()))
-            for _ in range(index // 2):
-                press(0x27)
-                press(0x27)
-            store.fail_nonempty_write_once = True
+            def select_multiline_candidate():
+                store.start, store.end = surrogate, surrogate + 2
+                checked("Select the original supplementary character", call(store.sink, 4, []))
+                for letter in long_code:
+                    press(ord(letter.upper()))
+                for _ in range(index // 2):
+                    press(0x27)
+                    press(0x27)
+
+            select_multiline_candidate()
+            store.reject_next_insert = True
             press(0x31 + index % 2)
-            if store.content() != full_text or store.fail_nonempty_write_once:
-                raise RuntimeError("多行提交失敗後未完整還原原先選取的非 BMP 字元")
-            print("PASS: 多行提交被拒絕時，還原原有 UTF-16 並吸收選字鍵。", flush=True)
+            if store.content() != full_text or store.reject_next_insert:
+                raise RuntimeError("多行插入被拒絕時，原選取文字應保持原位")
+
+            if formal:
+                select_multiline_candidate()
+                store.selection_after_write = (0, 1)
+                writes = store.write_count
+                press(0x31 + index % 2)
+                if (store.content() != full_text or (store.start, store.end) != (0, 1)
+                        or store.write_count != writes + 1):
+                    raise RuntimeError("宿主改變選取後，多行上屏不應改寫新選取")
+
+                original_units = store.text[:]
+                select_multiline_candidate()
+                press(0x31 + index % 2)
+                expected_units = [part[0] for part in struct.iter_unpack("<H", expected.encode("utf-16-le"))]
+                if (store.text != original_units[:surrogate] + expected_units + original_units[surrogate + 2:]
+                        or (store.start, store.end) != (surrogate + len(expected_units),) * 2):
+                    raise RuntimeError("多行上屏應完整取代原選取文字並將游標停於插入末端")
+                store.text = original_units
+                checked("Restore isolated test document", call(store.sink, 4, []))
+            print("PASS: 多行上屏保留拒絕前的原文與宿主的新選取，正常上屏可取代原選取。", flush=True)
         store.start, store.end = surrogate, surrogate + 2
         checked("OnSelectionChange", call(store.sink, 4, []))
         press(0x41)

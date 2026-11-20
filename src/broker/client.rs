@@ -2,7 +2,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::pipe::{client_pipe_name, open_client, pipe_name, read_all, server_process, write_all};
+use super::identity;
+use super::pipe::{client_pipe_name, open_client, pipe_name, read_all, write_all};
 use super::protocol::{
     decode_response, decode_single, read_u32, Operation, MAGIC, MAX_BODY, MAX_PREFIX, TIMEOUT,
 };
@@ -81,7 +82,9 @@ fn exchange(
         };
     *phase = 1;
     let pipe = open_client(name, deadline)?;
-    let responding_pid = expected_pid.map(|_| server_process(&pipe)).transpose()?;
+    *phase = 5;
+    // 核對 Windows 回報的程序身分後才傳送編碼或剪貼簿內容。
+    let _peer = identity::verify_server(&pipe, expected_pid)?;
     let extended = clipboard && payload.len() > u16::MAX as usize;
     let mut request = Vec::with_capacity(12 + payload.len());
     request.extend_from_slice(MAGIC);
@@ -108,9 +111,6 @@ fn exchange(
     let mut body = vec![0; length];
     *phase = 4;
     read_all(&pipe, &mut body, deadline)?;
-    if responding_pid != expected_pid {
-        return Err("命名管道尚未由新字庫服務接手".into());
-    }
     Ok((count, body))
 }
 

@@ -60,6 +60,8 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline -PrivateDiscord
 
 正式安裝和維護使用 Rust 與 Windows API。正式程式以系統的 `regsvr32.exe` 載入兩種位元架構的 TSF DLL，並以 `wevtutil.exe` 註冊事件資訊清單，或從一般權限視窗提升權限管理事件通道。PowerShell 腳本保留在開發目錄。
 
+正式版的登入維護程序會在字庫程序退出後重啟字庫服務。連線時用 Windows 回報的程序身分驗證其工作階段及程式位置。執行開發登錄時，請使用可信且權限受控的專案目錄。只需測試輸入流程時，可用下列隔離宿主測試。
+
 ## 驗證
 
 ~~~powershell

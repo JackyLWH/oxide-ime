@@ -344,6 +344,7 @@ pub(crate) fn set_test_permission(sid: &str, enabled: bool) -> Result<(), String
 
 pub(crate) fn serve(replace: bool) -> Result<(), String> {
     let root = project_files::executable_root()?;
+    super::identity::allow_process_query()?;
     let name = pipe_name(&root)?;
     let security = make_security()?;
     if replace {

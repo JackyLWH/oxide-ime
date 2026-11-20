@@ -9,6 +9,7 @@ use crate::commands::{self, Command, CommandProvider};
 use crate::dictionary::{Dictionaries, Dictionary, DictionaryMatch};
 use crate::punctuation::{self, Mapping};
 use std::sync::Arc;
+use unicode_segmentation::UnicodeSegmentation;
 
 pub(crate) const PAGE_SIZE: usize = 2;
 const PREVIEW_LIMIT: usize = 20;
@@ -19,15 +20,15 @@ const RADICALS: [char; 26] = [
 
 /// 候選框只取得縮略文字；實際提交仍使用未截斷的字串。
 pub(crate) fn preview(text: &str) -> String {
-    let mut chars = text.chars();
+    let mut graphemes = text.graphemes(true);
     let mut result = String::new();
-    for ch in chars.by_ref().take(PREVIEW_LIMIT) {
-        result.push(match ch {
-            '\n' | '\r' => '↵',
-            _ => ch,
+    for grapheme in graphemes.by_ref().take(PREVIEW_LIMIT) {
+        result.push_str(match grapheme {
+            "\n" | "\r" | "\r\n" => "↵",
+            _ => grapheme,
         });
     }
-    if chars.next().is_some() {
+    if graphemes.next().is_some() {
         result.push('…');
     }
     result
@@ -56,15 +57,15 @@ pub(crate) enum Key {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Edit {
     None,
+    CandidatesRefreshed,
     Inspect,
     Preedit(String),
     Commit(String),
     CommitCandidate(String),
     /// TSF 在獨立編輯工作階段結束預編輯，供下一個工作階段插入多行文字。
     PrepareMultiline,
+    InsertMultiline(String),
     ConfirmMultilineCaret,
-    /// 多行提交失敗時，以宿主原有的 UTF-16 還原組字前的選取內容。
-    RestoreSelection(Arc<[u16]>),
     Insert(String),
     Cancel,
     CancelExternal,
@@ -390,7 +391,8 @@ impl Session {
     fn shows_lookup_message(&self) -> bool {
         self.current_count() == 0
             && self.is_composing()
-            && (self.raw.len() <= 6
+            && (self.lookup_failed
+                || self.raw.len() <= 6
                 || self.homophone_anchor().is_some()
                 || self.reverse_exact.is_some())
     }
@@ -497,6 +499,9 @@ impl Session {
             Key::Letter(ch) => {
                 if self.ascii_mode {
                     return self.insert_symbol(ch);
+                }
+                if self.raw.len() >= crate::dictionary::MAX_CODE_LEN {
+                    return Outcome::handled(Edit::None);
                 }
                 if self.reverse_exact.is_none() {
                     self.advance_homophone(ch);
@@ -642,9 +647,13 @@ impl Session {
                 } => match crate::broker::resolve(*snapshot, *index) {
                     Ok(selected) => text.push_str(&selected),
                     Err(_) => {
-                        self.matches = Arc::default();
-                        self.lookup_failed = true;
-                        return Outcome::handled(Edit::None);
+                        // 由使用者確認重新取得的候選再選一次。
+                        self.refresh();
+                        return Outcome::handled(if self.lookup_failed {
+                            Edit::None
+                        } else {
+                            Edit::CandidatesRefreshed
+                        });
                     }
                 },
             }

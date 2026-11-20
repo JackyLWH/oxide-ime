@@ -1,6 +1,7 @@
 //! 由按鍵決定組字狀態、編輯鎖重試及共用模式。
 use std::collections::VecDeque;
 use std::ptr;
+use std::time::{Duration, Instant};
 
 use super::super::{
     ffi::{ComPtr, HResult, Raw, Rect},
@@ -21,7 +22,12 @@ use crate::engine::{Edit, Key, Session};
 use crate::win32::{GetFocus, GetForegroundWindow};
 
 pub(super) const DISMISS_MENU: usize = 1;
+pub(super) const CANDIDATES_REFRESHED: &str = "候選已更新，請再選一次";
 const REPLAY_KEYS: usize = 2;
+const PREEDIT_CANCELLED: usize = 3;
+const MAX_DEFERRED_KEYS: usize = 64;
+const MODE_REFRESH: Duration = Duration::from_millis(25);
+const MODE_RETRY: Duration = Duration::from_millis(150);
 
 pub(super) struct DeferredInput {
     id: u32,
@@ -94,13 +100,14 @@ pub(super) unsafe fn perform_key(service: *mut TextService, context: Raw, key: K
             break;
         } else if pending.transition.is_some() {
             // 組字寫入排隊時，保留同一文件後續的選字或按鍵順序。
-            if pending.keys.len() < 64 {
+            if pending.keys.len() < MAX_DEFERRED_KEYS {
                 pending.keys.push_back(key);
                 return true;
             }
-            (*service).deferred.take();
+            let pending = (*service).deferred.take().expect("組字尚在等候");
+            notice_preedit_cancelled(service, &pending);
             diagnostics::event(Level::Warning, "edit", "preedit_queue_full", &[]);
-            break;
+            return true;
         } else {
             let id = pending.id;
             replay_keys(service, id);
@@ -146,11 +153,12 @@ pub(super) unsafe fn perform_key(service: *mut TextService, context: Raw, key: K
     if !outcome.handled {
         return false;
     }
+    let refreshed = outcome.edit == Edit::CandidatesRefreshed;
     let anchor = match outcome.edit {
         Edit::None if next.menu_open && !context.is_null() => {
             request_edit(service, context, Edit::Inspect).flatten()
         }
-        Edit::None => None,
+        Edit::None | Edit::CandidatesRefreshed => None,
         _ if context.is_null() => return false,
         preedit @ Edit::Preedit(_) => {
             let focus_epoch = (*service).focus_epoch;
@@ -187,6 +195,9 @@ pub(super) unsafe fn perform_key(service: *mut TextService, context: Raw, key: K
         }
     };
     complete_key(service, context, key, next, previous, anchor, true);
+    if refreshed {
+        show_mode_toast(service, CANDIDATES_REFRESHED, anchor, context);
+    }
     true
 }
 
@@ -295,8 +306,22 @@ pub(super) unsafe fn window_event(owner: Raw, kind: usize, token: isize) {
             cancel_pending(service);
         }
         REPLAY_KEYS => replay_keys(service, token as u32),
+        PREEDIT_CANCELLED if token as u32 == (*service).focus_epoch => {
+            let context = (*service).composition.context();
+            show_mode_toast(service, "輸入已取消", None, context);
+        }
         _ => {}
     }
+}
+
+unsafe fn notice_preedit_cancelled(service: *mut TextService, pending: &DeferredInput) {
+    if pending.has_focus(service) && (*service).window.ensure_window() {
+        // 回呼有時仍持有編輯鎖，待離開回呼後才顯示提示。
+        (*service)
+            .window
+            .post_event(PREEDIT_CANCELLED, pending.focus_epoch as isize);
+    }
+    update_mouse_watch(service);
 }
 
 unsafe fn replay_keys(service: *mut TextService, id: u32) {
@@ -327,8 +352,8 @@ pub(super) unsafe fn discard_pending_preedit(service: *mut TextService, id: u32)
         .as_ref()
         .is_some_and(|pending| id == pending.id && pending.transition.is_some())
     {
-        (*service).deferred.take();
-        update_mouse_watch(service);
+        let pending = (*service).deferred.take().expect("已檢查等候中的組字");
+        notice_preedit_cancelled(service, &pending);
         true
     } else {
         false
@@ -355,7 +380,7 @@ pub(super) unsafe fn finish_pending_preedit(
             }
         }
     } else {
-        update_mouse_watch(service);
+        notice_preedit_cancelled(service, &pending);
     }
 }
 
@@ -365,9 +390,14 @@ pub(super) unsafe fn synchronize_modes(service: *mut TextService) -> bool {
     };
     // 已顯示的候選跟組字保留一組模式。新焦點及下一次組字採用共用狀態。
     if !session.is_composing() {
-        if let Ok(modes) = broker::modes(ModeAction::Read) {
-            session.set_modes(modes);
-        }
+        let delay = match broker::modes(ModeAction::Read) {
+            Ok(modes) => {
+                session.set_modes(modes);
+                MODE_REFRESH
+            }
+            Err(_) => MODE_RETRY,
+        };
+        (*service).next_mode_check = Some(Instant::now() + delay);
     }
     let ascii = session.ascii_mode;
     (*service).language_bar.set_ascii(ascii);
@@ -381,7 +411,13 @@ pub(super) unsafe fn observe_key_down(service: *mut TextService, key: usize) -> 
         return None;
     }
     (*service).shift_pending = false;
-    synchronize_modes(service);
+    // 多數宿主先試探再執行同一個按鍵，兩個回呼共用剛取得的狀態。
+    if (*service)
+        .next_mode_check
+        .is_none_or(|next| Instant::now() >= next)
+    {
+        synchronize_modes(service);
+    }
     let session = session_for_keys(&*service)?;
     translate_key(
         key,

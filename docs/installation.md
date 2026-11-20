@@ -8,7 +8,8 @@
 
 | 路徑 | 內容 |
 | --- | --- |
-| `C:\Program Files\OxideIME\` | 兩個 TSF DLL、字庫服務、維護程式、第三方授權及 Inno Setup 解除安裝工具。 |
+| `C:\Program Files\OxideIME\bin\` | 兩個 TSF DLL、字庫服務及維護程式。 |
+| `C:\Program Files\OxideIME\` | `licenses/` 第三方授權及 Inno Setup 解除安裝工具。 |
 | `%LOCALAPPDATA%\OxideIME\data\` | 公用詞庫、個人詞條、模糊音、剪貼簿簡轉繁規則、更新設定和紀錄，以及日誌輸出位置。 |
 | `%LOCALAPPDATA%\OxideIME\docs\安裝及使用.md` | 安裝及使用說明。 |
 

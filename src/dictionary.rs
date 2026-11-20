@@ -3,7 +3,7 @@ mod store;
 
 use crate::commands::Command;
 use crate::diagnostics::{self, Level};
-use crate::public_data::{CANGJIE, CUSTOM};
+use crate::public_data::{CANGJIE, CUSTOM, MAX_BYTES};
 use crate::simplify::Converter;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -13,6 +13,7 @@ use std::sync::{Arc, OnceLock};
 pub(crate) use store::{Dictionaries, DictionaryStore};
 
 pub(crate) const DICTIONARY_FILES: [&str; 2] = [CANGJIE, CUSTOM];
+pub(crate) const MAX_CODE_LEN: usize = 256;
 
 #[derive(Debug)]
 struct Entry {
@@ -70,27 +71,37 @@ pub(crate) struct DictionaryMatch {
 }
 
 #[derive(Debug)]
+pub(crate) struct LoadError {
+    message: String,
+    retry: bool,
+}
+
+#[derive(Debug)]
 pub(crate) struct Dictionary {
     entries: Vec<Entry>,
     by_code: Vec<usize>,
 }
 
 impl Dictionary {
-    pub(crate) fn load(base: &Path, custom: Option<&Path>) -> Result<Self, String> {
+    pub(crate) fn load(base: &Path, custom: Option<&Path>) -> Result<Self, LoadError> {
         let mut tables = Vec::new();
         for (table, path) in std::iter::once(base).chain(custom).enumerate() {
-            let content = std::fs::read_to_string(path).map_err(|err| {
-                diagnostics::event(
-                    Level::Warning,
-                    "dictionary",
-                    "read_error",
-                    &[
-                        ("table", table as i64),
-                        ("win32", i64::from(err.raw_os_error().unwrap_or(0))),
-                    ],
-                );
-                format!("無法讀取 {}：{err}", path.display())
-            })?;
+            let content =
+                crate::project_files::read_text_bounded(path, MAX_BYTES).map_err(|err| {
+                    diagnostics::event(
+                        Level::Warning,
+                        "dictionary",
+                        "read_error",
+                        &[
+                            ("table", table as i64),
+                            ("win32", i64::from(err.raw_os_error().unwrap_or(0))),
+                        ],
+                    );
+                    LoadError {
+                        message: format!("無法讀取 {}：{err}", path.display()),
+                        retry: matches!(err.raw_os_error(), Some(32 | 33)), // 共享或鎖定衝突
+                    }
+                })?;
             tables.push((path.to_string_lossy(), content));
         }
         Self::parse(
@@ -98,6 +109,10 @@ impl Dictionary {
                 .iter()
                 .map(|(name, text)| (name.as_ref(), text.as_str())),
         )
+        .map_err(|message| LoadError {
+            message,
+            retry: false,
+        })
     }
 
     pub(crate) fn parse<'a>(
@@ -137,6 +152,9 @@ impl Dictionary {
             if !in_body {
                 invalid_row(table, 0, 3);
                 return Err(format!("{name} 缺少字庫表頭結束標記"));
+            }
+            if table == 0 && entries.is_empty() {
+                return Err(format!("{name} 沒有有效詞條"));
             }
         }
         Ok(Self::index(entries))

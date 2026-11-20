@@ -358,7 +358,8 @@ fn update_enabled_groups(root: &Path, notify: impl FnOnce(&str)) -> Result<Repor
         return Err("公用資料更新選項無效".into());
     }
     let _lock = exclusive(&setting)?;
-    files::recover(&data, &setting)?;
+    files::recover(&data, &setting)
+        .map_err(|error| format!("字庫更新已停止，未能完成復原：{error}"))?;
     let context = Update {
         data: &data,
         setting: &setting,
@@ -374,6 +375,7 @@ fn update_enabled_groups(root: &Path, notify: impl FnOnce(&str)) -> Result<Repor
     for (key, label, update) in groups {
         let started = Instant::now();
         let mut applied = true;
+        let mut recovery_blocked = false;
         let result = if active.contains(key) {
             match update(&context) {
                 Ok(result) => result,
@@ -381,6 +383,12 @@ fn update_enabled_groups(root: &Path, notify: impl FnOnce(&str)) -> Result<Repor
                     failed = true;
                     applied = false;
                     format!("沿用上一版（{error}）")
+                }
+                Err(Failure::Recovery(error)) => {
+                    failed = true;
+                    applied = false;
+                    recovery_blocked = true;
+                    format!("未能完成復原，已停止後續更新並保留復原紀錄（{error}）")
                 }
                 Err(Failure::Changed(files)) => {
                     failed = true;
@@ -404,6 +412,9 @@ fn update_enabled_groups(root: &Path, notify: impl FnOnce(&str)) -> Result<Repor
             ],
         );
         summary.push_str(&format!("{label}　{result}\n"));
+        if recovery_blocked {
+            break;
+        }
     }
     let log = format!("UTC Unix 時間 {timestamp}\n{summary}");
     write_atomic(&setting.join("last-update.txt"), log.as_bytes())?;

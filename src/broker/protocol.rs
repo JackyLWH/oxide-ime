@@ -1,7 +1,7 @@
 //! RI01 的長度欄位、文字編碼與封包上限。
 use std::time::Duration;
 
-pub(super) const MAX_PREFIX: usize = 256;
+pub(super) const MAX_PREFIX: usize = crate::dictionary::MAX_CODE_LEN;
 pub(super) const MAX_BODY: usize = 64 * 1024 * 1024;
 pub(super) const MAX_COUNT: usize = 100_000;
 pub(super) const TIMEOUT: Duration = Duration::from_millis(750);

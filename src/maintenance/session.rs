@@ -15,6 +15,71 @@ use super::{
 const SETTINGS_POLL: Duration = Duration::from_secs(2);
 const UPDATE_POLL: Duration = Duration::from_secs(60);
 const FOREGROUND_POLL: Duration = Duration::from_millis(150);
+const BROKER_STABLE: Duration = Duration::from_secs(10);
+const BROKER_MAX_DELAY: Duration = Duration::from_secs(60);
+
+struct BrokerWatch {
+    child: Option<(Child, Instant)>,
+    retry_at: Instant,
+    delay: Duration,
+}
+
+impl BrokerWatch {
+    fn new(now: Instant) -> Self {
+        Self {
+            child: None,
+            retry_at: now,
+            delay: SETTINGS_POLL,
+        }
+    }
+
+    fn poll(&mut self, root: &Path, now: Instant) {
+        if let Some((child, started)) = &mut self.child {
+            let exit_code = match child.try_wait() {
+                Ok(None) => {
+                    if now.duration_since(*started) >= BROKER_STABLE {
+                        self.retry_at = now;
+                        self.delay = SETTINGS_POLL;
+                    }
+                    return;
+                }
+                Ok(Some(status)) => status.code(),
+                Err(_) => None,
+            };
+            crate::diagnostics::event(
+                crate::diagnostics::Level::Warning,
+                "session",
+                "broker_stopped",
+                &[("exit_code", i64::from(exit_code.unwrap_or(-1)))],
+            );
+            self.child = None;
+        }
+        if broker::check(None).is_ok() {
+            // 手動重啟可能已交由另一個 Broker 接手。
+            self.retry_at = now;
+            self.delay = SETTINGS_POLL;
+            return;
+        }
+        if now < self.retry_at {
+            return;
+        }
+        let Ok(Some(_lock)) = windows::Lock::acquire("Restart") else {
+            return;
+        };
+        if broker::check(None).is_ok() {
+            return;
+        }
+        self.retry_at = now + self.delay;
+        self.delay = (self.delay * 2).min(BROKER_MAX_DELAY);
+        match broker_command(root).spawn() {
+            Ok(child) => {
+                self.child = Some((child, now));
+                log_session("broker_start_requested", true);
+            }
+            Err(_) => log_session("broker_start_failed", false),
+        }
+    }
+}
 
 pub(super) fn run(root: &Path) -> Result<(), String> {
     require_normal_user()?;
@@ -23,11 +88,7 @@ pub(super) fn run(root: &Path) -> Result<(), String> {
     };
     initialise(root, data::DEFAULT_POLICY, false, None)?;
     let directory = project_files::user_data(root)?.join("setting");
-    if broker::check(None).is_err() {
-        broker_command(root)
-            .spawn()
-            .map_err(|error| error.to_string())?;
-    }
+    let mut broker_watch = BrokerWatch::new(Instant::now());
     log_session("session_started", true);
     let mut programs = programs::Watch::new();
     let mut next_settings = Instant::now();
@@ -36,6 +97,7 @@ pub(super) fn run(root: &Path) -> Result<(), String> {
     loop {
         let now = Instant::now();
         if now >= next_settings {
+            broker_watch.poll(root, now);
             programs.reload(&directory);
             next_settings = now + SETTINGS_POLL;
         }

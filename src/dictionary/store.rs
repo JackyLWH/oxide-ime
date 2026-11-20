@@ -92,7 +92,7 @@ impl DictionaryStore {
         if self.fuzzy_stamp != stamp {
             let source = stamp
                 .as_ref()
-                .and_then(|_| std::fs::read_to_string(&path).ok());
+                .and_then(|_| project_files::read_text_bounded(&path, 64 * 1024).ok());
             if let Some(source) = source {
                 if FileStamp::read(&path).ok() == stamp {
                     self.fuzzy_stamp = stamp;
@@ -146,11 +146,23 @@ impl DictionaryStore {
         }
         let custom_path = before.custom.as_ref().map(|_| custom.as_path());
         let started = Instant::now();
+        let publication = match crate::update::publication_reader(&self.directory) {
+            Ok(guard) => guard,
+            Err(error) => return self.current.clone().ok_or(error),
+        };
         let mut loaded = Dictionary::load(&base, custom_path);
+        let retry = loaded.as_ref().is_err_and(|error| error.retry);
         if loaded.is_err() && custom_path.is_some() && self.current.is_none() && self.installed {
             diagnostics::event(Level::Warning, "dictionary", "use_base_table", &[]);
             loaded = Dictionary::load(&base, None);
         }
+        let _publication = match publication {
+            Some(guard) => Some(guard),
+            None => match crate::update::publication_reader(&self.directory) {
+                Ok(guard) => guard,
+                Err(error) => return self.current.clone().ok_or(error),
+            },
+        };
         // 編輯器可能正在覆寫或替換檔案；不要發佈讀取期間改變的半成品。
         if Self::stamps(&base, &custom).ok().as_ref() != Some(&before) {
             diagnostics::event(Level::Detail, "dictionary", "changed_during_read", &[]);
@@ -160,7 +172,9 @@ impl DictionaryStore {
                 .ok_or_else(|| "字庫正在更新，請再試一次".into());
         }
         let has_custom = before.custom.is_some();
-        self.attempted = Some(before);
+        if !retry {
+            self.attempted = Some(before);
+        }
         match loaded {
             Ok(dictionary) => {
                 diagnostics::event(
@@ -186,7 +200,7 @@ impl DictionaryStore {
                         &[("keep_previous", i64::from(self.current.is_some()))],
                     );
                 }
-                self.current.clone().ok_or(error)
+                self.current.clone().ok_or(error.message)
             }
         }
     }
@@ -196,6 +210,29 @@ impl DictionaryStore {
 mod tests {
     use super::*;
     use crate::engine::{Key, Session};
+
+    #[test]
+    fn partial_and_open_main_tables_keep_the_previous_dictionary() {
+        use std::io::Write;
+
+        let dir = crate::tests::fixture_dir("dictionary-main-save");
+        let base = dir.join(public_data::CANGJIE);
+        std::fs::write(&base, "...\n日\ta\n").unwrap();
+        let mut store = DictionaryStore::new(dir.clone());
+        let original = store.refresh().unwrap();
+        std::fs::write(&base, "...\n").unwrap();
+        assert!(Arc::ptr_eq(&original, &store.refresh().unwrap()));
+
+        let mut saving = std::fs::File::create(&base).unwrap();
+        saving
+            .write_all("...\n有效但仍在寫入\tb\n".as_bytes())
+            .unwrap();
+        saving.flush().unwrap();
+        assert!(Arc::ptr_eq(&original, &store.refresh().unwrap()));
+        drop(saving);
+        assert!(!Arc::ptr_eq(&original, &store.refresh().unwrap()));
+        crate::tests::remove_fixture(&dir);
+    }
 
     #[test]
     fn saved_changes_reload_and_invalid_intermediate_files_keep_the_last_good_table() {

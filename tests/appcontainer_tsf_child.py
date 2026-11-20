@@ -369,9 +369,17 @@ def main():
         raise RuntimeError("測試未收到重啟訊號")
     convert("简体", False)
     press(ord("Z"))
+    before_stale = store.content()
+    print("READY_STALE", flush=True)
+    if sys.stdin.readline().strip() != "stale":
+        raise RuntimeError("測試未收到快照失效訊號")
+    press(ord("1"))
+    if store.content() != before_stale:
+        raise RuntimeError("舊快照失效時不可直接提交重新查到的候選")
     press(ord("1"))
     if not store.content().endswith("即时更新词条"):
         raise RuntimeError("重啟後私人詞條應可直接選取，亦應保留簡體模式")
+    print("PASS: 原候選快照失效後重新查詢，第二次選字才會上屏。", flush=True)
 
     def check_menu():
         press(0x73)

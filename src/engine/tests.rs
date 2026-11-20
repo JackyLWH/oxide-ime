@@ -1,4 +1,13 @@
 use super::*;
+
+#[test]
+fn preview_preserves_unicode_clusters() {
+    assert_eq!(preview("🧑🏽‍💻\r\n字"), "🧑🏽‍💻↵字");
+    assert_eq!(
+        preview(&format!("{}e\u{301}乙", "字".repeat(19))),
+        format!("{}e\u{301}…", "字".repeat(19))
+    );
+}
 use crate::dictionary::{decode_dictionary_text, Ranking, DICTIONARY_FILES};
 use std::collections::HashMap;
 use std::path::Path;
@@ -83,7 +92,8 @@ fn backspace_escape_and_ascii_transition_preserve_raw_case() {
 fn multiline_is_not_truncated_when_selected() {
     let long = format!("{}\\n第二行", "長".repeat(2000));
     let table = format!("---\n...\n{long}\tzz\n");
-    let dictionary = Arc::new(Dictionary::parse([("base", "...\n"), ("custom", &table)]).unwrap());
+    let dictionary =
+        Arc::new(Dictionary::parse([("base", "...\n日\ta\n"), ("custom", &table)]).unwrap());
     let mut session = Session::new(dictionary);
     session.handle(Key::ToggleMode);
     session.handle(Key::Letter('z'));
