@@ -64,8 +64,8 @@ pub(super) fn run() -> Result<(), String> {
             let result = match action.to_str() {
                 Some("Restart") => session::restart(&root, || true).map(|_| ()),
                 Some(
-                    "OpenData" | "CheckUpdates" | "UpdateSettings" | "ExportLogs" | "Diagnostics"
-                    | "ClearLogs" | "About" | "RestartSettings",
+                    "OpenData" | "OpenProgram" | "CheckUpdates" | "UpdateSettings" | "ExportLogs"
+                    | "Diagnostics" | "ClearLogs" | "About" | "RestartSettings",
                 ) => dialog(&root, action, release, architecture).map(|_| ()),
                 _ => Err("無效的維護選項".into()),
             };

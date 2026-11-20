@@ -2,6 +2,7 @@
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $exe = $env:OXIDE_IME_EXE
+$root = $env:OXIDE_IME_ROOT
 $data = $env:OXIDE_IME_DATA
 $setting = Join-Path $data 'setting'
 $policy = Join-Path $setting 'update-policy.txt'
@@ -221,7 +222,6 @@ switch ($env:OXIDE_IME_ACTION) {
             $picker.SelectedPath = $data
             if ($picker.ShowDialog($owner) -eq 'OK') {
                 $path = [IO.Path]::GetFullPath($picker.SelectedPath)
-                $root = $env:OXIDE_IME_ROOT
                 if ($path -ieq $root -or $path.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase)) {
                     throw '請將使用者資料放在程式安裝目錄以外。'
                 }
@@ -236,6 +236,7 @@ switch ($env:OXIDE_IME_ACTION) {
         }
         Invoke-Item -LiteralPath $data
     }
+    OpenProgram { Invoke-Item -LiteralPath $root }
     UpdateSettings { Show-UpdateSettings }
     RestartSettings { Show-RestartSettings }
     CheckUpdates {
