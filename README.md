@@ -8,7 +8,7 @@
 
 ## 安裝與更新
 
-在 x64 Windows 執行 `outputs\OxideIme-Setup.exe`。安裝程式會註冊 x64 及 x86 文字服務，附帶上游 Cangjie3-Plus 公用字庫。首次安裝可選擇使用者資料目錄、要更新的公用資料和要下載的缺少字型。v1.0 是正式安裝的起點。後續升級會保留使用者資料並清理被取代的程式檔。 [安裝及使用](docs/installation.md)
+在 x64 Windows 執行 `outputs\OxideIme-Setup-v1.0.exe`。安裝程式會註冊 x64 及 x86 文字服務，附帶上游 Cangjie3-Plus 公用字庫。首次安裝可選擇使用者資料目錄、要更新的公用資料和要下載的缺少字型。v1.0 是正式安裝的起點。後續升級會保留使用者資料並清理被取代的程式檔。 [安裝及使用](docs/installation.md)
 
 ### 開發環境註冊
 
@@ -30,7 +30,7 @@ pwsh -NoProfile -File .\scripts\update-dll.ps1
 
 更新後重新開啟要輸入的程式。在文字區按 **Win+Space** 選擇 **Oxide IME**，再單獨按 Shift 由預設英文切換到中文。若選單沒有輸入法，可到繁體中文語言選項新增鍵盤。需要回退且已保留該版 DLL 及字庫服務時，可透過 `.\scripts\update-dll.ps1` 的 `-Version` 指定發行版本。解除安裝前先切回其他輸入法，再以系統管理員執行 `.\scripts\unregister.ps1`。
 
-右鍵點擊工作列上的 **中／英** 可開啟資料目錄、檢查及設定公用更新、匯出或清空事件日誌、開關詳細日誌、重新啟動輸入服務和查看版本。正式安裝另可為指定程式設定入場時的前景等待時間及自動重啟。
+右鍵點擊工作列上的 **中／英** 可開啟資料或程式目錄、管理字庫更新、設定自動重啟、匯出或清空事件日誌及查看版本。啟用詳細日誌時，選單會顯示勾號。
 
 可在記事本測試 `a`、`2` 選出「曰」，用滑鼠點候選，並確認點編輯區其他地方會取消組字。按反引號輸入 `ngoxx`，選中「我」後應顯示「倉頡模式」。工作管理員搜尋框亦可切中文測試 `a`。組字底線由應用程式決定如何呈現。
 
@@ -49,6 +49,8 @@ pwsh -NoProfile -File .\scripts\update-dll.ps1
 | Page Up／Page Down | 組字期間封鎖；方向鍵移到前後候選時會自動翻頁，每頁兩個候選。 |
 | Backspace、Esc | 刪除最後一碼、取消組字。 |
 | Enter | 提交原始編碼，保留輸入時的英文字母大小寫。 |
+
+倉頡先按原碼表次序列出完整匹配。編碼補全候選按 `common-rank.txt` 排序，同排名及未列入排名的候選沿用碼表次序。
 
 同音搜尋固定開啟。在倉頡候選上按 `z` 查粵語同音，按 `x` 依次查來源字的完整讀音。選中其他同音字再按 `z` 可繼續查詢。單獨輸入 `xz` 時按原碼查倉頡。退格會還原各層原本選中的候選。同音字使用目前安裝的粵拼 JSON。
 
@@ -78,12 +80,14 @@ Windows 的沉浸式 XAML 文字欄（例如工作管理員搜尋框）支援已
 
 ## 自訂詞條
 
-正式安裝請用「開啟資料目錄」開啟 `dictionaries/cangjie3_custom.dict.yaml`。預設位置是 `%LOCALAPPDATA%\OxideIME\data`。從開發腳本註冊時使用專案內的 `data\dictionaries\cangjie3_custom.dict.yaml`。字典表頭以 `...` 結束。每筆另佔一行，依次填完整內容、真正的 **Tab** 和小寫英文字母編碼。內容中的 `\n` 代表上屏時換行。
+正式安裝請用「開啟資料目錄」開啟 `dictionaries/custom.dict.yaml`。預設位置是 `%LOCALAPPDATA%\OxideIME\data`。從開發腳本註冊時使用專案內的 `data\dictionaries\custom.dict.yaml`。字典表頭以 `...` 結束。每筆另佔一行，依次填完整內容、真正的 **Tab** 和小寫英文字母編碼。內容中的 `\n` 代表上屏時換行。
 
 ```text
 第一行\n第二行<Tab>example
 ```
 
 儲存為 UTF-8 後，已開啟的程式會在後續輸入時自動檢查並重新載入字庫。若正在選字，已顯示的候選先按原字庫提交，之後採用新字庫。格式無效或檔案仍在寫入時會沿用上一份有效字庫。開發版使用專案的 `data/`，公開安裝程式取用 `assets/templates/` 的初始範本。本地 Git 歷史可能包含早期的個人詞條。
+
+如要沿用舊 `cangjie3_custom.dict.yaml` 的詞條，請自行合併至 `custom.dict.yaml`。
 
 字典內 `__rime_clipboard_raw__`、`__rime_clipboard_s2t__`、`__rime_time__`、`__rime_date__` 是保留的命令標記，請保留其編碼欄位；輸入法會以動態候選取代標記，不會把標記本身上屏。

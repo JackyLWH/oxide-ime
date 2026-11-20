@@ -566,7 +566,7 @@ def main():
         dictionaries.mkdir(parents=True)
         (root / "outputs").mkdir()
         (dictionaries / "cangjie3.dict.yaml").write_text("---\n...\n日\ta\n曰\ta\n", encoding="utf-8")
-        (dictionaries / "cangjie3_custom.dict.yaml").write_text("---\n...\n" + "長" * 30 + "\\n第二行\tzzz\n", encoding="utf-8")
+        (dictionaries / "custom.dict.yaml").write_text("---\n...\n" + "長" * 30 + "\\n第二行\tzzz\n", encoding="utf-8")
         # 固定第一候選，將公用字庫的排序驗證留給實際字庫測試。
         (dictionaries / "jyut6ping3.chars.dict.csv.json").write_text('{"我":{"ngo5":"預設"}}', encoding="utf-8")
         dll = root / "outputs" / "rust_ime_fixture.dll"

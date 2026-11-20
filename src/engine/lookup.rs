@@ -59,8 +59,8 @@ impl Session {
                             && source.as_ref() != "「輸入錯誤」"
                             && source.as_ref() != "「输入错误」"
                     }) {
-                        let reverse = if let Some(dictionary) = &self.dictionary {
-                            dictionary.reverse(&source)
+                        let reverse = if let Some(dictionaries) = &self.dictionaries {
+                            dictionaries.cangjie.reverse(&source)
                         } else {
                             match self.matches.get(self.selected) {
                                 Some(Match::Remote {
@@ -232,8 +232,13 @@ impl Session {
         if raw.is_empty() {
             return Vec::new();
         }
-        if let Some(dictionary) = &self.dictionary {
-            let entries = dictionary.lookup(raw, self.limit_chars, self.converter());
+        if let Some(dictionaries) = &self.dictionaries {
+            let entries = dictionaries.cangjie.lookup(
+                raw,
+                self.limit_chars,
+                self.converter(),
+                &dictionaries.ranking,
+            );
             return entries
                 .into_iter()
                 .filter_map(|item| match self.local_dictionary().command(item) {

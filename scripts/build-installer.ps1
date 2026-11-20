@@ -20,9 +20,9 @@ $commands = @(
     "__rime_clipboard_raw__`tzv", "__rime_clipboard_s2t__`tzv",
     "__rime_time__`tztime", "__rime_date__`tzdate"
 )
-$custom = [IO.File]::ReadAllLines((Join-Path $release.Project 'assets\templates\cangjie3_custom.dict.yaml'))
+$custom = [IO.File]::ReadAllLines((Join-Path $release.Project 'assets\templates\custom.dict.yaml'))
 if (($custom -join "`n") -cne ($commands -join "`n")) {
-    throw '公開倉頡附加詞庫的範本必須只含四個指令標記。'
+    throw '公開自訂詞庫範本必須只含四個指令標記。'
 }
 & (Join-Path $PSScriptRoot 'build-release.ps1') -Version $release.Version -Offline:$Offline
 New-Item -Path $work -ItemType Directory -Force | Out-Null
@@ -34,5 +34,5 @@ $compilerArgs = @(
 )
 & $compiler @compilerArgs
 if ($LASTEXITCODE -ne 0) { throw '安裝程式編譯失敗。' }
-Move-Item -LiteralPath (Join-Path $work 'OxideIme-Setup.exe') -Destination $release.Setup -Force
+Move-Item -LiteralPath (Join-Path $work (Split-Path -Leaf $release.Setup)) -Destination $release.Setup -Force
 $release.Setup

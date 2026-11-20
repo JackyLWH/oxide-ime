@@ -40,12 +40,7 @@ fn initialise_at(
         return Err("另一個維護程序正在初始化使用者資料".into());
     };
     if data.join(".initialized").is_file() {
-        return match templates {
-            Some(templates) => {
-                crate::update::register_build_sources(data, Some(templates), false, write_new)
-            }
-            None => Ok(Vec::new()),
-        };
+        return crate::update::register_initial_sources(data, templates, false, write_new);
     }
     let mut notices = Vec::new();
     let dictionaries = data.join("dictionaries");
@@ -67,7 +62,7 @@ fn initialise_at(
         &docs.join("安裝及使用.md"),
         include_bytes!("../../docs/installation.md"),
     )?;
-    notices.extend(crate::update::register_build_sources(
+    notices.extend(crate::update::register_initial_sources(
         data, templates, true, write_new,
     )?);
     Ok(notices)
@@ -212,6 +207,8 @@ mod tests {
         let edited = dictionaries.join(public_data::CUHK_RANK);
         fs::create_dir_all(edited.parent().unwrap()).unwrap();
         fs::write(&edited, "原有自訂排名").unwrap();
+        let legacy = dictionaries.join("cangjie3_custom.dict.yaml");
+        fs::write(&legacy, "...\n原有附加詞條\tabc\n").unwrap();
         let marker = data.join(".initialized");
         fs::write(
             &marker,
@@ -224,8 +221,29 @@ mod tests {
             [public_data::CUHK_RANK],
         );
         assert_eq!(fs::read_to_string(edited).unwrap(), "原有自訂排名");
+        let custom = dictionaries.join(public_data::CUSTOM);
+        assert_eq!(fs::read(&custom).unwrap(), public_data::CUSTOM_TEMPLATE.1);
+        assert_eq!(
+            fs::read_to_string(legacy).unwrap(),
+            "...\n原有附加詞條\tabc\n"
+        );
+        fs::write(&custom, "...\n新自訂詞條\tabc\n").unwrap();
+        assert!(initialise_at(&data, &docs, Some(templates()), "opencc\n")
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            fs::read_to_string(custom).unwrap(),
+            "...\n新自訂詞條\tabc\n"
+        );
         let stored: serde_json::Value = serde_json::from_slice(&fs::read(marker).unwrap()).unwrap();
         assert_eq!(stored["sha256"]["common-rank.txt"], "last-update");
+        assert_eq!(
+            stored["sha256"][public_data::CUSTOM]
+                .as_str()
+                .unwrap()
+                .len(),
+            64
+        );
         for name in public_data::BUILD_TEMPLATES {
             assert_eq!(stored["sha256"][name].as_str().unwrap().len(), 64);
             if name != public_data::CUHK_RANK {

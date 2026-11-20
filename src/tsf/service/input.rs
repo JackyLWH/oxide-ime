@@ -125,7 +125,7 @@ pub(super) unsafe fn perform_key(service: *mut TextService, context: Raw, key: K
     // 選字時先提交使用者已看見的候選；下一次輸入再採用新版字庫。
     if !next.is_composing() || !matches!(key, Key::Select(_) | Key::Space) {
         if let Ok(Some(updated)) = dictionary() {
-            next.update_dictionary(updated);
+            next.update_dictionaries(updated);
         }
     }
     if next.needs_local_phonetics(key) {

@@ -1,6 +1,6 @@
 # 安裝及使用 Oxide IME v1.0
 
-在 Windows 10 2004 或之後的 x64 Windows 執行 `OxideIme-Setup.exe`。安裝程式會登錄 64 位元及 32 位元文字服務。首次安裝可選擇資料目錄、要更新的公用字庫，以及是否下載缺少的 TeX Gyre Termes 或 TW-Kai。略過字型時會使用 Windows 後備字型。
+在 Windows 10 2004 或之後的 x64 Windows 執行 `OxideIme-Setup-v1.0.exe`。安裝程式會登錄 64 位元及 32 位元文字服務。首次安裝可選擇資料目錄、要更新的公用字庫，以及是否下載缺少的 TeX Gyre Termes 或 TW-Kai。略過字型時會使用 Windows 後備字型。
 
 重新開啟要打字的程式，在文字區按 **Win+Space** 選 **Oxide IME**。若清單沒有 Oxide IME，到 Windows **設定 → 時間與語言 → 語言與地區 → 中文（繁體，台灣）→ 語言選項 → 新增鍵盤** 選取。單按 Shift 切至中文，輸入 `a` 再按空白鍵，應上屏「日」。
 
@@ -19,7 +19,7 @@
 | 資料目錄內的路徑 | 用途 |
 | --- | --- |
 | `dictionaries/cangjie3.dict.yaml` | 完整倉頡碼表，起始版本來自 Cangjie3-Plus。可用自己的完整碼表替換。 |
-| `dictionaries/cangjie3_custom.dict.yaml` | 個人附加詞條。初始範本提供剪貼簿原文、剪貼簿簡轉繁、日期和時間四個指令標記。 |
+| `dictionaries/custom.dict.yaml` | 個人附加詞條。初始範本提供剪貼簿原文、剪貼簿簡轉繁、日期和時間四個指令標記。 |
 | `dictionaries/homophone.fuzzy.yaml` | 同音及粵拼的模糊音規則。 |
 | `dictionaries/s2t/custom.json`、`s2t-char.min.json`、`s2t-phrase.min.json` | 剪貼簿簡轉繁規則，自訂詞優先，其次比對標準詞組及單字。 |
 | `dictionaries/t2s/TSCharacters.txt`、`TSPhrases.txt` | OpenCC 繁轉簡字表和詞組表。 |
@@ -37,7 +37,7 @@
 
 在工作列右鍵點擊 **中／英**。
 
-- **開啟資料目錄**會開啟目前使用的資料夾。
+- **開啟資料目錄**和**開啟程式目錄**分別開啟目前使用的資料夾及 Oxide IME 的安裝位置。
 - **檢查詞庫更新**會檢查已選擇的公開來源。驗證來源與檔案基準後才套用。被取消的組別會顯示相關檔名。
 - **定期更新設定**可選擇公用資料及檢查週期。預設每七天檢查一次，由登入維護程序執行。已安裝的使用者可勾選「OpenCC／同文堂 簡轉繁詞組表」，更新 `s2t-phrase.min.json`。單字表和自訂規則可自行維護。停用的項目保留現有檔案。
 - **匯出日誌**可選擇 JSON Lines 檔名及儲存位置，預設開啟使用者資料目錄的 `logs\`。
@@ -59,6 +59,6 @@ Webhook 由目前登入帳戶的 Windows 認證管理員保存。在「Windows �
 
 v1.0 是正式安裝的起點。如果 Windows 已登記其他時期的開發版，可先用該版的解除安裝工具或解除登錄腳本清理，再安裝 v1.0。個人詞庫可自行放入新資料目錄的 `dictionaries/`。
 
-後續正式版升級會保留使用者資料，移除已取代的程式檔。若應用程式仍載入舊 DLL，Windows 會待重新啟動後清理。
+後續正式版升級會保留使用者資料，移除已取代的程式檔。若應用程式仍載入舊 DLL，Windows 會待重新啟動後清理。舊版的 `cangjie3_custom.dict.yaml` 會保留，請自行將需要的詞條合併至 `custom.dict.yaml`。
 
 在 Windows **設定 → 應用程式 → 已安裝的應用程式** 解除安裝 Oxide IME。使用者資料、文件及選裝字型會保留。

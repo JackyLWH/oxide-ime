@@ -1,5 +1,5 @@
 use super::*;
-use crate::dictionary::{decode_dictionary_text, DICTIONARY_FILES};
+use crate::dictionary::{decode_dictionary_text, Ranking, DICTIONARY_FILES};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -17,7 +17,11 @@ fn chinese() -> Session {
 
 #[test]
 fn original_order_completion_filter_and_paging() {
-    let mut session = chinese();
+    let mut session = Session::local(Dictionaries {
+        cangjie: dictionary(),
+        ranking: Arc::new(Ranking::parse("昍\n曰\n昌\n").unwrap()),
+    });
+    session.handle(Key::ToggleMode);
     assert_eq!(
         session.handle(Key::Letter('a')).edit,
         Edit::Preedit("日".into())
@@ -40,16 +44,16 @@ fn original_order_completion_filter_and_paging() {
             .iter()
             .map(|c| c.text.as_str())
             .collect::<Vec<_>>(),
-        ["昌", "昍"]
+        ["昍", "昌"]
     );
     assert_eq!(
         session.handle(Key::Select(1)).edit,
-        Edit::Commit("昍".into())
+        Edit::Commit("昌".into())
     );
     assert!(!session.is_composing());
     assert!(!session
         .local_dictionary()
-        .lookup("ac", true, None)
+        .lookup("ac", true, None, &Ranking::default())
         .iter()
         .any(|&i| session.local_dictionary().text(i, None) == "𠀀"));
 }
@@ -95,7 +99,7 @@ fn multiline_is_not_truncated_when_selected() {
 }
 
 #[test]
-fn real_dictionary_matches_observed_rime_candidates() {
+fn real_dictionary_keeps_exact_matches_before_ranked_completions() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("data/dictionaries")
         .join(DICTIONARY_FILES[0]);
@@ -105,11 +109,12 @@ fn real_dictionary_matches_observed_rime_candidates() {
         ("a", ["日", "曰"]),
         ("aa", ["昌", "昍"]),
         ("ab", ["明", "冐"]),
-        ("b", ["月", "㸓"]),
+        ("b", ["月", "同"]),
     ]);
+    let ranking = Ranking::parse(crate::public_data::INITIAL_RANKING).unwrap();
     for (code, texts) in expected {
         let found = dictionary
-            .lookup(code, true, None)
+            .lookup(code, true, None, &ranking)
             .iter()
             .take(2)
             .map(|&i| dictionary.text(i, None))
@@ -127,7 +132,7 @@ fn lookup_keeps_order_when_duplicates_come_from_different_codes_and_tables() {
     let results = |simplified: bool| {
         let simplified = simplified.then_some(converter.as_ref());
         dictionary
-            .lookup("a", true, simplified)
+            .lookup("a", true, simplified, &Ranking::default())
             .into_iter()
             .map(|index| dictionary.text(index, simplified))
             .collect::<Vec<_>>()
@@ -141,7 +146,7 @@ fn simplified_candidates_keep_multiple_forms_and_their_original_source() {
     let table = "---\n...\n钁\ta\n鐝\tab\n";
     let dictionary = Dictionary::parse([("test", table)]).unwrap();
     let converter = crate::simplify::current();
-    let matches = dictionary.lookup("a", true, Some(&converter));
+    let matches = dictionary.lookup("a", true, Some(&converter), &Ranking::default());
     assert_eq!(
         matches
             .iter()
@@ -422,8 +427,8 @@ fn dynamic_commands_keep_snapshot_order_and_full_clipboard_text() {
     assert_eq!(provider.0.load(Ordering::SeqCst), 1);
     assert_eq!(session.ui_text(0).unwrap(), "其他");
     assert!(session.ui_text(1).unwrap().starts_with("合成简体"));
-    assert_eq!(session.ui_text(3).unwrap(), "07/08/2026 日期");
-    assert_eq!(session.ui_text(4).unwrap(), "04:05:06 時間");
+    assert_eq!(session.ui_text(3).unwrap(), "04:05:06 時間");
+    assert_eq!(session.ui_text(4).unwrap(), "07/08/2026 日期");
     assert!(session.ui_text(1).unwrap().ends_with('…'));
     session.handle(Key::Letter('v'));
     session.handle(Key::Backspace);
@@ -541,7 +546,7 @@ fn clipboard_text_can_equal_the_error_label_or_contain_supplementary_characters(
 }
 
 #[test]
-fn dynamic_command_order_matches_isolated_rime() {
+fn dynamic_command_candidates_match_isolated_rime() {
     struct FakeCommands;
     impl CommandProvider for FakeCommands {
         fn clipboard(&self) -> Option<commands::ClipboardSnapshot> {
@@ -585,7 +590,16 @@ fn dynamic_command_order_matches_isolated_rime() {
             .filter(|item| code == "z" || matches!(item, Match::Generated { .. }))
             .map(|item| session.match_text(item).into_owned())
             .collect();
-        assert_eq!(actual, expected, "參考碼 {code}");
+        if code == "z" {
+            // 字碼補全改按常用字及原碼表次序，候選內容維持一致。
+            let mut actual = actual;
+            let mut expected = expected.to_vec();
+            actual.sort();
+            expected.sort();
+            assert_eq!(actual, expected, "參考碼 {code}");
+        } else {
+            assert_eq!(actual, expected, "參考碼 {code}");
+        }
     };
     for line in include_str!("../../tests/fixtures/commands-rime.tsv").lines() {
         if let Some(code) = line.strip_prefix("@\t") {

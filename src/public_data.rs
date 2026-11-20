@@ -12,7 +12,7 @@ pub(crate) const S2T: [&str; 3] = ["s2t/custom.json", S2T_PHRASES, "s2t/s2t-char
 pub(crate) const JYUTPING: &str = "jyut6ping3.chars.dict.csv.json";
 pub(crate) const RANKING: &str = "common-rank.txt";
 pub(crate) const CANGJIE: &str = "cangjie3.dict.yaml";
-pub(crate) const CUSTOM: &str = "cangjie3_custom.dict.yaml";
+pub(crate) const CUSTOM: &str = "custom.dict.yaml";
 pub(crate) const FUZZY: &str = "homophone.fuzzy.yaml";
 pub(crate) const CUHK_RANK: &str = "build/cuhk-rank.txt";
 pub(crate) const S2T_RULES: [&str; 3] = [
@@ -28,6 +28,11 @@ pub(crate) const INITIAL_CHARACTERS: &str =
 pub(crate) const INITIAL_PHRASES: &str = include_str!("../assets/templates/t2s/TSPhrases.txt");
 pub(crate) const INITIAL_JYUTPING: &str =
     include_str!("../assets/templates/jyut6ping3.chars.dict.csv.json");
+pub(crate) const INITIAL_RANKING: &str = include_str!("../assets/templates/common-rank.txt");
+pub(crate) const CUSTOM_TEMPLATE: (&str, &[u8]) = (
+    CUSTOM,
+    include_bytes!("../assets/templates/custom.dict.yaml"),
+);
 pub(crate) const TEMPLATES: &[(&str, &[u8])] = &[
     (
         S2T[0],
@@ -47,19 +52,13 @@ pub(crate) const TEMPLATES: &[(&str, &[u8])] = &[
         CANGJIE,
         include_bytes!("../assets/templates/cangjie3.dict.yaml"),
     ),
-    (
-        CUSTOM,
-        include_bytes!("../assets/templates/cangjie3_custom.dict.yaml"),
-    ),
+    CUSTOM_TEMPLATE,
     (JYUTPING, INITIAL_JYUTPING.as_bytes()),
     (
         FUZZY,
         include_bytes!("../assets/templates/homophone.fuzzy.yaml"),
     ),
-    (
-        RANKING,
-        include_bytes!("../assets/templates/common-rank.txt"),
-    ),
+    (RANKING, INITIAL_RANKING.as_bytes()),
 ];
 
 pub(crate) fn current_directory() -> Option<&'static Path> {

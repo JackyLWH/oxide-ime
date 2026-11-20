@@ -3,11 +3,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::{Dictionary, DICTIONARY_FILES};
+use super::{Dictionary, Ranking, DICTIONARY_FILES};
 use crate::diagnostics::{self, Level, WarningLimit};
 use crate::homophone::Fuzzy;
 
 use crate::project_files::{self, FileStamp};
+use crate::public_data::{self, Cache};
+
+#[derive(Clone)]
+pub(crate) struct Dictionaries {
+    pub cangjie: Arc<Dictionary>,
+    pub ranking: Arc<Ranking>,
+}
 
 #[derive(PartialEq, Eq)]
 struct Tables {
@@ -20,6 +27,7 @@ pub(crate) struct DictionaryStore {
     installed: bool,
     attempted: Option<Tables>,
     current: Option<Arc<Dictionary>>,
+    ranking: Cache<Ranking>,
     fuzzy_stamp: Option<FileStamp>,
     fuzzy: Option<Arc<Fuzzy>>,
     fuzzy_config: Option<String>,
@@ -44,10 +52,25 @@ impl DictionaryStore {
             installed,
             attempted: None,
             current: None,
+            ranking: Cache::empty(),
             fuzzy_stamp: None,
             fuzzy: None,
             fuzzy_config: None,
         }
+    }
+
+    pub(crate) fn dictionaries(&mut self) -> Result<Dictionaries, String> {
+        let cangjie = self.refresh()?;
+        let ranking = self
+            .ranking
+            .get(
+                &self.directory,
+                [public_data::RANKING],
+                "ranking",
+                |[source]| Ranking::parse(source),
+            )
+            .unwrap_or_else(Ranking::standard);
+        Ok(Dictionaries { cangjie, ranking })
     }
 
     fn stamps(base: &Path, custom: &Path) -> Result<Tables, String> {
@@ -225,17 +248,22 @@ mod tests {
         let custom = dir.join(DICTIONARY_FILES[1]);
         std::fs::write(&base, "---\n...\n日\ta\n").unwrap();
         let mut store = DictionaryStore::at(dir.clone(), true);
-        assert!(store.refresh().unwrap().lookup("z", true, None).is_empty());
+        let ranking = Ranking::default();
+        assert!(store
+            .refresh()
+            .unwrap()
+            .lookup("z", true, None, &ranking)
+            .is_empty());
 
         std::fs::write(
             &custom,
-            include_str!("../../assets/templates/cangjie3_custom.dict.yaml"),
+            include_str!("../../assets/templates/custom.dict.yaml"),
         )
         .unwrap();
         let dictionary = store.refresh().unwrap();
         let commands = |prefix| {
             dictionary
-                .lookup(prefix, true, None)
+                .lookup(prefix, true, None, &ranking)
                 .into_iter()
                 .map(|entry| dictionary.command(entry).unwrap())
                 .collect::<Vec<_>>()
@@ -257,7 +285,7 @@ mod tests {
         let mut store = DictionaryStore::at(dir.clone(), true);
         let get = |store: &mut DictionaryStore| {
             let dictionary = store.refresh().unwrap();
-            let candidate = dictionary.lookup("a", true, None)[0];
+            let candidate = dictionary.lookup("a", true, None, &Ranking::default())[0];
             dictionary.text(candidate, None).into_owned()
         };
         assert_eq!(get(&mut store), "初");
@@ -267,6 +295,39 @@ mod tests {
         assert_eq!(get(&mut store), "使用者版本");
         std::fs::write(&table, "格式無效").unwrap();
         assert_eq!(get(&mut store), "使用者版本");
+        crate::tests::remove_fixture(&dir);
+    }
+
+    #[test]
+    fn ranking_reloads_without_rebuilding_the_dictionary() {
+        let dir = crate::tests::fixture_dir("ranking-reload");
+        std::fs::write(
+            dir.join(DICTIONARY_FILES[0]),
+            "...\n甲\ta\n乙\ta\n昍\tac\n丙\taz\n丁\taa\n戊\tab\n",
+        )
+        .unwrap();
+        let ranking = dir.join(public_data::RANKING);
+        std::fs::write(&ranking, "乙\n丙\n").unwrap();
+        let mut store = DictionaryStore::new(dir.clone());
+        let first = store.dictionaries().unwrap();
+        let sort = |tables: &Dictionaries| -> Vec<String> {
+            tables
+                .cangjie
+                .lookup("a", true, None, &tables.ranking)
+                .into_iter()
+                .map(|item| tables.cangjie.text(item, None).into_owned())
+                .collect()
+        };
+        assert_eq!(sort(&first), ["甲", "乙", "丙", "昍", "丁", "戊"]);
+        std::fs::write(&ranking, "\u{feff}戊\n昍\n").unwrap();
+        let updated = store.dictionaries().unwrap();
+        assert!(Arc::ptr_eq(&first.cangjie, &updated.cangjie));
+        assert_eq!(sort(&updated), ["甲", "乙", "戊", "昍", "丙", "丁"]);
+        std::fs::write(&ranking, "無效\n").unwrap();
+        assert!(Arc::ptr_eq(
+            &updated.ranking,
+            &store.dictionaries().unwrap().ranking
+        ));
         crate::tests::remove_fixture(&dir);
     }
 }

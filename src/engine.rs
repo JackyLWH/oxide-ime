@@ -6,7 +6,7 @@ use options::SWITCHES;
 pub(crate) use options::{Switch, SwitchView};
 
 use crate::commands::{self, Command, CommandProvider};
-use crate::dictionary::{Dictionary, DictionaryMatch};
+use crate::dictionary::{Dictionaries, Dictionary, DictionaryMatch};
 use crate::punctuation::{self, Mapping};
 use std::sync::Arc;
 
@@ -140,7 +140,7 @@ struct HomophoneFrame {
 
 #[derive(Clone)]
 pub(crate) struct Session {
-    dictionary: Option<Arc<Dictionary>>,
+    dictionaries: Option<Dictionaries>,
     converter: Arc<crate::simplify::Converter>,
     pub ascii_mode: bool,
     pub limit_chars: bool,
@@ -165,18 +165,26 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    #[cfg(test)]
     pub(crate) fn new(dictionary: Arc<Dictionary>) -> Self {
-        Self::with_dictionary(Some(dictionary))
+        Self::local(Dictionaries {
+            cangjie: dictionary,
+            ranking: Arc::default(),
+        })
+    }
+
+    pub(crate) fn local(dictionaries: Dictionaries) -> Self {
+        Self::with_dictionaries(Some(dictionaries))
     }
 
     pub(crate) fn sandboxed() -> Self {
-        Self::with_dictionary(None)
+        Self::with_dictionaries(None)
     }
 
-    fn with_dictionary(dictionary: Option<Arc<Dictionary>>) -> Self {
-        let sandboxed = dictionary.is_none();
+    fn with_dictionaries(dictionaries: Option<Dictionaries>) -> Self {
+        let sandboxed = dictionaries.is_none();
         Self {
-            dictionary,
+            dictionaries,
             converter: crate::simplify::current(),
             ascii_mode: true,
             limit_chars: true,
@@ -201,21 +209,23 @@ impl Session {
         }
     }
 
-    pub(crate) fn update_dictionary(&mut self, dictionary: Arc<Dictionary>) {
-        let Some(current) = &mut self.dictionary else {
+    pub(crate) fn update_dictionaries(&mut self, dictionaries: Dictionaries) {
+        let Some(current) = &mut self.dictionaries else {
             return;
         };
-        if Arc::ptr_eq(current, &dictionary) {
+        if Arc::ptr_eq(&current.cangjie, &dictionaries.cangjie)
+            && Arc::ptr_eq(&current.ranking, &dictionaries.ranking)
+        {
             return;
         }
-        *current = dictionary;
+        *current = dictionaries;
         if !self.raw.is_empty() {
             self.refresh();
         }
     }
 
     pub(crate) fn is_sandboxed(&self) -> bool {
-        self.dictionary.is_none()
+        self.dictionaries.is_none()
     }
 
     pub(crate) fn refresh_converter(&mut self) {
@@ -227,7 +237,11 @@ impl Session {
     }
 
     fn local_dictionary(&self) -> &Dictionary {
-        self.dictionary.as_deref().expect("本機候選需要本機字庫")
+        &self
+            .dictionaries
+            .as_ref()
+            .expect("本機候選需要本機字庫")
+            .cangjie
     }
 
     pub(crate) fn reverse_exact(&self) -> Option<bool> {

@@ -1,4 +1,5 @@
 //! 防止更新覆蓋使用者的詞庫。每組驗證、發佈、提交基準或還原。
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -8,7 +9,7 @@ use std::ptr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::public_data::{BUILD_TEMPLATES, MAX_BYTES, TEMPLATES};
+use crate::public_data::{BUILD_TEMPLATES, CUSTOM_TEMPLATE, MAX_BYTES, TEMPLATES};
 use crate::tsf::ffi::Raw;
 use crate::win32::wide;
 
@@ -104,7 +105,7 @@ fn initial_baseline() -> Result<Baseline, String> {
     })
 }
 
-pub(crate) fn register_build_sources(
+pub(crate) fn register_initial_sources(
     data: &Path,
     templates: Option<&Path>,
     fresh: bool,
@@ -115,13 +116,13 @@ pub(crate) fn register_build_sources(
     } else {
         Baseline::read(data)?
     };
-    let Some(templates) = templates else {
-        baseline.write(data)?;
-        return Ok(Vec::new());
-    };
-    if BUILD_TEMPLATES
-        .iter()
-        .all(|name| baseline.sha256.contains_key(*name))
+    let (custom_name, custom_bytes) = CUSTOM_TEMPLATE;
+    if !fresh
+        && baseline.sha256.contains_key(custom_name)
+        && (templates.is_none()
+            || BUILD_TEMPLATES
+                .iter()
+                .all(|name| baseline.sha256.contains_key(*name)))
     {
         return Ok(Vec::new());
     }
@@ -135,17 +136,24 @@ pub(crate) fn register_build_sources(
         baseline = Baseline::read(data)?;
         Some(guard)
     };
-    let mut notices = Vec::new();
-    for name in BUILD_TEMPLATES {
-        if baseline.sha256.contains_key(name) {
-            continue;
+    let mut sources = Vec::new();
+    if !baseline.sha256.contains_key(custom_name) {
+        sources.push((custom_name, Cow::Borrowed(custom_bytes)));
+    }
+    if let Some(templates) = templates {
+        for name in BUILD_TEMPLATES {
+            if !baseline.sha256.contains_key(name) {
+                let bytes = read_table(&templates.join(name))
+                    .map_err(|error| format!("無法讀取重建範本 {name}：{error}"))?;
+                sources.push((name, Cow::Owned(bytes)));
+            }
         }
-        let factory = templates.join(name);
-        let bytes =
-            read_table(&factory).map_err(|error| format!("無法讀取重建範本 {name}：{error}"))?;
+    }
+    let mut notices = Vec::new();
+    for (name, bytes) in sources {
         let target = data.join("dictionaries").join(name);
         seed(&target, &bytes)?;
-        if !read_table(&target).is_ok_and(|existing| existing == bytes) {
+        if !read_table(&target).is_ok_and(|existing| existing == bytes.as_ref()) {
             notices.push(name.to_owned());
         }
         baseline.sha256.insert(name.to_owned(), digest(&bytes)?);

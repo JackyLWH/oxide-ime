@@ -192,19 +192,12 @@ fn build(counts: &str, words: &str, cifu: &str, supp: &str, cuhk: &str) -> Resul
         result.push(ch);
         result.push('\n');
     }
-    parse_ranking(&result)?;
+    validate_ranking(&result)?;
     Ok(result)
 }
 
-fn parse_ranking(source: &str) -> Result<HashMap<char, usize>, String> {
-    let mut ranks = HashMap::new();
-    for (rank, line) in source.lines().enumerate() {
-        let mut chars = line.chars();
-        let ch = chars.next().ok_or("排名有空白列")?;
-        if chars.next().is_some() || ch.is_control() || ranks.insert(ch, rank).is_some() {
-            return Err("排名有無效或重複的字".into());
-        }
-    }
+fn validate_ranking(source: &str) -> Result<crate::dictionary::Ranking, String> {
+    let ranks = crate::dictionary::Ranking::parse(source)?;
     if ranks.len() < 4_000 {
         return Err("常用字排名不完整".into());
     }
@@ -276,9 +269,9 @@ mod tests {
             &cuhk,
         )
         .unwrap();
-        let ranks = super::parse_ranking(&ranked).unwrap();
-        assert!(ranks[&'\u{20100}'] < ranks[&'\u{20101}']);
-        assert!(ranks[&'\u{20101}'] < ranks[&'\u{20102}']);
-        assert!(ranks[&'\u{22100}'] < ranks[&'\u{22000}']);
+        let ranks = super::validate_ranking(&ranked).unwrap();
+        assert!(ranks.rank("\u{20100}") < ranks.rank("\u{20101}"));
+        assert!(ranks.rank("\u{20101}") < ranks.rank("\u{20102}"));
+        assert!(ranks.rank("\u{22100}") < ranks.rank("\u{22000}"));
     }
 }

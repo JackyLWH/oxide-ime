@@ -18,7 +18,7 @@ use crate::public_data;
 
 use crate::simplify::Converter;
 use crate::win32::hidden_command;
-pub(crate) use files::{publication_reader, register_build_sources};
+pub(crate) use files::{publication_reader, register_initial_sources};
 use files::{write_atomic, Failure};
 
 const OPENCC: &str = "BYVoid/OpenCC";

@@ -6,10 +6,11 @@ use crate::diagnostics::{self, Level};
 use crate::public_data::{CANGJIE, CUSTOM};
 use crate::simplify::Converter;
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
-pub(crate) use store::DictionaryStore;
+pub(crate) use store::{Dictionaries, DictionaryStore};
 
 pub(crate) const DICTIONARY_FILES: [&str; 2] = [CANGJIE, CUSTOM];
 
@@ -21,6 +22,47 @@ struct Entry {
     custom: bool,
 }
 
+#[derive(Default)]
+pub(crate) struct Ranking(HashMap<char, usize>);
+
+impl Ranking {
+    pub(crate) fn parse(source: &str) -> Result<Self, String> {
+        let mut ranks = HashMap::new();
+        for (rank, line) in source.trim_start_matches('\u{feff}').lines().enumerate() {
+            let mut chars = line.chars();
+            let ch = chars.next().ok_or("排名有空白列")?;
+            if chars.next().is_some() || ch.is_control() || ranks.insert(ch, rank).is_some() {
+                return Err("排名有無效或重複的字".into());
+            }
+        }
+        if ranks.is_empty() {
+            return Err("排名沒有字條".into());
+        }
+        Ok(Self(ranks))
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(crate) fn rank(&self, text: &str) -> usize {
+        let mut chars = text.chars();
+        match (chars.next(), chars.next()) {
+            (Some(ch), None) => self.0.get(&ch).copied().unwrap_or(usize::MAX),
+            _ => usize::MAX,
+        }
+    }
+
+    fn standard() -> Arc<Self> {
+        static STANDARD: OnceLock<Arc<Ranking>> = OnceLock::new();
+        STANDARD
+            .get_or_init(|| {
+                Arc::new(Self::parse(crate::public_data::INITIAL_RANKING).expect("內建排名無效"))
+            })
+            .clone()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DictionaryMatch {
     entry: usize,
@@ -30,7 +72,7 @@ pub(crate) struct DictionaryMatch {
 #[derive(Debug)]
 pub(crate) struct Dictionary {
     entries: Vec<Entry>,
-    by_initial: [BTreeMap<usize, Vec<usize>>; 26],
+    by_code: Vec<usize>,
 }
 
 impl Dictionary {
@@ -101,28 +143,9 @@ impl Dictionary {
     }
 
     fn index(entries: Vec<Entry>) -> Self {
-        let mut by_initial: [BTreeMap<usize, Vec<usize>>; 26] =
-            std::array::from_fn(|_| BTreeMap::new());
-        for (index, entry) in entries.iter().enumerate() {
-            by_initial[(entry.code.as_bytes()[0] - b'a') as usize]
-                .entry(entry.code.len())
-                .or_default()
-                .push(index);
-        }
-        for lengths in &mut by_initial {
-            for indices in lengths.values_mut() {
-                indices.sort_by(|&left, &right| {
-                    entries[left]
-                        .code
-                        .cmp(&entries[right].code)
-                        .then_with(|| left.cmp(&right))
-                });
-            }
-        }
-        Self {
-            entries,
-            by_initial,
-        }
+        let mut by_code: Vec<_> = (0..entries.len()).collect();
+        by_code.sort_unstable_by(|&left, &right| entries[left].code.cmp(&entries[right].code));
+        Self { entries, by_code }
     }
 
     pub(crate) fn lookup(
@@ -130,39 +153,49 @@ impl Dictionary {
         prefix: &str,
         limit_chars: bool,
         converter: Option<&Converter>,
+        ranking: &Ranking,
     ) -> Vec<DictionaryMatch> {
-        let Some(first) = prefix.as_bytes().first().copied() else {
-            return Vec::new();
-        };
-        if !first.is_ascii_lowercase() {
+        if prefix.is_empty() || !prefix.bytes().all(|byte| byte.is_ascii_lowercase()) {
             return Vec::new();
         }
+        let start = self
+            .by_code
+            .partition_point(|&index| self.entries[index].code.as_str() < prefix);
+        let mut ordered: Vec<_> = self.by_code[start..]
+            .iter()
+            .copied()
+            .take_while(|&index| self.entries[index].code.starts_with(prefix))
+            .filter_map(|index| {
+                let entry = &self.entries[index];
+                if limit_chars && !entry.allowed_in_hong_kong {
+                    return None;
+                }
+                let completion = entry.code != prefix;
+                let rank = if completion {
+                    ranking.rank(&entry.text)
+                } else {
+                    0
+                };
+                Some((completion, rank, index))
+            })
+            .collect();
+        // 完整匹配和同排名的候選依原碼表序號排列。
+        ordered.sort_unstable();
         let mut seen = HashSet::new();
         let mut result = Vec::new();
-        // 先按碼長，再按碼序。每個同長分組用二分搜尋跳過不相符的碼。
-        for (_, indices) in self.by_initial[(first - b'a') as usize].range(prefix.len()..) {
-            let start =
-                indices.partition_point(|&index| self.entries[index].code.as_str() < prefix);
-            for &index in &indices[start..] {
-                let entry = &self.entries[index];
-                if !entry.code.starts_with(prefix) {
-                    break;
-                }
-                if limit_chars && !entry.allowed_in_hong_kong {
-                    continue;
-                }
-                if let Some(converter) = converter {
-                    for (form, text) in converter.candidate_forms(&entry.text).enumerate() {
-                        if seen.insert(text) {
-                            result.push(DictionaryMatch { entry: index, form });
-                        }
+        for (_, _, index) in ordered {
+            let entry = &self.entries[index];
+            if let Some(converter) = converter {
+                for (form, text) in converter.candidate_forms(&entry.text).enumerate() {
+                    if seen.insert(text) {
+                        result.push(DictionaryMatch { entry: index, form });
                     }
-                } else if seen.insert(Cow::Borrowed(entry.text.as_str())) {
-                    result.push(DictionaryMatch {
-                        entry: index,
-                        form: 0,
-                    });
                 }
+            } else if seen.insert(Cow::Borrowed(entry.text.as_str())) {
+                result.push(DictionaryMatch {
+                    entry: index,
+                    form: 0,
+                });
             }
         }
         result

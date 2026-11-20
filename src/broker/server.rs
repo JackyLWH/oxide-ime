@@ -84,9 +84,19 @@ impl BrokerState {
         with_commands: bool,
         body: &mut Vec<u8>,
     ) -> Result<usize, String> {
-        let dictionary = self.dictionary()?;
+        let dictionaries = self
+            .dictionary
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .dictionaries()?;
+        let dictionary = dictionaries.cangjie;
         let converter = (flags & 2 != 0).then(simplify::current);
-        let mut matches = dictionary.lookup(code, flags & 1 != 0, converter.as_deref());
+        let mut matches = dictionary.lookup(
+            code,
+            flags & 1 != 0,
+            converter.as_deref(),
+            &dictionaries.ranking,
+        );
         if !with_commands {
             // RI01 的舊操作只回傳詞條；新版客戶端在宿主內產生命令結果。
             matches.retain(|item| dictionary.command(*item).is_none());
