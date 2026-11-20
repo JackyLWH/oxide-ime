@@ -10,7 +10,7 @@ use std::mem::offset_of;
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
 use super::candidate_window::CandidateWindow;
 use super::composition::{self, CompositionState};
@@ -23,7 +23,7 @@ use super::language_bar::LanguageBar;
 use super::ui_element::{Callbacks as UiCallbacks, CandidateUi, ToastUi};
 use super::{MODULE, OBJECTS};
 use crate::diagnostics::{self, Level};
-use crate::dictionary::{Dictionary, DictionaryStore};
+use crate::dictionary::{Dictionaries, DictionaryStore, InputMode};
 use crate::engine::{Key, Session};
 use crate::project_files;
 use input::{
@@ -48,7 +48,7 @@ pub(crate) fn set_test_dictionary(directory: PathBuf) {
     *store = Some(DictionaryStore::new(directory));
 }
 
-fn dictionary() -> Result<Option<Arc<Dictionary>>, HResult> {
+fn dictionaries(mode: InputMode) -> Result<Option<Dictionaries>, HResult> {
     if *APP_CONTAINER
         .get_or_init(crate::broker::is_appcontainer)
         .as_ref()
@@ -70,7 +70,7 @@ fn dictionary() -> Result<Option<Arc<Dictionary>>, HResult> {
     loaded
         .as_mut()
         .ok_or(ffi::E_FAIL)?
-        .refresh()
+        .dictionaries(mode)
         .map(Some)
         .map_err(|_| ffi::E_FAIL)
 }
@@ -301,7 +301,7 @@ unsafe fn activate_with_flags(this: Raw, manager: Raw, client_id: u32, flags: u3
     if !(*service).key_mgr.is_null() || client_id == 0 {
         return ffi::E_UNEXPECTED;
     }
-    let dict = match dictionary() {
+    let dict = match dictionaries(InputMode::Cangjie) {
         Ok(value) => value,
         Err(hr) => {
             diagnostics::result("tsf", "activate_dictionary", hr);
@@ -316,7 +316,7 @@ unsafe fn activate_with_flags(this: Raw, manager: Raw, client_id: u32, flags: u3
             return hr;
         }
     };
-    (*service).session = Some(dict.map_or_else(Session::sandboxed, Session::new));
+    (*service).session = Some(dict.map_or_else(Session::sandboxed, Session::local));
     (*service).key_mgr = key_mgr;
     (*service).client_id = client_id;
     let sink = ptr::addr_of_mut!((*service).key_sink_vtbl).cast();

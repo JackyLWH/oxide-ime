@@ -3,11 +3,28 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::{Dictionary, DICTIONARY_FILES};
+use super::{Dictionary, InputMode, Ranking, DICTIONARY_FILES};
 use crate::diagnostics::{self, Level, WarningLimit};
 use crate::homophone::Fuzzy;
-
 use crate::project_files::{self, FileStamp};
+use crate::public_data::{self, Cache};
+
+#[derive(Clone)]
+pub(crate) struct Dictionaries {
+    pub cangjie: Arc<Dictionary>,
+    pub stroke: Option<Arc<Dictionary>>,
+    pub ranking: Arc<Ranking>,
+}
+
+impl Dictionaries {
+    pub(crate) fn table(&self, mode: InputMode) -> Option<&Arc<Dictionary>> {
+        if mode == InputMode::Stroke {
+            self.stroke.as_ref()
+        } else {
+            Some(&self.cangjie)
+        }
+    }
+}
 
 #[derive(PartialEq, Eq)]
 struct Tables {
@@ -20,6 +37,8 @@ pub(crate) struct DictionaryStore {
     installed: bool,
     attempted: Option<Tables>,
     current: Option<Arc<Dictionary>>,
+    stroke: Cache<Dictionary>,
+    ranking: Cache<Ranking>,
     fuzzy_stamp: Option<FileStamp>,
     fuzzy: Option<Arc<Fuzzy>>,
     fuzzy_config: Option<String>,
@@ -44,10 +63,40 @@ impl DictionaryStore {
             installed,
             attempted: None,
             current: None,
+            stroke: Cache::empty(),
+            ranking: Cache::empty(),
             fuzzy_stamp: None,
             fuzzy: None,
             fuzzy_config: None,
         }
+    }
+
+    pub(crate) fn dictionaries(&mut self, mode: InputMode) -> Result<Dictionaries, String> {
+        let cangjie = self.refresh()?;
+        let stroke = if mode == InputMode::Stroke {
+            self.stroke.get(
+                &self.directory,
+                [public_data::STROKE],
+                "stroke",
+                |[source]| Dictionary::parse_stroke(source),
+            )
+        } else {
+            None
+        };
+        let ranking = self
+            .ranking
+            .get(
+                &self.directory,
+                [public_data::RANKING],
+                "ranking",
+                |[source]| Ranking::parse(source),
+            )
+            .unwrap_or_else(Ranking::standard);
+        Ok(Dictionaries {
+            cangjie,
+            stroke,
+            ranking,
+        })
     }
 
     fn stamps(base: &Path, custom: &Path) -> Result<Tables, String> {
@@ -225,7 +274,11 @@ mod tests {
         let custom = dir.join(DICTIONARY_FILES[1]);
         std::fs::write(&base, "---\n...\n日\ta\n").unwrap();
         let mut store = DictionaryStore::at(dir.clone(), true);
-        assert!(store.refresh().unwrap().lookup("z", true, None).is_empty());
+        assert!(store
+            .refresh()
+            .unwrap()
+            .lookup(InputMode::Cangjie, "z", true, None, &Ranking::default())
+            .is_empty());
 
         std::fs::write(
             &custom,
@@ -235,7 +288,7 @@ mod tests {
         let dictionary = store.refresh().unwrap();
         let commands = |prefix| {
             dictionary
-                .lookup(prefix, true, None)
+                .lookup(InputMode::Cangjie, prefix, true, None, &Ranking::default())
                 .into_iter()
                 .map(|entry| dictionary.command(entry).unwrap())
                 .collect::<Vec<_>>()
@@ -257,7 +310,8 @@ mod tests {
         let mut store = DictionaryStore::at(dir.clone(), true);
         let get = |store: &mut DictionaryStore| {
             let dictionary = store.refresh().unwrap();
-            let candidate = dictionary.lookup("a", true, None)[0];
+            let candidate =
+                dictionary.lookup(InputMode::Cangjie, "a", true, None, &Ranking::default())[0];
             dictionary.text(candidate, None).into_owned()
         };
         assert_eq!(get(&mut store), "初");

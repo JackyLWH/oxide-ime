@@ -1,6 +1,6 @@
 //! 建立倉頡、粵拼、同音及動態候選，保留每次組字的查詢快照。
 use super::{preview, Command, HomophoneAnchor, HomophoneFrame, Match, Session};
-use crate::dictionary::allowed_text;
+use crate::dictionary::{allowed_text, stroke_key, InputMode};
 use std::{borrow::Cow, collections::HashSet, sync::Arc};
 
 impl Session {
@@ -59,8 +59,8 @@ impl Session {
                             && source.as_ref() != "「輸入錯誤」"
                             && source.as_ref() != "「输入错误」"
                     }) {
-                        let reverse = if let Some(dictionary) = &self.dictionary {
-                            dictionary.reverse(&source)
+                        let reverse = if let Some(dictionaries) = &self.dictionaries {
+                            dictionaries.cangjie.reverse(&source)
                         } else {
                             match self.matches.get(self.selected) {
                                 Some(Match::Remote {
@@ -106,9 +106,9 @@ impl Session {
                 if let Some(converter) = self.converter() {
                     converter
                         .candidate_forms(source)
-                        .any(|form| preview(&form) == value.as_ref())
+                        .any(|form| preview(&form, InputMode::Cangjie) == value.as_ref())
                 } else {
-                    preview(source) == value.as_ref()
+                    preview(source, InputMode::Cangjie) == value.as_ref()
                 }
             }
         };
@@ -176,7 +176,15 @@ impl Session {
     }
 
     pub(super) fn match_display(&self, item: &Match) -> String {
-        let mut text = preview(&self.match_text(item));
+        if let Match::Remote { preview, .. } = item {
+            return preview.to_string();
+        }
+        let mode = if self.reverse_exact.is_some() {
+            InputMode::Cangjie
+        } else {
+            self.input_mode
+        };
+        let mut text = preview(&self.match_text(item), mode);
         let comment = match item {
             Match::Homophone { comment, .. } => comment.as_ref(),
             Match::Generated { comment, .. } => comment,
@@ -222,7 +230,15 @@ impl Session {
         }) {
             self.homophone_matches(anchor, tone)
         } else {
-            self.lookup_dictionary(&raw)
+            if self.input_mode == InputMode::Stroke {
+                let code: String = raw
+                    .chars()
+                    .filter_map(|key| stroke_key(key).map(|(code, _)| code))
+                    .collect();
+                self.lookup_dictionary(&code)
+            } else {
+                self.lookup_dictionary(&raw)
+            }
         })
         .into();
         self.selected = 0;
@@ -232,8 +248,19 @@ impl Session {
         if raw.is_empty() {
             return Vec::new();
         }
-        if let Some(dictionary) = &self.dictionary {
-            let entries = dictionary.lookup(raw, self.limit_chars, self.converter());
+        let mode = self.input_mode;
+        if let Some(dictionaries) = &self.dictionaries {
+            let Some(dictionary) = dictionaries.table(mode) else {
+                self.lookup_failed = true;
+                return Vec::new();
+            };
+            let entries = dictionary.lookup(
+                mode,
+                raw,
+                self.limit_chars,
+                self.converter(),
+                &dictionaries.ranking,
+            );
             return entries
                 .into_iter()
                 .filter_map(|item| match self.local_dictionary().command(item) {
@@ -242,7 +269,8 @@ impl Session {
                 })
                 .collect();
         }
-        let Ok(entries) = crate::broker::lookup(raw, self.limit_chars, self.simplification) else {
+        let Ok(entries) = crate::broker::lookup(mode, raw, self.limit_chars, self.simplification)
+        else {
             self.lookup_failed = true;
             return Vec::new();
         };

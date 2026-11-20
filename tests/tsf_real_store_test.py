@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+import xml.etree.ElementTree as ET
 
 HR = c.c_long
 DWORD = c.c_uint32
@@ -86,6 +87,34 @@ def release(obj):
     if obj:
         return call(obj, 2, [])
     return 0
+
+
+def verify_mode_menu(button):
+    entries = []
+
+    @WIN(HR, PTR, DWORD, DWORD, PTR, PTR, PTR, ULONG, PPTR)
+    def add_item(_menu, item_id, flags, _bitmap, _mask, text, length, _submenu):
+        entries.append((item_id, flags, c.wstring_at(text, length)))
+        return S_OK
+
+    qi = WIN(HR, PTR, c.POINTER(Guid), PPTR)(lambda *_: E_NOINTERFACE)
+    ref = WIN(ULONG, PTR)(lambda _: 1)
+    table = (PTR * 4)(*(c.cast(fn, PTR) for fn in (qi, ref, ref, add_item)))
+    menu = Obj(table)
+    checked("TSF mode menu", call(button, 8, [PTR], c.byref(menu)))
+    labels = [label for _, _, label in entries]
+    expected = [
+        "開啟資料目錄", "開啟程式目錄", "", "檢查詞庫更新", "定期更新設定…", "",
+        "重新啟動輸入法", "指定程式重啟設定…", "",
+        "詳細日誌", "匯出日誌…", "清空 Oxide IME 日誌…", "", "關於 Oxide IME",
+    ]
+    assert labels == expected
+    assert [i for i, (_, flags, _) in enumerate(entries) if flags == 4] == [2, 5, 8, 12]
+    channel = subprocess.run(["wevtutil.exe", "gl", "OxideIme/Diagnostic", "/f:xml"], capture_output=True)
+    enabled = channel.returncode == 0 and ET.fromstring(channel.stdout).get("enabled") == "true"
+    assert entries[9][1] == int(enabled)
+    assert call(button, 9, [DWORD], entries[2][0]) == c.c_long(0x80070057).value
+    print("PASS: TSF 右鍵選單的項目、分隔及詳細日誌勾號。", flush=True)
 
 
 IUNKNOWN = guid("00000000-0000-0000-c000-000000000046")
@@ -546,7 +575,10 @@ def release_dll():
 def main():
     dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else release_dll()).resolve()
     version = re.fullmatch(r"(?:rust|oxide)_ime_stage(\d+)(?:_x86)?\.dll", dll_path.name.lower())
-    formal = re.fullmatch(r"oxide_ime_v\d+\.\d+(?:\.\d+)?(?:_x86)?\.dll", dll_path.name.lower())
+    formal = re.fullmatch(r"oxide_ime_v(\d+)\.\d+(?:\.\d+)?(?:_x86)?\.dll", dll_path.name.lower())
+    ranked = formal and int(formal.group(1)) >= 2
+    completion = "時" if ranked else "昌"
+    moon_completion = "同" if ranked else "㸓"
     # 正式版涵蓋各開發階段已交付的功能。保留舊版作回歸對照。
     stage = 54 if formal else int(version.group(1)) if version else 0
     stage5 = "--stage5" in sys.argv or stage >= 5
@@ -619,6 +651,8 @@ def main():
             return text
         if mode_text() != "英":
             raise RuntimeError("輸入模式初始圖示不正確")
+        if ranked:
+            verify_mode_menu(mode_button)
     def key_event(slot, key):
         eaten = LONG()
         hr = call(sink, slot, [PTR, c.c_size_t, c.c_ssize_t, c.POINTER(LONG)], context, key, 0, c.byref(eaten))
@@ -718,25 +752,25 @@ def main():
     else:
         press(0x22)  # PageDown
     press(0x31)
-    if store.content() != "曰昌":
+    if store.content() != "曰" + completion:
         raise RuntimeError("翻頁後的候選提交不正確")
 
     press(0x41)
     press(0x42)
     press(0x08)
-    if store.content() != "曰昌日":
+    if store.content() != "曰" + completion + "日":
         raise RuntimeError("退格未正確更新組字")
     press(0x08)
-    if store.content() != "曰昌":
+    if store.content() != "曰" + completion:
         raise RuntimeError("刪除最後一碼未取消組字")
 
     store.start, store.end = 0, 1
     checked("OnSelectionChange", call(store.sink, 4, []))
     press(0x41)
-    if store.content() != "日昌":
+    if store.content() != "日" + completion:
         raise RuntimeError("覆蓋選取文字的組字不正確")
     press(0x1b)
-    if store.content() != "曰昌":
+    if store.content() != "曰" + completion:
         raise RuntimeError("取消組字未還原選取文字")
     if stage >= 18 and ReadDisplayAttribute(context).get(client.value)[0] != 0:
         raise RuntimeError("取消組字後，還原文字不應保留組字底線")
@@ -745,7 +779,7 @@ def main():
 
     press(0x41)
     toggle()
-    if store.content() != "曰昌a" or key_event(4, 0x41) != 0:
+    if store.content() != "曰" + completion + "a" or key_event(4, 0x41) != 0:
         raise RuntimeError("切換英文時未提交原碼或未放行英文字母")
     toggle()
 
@@ -858,7 +892,7 @@ def main():
         raise RuntimeError("宿主終止組字後的文字不正確")
     press(0x42)
     press(0x32)
-    if store.content() != prefix + ("㸓" if stage5 else "日㸓"):
+    if store.content() != prefix + ("" if stage5 else "日") + moon_completion:
         raise RuntimeError("宿主終止組字後未能重新組字")
     print("宿主終止組字：狀態已清理，之後可重新輸入。", flush=True)
 
@@ -902,7 +936,7 @@ def main():
 
     press(0x41)
     checked("key sink loses focus", call(sink, 3, [LONG], 0))
-    if not store.content().endswith(expected + ("㸓" if stage5 else "日㸓a")):
+    if not store.content().endswith(expected + (moon_completion if stage5 else "日" + moon_completion + "a")):
         raise RuntimeError("失去輸入焦點時的未完成組字處理不正確")
 
     if mode_button:

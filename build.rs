@@ -27,11 +27,67 @@ fn sdk_resource_compiler() -> Option<PathBuf> {
     versions.pop().map(|path| path.join("x64/rc.exe"))
 }
 
+fn version_resource(rc: &Path, out: &Path) -> PathBuf {
+    let release = std::env::var("RUST_IME_RELEASE")
+        .unwrap_or_else(|_| include_str!("release-version.txt").trim().to_owned());
+    let mut version: Vec<u16> = release
+        .trim_start_matches('v')
+        .split('.')
+        .map(|part| part.parse().expect("無效的發行版本"))
+        .collect();
+    assert!((2..=3).contains(&version.len()), "無效的發行版本");
+    version.resize(4, 0);
+    let [major, minor, patch, build] = version[..] else {
+        unreachable!()
+    };
+    let source = out.join("oxide-ime-version.rc");
+    std::fs::write(
+        &source,
+        format!(
+            r#"
+1 VERSIONINFO
+ FILEVERSION {major},{minor},{patch},{build}
+ PRODUCTVERSION {major},{minor},{patch},{build}
+ FILEOS 0x40004
+ FILETYPE 0
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904b0"
+  BEGIN
+   VALUE "FileDescription", "Oxide IME"
+   VALUE "ProductName", "Oxide IME"
+   VALUE "FileVersion", "{major}.{minor}.{patch}.{build}"
+   VALUE "ProductVersion", "{release}"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x0409, 0x04b0
+ END
+END
+"#
+        ),
+    )
+    .expect("無法寫入版本資源");
+    let output = out.join("oxide-ime-version.res");
+    let status = Command::new(rc)
+        .arg("/nologo")
+        .arg(format!("/fo{}", output.display()))
+        .arg(source)
+        .status()
+        .expect("無法編譯版本資源");
+    assert!(status.success(), "編譯版本資源失敗");
+    output
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=assets/oxide-ime.rc");
     println!("cargo:rerun-if-changed=assets/oxide-ime.ico");
     println!("cargo:rerun-if-changed=assets/oxide-ime.def");
     println!("cargo:rerun-if-changed=assets/oxide-ime-events.man");
+    println!("cargo:rerun-if-changed=release-version.txt");
+    println!("cargo:rerun-if-env-changed=RUST_IME_RELEASE");
     let rc = sdk_resource_compiler().expect("找不到 Windows SDK x64 rc.exe");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let output = out.join("oxide-ime.res");
@@ -43,6 +99,11 @@ fn main() {
         .expect("無法執行 Windows SDK 資源編譯器");
     assert!(status.success(), "編譯輸入法圖示資源失敗");
     println!("cargo:rustc-link-arg-cdylib={}", output.display());
+    let version = version_resource(&rc, &out);
+    println!("cargo:rustc-link-arg-cdylib={}", version.display());
+    for app in ["oxide-ime-broker", "oxide-ime-maintenance"] {
+        println!("cargo:rustc-link-arg-bin={app}={}", version.display());
+    }
 
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/oxide-ime-events.man");
     let status = Command::new(rc.with_file_name("mc.exe"))
