@@ -14,6 +14,13 @@ pub(crate) const RANKING: &str = "common-rank.txt";
 pub(crate) const CANGJIE: &str = "cangjie3.dict.yaml";
 pub(crate) const CUSTOM: &str = "cangjie3_custom.dict.yaml";
 pub(crate) const FUZZY: &str = "homophone.fuzzy.yaml";
+pub(crate) const CUHK_RANK: &str = "build/cuhk-rank.txt";
+pub(crate) const S2T_RULES: [&str; 3] = [
+    "build/s2t-rules/STPhrasesMultiOverrideHK.json",
+    "build/s2t-rules/uncommon-fonts.json",
+    "build/s2t-rules/exclusions.json",
+];
+pub(crate) const BUILD_TEMPLATES: [&str; 4] = [CUHK_RANK, S2T_RULES[0], S2T_RULES[1], S2T_RULES[2]];
 pub(crate) const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 pub(crate) const INITIAL_CHARACTERS: &str =

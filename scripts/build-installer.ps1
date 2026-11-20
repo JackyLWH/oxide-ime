@@ -8,6 +8,7 @@ $release = Get-ImeRelease $Version
 $compiler = (Get-Command ISCC.exe -ErrorAction Stop).Source
 $work = Join-Path $release.Project "work\installer-$($release.Version)"
 $licenses = Join-Path $release.Project 'licenses'
+$buildTemplates = Join-Path $release.Project 'assets\templates\build'
 $dictionary = Join-Path $release.Project 'assets\templates\cangjie3.dict.yaml'
 $header = Get-Content -LiteralPath $dictionary -TotalCount 1
 if ($header -cnotmatch '^# Cangjie3-Plus，來源修訂 [0-9a-f]{40}$' -or
@@ -27,7 +28,8 @@ if (($custom -join "`n") -cne ($commands -join "`n")) {
 New-Item -Path $work -ItemType Directory -Force | Out-Null
 $compilerArgs = @(
     "/DRelease=$($release.Version)", "/DAppNumber=$($release.Number)",
-    "/DBinaries=$($release.Outputs)", "/DLicenses=$licenses", "/DOutputFolder=$work",
+    "/DBinaries=$($release.Outputs)", "/DLicenses=$licenses", "/DBuildTemplates=$buildTemplates",
+    "/DOutputFolder=$work",
     (Join-Path $PSScriptRoot 'setup.iss')
 )
 & $compiler @compilerArgs

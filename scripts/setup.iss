@@ -39,6 +39,10 @@ Source: "{#Binaries}\{#DLLx86}"; DestDir: "{app}\bin"; Flags: ignoreversion rest
 Source: "{#Binaries}\{#Broker}"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "{#Binaries}\{#Maintenance}"; DestDir: "{app}\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "{#Licenses}\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs
+Source: "{#BuildTemplates}\cuhk-rank.txt"; DestDir: "{app}\templates\build"; Flags: ignoreversion
+Source: "{#BuildTemplates}\s2t-rules\STPhrasesMultiOverrideHK.json"; DestDir: "{app}\templates\build\s2t-rules"; Flags: ignoreversion
+Source: "{#BuildTemplates}\s2t-rules\uncommon-fonts.json"; DestDir: "{app}\templates\build\s2t-rules"; Flags: ignoreversion
+Source: "{#BuildTemplates}\s2t-rules\exclusions.json"; DestDir: "{app}\templates\build\s2t-rules"; Flags: ignoreversion
 Source: "{tmp}\texgyretermes-regular.otf"; DestDir: "{autofonts}"; FontInstall: "TeXGyreTermes-Regular (OpenType)"; Flags: external skipifsourcedoesntexist onlyifdoesntexist uninsneveruninstall fontisnttruetype; Check: InstallTermes
 Source: "{tmp}\TW-Kai.ttf"; DestDir: "{autofonts}"; FontInstall: "全字庫正楷體"; Flags: external skipifsourcedoesntexist onlyifdoesntexist uninsneveruninstall; Check: InstallKai
 
@@ -246,6 +250,7 @@ begin
         if (Found.Name <> '.') and (Found.Name <> '..') then
           if (Found.Attributes and $400 <> 0) or
             ((CompareText(Found.Name, 'bin') <> 0) and (CompareText(Found.Name, 'licenses') <> 0) and
+             (CompareText(Found.Name, 'templates') <> 0) and
              (CompareText(Found.Name, 'unins000.exe') <> 0) and (CompareText(Found.Name, 'unins000.dat') <> 0)) then begin
             Result := '正式安裝目錄含有其他檔案。請先移除原有安裝或整理該目錄。';
             exit;

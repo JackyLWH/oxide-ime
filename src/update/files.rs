@@ -8,7 +8,7 @@ use std::ptr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::public_data::{MAX_BYTES, TEMPLATES};
+use crate::public_data::{BUILD_TEMPLATES, MAX_BYTES, TEMPLATES};
 use crate::tsf::ffi::Raw;
 use crate::win32::wide;
 
@@ -94,15 +94,60 @@ impl Baseline {
     }
 }
 
-pub(crate) fn initialize_baseline(data: &Path) -> Result<(), String> {
-    Baseline {
+fn initial_baseline() -> Result<Baseline, String> {
+    Ok(Baseline {
         format: 1,
         sha256: TEMPLATES
             .iter()
             .map(|(name, bytes)| Ok(((*name).to_owned(), digest(bytes)?)))
             .collect::<Result<_, String>>()?,
+    })
+}
+
+pub(crate) fn register_build_sources(
+    data: &Path,
+    templates: &Path,
+    fresh: bool,
+    seed: impl Fn(&Path, &[u8]) -> Result<(), String>,
+) -> Result<Vec<String>, String> {
+    let mut baseline = if fresh {
+        initial_baseline()?
+    } else {
+        Baseline::read(data)?
+    };
+    if BUILD_TEMPLATES
+        .iter()
+        .all(|name| baseline.sha256.contains_key(*name))
+    {
+        return Ok(Vec::new());
     }
-    .write(data)
+    let _writer = if fresh {
+        None
+    } else {
+        let setting = data.join("setting");
+        fs::create_dir_all(&setting).map_err(message)?;
+        let guard = writer(&setting)?;
+        // 取得寫入鎖後重新讀取，保留其他程序剛提交的雜湊。
+        baseline = Baseline::read(data)?;
+        Some(guard)
+    };
+    let mut notices = Vec::new();
+    for name in BUILD_TEMPLATES {
+        if baseline.sha256.contains_key(name) {
+            continue;
+        }
+        let factory = templates.join(name);
+        let bytes =
+            read_table(&factory).map_err(|error| format!("無法讀取重建範本 {name}：{error}"))?;
+        let target = data.join("dictionaries").join(name);
+        seed(&target, &bytes)?;
+        if !read_table(&target).is_ok_and(|existing| existing == bytes) {
+            notices.push(name.to_owned());
+        }
+        baseline.sha256.insert(name.to_owned(), digest(&bytes)?);
+    }
+    baseline.write(data)?;
+    Ok(notices)
 }
 
 fn read_table(path: &Path) -> io::Result<Vec<u8>> {
@@ -237,16 +282,60 @@ impl From<String> for Failure {
     }
 }
 
+pub(super) fn read_build_inputs<const N: usize>(
+    data: &Path,
+    names: [&str; N],
+) -> Result<[String; N], Failure> {
+    let baseline = Baseline::read(data)?;
+    let dictionaries = data.join("dictionaries");
+    let mut inputs = [const { String::new() }; N];
+    let mut rejected = Vec::new();
+    for (name, input) in names.into_iter().zip(&mut inputs) {
+        match read_table(&dictionaries.join(name)) {
+            Ok(bytes) if baseline.sha256.get(name) == Some(&digest(&bytes)?) => {
+                *input = String::from_utf8(bytes)
+                    .map_err(|error| format!("重建資料 {name} 編碼無效：{error}"))?;
+            }
+            Ok(_) => rejected.push(name.to_owned()),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+                ) =>
+            {
+                rejected.push(name.to_owned());
+            }
+            Err(error) => return Err(format!("無法核對 {name}：{error}").into()),
+        }
+    }
+    if rejected.is_empty() {
+        Ok(inputs)
+    } else {
+        Err(Failure::Changed(rejected))
+    }
+}
+
+fn changed_inputs(dictionaries: &Path, inputs: &[(&str, &str)]) -> Vec<String> {
+    inputs
+        .iter()
+        .filter(|(name, expected)| {
+            !read_table(&dictionaries.join(name)).is_ok_and(|bytes| bytes == expected.as_bytes())
+        })
+        .map(|&(name, _)| name.to_owned())
+        .collect()
+}
+
 // 所有檔案通過 SHA-256 核對後才開始替換。包括組內內容未變的檔案。
 pub(super) fn replace(
     data: &Path,
     setting: &Path,
     files: &[(&str, &[u8])],
+    inputs: &[(&str, &str)],
 ) -> Result<bool, Failure> {
     let _writer = writer(setting)?;
     let mut baseline = Baseline::read(data)?;
     let dictionaries = data.join("dictionaries");
-    let mut rejected = Vec::new();
+    let mut rejected = changed_inputs(&dictionaries, inputs);
     let mut prepared = Vec::new();
     for &(name, new) in files {
         let path = dictionaries.join(name);
@@ -326,16 +415,13 @@ pub(super) fn replace(
             }
         }
         // 涵蓋沒有內容變動但仍屬於此組的成員，亦保留發佈期間的外部編輯。
-        let edited: Vec<_> = files
-            .iter()
-            .zip(&prepared)
-            .filter_map(
-                |(&(name, expected), (path, _, _, _))| match read_table(path) {
-                    Ok(bytes) if bytes == expected => None,
-                    _ => Some(name.to_owned()),
-                },
-            )
-            .collect();
+        let mut edited = changed_inputs(&dictionaries, inputs);
+        edited.extend(files.iter().zip(&prepared).filter_map(
+            |(&(name, expected), (path, _, _, _))| match read_table(path) {
+                Ok(bytes) if bytes == expected => None,
+                _ => Some(name.to_owned()),
+            },
+        ));
         if !edited.is_empty() {
             return Err(Failure::Changed(edited));
         }
@@ -357,6 +443,53 @@ pub(super) fn replace(
 mod tests {
     use super::*;
     use crate::public_data;
+
+    #[test]
+    fn edited_or_missing_build_input_blocks_publication() {
+        let data = crate::tests::fixture_dir("protected-build-inputs");
+        let setting = data.join("setting");
+        let dictionaries = data.join("dictionaries");
+        let name = public_data::CUHK_RANK;
+        let input = dictionaries.join(name);
+        fs::create_dir_all(input.parent().unwrap()).unwrap();
+        fs::create_dir(&setting).unwrap();
+        let mut baseline = initial_baseline().unwrap();
+        baseline
+            .sha256
+            .insert(name.to_owned(), digest(b"source").unwrap());
+        baseline.write(&data).unwrap();
+        fs::write(&input, "source").unwrap();
+        let rank = dictionaries.join(public_data::RANKING);
+        let original = TEMPLATES
+            .iter()
+            .find(|(name, _)| *name == public_data::RANKING)
+            .unwrap()
+            .1;
+        fs::write(&rank, original).unwrap();
+        let [snapshot] = read_build_inputs(&data, [name]).ok().unwrap();
+        let files = [(public_data::RANKING, b"new rank".as_slice())];
+
+        fs::write(&input, "edited").unwrap();
+        assert!(
+            matches!(read_build_inputs(&data, [name]), Err(Failure::Changed(names)) if names == [name])
+        );
+        assert!(
+            matches!(replace(&data, &setting, &files, &[(name, &snapshot)]), Err(Failure::Changed(names)) if names == [name])
+        );
+        assert_eq!(fs::read(&rank).unwrap(), original);
+        fs::remove_file(&input).unwrap();
+        assert!(
+            matches!(read_build_inputs(&data, [name]), Err(Failure::Changed(names)) if names == [name])
+        );
+        fs::write(&input, "source").unwrap();
+        assert!(matches!(
+            replace(&data, &setting, &files, &[(name, &snapshot)]),
+            Ok(true)
+        ));
+        assert_eq!(fs::read(&rank).unwrap(), b"new rank");
+        assert_eq!(fs::read(&input).unwrap(), b"source");
+        crate::tests::remove_fixture(&data);
+    }
 
     #[test]
     fn cache_retries_the_same_files_after_publication_completes() {
@@ -404,7 +537,7 @@ mod tests {
         {
             fs::write(dictionaries.join(name), bytes).unwrap();
         }
-        initialize_baseline(&data).unwrap();
+        initial_baseline().unwrap().write(&data).unwrap();
         let characters = dictionaries.join(public_data::CHARACTERS);
         let phrases = dictionaries.join(public_data::PHRASES);
         fs::write(&phrases, "自訂").unwrap();
@@ -413,7 +546,7 @@ mod tests {
             (public_data::PHRASES, &b"new phrases"[..]),
         ];
         assert!(
-            matches!(replace(&data, &setting, &group), Err(Failure::Changed(files)) if files == [public_data::PHRASES])
+            matches!(replace(&data, &setting, &group, &[]), Err(Failure::Changed(files)) if files == [public_data::PHRASES])
         );
         assert_eq!(
             fs::read(&characters).unwrap(),
@@ -421,15 +554,15 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&phrases).unwrap(), "自訂");
         assert!(matches!(
-            replace(&data, &setting, &[(public_data::RANKING, b"new rank")]),
+            replace(&data, &setting, &[(public_data::RANKING, b"new rank")], &[]),
             Ok(true)
         ));
         fs::write(&phrases, public_data::INITIAL_PHRASES).unwrap();
-        assert!(matches!(replace(&data, &setting, &group), Ok(true)));
-        assert!(matches!(replace(&data, &setting, &group), Ok(false)));
+        assert!(matches!(replace(&data, &setting, &group, &[]), Ok(true)));
+        assert!(matches!(replace(&data, &setting, &group, &[]), Ok(false)));
         fs::remove_file(&characters).unwrap();
         assert!(
-            matches!(replace(&data, &setting, &group), Err(Failure::Changed(files)) if files == [public_data::CHARACTERS])
+            matches!(replace(&data, &setting, &group, &[]), Err(Failure::Changed(files)) if files == [public_data::CHARACTERS])
         );
         assert!(!characters.exists());
         crate::tests::remove_fixture(&data);
@@ -448,7 +581,7 @@ mod tests {
         let new = b"new characters";
         fs::write(&characters, original).unwrap();
         fs::write(&phrases, public_data::INITIAL_PHRASES).unwrap();
-        initialize_baseline(&data).unwrap();
+        initial_baseline().unwrap().write(&data).unwrap();
         let reader = OpenOptions::new()
             .read(true)
             .share_mode(1)
@@ -459,7 +592,7 @@ mod tests {
             (public_data::PHRASES, &b"new phrases"[..]),
         ];
         assert!(matches!(
-            replace(&data, &setting, &group),
+            replace(&data, &setting, &group, &[]),
             Err(Failure::Other(_))
         ));
         assert_eq!(fs::read(&characters).unwrap(), original);
@@ -482,7 +615,7 @@ mod tests {
         recover(&data, &setting).unwrap();
         assert_eq!(fs::read(&characters).unwrap(), original);
         assert!(publication_reader(&dictionaries).is_ok());
-        assert!(matches!(replace(&data, &setting, &group), Ok(true)));
+        assert!(matches!(replace(&data, &setting, &group, &[]), Ok(true)));
         crate::tests::remove_fixture(&data);
     }
 }

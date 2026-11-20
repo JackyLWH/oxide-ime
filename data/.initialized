@@ -1,6 +1,10 @@
 {
   "format": 1,
   "sha256": {
+    "build/cuhk-rank.txt": "d23234d344c9812499e0aadb9b1b1a9aa857992701f0c4550344dc3170f3bde0",
+    "build/s2t-rules/STPhrasesMultiOverrideHK.json": "40e8524aaaf59aa7461df074116f5f295a1f4d624f85fe9c8c5e5a152229fd7a",
+    "build/s2t-rules/exclusions.json": "a18d9a545fad0cab7f9ee408ad1ab6952b718c471bf730eb283aaca9a7b85ccc",
+    "build/s2t-rules/uncommon-fonts.json": "48b02c3c9f64207265b230a0021b97b731cd1f50be7f65042ebf051048a33e4e",
     "cangjie3.dict.yaml": "625cb5347169b896a04a4f22e9ca25792cee0687065217223d7702e47fc779e2",
     "cangjie3_custom.dict.yaml": "f934275f0a961ac023d2903afc832ba7358089a8319be6d9ffce0aa487dd8018",
     "common-rank.txt": "480004bde5a7497e68cddb4627f1bed2c894b1f0d07e46019dc8bd80ed65cdd3",

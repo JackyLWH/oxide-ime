@@ -8,7 +8,7 @@
 
 | 路徑 | 內容 |
 | --- | --- |
-| `C:\Program Files\OxideIME\` | 兩個 TSF DLL、字庫服務、維護程式、第三方授權及 Inno Setup 解除安裝工具。 |
+| `C:\Program Files\OxideIME\` | 兩個 TSF DLL、字庫服務、維護程式、第三方授權、`templates/build/` 的重建來源及 Inno Setup 解除安裝工具。 |
 | `%LOCALAPPDATA%\OxideIME\data\` | 公用詞庫、個人詞條、模糊音、剪貼簿簡轉繁規則、更新設定和紀錄，以及日誌輸出位置。 |
 | `%LOCALAPPDATA%\OxideIME\docs\安裝及使用.md` | 安裝及使用說明。 |
 
@@ -25,6 +25,7 @@
 | `dictionaries/t2s/TSCharacters.txt`、`TSPhrases.txt` | OpenCC 繁轉簡字表和詞組表。 |
 | `dictionaries/jyut6ping3.chars.dict.csv.json` | 同音搜尋和粵拼反查共用字庫。先比分級，同級按 JSON 原有次序。 |
 | `dictionaries/common-rank.txt` | 香港常用字排名快照，獨立更新。 |
+| `dictionaries/build/` | Maintenance 讀取的重建來源。改動或刪除同文堂規則會取消簡轉繁詞組更新。改動或刪除中大快照會取消常用字排名更新。 |
 | `setting/startup-mode.txt`、`update-policy.txt`、`update-interval.txt` | 預設中英模式、公開字庫更新選項及週期。 |
 | `setting/restart-programs.json`、`setting/last-update.txt` | 設定指定程式重啟或執行更新後建立。 |
 

@@ -1,11 +1,10 @@
 //! 沿用原來香港常用字排名的加權倒數名次。
-use super::{message, status, Failure, Update};
+use super::{files, message, status, Failure, Update};
 use crate::public_data;
 use num_rational::Ratio;
 use std::collections::{HashMap, HashSet};
 
 const WORDS_HK: &str = "https://words.hk/faiman/analysis";
-const CUHK: &str = include_str!("../../assets/cuhk-rank.txt");
 const GENRES: [&str; 4] = ["Written", "SpokenAdult", "SpokenChildren", "AdultToChild"];
 const WEIGHTS: [u128; 6] = [60, 30, 4, 4, 1, 1];
 
@@ -116,7 +115,7 @@ fn supplements(source: &str) -> Result<HashMap<char, usize>, String> {
     Ok(result)
 }
 
-fn build(counts: &str, words: &str, cifu: &str, supp: &str) -> Result<String, String> {
+fn build(counts: &str, words: &str, cifu: &str, supp: &str, cuhk: &str) -> Result<String, String> {
     let counts: HashMap<String, u64> = serde_json::from_str(counts).map_err(message)?;
     let counts: Counts = counts
         .into_iter()
@@ -128,7 +127,7 @@ fn build(counts: &str, words: &str, cifu: &str, supp: &str) -> Result<String, St
     if counts.len() < 4_000 || lexicon.len() < 4_000 || counts.values().any(|&count| count == 0) {
         return Err("粵典字頻或單字表不完整".into());
     }
-    let cuhk: Ranks = CUHK
+    let cuhk: Ranks = cuhk
         .lines()
         .filter_map(one_han)
         .enumerate()
@@ -213,6 +212,7 @@ fn parse_ranking(source: &str) -> Result<HashMap<char, usize>, String> {
 }
 
 pub(super) fn update(update: &Update<'_>) -> Result<String, Failure> {
+    let [cuhk] = files::read_build_inputs(update.data, [public_data::CUHK_RANK])?;
     let download = &update.source;
     let count = download.get(&format!("{WORDS_HK}/charcount.json"))?;
     let list = download.get(&format!("{WORDS_HK}/charlist.json"))?;
@@ -223,8 +223,14 @@ pub(super) fn update(update: &Update<'_>) -> Result<String, Failure> {
         &list,
         &cifu.file("Lexicon/Cifu-v1.txt")?,
         &supplement.file("suppchara.txt")?,
+        &cuhk,
     )?;
-    let changed = update.publish(&[(public_data::RANKING, contents.as_bytes())])?;
+    let changed = files::replace(
+        update.data,
+        update.setting,
+        &[(public_data::RANKING, contents.as_bytes())],
+        &[(public_data::CUHK_RANK, &cuhk)],
+    )?;
     Ok(status(
         changed,
         &format!(
@@ -256,11 +262,18 @@ mod tests {
             writeln!(supplements, "{code:X}\t{}", char::from_u32(code).unwrap()).unwrap();
         }
         supplements.push_str("【A級】\n22100\t\u{22100}\n");
+        let cuhk = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("assets/templates")
+                .join(crate::public_data::CUHK_RANK),
+        )
+        .unwrap();
         let ranked = super::build(
             &serde_json::to_string(&counts).unwrap(),
             &serde_json::to_string(&words).unwrap(),
             &cifu,
             &supplements,
+            &cuhk,
         )
         .unwrap();
         let ranks = super::parse_ranking(&ranked).unwrap();

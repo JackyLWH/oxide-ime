@@ -116,6 +116,7 @@ fn initialise(root: &Path, updates: &str, choose: bool, notify: bool) -> Result<
     let notices = data::initialise(
         directory,
         &project_files::user_root()?.join("docs"),
+        &project_files::templates(root),
         updates,
     )?;
     if notify && !notices.is_empty() {

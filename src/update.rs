@@ -18,7 +18,7 @@ use crate::public_data;
 
 use crate::simplify::Converter;
 use crate::win32::hidden_command;
-pub(crate) use files::{initialize_baseline, publication_reader};
+pub(crate) use files::{publication_reader, register_build_sources};
 use files::{write_atomic, Failure};
 
 const OPENCC: &str = "BYVoid/OpenCC";
@@ -154,7 +154,7 @@ struct Update<'a> {
 
 impl Update<'_> {
     fn publish(&self, files: &[(&str, &[u8])]) -> Result<bool, Failure> {
-        files::replace(self.data, self.setting, files)
+        files::replace(self.data, self.setting, files, &[])
     }
 }
 
@@ -171,9 +171,19 @@ fn opencc(update: &Update<'_>) -> Result<String, Failure> {
 }
 
 fn s2t(update: &Update<'_>) -> Result<String, Failure> {
+    let rules = files::read_build_inputs(update.data, public_data::S2T_RULES)?;
     let source = update.source.latest(OPENCC, "master")?;
-    let build = s2t::build(&source.file("data/dictionary/STPhrases.txt")?)?;
-    let changed = update.publish(&[(public_data::S2T_PHRASES, build.json.as_bytes())])?;
+    let build = s2t::build(
+        &source.file("data/dictionary/STPhrases.txt")?,
+        rules.each_ref().map(String::as_str),
+    )?;
+    let inputs: [_; 3] = std::array::from_fn(|i| (public_data::S2T_RULES[i], rules[i].as_str()));
+    let changed = files::replace(
+        update.data,
+        update.setting,
+        &[(public_data::S2T_PHRASES, build.json.as_bytes())],
+        &inputs,
+    )?;
     let mut report = status(changed, &source.sha);
     let notice = discord::notify_s2t(update.setting, &update.source.curl, &build.choices);
     match notice {

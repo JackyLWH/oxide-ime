@@ -12,7 +12,12 @@ pub(super) const POLICY: &str = "update-policy.txt";
 pub(super) const INTERVAL: &str = "update-interval.txt";
 pub(super) const REPORT: &str = "last-update.txt";
 
-pub(super) fn initialise(data: &Path, docs: &Path, selection: &str) -> Result<Vec<String>, String> {
+pub(super) fn initialise(
+    data: &Path,
+    docs: &Path,
+    templates: &Path,
+    selection: &str,
+) -> Result<Vec<String>, String> {
     let policy = if selection == "-" {
         String::new()
     } else {
@@ -22,18 +27,20 @@ pub(super) fn initialise(data: &Path, docs: &Path, selection: &str) -> Result<Ve
         }
         groups.join("\n") + "\n"
     };
-    initialise_at(data, docs, &policy)
+    initialise_at(data, docs, templates, &policy)
 }
 
-fn initialise_at(data: &Path, docs: &Path, policy: &str) -> Result<Vec<String>, String> {
-    if data.join(".initialized").is_file() {
-        return Ok(Vec::new());
-    }
+fn initialise_at(
+    data: &Path,
+    docs: &Path,
+    templates: &Path,
+    policy: &str,
+) -> Result<Vec<String>, String> {
     let Some(_lock) = windows::Lock::acquire_for("InitializeData", 5_000)? else {
         return Err("另一個維護程序正在初始化使用者資料".into());
     };
     if data.join(".initialized").is_file() {
-        return Ok(Vec::new());
+        return crate::update::register_build_sources(data, templates, false, write_new);
     }
     let mut notices = Vec::new();
     let dictionaries = data.join("dictionaries");
@@ -55,7 +62,9 @@ fn initialise_at(data: &Path, docs: &Path, policy: &str) -> Result<Vec<String>, 
         &docs.join("安裝及使用.md"),
         include_bytes!("../../docs/installation.md"),
     )?;
-    crate::update::initialize_baseline(data)?;
+    notices.extend(crate::update::register_build_sources(
+        data, templates, true, write_new,
+    )?);
     Ok(notices)
 }
 
@@ -100,12 +109,18 @@ fn write_new(path: &Path, contents: &[u8]) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    fn templates() -> &'static Path {
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/templates"))
+    }
+
     #[test]
     fn fresh_initialisation_creates_only_the_dictionaries_and_settings() {
         let root = crate::tests::fixture_dir("fresh-data-structure");
         let data = root.join("data");
         let docs = root.join("docs");
-        assert!(initialise(&data, &docs, DEFAULT_POLICY).unwrap().is_empty());
+        assert!(initialise(&data, &docs, templates(), DEFAULT_POLICY)
+            .unwrap()
+            .is_empty());
         let names = |dir: &Path| {
             let mut files: Vec<_> = fs::read_dir(dir)
                 .unwrap()
@@ -152,7 +167,7 @@ mod tests {
         let private = dictionaries.join(public_data::CUSTOM);
         fs::write(&private, "私人詞條").unwrap();
         assert_eq!(
-            initialise_at(&data, &docs, "opencc\n").unwrap(),
+            initialise_at(&data, &docs, templates(), "opencc\n").unwrap(),
             [public_data::CUSTOM]
         );
         assert_eq!(fs::read_to_string(private).unwrap(), "私人詞條");
@@ -171,12 +186,50 @@ mod tests {
             b"opencc\n"
         );
         fs::remove_file(dictionaries.join(public_data::FUZZY)).unwrap();
-        initialise_at(&data, &docs, "ranking\n").unwrap();
+        let removed = dictionaries.join(public_data::CUHK_RANK);
+        fs::remove_file(&removed).unwrap();
+        initialise_at(&data, &docs, templates(), "ranking\n").unwrap();
+        assert!(!removed.exists());
         assert!(!dictionaries.join(public_data::FUZZY).exists());
         assert_eq!(
             fs::read(data.join("setting").join(POLICY)).unwrap(),
             b"opencc\n"
         );
+        crate::tests::remove_fixture(&root);
+    }
+
+    #[test]
+    fn existing_baseline_gains_build_sources_without_replacing_user_files() {
+        let root = crate::tests::fixture_dir("build-source-migration");
+        let data = root.join("data");
+        let docs = root.join("docs");
+        let dictionaries = data.join("dictionaries");
+        let edited = dictionaries.join(public_data::CUHK_RANK);
+        fs::create_dir_all(edited.parent().unwrap()).unwrap();
+        fs::write(&edited, "原有自訂排名").unwrap();
+        let marker = data.join(".initialized");
+        fs::write(
+            &marker,
+            r#"{"format":1,"sha256":{"common-rank.txt":"last-update"}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            initialise_at(&data, &docs, templates(), "opencc\n").unwrap(),
+            [public_data::CUHK_RANK],
+        );
+        assert_eq!(fs::read_to_string(edited).unwrap(), "原有自訂排名");
+        let stored: serde_json::Value = serde_json::from_slice(&fs::read(marker).unwrap()).unwrap();
+        assert_eq!(stored["sha256"]["common-rank.txt"], "last-update");
+        for name in public_data::BUILD_TEMPLATES {
+            assert_eq!(stored["sha256"][name].as_str().unwrap().len(), 64);
+            if name != public_data::CUHK_RANK {
+                assert_eq!(
+                    fs::read(dictionaries.join(name)).unwrap(),
+                    fs::read(templates().join(name)).unwrap(),
+                );
+            }
+        }
         crate::tests::remove_fixture(&root);
     }
 }

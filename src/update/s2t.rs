@@ -32,20 +32,11 @@ struct Rules {
 }
 
 impl Rules {
-    fn load() -> Result<Self, String> {
+    fn parse([overrides, replacements, exclusions]: [&str; 3]) -> Result<Self, String> {
         Ok(Self {
-            overrides: serde_json::from_str(include_str!(
-                "../../assets/s2t-rules/STPhrasesMultiOverrideHK.json"
-            ))
-            .map_err(message)?,
-            replacements: serde_json::from_str(include_str!(
-                "../../assets/s2t-rules/uncommon-fonts.json"
-            ))
-            .map_err(message)?,
-            exclusions: serde_json::from_str(include_str!(
-                "../../assets/s2t-rules/exclusions.json"
-            ))
-            .map_err(message)?,
+            overrides: serde_json::from_str(overrides).map_err(message)?,
+            replacements: serde_json::from_str(replacements).map_err(message)?,
+            exclusions: serde_json::from_str(exclusions).map_err(message)?,
         })
     }
 
@@ -105,8 +96,8 @@ impl Rules {
     }
 }
 
-pub(super) fn build(source: &str) -> Result<Build, String> {
-    let Resolved { phrases, choices } = Rules::load()?.apply(source)?;
+pub(super) fn build(source: &str, rules: [&str; 3]) -> Result<Build, String> {
+    let Resolved { phrases, choices } = Rules::parse(rules)?.apply(source)?;
     if phrases.len() < 40_000 {
         return Err("OpenCC 簡轉繁詞組表不完整".into());
     }

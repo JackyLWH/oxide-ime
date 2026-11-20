@@ -61,6 +61,14 @@ pub(crate) fn binaries(root: &Path) -> PathBuf {
     root.join(if installed(root) { "bin" } else { "outputs" })
 }
 
+pub(crate) fn templates(root: &Path) -> PathBuf {
+    if installed(root) {
+        root.join("templates")
+    } else {
+        root.join("assets/templates")
+    }
+}
+
 pub(crate) fn maintenance(root: &Path) -> PathBuf {
     let release = crate::diagnostics::RELEASE.trim();
     binaries(root).join(format!("oxide_ime_maintenance_{release}.exe"))
