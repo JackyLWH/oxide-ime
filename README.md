@@ -8,7 +8,7 @@
 
 ## 安裝與更新
 
-在 x64 Windows 執行 `outputs\OxideIme-Setup.exe`。安裝程式會註冊 x64 及 x86 文字服務，附帶 Cangjie3-Plus 及 Rime Stroke 公用字庫。首次安裝可選擇使用者資料目錄、要更新的公用資料和要下載的缺少字型。正式版升級會保留使用者資料並清理被取代的程式檔。 [安裝及使用](docs/installation.md)
+在 x64 Windows 執行 `outputs\OxideIme-Setup-v<版本>.exe`，例如 `OxideIme-Setup-v2.0.exe`。安裝程式會註冊 x64 及 x86 文字服務，附帶 Cangjie3-Plus 及 Rime Stroke 公用字庫。首次安裝可選擇使用者資料目錄、要更新的公用資料和要下載的缺少字型。正式版升級會保留使用者資料並清理被取代的程式檔。 [安裝及使用](docs/installation.md)
 
 ### 開發環境註冊
 

@@ -34,5 +34,5 @@ $compilerArgs = @(
 )
 & $compiler @compilerArgs
 if ($LASTEXITCODE -ne 0) { throw '安裝程式編譯失敗。' }
-Move-Item -LiteralPath (Join-Path $work 'OxideIme-Setup.exe') -Destination $release.Setup -Force
+Move-Item -LiteralPath (Join-Path $work (Split-Path -Leaf $release.Setup)) -Destination $release.Setup -Force
 $release.Setup

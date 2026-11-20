@@ -1,6 +1,6 @@
-# 安裝及使用 Oxide IME v2.0
+# 安裝及使用 Oxide IME
 
-在 Windows 10 2004 或之後的 x64 Windows 執行 `OxideIme-Setup.exe`。安裝程式會登錄 64 位元及 32 位元文字服務。首次安裝可選擇資料目錄、要更新的公用字庫，以及是否下載缺少的 TeX Gyre Termes 或 TW-Kai。略過字型時會使用 Windows 後備字型。
+在 Windows 10 2004 或之後的 x64 Windows 執行所需版本的 `OxideIme-Setup-v<版本>.exe`。安裝程式會登錄 64 位元及 32 位元文字服務。首次安裝可選擇資料目錄、要更新的公用字庫，以及是否下載缺少的 TeX Gyre Termes 或 TW-Kai。略過字型時會使用 Windows 後備字型。
 
 重新開啟要打字的程式，在文字區按 **Win+Space** 選 **Oxide IME**。若清單沒有 Oxide IME，到 Windows **設定 → 時間與語言 → 語言與地區 → 中文（繁體，台灣）→ 語言選項 → 新增鍵盤** 選取。單按 Shift 切至中文，輸入 `a` 再按空白鍵，應上屏「日」。
 
