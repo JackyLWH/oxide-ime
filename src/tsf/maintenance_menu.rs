@@ -12,48 +12,31 @@ struct Item {
     action: &'static str,
 }
 
-const ITEMS: [Item; 9] = [
-    Item {
-        label: "開啟資料目錄",
-        action: "OpenData",
-    },
-    Item {
-        label: "檢查詞庫更新",
-        action: "CheckUpdates",
-    },
-    Item {
-        label: "定期更新設定",
-        action: "UpdateSettings",
-    },
-    Item {
-        label: "匯出日誌…",
-        action: "ExportLogs",
-    },
-    Item {
-        label: "詳細日誌",
-        action: "Diagnostics",
-    },
-    Item {
-        label: "清空 Oxide IME 日誌…",
-        action: "ClearLogs",
-    },
-    Item {
-        label: "重新啟動輸入法",
-        action: "Restart",
-    },
-    Item {
-        label: "關於 Oxide IME",
-        action: "About",
-    },
-    Item {
-        label: "指定程式重啟設定…",
-        action: "RestartSettings",
-    },
+const fn item(label: &'static str, action: &'static str) -> Option<Item> {
+    Some(Item { label, action })
+}
+
+const ITEMS: [Option<Item>; 14] = [
+    item("開啟資料目錄", "OpenData"),
+    item("開啟程式目錄", "OpenProgram"),
+    None,
+    item("檢查詞庫更新", "CheckUpdates"),
+    item("定期更新設定…", "UpdateSettings"),
+    None,
+    item("重新啟動輸入法", "Restart"),
+    item("指定程式重啟設定…", "RestartSettings"),
+    None,
+    item("詳細日誌", "Diagnostics"),
+    item("匯出日誌…", "ExportLogs"),
+    item("清空 Oxide IME 日誌…", "ClearLogs"),
+    None,
+    item("關於 Oxide IME", "About"),
 ];
 
-fn checked(item: &Item) -> bool {
-    item.action == "Diagnostics" && diagnostics::detailed()
-}
+const TF_LBMENUF_CHECKED: u32 = 0x0001;
+const TF_LBMENUF_SEPARATOR: u32 = 0x0004;
+const MF_CHECKED: u32 = 0x0008;
+const MF_SEPARATOR: u32 = 0x0800;
 
 #[repr(C)]
 struct MenuVtbl {
@@ -83,9 +66,20 @@ pub(super) unsafe fn initialize(menu: Raw) -> HResult {
         return ffi::E_POINTER;
     }
     let add = ffi::vtable::<MenuVtbl>(menu).add_menu_item;
+    let detailed = diagnostics::detail_channel_enabled();
     for (index, item) in ITEMS.iter().enumerate() {
-        let label = wide(item.label);
-        let flags = u32::from(checked(item));
+        let (label, flags) = match item {
+            Some(item) => (
+                item.label,
+                if detailed && item.action == "Diagnostics" {
+                    TF_LBMENUF_CHECKED
+                } else {
+                    0
+                },
+            ),
+            None => ("", TF_LBMENUF_SEPARATOR),
+        };
+        let label = wide(label);
         let hr = add(
             menu,
             index as u32 + 1,
@@ -145,9 +139,20 @@ pub(super) unsafe fn popup(point: i64, thread_manager: Raw) -> HResult {
     if menu.is_null() {
         return ffi::E_FAIL;
     }
+    let detailed = diagnostics::detail_channel_enabled();
     for (index, item) in ITEMS.iter().enumerate() {
-        let flags = if checked(item) { 8 } else { 0 };
-        if AppendMenuW(menu, flags, index + 1, wide(item.label).as_ptr()) == 0 {
+        let added = match item {
+            Some(item) => {
+                let flags = if detailed && item.action == "Diagnostics" {
+                    MF_CHECKED
+                } else {
+                    0
+                };
+                AppendMenuW(menu, flags, index + 1, wide(item.label).as_ptr())
+            }
+            None => AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null()),
+        };
+        if added == 0 {
             DestroyMenu(menu);
             return ffi::E_FAIL;
         }
@@ -175,6 +180,7 @@ pub(super) fn select(id: u32) -> HResult {
     let Some(item) = id
         .checked_sub(1)
         .and_then(|index| ITEMS.get(index as usize))
+        .and_then(Option::as_ref)
     else {
         return ffi::E_INVALIDARG;
     };

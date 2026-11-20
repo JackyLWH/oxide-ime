@@ -114,6 +114,54 @@ pub(crate) fn detailed() -> bool {
     with_provider(|handle| unsafe { EventEnabled(handle, &Level::Detail.descriptor()) != 0 })
 }
 
+// 選單以事件檢視器的通道設定為準，獨立的 ETW 追蹤也能啟用 EventEnabled。
+pub(crate) fn detail_channel_enabled() -> bool {
+    #[repr(C)]
+    struct Variant {
+        value: u64,
+        count: u32,
+        kind: u32,
+    }
+    type Handle = *mut c_void;
+    #[link(name = "wevtapi")]
+    extern "system" {
+        fn EvtOpenChannelConfig(session: Handle, path: *const u16, flags: u32) -> Handle;
+        fn EvtGetChannelConfigProperty(
+            config: Handle,
+            property: u32,
+            flags: u32,
+            size: u32,
+            value: *mut Variant,
+            used: *mut u32,
+        ) -> i32;
+        fn EvtClose(handle: Handle) -> i32;
+    }
+    const ENABLED: u32 = 0;
+    const BOOLEAN: u32 = 13;
+    unsafe {
+        let config = EvtOpenChannelConfig(ptr::null_mut(), wide("OxideIme/Diagnostic").as_ptr(), 0);
+        if config.is_null() {
+            return false;
+        }
+        let mut value = Variant {
+            value: 0,
+            count: 0,
+            kind: 0,
+        };
+        let mut used = 0;
+        let ok = EvtGetChannelConfigProperty(
+            config,
+            ENABLED,
+            0,
+            std::mem::size_of::<Variant>() as u32,
+            &mut value,
+            &mut used,
+        );
+        EvtClose(config);
+        ok != 0 && value.kind == BOOLEAN && value.value as u32 != 0
+    }
+}
+
 fn host() -> &'static [u16] {
     static HOST: OnceLock<Vec<u16>> = OnceLock::new();
     HOST.get_or_init(|| {

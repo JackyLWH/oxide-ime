@@ -263,7 +263,7 @@ fn composite_candidate_text(model: &PaintModel, mask: &[u32], output: &mut [u32]
     let scale = SUPERSAMPLE as usize;
     let width = model.width as usize;
     let stride = width * scale;
-    let samples = (scale * scale) as u32;
+    let weight = (3 * scale * scale) as u32;
     // 取單一色頻作覆蓋率，讓後備字型也以灰階而非彩色子像素混合。
     let gray = |pixel: u32| (pixel >> 8) & 255;
     for item in &model.items {
@@ -286,11 +286,11 @@ fn composite_candidate_text(model: &PaintModel, mask: &[u32], output: &mut [u32]
                             .max(gray(mask[east]))
                             .max(gray(mask[index - stride]))
                             .max(gray(mask[index + stride]));
-                        // 原始與擴張樣本各佔一半，保留平滑邊緣。
-                        sum += center + expanded;
+                        // 擴張樣本佔三分之一，保留灰階邊緣與較細的筆畫。
+                        sum += 2 * center + expanded;
                     }
                 }
-                let coverage = (sum + samples) / (2 * samples);
+                let coverage = (sum + weight / 2) / weight;
                 if coverage == 0 {
                     continue;
                 }
