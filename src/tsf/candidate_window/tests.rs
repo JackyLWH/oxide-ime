@@ -298,7 +298,6 @@ fn candidate_window_shows_and_hides_without_activation() {
             assert_eq!(logical.weight, 400, "候選字體應使用正常粗幼");
             assert_eq!(logical.height, -((17 * key.0 + 36) / 72));
         }
-        assert!(window.model.strengthen_text, "候選文字應溫和加深");
         let runs = &window.model.items[0].runs;
         assert_eq!(runs.len(), 2);
         assert_eq!(
@@ -338,7 +337,7 @@ fn candidate_window_shows_and_hides_without_activation() {
         let center = (selected.left + selected.right) / 2;
         assert_eq!(GetPixel(dc, center, selected.top - 1), COLOR_BACKGROUND);
         assert_eq!(GetPixel(dc, center, selected.top - 2), COLOR_BACKGROUND);
-        let corner_size = (window.model.selection_corner_diameter + 1) / 2;
+        let corner_size = (window.model.corner_diameter + 1) / 2;
         for (right, bottom) in [(false, false), (true, false), (true, true), (false, true)] {
             let mut smoothed = false;
             for dy in 0..corner_size {
@@ -363,10 +362,6 @@ fn candidate_window_shows_and_hides_without_activation() {
                 "選取框四角應有平滑邊緣：right={right}, bottom={bottom}"
             );
         }
-        assert_eq!(
-            window.model.selection_corner_diameter,
-            window.model.corner_diameter
-        );
         let unselected = &window.model.items[1].rect;
         let mut has_smoothed_text = false;
         for y in unselected.top..unselected.bottom {
@@ -536,7 +531,6 @@ fn candidate_window_shows_and_hides_without_activation() {
         window.reset();
         let border_width = window.model.border_width;
         let corner_diameter = window.model.corner_diameter;
-        let selection_corner = window.model.selection_corner_diameter;
         let switches = [
             SwitchView {
                 name: "繁簡",
@@ -567,7 +561,6 @@ fn candidate_window_shows_and_hides_without_activation() {
         window.update_switches(&switches, None);
         assert_eq!(window.model.border_width, border_width);
         assert_eq!(window.model.corner_diameter, corner_diameter);
-        assert_eq!(window.model.selection_corner_diameter, selection_corner);
         let len = GetWindowTextW(window.window, text.as_mut_ptr(), text.len() as i32);
         assert!(String::from_utf16_lossy(&text[..len as usize]).contains("香港字"));
         assert!(window.model.items[1].rect.top > window.model.items[0].rect.top);

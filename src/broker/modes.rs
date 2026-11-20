@@ -167,13 +167,9 @@ impl ModeStore {
         if matches!(action, ModeAction::ToggleStartup) {
             let startup = Self::startup(&self.settings, self.startup_file.as_deref()) ^ 1;
             if let Some(path) = &self.startup_file {
-                let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-                let result = std::fs::write(&temporary, if startup == 1 { "en\n" } else { "zh\n" })
-                    .and_then(|()| std::fs::rename(&temporary, path));
-                if let Err(error) = result {
-                    let _ = std::fs::remove_file(temporary);
-                    return Err(format!("無法儲存預設輸入模式（{error}）"));
-                }
+                let contents = if startup == 1 { b"en\n" } else { b"zh\n" };
+                project_files::replace_file(path, contents)
+                    .map_err(|error| format!("無法儲存預設輸入模式（{error}）"))?;
             } else {
                 self.settings.set_dword("StartupAscii", startup)?;
             }

@@ -1,6 +1,6 @@
 //! 首次登入時建立資料。更新與重裝都沿用已初始化的目錄。
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::path::Path;
 
 use super::windows;
@@ -86,26 +86,10 @@ fn write_new(path: &Path, contents: &[u8]) -> Result<(), String> {
     }
     let parent = path.parent().ok_or("無法取得上層資料目錄")?;
     fs::create_dir_all(parent).map_err(error)?;
-    let name = path.file_name().ok_or("找不到初始資料檔名")?;
-    let mut staged_name = std::ffi::OsString::from(".");
-    staged_name.push(name);
-    staged_name.push(format!(".{}.tmp", std::process::id()));
-    let staged = parent.join(staged_name);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&staged)
-        .map_err(error)?;
-    let written = file.write_all(contents).and_then(|()| file.sync_all());
-    drop(file);
-    let published = written.and_then(|()| windows::publish_initial(&staged, path));
-    match fs::remove_file(&staged) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound && published.is_ok() => {
-            return Err(error.to_string())
-        }
-        _ => (),
+    match crate::project_files::write_staged(path, contents, windows::publish_initial) {
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists && path.is_file() => Ok(()),
+        result => result.map_err(error),
     }
-    published.map_err(error)
 }
 
 #[cfg(test)]

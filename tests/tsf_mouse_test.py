@@ -607,7 +607,7 @@ def main():
             encoding="utf-8",
         )
         (dictionaries / "custom.dict.yaml").write_text(
-            "---\n...\n" + "長" * 30 + "\\n第二行\tzzz\n加長候選文字\toaf\n第十個自訂候選\\n第二行\tobf\n",
+            "---\n...\n" + "長" * 30 + "\\n第二行\tzzz\n加長候選文字\tof\n第十個自訂候選\\n第二行\tofb\n",
             encoding="utf-8",
         )
         (dictionaries / "common-rank.txt").write_text("你\n", encoding="utf-8")
