@@ -10,11 +10,11 @@ use super::files::write_atomic;
 use super::message;
 use super::s2t::Choices;
 
-const SETTINGS_FILE: &str = "discord-webhook.txt";
+pub(crate) const SETTINGS_FILE: &str = "discord-webhook.txt";
 const SENT_FILE: &str = ".s2t-discord-sent.json";
 const URL_PREFIX: &str = "https://discord.com/api/webhooks/";
 
-fn valid_webhook(url: &str) -> bool {
+pub(crate) fn valid_webhook(url: &str) -> bool {
     url.strip_prefix(URL_PREFIX)
         .and_then(|path| path.split_once('/'))
         .is_some_and(|(id, key)| {

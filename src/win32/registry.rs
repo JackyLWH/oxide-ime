@@ -1,6 +1,7 @@
 //! 管理登錄控制代碼，並保留呼叫者指定的 x64／x86 登錄檢視。
 use super::{wide, wide_os};
-use std::ffi::{c_void, OsStr};
+use std::ffi::{c_void, OsStr, OsString};
+use std::os::windows::ffi::OsStringExt;
 use std::ptr;
 
 type Raw = *mut c_void;
@@ -21,6 +22,14 @@ extern "system" {
         disposition: *mut u32,
     ) -> i32;
     fn RegCloseKey(key: Raw) -> i32;
+    fn RegOpenKeyExW(
+        parent: Raw,
+        path: *const u16,
+        options: u32,
+        access: u32,
+        key: *mut Raw,
+    ) -> i32;
+    fn RegDeleteValueW(key: Raw, name: *const u16) -> i32;
     pub(crate) fn RegGetValueW(
         key: Raw,
         subkey: *const u16,
@@ -54,6 +63,53 @@ impl Drop for Key {
 }
 
 impl Key {
+    pub(crate) unsafe fn open(parent: Raw, path: &str, access: u32) -> Result<Self, i32> {
+        let mut key = ptr::null_mut();
+        let rc = RegOpenKeyExW(parent, wide(path).as_ptr(), 0, access, &mut key);
+        if rc == 0 {
+            Ok(Self(key))
+        } else {
+            Err(rc)
+        }
+    }
+
+    pub(crate) fn string(&self, name: Option<&str>) -> Result<Option<OsString>, i32> {
+        let name = name.map(wide);
+        let name = name.as_ref().map_or(ptr::null(), |name| name.as_ptr());
+        let read = |buffer: Raw, size: &mut u32| unsafe {
+            RegGetValueW(self.0, ptr::null(), name, 2, ptr::null_mut(), buffer, size)
+        };
+        let mut size = 0;
+        match read(ptr::null_mut(), &mut size) {
+            2 => return Ok(None), // ERROR_FILE_NOT_FOUND
+            0 => (),
+            rc => return Err(rc),
+        }
+        // Windows 可表示的執行檔路徑，另留位置給零結尾及 Run 項目的參數。
+        if size > (32_768 + 32) * 2 {
+            return Err(234); // ERROR_MORE_DATA
+        }
+        let mut buffer = vec![0u16; (size as usize).div_ceil(2).max(1)];
+        match read(buffer.as_mut_ptr().cast(), &mut size) {
+            0 => {
+                let end = buffer
+                    .iter()
+                    .position(|unit| *unit == 0)
+                    .unwrap_or(buffer.len());
+                Ok(Some(OsString::from_wide(&buffer[..end])))
+            }
+            2 => Ok(None),
+            rc => Err(rc),
+        }
+    }
+
+    pub(crate) fn remove_value(&self, name: &str) -> Result<(), i32> {
+        match unsafe { RegDeleteValueW(self.0, wide(name).as_ptr()) } {
+            0 | 2 => Ok(()),
+            rc => Err(rc),
+        }
+    }
+
     pub(crate) fn dword(&self, name: &str) -> Option<u32> {
         unsafe { read_dword(self.0, ptr::null(), name) }
     }

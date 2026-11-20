@@ -1,5 +1,5 @@
 //! 在登入工作階段啟動字庫服務、定期檢查資料和處理指定程式的前景重啟。
-mod programs;
+pub(super) mod programs;
 
 use std::fs;
 use std::path::Path;
@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use super::{
-    broker, broker_command, data, initialise, log_session, project_files, registration,
+    broker, broker_command, data, initialise, log_session, profile as registration, project_files,
     require_normal_user, spawn_self, windows,
 };
 
