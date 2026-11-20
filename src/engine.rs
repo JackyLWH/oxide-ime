@@ -130,12 +130,18 @@ struct HomophoneAnchor {
     command_start: usize,
 }
 
+#[derive(Clone)]
+enum HomophoneSelection {
+    Original(Arc<str>),
+    RemotePreview(Arc<str>),
+}
+
 #[derive(Clone, Default)]
 struct HomophoneFrame {
     anchor: Option<Arc<HomophoneAnchor>>,
     tone_index: usize,
     selected: usize,
-    selected_original: Option<Arc<str>>,
+    selection: Option<HomophoneSelection>,
 }
 
 #[derive(Clone)]

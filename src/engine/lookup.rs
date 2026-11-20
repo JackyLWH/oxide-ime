@@ -1,5 +1,7 @@
 //! 建立倉頡、粵拼、同音及動態候選，保留每次組字的查詢快照。
-use super::{preview, Command, HomophoneAnchor, HomophoneFrame, Match, Session};
+use super::{
+    preview, Command, HomophoneAnchor, HomophoneFrame, HomophoneSelection, Match, Session,
+};
 use crate::dictionary::allowed_text;
 use std::{borrow::Cow, collections::HashSet, sync::Arc};
 
@@ -8,28 +10,19 @@ impl Session {
         self.homophone_frames.last()?.anchor.as_deref()
     }
 
-    fn original_for_match(&self, item: &Match) -> Option<Arc<str>> {
-        match item {
-            Match::Local(item) => Some(Arc::from(self.local_dictionary().original(*item))),
-            Match::Remote {
-                snapshot, index, ..
-            } => crate::broker::resolve_original(*snapshot, *index)
-                .ok()
-                .map(Arc::from),
-            Match::Homophone { original, .. } => Some(original.clone()),
-            Match::Generated { text, .. } => Some(text.clone()),
-        }
-    }
-
     fn remember_homophone_selection(&mut self) {
-        let selected = self.selected;
-        let original = self
-            .matches
-            .get(selected)
-            .and_then(|item| self.original_for_match(item));
+        let selection = self.matches.get(self.selected).map(|item| match item {
+            Match::Local(item) => {
+                HomophoneSelection::Original(Arc::from(self.local_dictionary().original(*item)))
+            }
+            Match::Remote { preview, .. } => HomophoneSelection::RemotePreview(preview.clone()),
+            Match::Homophone { original, .. } | Match::Generated { text: original, .. } => {
+                HomophoneSelection::Original(original.clone())
+            }
+        });
         if let Some(frame) = self.homophone_frames.last_mut() {
-            frame.selected = selected;
-            frame.selected_original = original;
+            frame.selected = self.selected;
+            frame.selection = selection;
         }
     }
 
@@ -40,7 +33,7 @@ impl Session {
         if !self.raw.is_empty() {
             self.remember_homophone_selection();
         }
-        let previous = self.homophone_frames.last().cloned();
+        let previous = self.homophone_frames.last();
         let mut next = HomophoneFrame::default();
         if self.punctuation.is_none() {
             if let Some(previous) = previous {
@@ -54,7 +47,20 @@ impl Session {
                                 .bytes()
                                 .all(|byte| (b'a'..=b'y').contains(&byte.to_ascii_lowercase()))))
                 {
-                    if let Some(source) = previous.selected_original.filter(|source| {
+                    // 只有啟動同音搜尋時才需要遠端候選的完整原文。
+                    let source = match (&previous.selection, self.matches.get(self.selected)) {
+                        (Some(HomophoneSelection::Original(text)), _) => Some(text.clone()),
+                        (
+                            Some(HomophoneSelection::RemotePreview(_)),
+                            Some(Match::Remote {
+                                snapshot, index, ..
+                            }),
+                        ) => crate::broker::resolve_original(*snapshot, *index)
+                            .ok()
+                            .map(Arc::from),
+                        _ => None,
+                    };
+                    if let Some(source) = source.filter(|source| {
                         !source.is_empty()
                             && source.as_ref() != "「輸入錯誤」"
                             && source.as_ref() != "「输入错误」"
@@ -81,8 +87,8 @@ impl Session {
                         }));
                     }
                 } else if key == 'x' {
-                    if let Some(anchor) = previous.anchor {
-                        next.anchor = Some(anchor);
+                    if let Some(anchor) = &previous.anchor {
+                        next.anchor = Some(anchor.clone());
                         next.tone_index = previous.tone_index.saturating_add(1);
                     }
                 }
@@ -96,13 +102,22 @@ impl Session {
             return;
         };
         let selected = frame.selected;
-        let original = frame.selected_original.as_deref();
-        let matches_source = |item: &Match| match (item, original) {
-            (_, None) => false,
-            (Match::Local(item), Some(source)) => self.local_dictionary().original(*item) == source,
-            (Match::Homophone { original, .. }, Some(source)) => original.as_ref() == source,
-            (Match::Generated { text, .. }, Some(source)) => text.as_ref() == source,
-            (Match::Remote { preview: value, .. }, Some(source)) => {
+        let Some(selection) = &frame.selection else {
+            self.selected = selected.min(self.matches.len().saturating_sub(1));
+            return;
+        };
+        let matches_source = |item: &Match| match (item, selection) {
+            (Match::Remote { preview, .. }, HomophoneSelection::RemotePreview(previous)) => {
+                preview == previous
+            }
+            (Match::Local(item), HomophoneSelection::Original(source)) => {
+                self.local_dictionary().original(*item) == source.as_ref()
+            }
+            (
+                Match::Homophone { original, .. } | Match::Generated { text: original, .. },
+                HomophoneSelection::Original(source),
+            ) => original == source,
+            (Match::Remote { preview: value, .. }, HomophoneSelection::Original(source)) => {
                 if let Some(converter) = self.converter() {
                     converter
                         .candidate_forms(source)
@@ -111,10 +126,9 @@ impl Session {
                     preview(source) == value.as_ref()
                 }
             }
+            _ => false,
         };
-        self.selected = if original.is_none() {
-            selected.min(self.matches.len().saturating_sub(1))
-        } else if self.matches.get(selected).is_some_and(matches_source) {
+        self.selected = if self.matches.get(selected).is_some_and(matches_source) {
             selected
         } else {
             self.matches.iter().position(matches_source).unwrap_or(0)

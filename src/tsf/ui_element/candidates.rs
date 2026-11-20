@@ -141,7 +141,10 @@ impl CandidateUi {
         });
         if !unchanged || (*element).pages.is_empty() {
             let step = if snapshot.menu_open { count } else { PAGE_SIZE };
-            (*element).pages = (0..count).step_by(step).map(|n| n as u32).collect();
+            (*element).pages.clear();
+            (*element)
+                .pages
+                .extend((0..count).step_by(step).map(|n| n as u32));
         }
         (*element).snapshot = Some(snapshot);
         if (*element).context() != context {
@@ -341,7 +344,7 @@ unsafe extern "system" fn set_page_index(this: Raw, pages: *const u32, count: u3
     {
         return ffi::E_INVALIDARG;
     }
-    (*element).pages = pages.to_vec();
+    pages.clone_into(&mut (*element).pages);
     ffi::S_OK
 }
 unsafe extern "system" fn current_page(this: Raw, out: *mut u32) -> HResult {
@@ -356,9 +359,8 @@ unsafe extern "system" fn current_page(this: Raw, out: *mut u32) -> HResult {
         .unwrap_or(0) as u32;
     *out = element
         .pages
-        .iter()
-        .rposition(|start| *start <= selected)
-        .unwrap_or(0) as u32;
+        .partition_point(|&start| start <= selected)
+        .saturating_sub(1) as u32;
     ffi::S_OK
 }
 unsafe extern "system" fn set_selection(this: Raw, index: u32) -> HResult {
@@ -560,6 +562,8 @@ mod tests {
                 ffi::S_OK
             );
             assert_eq!((pages, value), ([0, 2], 2));
+            assert_eq!((table.current_page)(element, &mut value), ffi::S_OK);
+            assert_eq!(value, 0);
             assert_eq!((table.set_selection)(element, 2), ffi::S_OK);
             assert_eq!(calls.selection, 2);
             assert_eq!((table.finalize)(element), ffi::S_OK);
@@ -567,8 +571,18 @@ mod tests {
             assert_eq!((calls.finalized, calls.aborted), (1, 1));
             assert_eq!((table.show)(element, 1), ffi::S_OK);
             assert!(calls.shown && CandidateUi::show_allowed(&ui));
+            session.handle(Key::Next);
+            session.handle(Key::Next);
             assert!(CandidateUi::update(&mut ui, session, ptr::null_mut()));
             assert_eq!(manager.updates, 2);
+            assert_eq!((table.current_page)(element, &mut value), ffi::S_OK);
+            assert_eq!(value, 1);
+            assert_eq!(
+                (table.set_page_index)(element, pages.as_ptr(), 1),
+                ffi::S_OK
+            );
+            assert_eq!((table.current_page)(element, &mut value), ffi::S_OK);
+            assert_eq!(value, 0);
             CandidateUi::end(&mut ui);
             assert_eq!(manager.ends, 1);
             CandidateUi::detach(&mut ui);

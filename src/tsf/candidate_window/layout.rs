@@ -210,10 +210,8 @@ impl CandidateWindow {
         self.model.width = width;
         self.model.height = height;
         self.model.padding = padding;
-        self.model.strengthen_text = true;
         self.model.border_width = scale(3).max(1);
         self.model.corner_diameter = scale(10).max(2);
-        self.model.selection_corner_diameter = self.model.corner_diameter;
         let (x, y) = if let WindowContent::Mode(avoid) = content {
             fit_toast(rect, width, height, work, avoid)?
         } else {

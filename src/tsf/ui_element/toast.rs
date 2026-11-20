@@ -133,7 +133,6 @@ unsafe extern "system" fn query(this: Raw, iid: *const Guid, out: *mut Raw) -> H
     if iid.is_null() {
         return ffi::E_POINTER;
     }
-    *out = ptr::null_mut();
     if *iid != ffi::IID_IUnknown
         && *iid != ffi::IID_ITfUIElement
         && *iid != ffi::IID_ITfReadingInformationUIElement

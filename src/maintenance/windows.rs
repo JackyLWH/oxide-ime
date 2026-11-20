@@ -94,12 +94,7 @@ pub(super) fn publish_initial(stage: &Path, destination: &Path) -> io::Result<()
     if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 8) } != 0 {
         Ok(())
     } else {
-        let error = io::Error::last_os_error();
-        if error.kind() == io::ErrorKind::AlreadyExists && destination.is_file() {
-            Ok(())
-        } else {
-            Err(error)
-        }
+        Err(io::Error::last_os_error())
     }
 }
 

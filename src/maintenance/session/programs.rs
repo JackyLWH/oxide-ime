@@ -45,7 +45,7 @@ pub(super) struct ProcessKey {
 
 pub(super) struct Process {
     pub(super) key: ProcessKey,
-    image: PathBuf,
+    image_key: Option<String>,
 }
 
 impl Process {
@@ -60,9 +60,10 @@ impl Process {
         {
             return None;
         }
+        let image = OsString::from_wide(&path[..length as usize]);
         Some(Self {
             key,
-            image: PathBuf::from(OsString::from_wide(&path[..length as usize])),
+            image_key: path_key(Path::new(&image)),
         })
     }
 
@@ -228,9 +229,10 @@ impl Watch {
             self.process = Process::foreground();
         }
         let eligible = self.process.as_ref().and_then(|process| {
-            let rule = self.rules.get(&path_key(&process.image)?).or_else(|| {
-                let name = process.image.file_name()?.to_str()?;
-                name.eq_ignore_ascii_case(LOL_IMAGE)
+            let image = process.image_key.as_deref()?;
+            let rule = self.rules.get(image).or_else(|| {
+                let name = image.rsplit('\\').next()?;
+                (name == LOL_IMAGE)
                     .then(|| self.rules.get(LOL_IMAGE))
                     .flatten()
             })?;
