@@ -17,7 +17,7 @@ function Get-ImeRelease([string]$Version) {
         DllX86 = Join-Path $outputs "oxide_ime_$($Version)_x86.dll"
         Broker = Join-Path $outputs "oxide_ime_broker_$Version.exe"
         Maintenance = Join-Path $outputs "oxide_ime_maintenance_$Version.exe"
-        Setup = Join-Path $outputs 'OxideIme-Setup.exe'
+        Setup = Join-Path $outputs "OxideIme-Setup-$Version.exe"
     }
 }
 

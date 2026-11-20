@@ -1,6 +1,6 @@
 //! 建立倉頡、粵拼、同音及動態候選，保留每次組字的查詢快照。
 use super::{preview, Command, HomophoneAnchor, HomophoneFrame, Match, Session};
-use crate::dictionary::{allowed_text, stroke_key, InputMode};
+use crate::dictionary::{allowed_text, InputMode};
 use std::{borrow::Cow, collections::HashSet, sync::Arc};
 
 impl Session {
@@ -230,15 +230,7 @@ impl Session {
         }) {
             self.homophone_matches(anchor, tone)
         } else {
-            if self.input_mode == InputMode::Stroke {
-                let code: String = raw
-                    .chars()
-                    .filter_map(|key| stroke_key(key).map(|(code, _)| code))
-                    .collect();
-                self.lookup_dictionary(&code)
-            } else {
-                self.lookup_dictionary(&raw)
-            }
+            self.lookup_dictionary(&raw)
         })
         .into();
         self.selected = 0;
