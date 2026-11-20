@@ -14,39 +14,53 @@ fn u32_at(data: &[u8], at: usize) -> Option<u32> {
 
 fn format4(table: &[u8], code: u32) -> Option<bool> {
     let code = u16::try_from(code).ok()?;
-    let count = usize::from(u16_at(table, 6)?) / 2;
-    let end = 14usize;
-    let start = end.checked_add(count.checked_mul(2)?)?.checked_add(2)?;
-    let delta = start.checked_add(count.checked_mul(2)?)?;
-    let ranges = delta.checked_add(count.checked_mul(2)?)?;
-    for index in 0..count {
-        let offset = index.checked_mul(2)?;
-        let last = u16_at(table, end + offset)?;
-        if code > last {
-            continue;
-        }
-        let first = u16_at(table, start + offset)?;
-        if code < first {
-            return Some(false);
-        }
-        let adjustment = u16_at(table, delta + offset)?;
-        let range_offset = usize::from(u16_at(table, ranges + offset)?);
-        let glyph = if range_offset == 0 {
-            code.wrapping_add(adjustment)
-        } else {
-            let address = (ranges + offset)
-                .checked_add(range_offset)?
-                .checked_add(usize::from(code - first).checked_mul(2)?)?;
-            let value = u16_at(table, address)?;
-            if value == 0 {
-                0
-            } else {
-                value.wrapping_add(adjustment)
-            }
-        };
-        return Some(glyph != 0);
+    let table = table.get(..usize::from(u16_at(table, 2)?))?;
+    let segment_bytes = usize::from(u16_at(table, 6)?);
+    if segment_bytes == 0 || segment_bytes % 2 != 0 {
+        return None;
     }
-    Some(false)
+    let end = 14;
+    let start = end + segment_bytes + 2;
+    let delta = start + segment_bytes;
+    let ranges = delta + segment_bytes;
+    let glyphs = ranges + segment_bytes;
+    table.get(..glyphs)?;
+
+    // Format 4 的 endCode 依升序排列。
+    let (mut low, mut high) = (0, segment_bytes / 2);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if u16_at(table, end + middle * 2)? < code {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    let offset = low * 2;
+    if offset == segment_bytes {
+        return Some(false);
+    }
+    let first = u16_at(table, start + offset)?;
+    if code < first {
+        return Some(false);
+    }
+    let adjustment = u16_at(table, delta + offset)?;
+    let range_offset = usize::from(u16_at(table, ranges + offset)?);
+    let glyph = if range_offset == 0 {
+        code.wrapping_add(adjustment)
+    } else {
+        let address = ranges + offset + range_offset + usize::from(code - first) * 2;
+        if address < glyphs {
+            return None;
+        }
+        let value = u16_at(table, address)?;
+        if value == 0 {
+            0
+        } else {
+            value.wrapping_add(adjustment)
+        }
+    };
+    Some(glyph != 0)
 }
 
 fn format12(table: &[u8], code: u32) -> Option<bool> {
@@ -99,4 +113,37 @@ pub(crate) fn supports(cmap: &[u8], ch: char) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format4_finds_sorted_ranges_and_respects_subtable_length() {
+        let words = [
+            4u16, 44, 0, 6, 4, 1, 2, // 標頭
+            0x43, 0x48, 0xffff, 0, // endCode 和 reservedPad
+            0x41, 0x47, 0xffff, // startCode
+            0xffc2, 1, 1, // idDelta
+            0, 4, 0, // idRangeOffset
+            6, 0, // glyphIdArray
+        ];
+        let mut table = words
+            .into_iter()
+            .flat_map(u16::to_be_bytes)
+            .collect::<Vec<_>>();
+        assert_eq!(format4(&table, 'A' as u32), Some(true));
+        assert_eq!(format4(&table, 'C' as u32), Some(true));
+        assert_eq!(format4(&table, 'D' as u32), Some(false));
+        assert_eq!(format4(&table, 'G' as u32), Some(true));
+        assert_eq!(format4(&table, 'H' as u32), Some(false));
+        assert_eq!(format4(&table, 0xffff), Some(false));
+        assert_eq!(format4(&table, '𠮷' as u32), None);
+
+        // 下一個子表的位元組仍在切片中，但不屬於 format 4 的宣告長度。
+        table[2..4].copy_from_slice(&40u16.to_be_bytes());
+        assert_eq!(format4(&table, 'G' as u32), None);
+        assert_eq!(format4(&table, 'C' as u32), Some(true));
+    }
 }

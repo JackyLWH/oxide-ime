@@ -2,7 +2,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -176,18 +176,8 @@ fn read_table(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 pub(crate) fn write_atomic(destination: &Path, contents: &[u8]) -> Result<(), String> {
-    let stage = destination.with_file_name(format!(".oxide-{}.tmp", std::process::id()));
-    let result = (|| {
-        let mut file = File::create(&stage).map_err(message)?;
-        file.write_all(contents).map_err(message)?;
-        file.sync_all().map_err(message)?;
-        drop(file);
-        fs::rename(&stage, destination).map_err(message)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(stage);
-    }
-    result.map_err(|error| format!("{}：{error}", destination.display()))
+    crate::project_files::replace_file(destination, contents)
+        .map_err(|error| format!("{}：{error}", destination.display()))
 }
 
 pub(crate) fn publication_reader(dictionaries: &Path) -> Result<Option<File>, String> {

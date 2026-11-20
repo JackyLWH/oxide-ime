@@ -122,12 +122,7 @@ unsafe fn paint_background(dc: Raw, model: &PaintModel) {
     DeleteObject(outline);
     // 先畫選取底色，避免後一項的底色蓋住前一項的文字。
     for item in model.items.iter().filter(|item| item.selected) {
-        fill_round_rect(
-            dc,
-            &item.rect,
-            model.selection_corner_diameter,
-            COLOR_HIGHLIGHT,
-        );
+        fill_round_rect(dc, &item.rect, model.corner_diameter, COLOR_HIGHLIGHT);
     }
     DeleteObject(background);
 }

@@ -3,9 +3,13 @@ use crate::win32::{registry, wide};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 use std::time::SystemTime;
+use std::{
+    fs,
+    io::{self, Write},
+};
 
 use crate::tsf::ffi::{self, Guid, HResult, Raw};
 use crate::tsf::MODULE;
@@ -158,5 +162,71 @@ impl FileStamp {
             size: metadata.len(),
             modified: metadata.modified()?,
         })
+    }
+}
+
+/// 從同一個目錄發佈檔案，避免讀取者看見未寫完的內容。
+pub(crate) fn write_staged(
+    destination: &Path,
+    contents: &[u8],
+    publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    static NEXT_STAGE: AtomicU32 = AtomicU32::new(0);
+    let (stage, mut file) = loop {
+        let sequence = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
+        let path =
+            destination.with_file_name(format!(".oxide-{}-{sequence}.tmp", std::process::id()));
+        match fs::File::create_new(&path) {
+            Ok(file) => break (path, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+    let written = file.write_all(contents).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| publish(&stage, destination));
+    if result.is_err() {
+        let _ = fs::remove_file(stage);
+    }
+    result
+}
+
+pub(crate) fn replace_file(destination: &Path, contents: &[u8]) -> io::Result<()> {
+    write_staged(destination, contents, |stage, destination| {
+        fs::rename(stage, destination)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn staged_writes_do_not_share_temp_files_or_leave_failed_payloads() {
+        let root = crate::tests::fixture_dir("staged-write");
+        let destination = root.join("existing");
+        fs::write(&destination, b"original").unwrap();
+        assert!(write_staged(&destination, b"other", |stage, _| {
+            assert_eq!(fs::read(stage).unwrap(), b"other");
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        })
+        .is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"original");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+
+        let ready = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for id in 0..4u8 {
+                let name = root.join(id.to_string());
+                let ready = &ready;
+                scope.spawn(move || {
+                    ready.wait();
+                    replace_file(&name, &[id]).unwrap();
+                    assert_eq!(fs::read(name).unwrap(), [id]);
+                });
+            }
+        });
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 5);
+        crate::tests::remove_fixture(&root);
     }
 }

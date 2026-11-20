@@ -17,37 +17,52 @@ fn sdk_resource_compiler() -> Option<PathBuf> {
         }
     }
     let root = PathBuf::from(std::env::var_os("ProgramFiles(x86)")?).join("Windows Kits/10/bin");
-    let mut versions: Vec<_> = std::fs::read_dir(root)
+    std::fs::read_dir(root)
         .ok()?
         .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.join("x64/rc.exe").is_file())
-        .collect();
-    versions.sort();
-    versions.pop().map(|path| path.join("x64/rc.exe"))
+        .map(|entry| entry.path().join("x64/rc.exe"))
+        .filter(|path| path.is_file())
+        .max()
+}
+
+fn compile_resource(rc: &Path, source: &Path, output: &Path, directory: &Path) {
+    let status = Command::new(rc)
+        .current_dir(directory)
+        .arg("/nologo")
+        .arg(format!("/fo{}", output.display()))
+        .arg(source)
+        .status()
+        .unwrap_or_else(|error| panic!("無法執行 Windows SDK 資源編譯器：{error}"));
+    assert!(status.success(), "編譯資源 {} 失敗", source.display());
 }
 
 fn version_resource(rc: &Path, out: &Path) -> PathBuf {
     let release = std::env::var("RUST_IME_RELEASE")
         .unwrap_or_else(|_| include_str!("release-version.txt").trim().to_owned());
-    let mut version: Vec<u16> = release
-        .trim_start_matches('v')
-        .split('.')
-        .map(|part| part.parse().expect("無效的發行版本"))
-        .collect();
-    assert!((2..=3).contains(&version.len()), "無效的發行版本");
-    version.resize(4, 0);
-    let [major, minor, patch, build] = version[..] else {
-        unreachable!()
-    };
+    let mut parts = release
+        .strip_prefix('v')
+        .expect("無效的發行版本")
+        .split('.');
+    let mut version = [0u16; 3];
+    for part in &mut version[..2] {
+        *part = parts
+            .next()
+            .and_then(|value| value.parse().ok())
+            .expect("無效的發行版本");
+    }
+    if let Some(patch) = parts.next() {
+        version[2] = patch.parse().expect("無效的發行版本");
+    }
+    assert!(parts.next().is_none() && version[0] > 0, "無效的發行版本");
+    let [major, minor, patch] = version;
     let source = out.join("oxide-ime-version.rc");
     std::fs::write(
         &source,
         format!(
             r#"
 1 VERSIONINFO
- FILEVERSION {major},{minor},{patch},{build}
- PRODUCTVERSION {major},{minor},{patch},{build}
+ FILEVERSION {major},{minor},{patch},0
+ PRODUCTVERSION {major},{minor},{patch},0
  FILEOS 0x40004
  FILETYPE 0
 BEGIN
@@ -57,7 +72,7 @@ BEGIN
   BEGIN
    VALUE "FileDescription", "Oxide IME"
    VALUE "ProductName", "Oxide IME"
-   VALUE "FileVersion", "{major}.{minor}.{patch}.{build}"
+   VALUE "FileVersion", "{major}.{minor}.{patch}.0"
    VALUE "ProductVersion", "{release}"
   END
  END
@@ -71,13 +86,7 @@ END
     )
     .expect("無法寫入版本資源");
     let output = out.join("oxide-ime-version.res");
-    let status = Command::new(rc)
-        .arg("/nologo")
-        .arg(format!("/fo{}", output.display()))
-        .arg(source)
-        .status()
-        .expect("無法編譯版本資源");
-    assert!(status.success(), "編譯版本資源失敗");
+    compile_resource(rc, &source, &output, out);
     output
 }
 
@@ -87,17 +96,19 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/oxide-ime.def");
     println!("cargo:rerun-if-changed=assets/oxide-ime-events.man");
     println!("cargo:rerun-if-changed=release-version.txt");
-    println!("cargo:rerun-if-env-changed=RUST_IME_RELEASE");
+    for variable in [
+        "RUST_IME_RELEASE",
+        "WindowsSdkDir",
+        "WindowsSDKVersion",
+        "ProgramFiles(x86)",
+    ] {
+        println!("cargo:rerun-if-env-changed={variable}");
+    }
+    let project = Path::new(env!("CARGO_MANIFEST_DIR"));
     let rc = sdk_resource_compiler().expect("找不到 Windows SDK x64 rc.exe");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let output = out.join("oxide-ime.res");
-    let status = Command::new(&rc)
-        .arg("/nologo")
-        .arg(format!("/fo{}", output.display()))
-        .arg("assets/oxide-ime.rc")
-        .status()
-        .expect("無法執行 Windows SDK 資源編譯器");
-    assert!(status.success(), "編譯輸入法圖示資源失敗");
+    compile_resource(&rc, Path::new("assets/oxide-ime.rc"), &output, project);
     println!("cargo:rustc-link-arg-cdylib={}", output.display());
     let version = version_resource(&rc, &out);
     println!("cargo:rustc-link-arg-cdylib={}", version.display());
@@ -105,7 +116,7 @@ fn main() {
         println!("cargo:rustc-link-arg-bin={app}={}", version.display());
     }
 
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/oxide-ime-events.man");
+    let manifest = project.join("assets/oxide-ime-events.man");
     let status = Command::new(rc.with_file_name("mc.exe"))
         .current_dir(&out)
         .args(["-um", "-z", "oxide-ime-events"])
@@ -114,22 +125,13 @@ fn main() {
         .expect("無法執行 Windows SDK 事件訊息編譯器");
     assert!(status.success(), "編譯事件資訊清單失敗");
     let output = out.join("oxide-ime-events.res");
-    let status = Command::new(&rc)
-        .current_dir(&out)
-        .arg("/nologo")
-        .arg(format!("/fo{}", output.display()))
-        .arg("oxide-ime-events.rc")
-        .status()
-        .expect("無法執行 Windows SDK 資源編譯器");
-    assert!(status.success(), "編譯事件訊息資源失敗");
+    compile_resource(&rc, Path::new("oxide-ime-events.rc"), &output, &out);
     println!(
         "cargo:rustc-link-arg-bin=oxide-ime-maintenance={}",
         output.display()
     );
     // COM 入口只供動態載入，毋須產生匯入程式庫。
     println!("cargo:rustc-link-arg-cdylib=/NOIMPLIB");
-    let exports = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("assets")
-        .join("oxide-ime.def");
+    let exports = project.join("assets/oxide-ime.def");
     println!("cargo:rustc-link-arg-cdylib=/DEF:{}", exports.display());
 }

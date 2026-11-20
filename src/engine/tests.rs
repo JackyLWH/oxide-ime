@@ -481,6 +481,28 @@ fn homophone_history_restores_highlights_and_nested_sources() {
 }
 
 #[test]
+fn homophone_history_restores_remote_previews_after_reordering() {
+    let remote = |preview: &str, index| Match::Remote {
+        preview: Arc::from(preview),
+        snapshot: 0,
+        index,
+    };
+    let truncated = "字".repeat(PREVIEW_LIMIT) + "…";
+    for displayed in ["短候選", &truncated] {
+        let mut session = Session::sandboxed();
+        session.raw.push('a');
+        session.matches = vec![remote("甲", 0), remote(displayed, 1)].into();
+        session.selected = 1;
+        session.advance_homophone('b');
+
+        session.homophone_frames.pop();
+        session.matches = vec![remote("甲", 0), remote("乙", 1), remote(displayed, 2)].into();
+        session.restore_homophone_selection();
+        assert_eq!(session.selected, 2);
+    }
+}
+
+#[test]
 fn xz_keeps_cangjie_completions_without_starting_homophone_search() {
     let table = "---\n...\n曰\txa\n難題\txza\n";
     let mut session = Session::new(Arc::new(Dictionary::parse([("test", table)]).unwrap()));
