@@ -139,7 +139,6 @@ unsafe fn paint_items(dc: Raw, model: &PaintModel, mask: bool) {
         SelectObject(dc, model.font)
     };
     SetBkMode(dc, 1); // TRANSPARENT
-    let text_passes = if model.strengthen_text && !mask { 2 } else { 1 };
     for item in &model.items {
         SetTextColor(
             dc,
@@ -163,15 +162,13 @@ unsafe fn paint_items(dc: Raw, model: &PaintModel, mask: bool) {
                 right: x + run.width,
                 bottom: item.rect.bottom,
             };
-            for _ in 0..text_passes {
-                DrawTextW(
-                    dc,
-                    run.text.as_ptr(),
-                    (run.text.len() - 1) as i32,
-                    &mut text_rect,
-                    0x0000_0020 | 0x0000_0004 | 0x0000_0800,
-                );
-            }
+            DrawTextW(
+                dc,
+                run.text.as_ptr(),
+                (run.text.len() - 1) as i32,
+                &mut text_rect,
+                0x0000_0020 | 0x0000_0004 | 0x0000_0800,
+            );
             x += run.width;
         }
     }
@@ -289,11 +286,11 @@ fn composite_candidate_text(model: &PaintModel, mask: &[u32], output: &mut [u32]
                             .max(gray(mask[east]))
                             .max(gray(mask[index - stride]))
                             .max(gray(mask[index + stride]));
-                        // 四分之三的擴張樣本讓細筆畫每側約增加 1/4 像素。
-                        sum += center + 3 * expanded;
+                        // 原始與擴張樣本各佔一半，保留平滑邊緣。
+                        sum += center + expanded;
                     }
                 }
-                let coverage = (sum + 2 * samples) / (4 * samples);
+                let coverage = (sum + samples) / (2 * samples);
                 if coverage == 0 {
                     continue;
                 }
