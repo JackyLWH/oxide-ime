@@ -148,7 +148,9 @@ impl<T, const N: usize> Cache<T, N> {
         }
 
         let guard = crate::update::publication_reader(directory).ok()?;
-        let sources = read_array(paths.each_ref(), |path| std::fs::read_to_string(path).ok())?;
+        let sources = read_array(paths.each_ref(), |path| {
+            crate::project_files::read_text_bounded(path, MAX_BYTES).ok()
+        })?;
         // 首次發佈可能在讀取前後建立鎖檔，此時須取得同一把鎖再核對檔案。
         let _guard = match guard {
             Some(guard) => Some(guard),

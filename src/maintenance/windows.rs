@@ -257,20 +257,7 @@ fn binary_release(name: &str) -> Option<&str> {
     valid_release(release).then_some(release)
 }
 
-pub(super) fn valid_release(release: &str) -> bool {
-    let Some(version) = release.strip_prefix('v') else {
-        return false;
-    };
-    let mut parts = version.split('.');
-    let major = parts.next().unwrap_or("");
-    let minor = parts.next().unwrap_or("");
-    let numeric = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    !major.starts_with('0')
-        && numeric(major)
-        && numeric(minor)
-        && parts.next().is_none_or(numeric)
-        && parts.next().is_none()
-}
+pub(super) use crate::project_files::valid_release;
 
 pub(super) fn clean_binaries(root: &Path, current: &str) -> Result<bool, String> {
     let mut reboot = false;

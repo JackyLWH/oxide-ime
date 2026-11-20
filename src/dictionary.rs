@@ -4,7 +4,7 @@ mod store;
 
 use crate::commands::Command;
 use crate::diagnostics::{self, Level};
-use crate::public_data::{CANGJIE, CUSTOM};
+use crate::public_data::{CANGJIE, CUSTOM, MAX_BYTES};
 use crate::simplify::Converter;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -15,6 +15,7 @@ pub(crate) use mode::{stroke_key, InputMode};
 pub(crate) use store::{Dictionaries, DictionaryStore};
 
 pub(crate) const DICTIONARY_FILES: [&str; 2] = [CANGJIE, CUSTOM];
+pub(crate) const MAX_CODE_LEN: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Entry {
@@ -94,6 +95,12 @@ pub(crate) struct DictionaryMatch {
 }
 
 #[derive(Debug)]
+pub(crate) struct LoadError {
+    message: String,
+    retry: bool,
+}
+
+#[derive(Debug)]
 pub(crate) struct Dictionary {
     entries: Vec<Entry>,
     by_code: Vec<usize>,
@@ -103,21 +110,25 @@ pub(crate) struct Dictionary {
 }
 
 impl Dictionary {
-    pub(crate) fn load(base: &Path, custom: Option<&Path>) -> Result<Self, String> {
+    pub(crate) fn load(base: &Path, custom: Option<&Path>) -> Result<Self, LoadError> {
         let mut tables = Vec::new();
         for (table, path) in std::iter::once(base).chain(custom).enumerate() {
-            let content = std::fs::read_to_string(path).map_err(|err| {
-                diagnostics::event(
-                    Level::Warning,
-                    "dictionary",
-                    "read_error",
-                    &[
-                        ("table", table as i64),
-                        ("win32", i64::from(err.raw_os_error().unwrap_or(0))),
-                    ],
-                );
-                format!("無法讀取 {}：{err}", path.display())
-            })?;
+            let content =
+                crate::project_files::read_text_bounded(path, MAX_BYTES).map_err(|err| {
+                    diagnostics::event(
+                        Level::Warning,
+                        "dictionary",
+                        "read_error",
+                        &[
+                            ("table", table as i64),
+                            ("win32", i64::from(err.raw_os_error().unwrap_or(0))),
+                        ],
+                    );
+                    LoadError {
+                        message: format!("無法讀取 {}：{err}", path.display()),
+                        retry: matches!(err.raw_os_error(), Some(32 | 33)), // 共享或鎖定衝突
+                    }
+                })?;
             tables.push((path.to_string_lossy(), content));
         }
         Self::parse(
@@ -125,6 +136,10 @@ impl Dictionary {
                 .iter()
                 .map(|(name, text)| (name.as_ref(), text.as_str())),
         )
+        .map_err(|message| LoadError {
+            message,
+            retry: false,
+        })
     }
 
     pub(crate) fn parse<'a>(
@@ -182,6 +197,9 @@ impl Dictionary {
                 invalid_row(table, 0, 3);
                 return Err(format!("{name} 缺少字庫表頭結束標記"));
             }
+            if table == 0 && entries.is_empty() {
+                return Err(format!("{name} 沒有有效詞條"));
+            }
         }
         entries.extend_from_slice(shortcuts);
         Ok(Self::index(entries))
@@ -221,6 +239,7 @@ impl Dictionary {
             return Vec::new();
         }
         let mut ordered = Vec::new();
+        let mut ordered_by_table = false;
         match mode {
             InputMode::Cangjie => {
                 self.append_ordered(
@@ -255,6 +274,7 @@ impl Dictionary {
                     .map(|key| stroke_key(key).map(|(code, _)| code))
                     .collect();
                 if let Some(strokes) = strokes {
+                    ordered_by_table = strokes.starts_with('*');
                     self.append_ordered(
                         &mut ordered,
                         LookupKind::Stroke,
@@ -264,6 +284,7 @@ impl Dictionary {
                     );
                 }
                 if prefix.bytes().all(|byte| byte.is_ascii_lowercase()) {
+                    let shortcuts_start = ordered.len();
                     self.append_ordered(
                         &mut ordered,
                         LookupKind::Shortcut,
@@ -271,8 +292,18 @@ impl Dictionary {
                         limit_chars,
                         ranking,
                     );
+                    if ordered_by_table {
+                        ordered[shortcuts_start..].sort_unstable_by_key(|&(_, _, index)| index);
+                    }
                 }
             }
+        }
+        if ordered_by_table {
+            // 沒有固定首筆時按原碼表遍歷。大量未排名的字保留原次序，
+            // 穩定排序只需區分列入排名的少數字及完整匹配。
+            ordered.sort_by_key(|&(prediction, rank, _)| (prediction, rank));
+        } else {
+            ordered.sort_unstable();
         }
         self.render_matches(ordered, converter)
     }
@@ -285,7 +316,10 @@ impl Dictionary {
         limit_chars: bool,
         ranking: &Ranking,
     ) {
-        let indices = if kind == LookupKind::Quick {
+        let by_table = kind == LookupKind::Stroke && prefix.starts_with('*');
+        let indices = if by_table {
+            &[][..]
+        } else if kind == LookupKind::Quick {
             let quick = self.by_quick.get_or_init(|| {
                 let mut quick: Vec<_> = (0..self.entries.len())
                     .filter(|&index| {
@@ -310,14 +344,18 @@ impl Dictionary {
                 self.entries[index].code.as_bytes()
             })
         };
-        ordered.reserve(indices.len());
-        for &index in indices {
+        ordered.reserve(if by_table {
+            self.entries.len()
+        } else {
+            indices.len()
+        });
+        let mut append = |index: usize| {
             let entry = &self.entries[index];
             if limit_chars && !entry.allowed_in_hong_kong {
-                continue;
+                return;
             }
             if kind == LookupKind::Stroke && entry.custom {
-                continue;
+                return;
             }
             let code_len = if kind == LookupKind::Quick {
                 entry.code.len().min(2)
@@ -331,7 +369,7 @@ impl Dictionary {
                         .zip(entry.code.bytes())
                         .all(|(input, stroke)| input == b'*' || input == stroke))
             {
-                continue;
+                return;
             }
             let prediction = code_len != prefix.len();
             let rank = if prediction || kind != LookupKind::Cangjie {
@@ -340,16 +378,20 @@ impl Dictionary {
                 0
             };
             ordered.push((prediction, rank, index));
+        };
+        if by_table {
+            (0..self.entries.len()).for_each(append);
+        } else {
+            indices.iter().copied().for_each(&mut append);
         }
     }
 
     fn render_matches(
         &self,
-        mut ordered: Vec<(bool, usize, usize)>,
+        ordered: Vec<(bool, usize, usize)>,
         converter: Option<&Converter>,
     ) -> Vec<DictionaryMatch> {
-        // 用原碼表序號作最後比較，並在排序後去重，確保完整匹配優先。
-        ordered.sort_unstable();
+        // 排序後去重，確保完整匹配優先。
         let mut seen = HashSet::new();
         let mut result = Vec::new();
         for (_, _, index) in ordered {

@@ -22,8 +22,15 @@ struct ActiveComposition {
     display_applied: bool,
 }
 
+struct MultilineSelection {
+    context: ComPtr,
+    range: ComPtr,
+    original: Arc<[u16]>,
+}
+
 pub(crate) struct CompositionState {
     active: Option<ActiveComposition>,
+    multiline: Option<MultilineSelection>,
     inserted: Option<ComPtr>,
     correction: Option<Correction>,
     display_atom: u32,
@@ -33,6 +40,7 @@ impl CompositionState {
     pub(crate) fn new() -> Self {
         Self {
             active: None,
+            multiline: None,
             inserted: None,
             correction: None,
             display_atom: 0,
@@ -53,7 +61,8 @@ impl CompositionState {
         self.active.as_ref().map(|active| active.original.clone())
     }
 
-    pub(crate) fn take_caret_correction(&mut self) -> Option<Correction> {
+    pub(crate) fn finish_multiline(&mut self) -> Option<Correction> {
+        self.multiline.take();
         self.inserted.take();
         self.correction.take()
     }
@@ -360,9 +369,13 @@ unsafe fn caret_at_end(range: Raw, cookie: u32) -> Option<ComPtr> {
 }
 
 unsafe fn set_caret(context: Raw, cookie: u32, caret: Raw) -> HResult {
+    set_selection(context, cookie, caret, 0) // TF_AE_NONE
+}
+
+unsafe fn set_selection(context: Raw, cookie: u32, range: Raw, active_end: i32) -> HResult {
     let selection = Selection {
-        range: caret,
-        active_end: 0,
+        range,
+        active_end,
         interim: 0,
     };
     (ffi::vtable::<ContextFullVtbl>(context).set_selection)(context, cookie, 1, &selection)
@@ -416,6 +429,31 @@ unsafe fn caret_and_anchor(context: Raw, cookie: u32, range: Raw) -> Option<Rect
     let caret = caret_at_end(range, cookie)?;
     set_caret(context, cookie, caret.as_raw());
     text_anchor(context, cookie, caret.as_raw())
+}
+
+unsafe fn matches_selection(
+    prepared: &MultilineSelection,
+    context: Raw,
+    cookie: u32,
+) -> Result<bool, HResult> {
+    if prepared.context.as_raw() != context {
+        return Ok(false);
+    }
+    let selection = selection_range(context, cookie)?;
+    let current = selection.as_raw();
+    let original_range = prepared.range.as_raw();
+    let vtbl = ffi::vtable::<RangeVtbl>(current);
+    let mut start = 0;
+    let mut end = 0;
+    if (vtbl.compare_start)(current, cookie, original_range, 0, &mut start) < 0
+        || (vtbl.compare_end)(current, cookie, original_range, 1, &mut end) < 0
+        || start != 0
+        || end != 0
+    {
+        return Ok(false);
+    }
+    let current_text = read_range(current, cookie, prepared.original.len())?;
+    Ok(current_text.as_slice() == prepared.original.as_ref())
 }
 
 unsafe fn start(
@@ -502,6 +540,41 @@ unsafe fn rewrite_and_finish(
     Ok(anchor)
 }
 
+unsafe fn prepare_multiline(
+    state: *mut CompositionState,
+    context: Raw,
+    cookie: u32,
+) -> Result<Option<Rect>, HResult> {
+    let object = (*state).object();
+    let original = (*state).original().ok_or(ffi::E_UNEXPECTED)?;
+    let range = composition_range(object)?;
+    // 先還原原選取文字，再離開組字。若後續插入遭拒或宿主已移動選取，
+    // 文件已包含原文，毋須用另一個編輯工作階段補寫。
+    let hr = set_range_text(range.as_raw(), cookie, &original);
+    if hr < 0 {
+        return Err(hr);
+    }
+    if (*state).object() != object {
+        return Ok(None);
+    }
+    if let Ok(range) = composition_range(object) {
+        clear_display_attribute(context, cookie, range.as_raw());
+        let active_end = if original.is_empty() { 0 } else { 2 }; // TF_AE_END
+        if (*state).object() == object
+            && set_selection(context, cookie, range.as_raw(), active_end) >= 0
+            && (*state).object() == object
+        {
+            (*state).multiline = Some(MultilineSelection {
+                context: ComPtr::retain(context),
+                range,
+                original,
+            });
+        }
+    }
+    finish(state, object, cookie);
+    Ok(None)
+}
+
 /// `state` 由同一 TSF apartment 的文字服務擁有；不跨 COM 呼叫保留 Rust 可變參考。
 pub(crate) unsafe fn apply(
     state: *mut CompositionState,
@@ -518,14 +591,20 @@ pub(crate) unsafe fn apply(
         return Err(ffi::E_UNEXPECTED);
     }
     match edit {
-        Edit::None => Ok(None),
+        Edit::None | Edit::CandidatesRefreshed => Ok(None),
         Edit::Inspect => Ok(selection_range(context, cookie)
             .ok()
             .and_then(|range| caret_at_end(range.as_raw(), cookie))
             .and_then(|caret| text_anchor(context, cookie, caret.as_raw()))),
-        Edit::Insert(text) => {
+        Edit::Insert(text) | Edit::InsertMultiline(text) => {
             if (*state).is_active() {
                 return Err(ffi::E_UNEXPECTED);
+            }
+            if matches!(edit, Edit::InsertMultiline(_)) {
+                let prepared = (*state).multiline.take().ok_or(ffi::E_UNEXPECTED)?;
+                if !matches_selection(&prepared, context, cookie)? {
+                    return Err(ffi::E_FAIL);
+                }
             }
             let encoded: Vec<u16> = text.encode_utf16().collect();
             let flags = if text.contains(['\n', '\r']) {
@@ -560,19 +639,6 @@ pub(crate) unsafe fn apply(
                 confirm_multiline_caret(context, cookie, inserted.as_raw())?;
             }
             Ok(None)
-        }
-        Edit::RestoreSelection(original) => {
-            if (*state).is_active() {
-                return Err(ffi::E_UNEXPECTED);
-            }
-            insert_at_selection(
-                context,
-                cookie,
-                original,
-                ffi::TF_IAS_NO_DEFAULT_COMPOSITION,
-                None,
-            )
-            .map(|_| None)
         }
         Edit::Preedit(text) => {
             let fresh = !(*state).is_active();
@@ -614,12 +680,7 @@ pub(crate) unsafe fn apply(
             let trace = diagnostics::detailed().then_some(trace_id);
             rewrite_and_finish(state, context, cookie, &encoded, true, trace)
         }
-        Edit::PrepareMultiline => {
-            if !(*state).is_active() {
-                return Err(ffi::E_UNEXPECTED);
-            }
-            rewrite_and_finish(state, context, cookie, &[], true, None)
-        }
+        Edit::PrepareMultiline => prepare_multiline(state, context, cookie),
         Edit::Cancel | Edit::CancelExternal => {
             let Some(original) = (*state)
                 .active

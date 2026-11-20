@@ -75,47 +75,37 @@ pub(super) unsafe fn request_edit(
         && (*service).composition.context() == context
         && !context.is_null()
     {
-        let original = (*service).composition.original()?;
         let _context = ffi::ComPtr::retain(context);
         let focus_epoch = (*service).focus_epoch;
         // 結束組字後再整段插入。富文字網頁的 DOM 在 IME compositionend 期間
         // 重新整理多個段落時，可能把換行前的字元移到文字末尾。
         if request_edit_session(service, context, Edit::PrepareMultiline).is_some() {
             let same_focus = focus_epoch == (*service).focus_epoch;
-            if same_focus {
-                if let Some(anchor) = request_edit_session(service, context, Edit::Insert(text)) {
-                    if focus_epoch == (*service).focus_epoch {
-                        let _ = request_edit_session(service, context, Edit::ConfirmMultilineCaret);
-                    }
-                    let correction = (*service).composition.take_caret_correction();
-                    if focus_epoch == (*service).focus_epoch {
-                        if let (Some(correction), Ok(root)) =
-                            (correction, crate::project_files::dll_root())
-                        {
-                            correction.apply(&root);
-                        }
-                    }
-                    return Some(anchor);
+            let committed = if same_focus {
+                request_edit_session(service, context, Edit::InsertMultiline(text))
+            } else {
+                None
+            };
+            if committed.is_some() && focus_epoch == (*service).focus_epoch {
+                let _ = request_edit_session(service, context, Edit::ConfirmMultilineCaret);
+            }
+            let correction = (*service).composition.finish_multiline();
+            if focus_epoch == (*service).focus_epoch {
+                if let (Some(correction), Ok(root)) = (correction, crate::project_files::dll_root())
+                {
+                    correction.apply(&root);
                 }
             }
-            let restored = original.is_empty()
-                || request_edit_session(service, context, Edit::RestoreSelection(original))
-                    .is_some();
-            diagnostics::event(
-                if restored {
-                    Level::Warning
-                } else {
-                    Level::Error
-                },
-                "edit",
-                "multiline_interrupted",
-                &[
-                    ("same_focus", i64::from(same_focus)),
-                    ("restored", i64::from(restored)),
-                ],
-            );
+            if committed.is_none() {
+                diagnostics::event(
+                    Level::Warning,
+                    "edit",
+                    "multiline_interrupted",
+                    &[("same_focus", i64::from(same_focus))],
+                );
+            }
             // 準備階段已離開組字。吸收選字按鍵，避免數字漏入文件。
-            return Some(None);
+            return Some(committed.flatten());
         }
     }
     request_edit_session(service, context, Edit::Commit(text))
@@ -225,14 +215,14 @@ unsafe fn submit(
 ) -> Attempt {
     static FAILED_EDIT: WarningLimit = WarningLimit::new();
     let operation = match edit {
-        Edit::None => "none",
+        Edit::None | Edit::CandidatesRefreshed => "none",
         Edit::Inspect => "inspect",
         Edit::Preedit(_) => "preedit",
         Edit::Insert(_) => "insert",
         Edit::Commit(_) | Edit::CommitCandidate(_) => "commit",
         Edit::PrepareMultiline => "prepare_multiline",
+        Edit::InsertMultiline(_) => "insert_multiline",
         Edit::ConfirmMultilineCaret => "confirm_multiline_caret",
-        Edit::RestoreSelection(_) => "restore_selection",
         Edit::Cancel => "cancel",
         Edit::CancelExternal => "cancel_external",
     };

@@ -5,7 +5,11 @@ use super::super::{
     ffi::{Raw, Rect},
     ui_element::{CandidateUi, ToastUi},
 };
-use super::{edit::request_edit, input::perform_key, TextService};
+use super::{
+    edit::request_edit,
+    input::{perform_key, CANDIDATES_REFRESHED},
+    TextService,
+};
 use crate::engine::{Edit, Key};
 
 unsafe fn render_window(service: *mut TextService, anchor: Option<Rect>) {
@@ -98,9 +102,10 @@ pub(super) unsafe fn ui_set_selection(owner: Raw, index: usize) -> bool {
     let Some(edit) = next.ui_set_selection(index) else {
         return false;
     };
+    let refreshed = edit == Edit::CandidatesRefreshed;
     let mut anchor = None;
-    if edit != Edit::None {
-        let context = (*service).composition.context();
+    let context = (*service).composition.context();
+    if !matches!(edit, Edit::None | Edit::CandidatesRefreshed) {
         let Some(result) = request_edit(service, context, edit) else {
             return false;
         };
@@ -110,6 +115,9 @@ pub(super) unsafe fn ui_set_selection(owner: Raw, index: usize) -> bool {
     CandidateUi::replace_snapshot(ptr::addr_of_mut!((*service).candidate_ui), next);
     if CandidateUi::show_allowed(ptr::addr_of!((*service).candidate_ui)) {
         render_window(service, anchor);
+    }
+    if refreshed {
+        show_mode_toast(service, CANDIDATES_REFRESHED, anchor, context);
     }
     true
 }

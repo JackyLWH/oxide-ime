@@ -15,7 +15,7 @@ use super::pipe::{
 };
 use super::protocol::{
     add_text, read_u32, Operation, EXTENDED_MODES, LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY, MAX_COUNT,
-    MAX_PREFIX, RAW_STROKE_KEYS,
+    MAX_PREFIX, RAW_STROKE_KEYS, STROKE_PAGE_SIZE,
 };
 use crate::diagnostics::{self, Level, WarningLimit};
 use crate::dictionary::{Dictionary, DictionaryMatch, DictionaryStore, InputMode};
@@ -26,6 +26,8 @@ use crate::simplify::{self, Converter};
 const MAX_CLIENTS: usize = 8;
 const MAX_SNAPSHOTS: usize = 512;
 const MAX_SNAPSHOT_INDICES: usize = 2_000_000;
+const MAX_CLIENT_SNAPSHOTS: usize = 32;
+const MAX_CLIENT_INDICES: usize = MAX_SNAPSHOT_INDICES / 4;
 const SNAPSHOT_TTL: Duration = Duration::from_secs(3600);
 
 #[link(name = "bcrypt")]
@@ -33,7 +35,7 @@ extern "system" {
     fn BCryptGenRandom(algorithm: Raw, buffer: *mut u8, length: u32, flags: u32) -> i32;
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Client {
     process: u32,
     sid: Option<String>,
@@ -43,6 +45,7 @@ struct Snapshot {
     token: u64,
     client: Client,
     created: Instant,
+    mode: InputMode,
     dictionary: Arc<Dictionary>,
     matches: Vec<DictionaryMatch>,
     converter: Option<Arc<Converter>>,
@@ -56,7 +59,7 @@ struct Selection {
 
 struct BrokerState {
     dictionary: Mutex<DictionaryStore>,
-    snapshots: Mutex<VecDeque<Snapshot>>,
+    snapshots: Mutex<VecDeque<Arc<Snapshot>>>,
     permissions: permissions::Permissions,
     modes: Mutex<ModeStore>,
 }
@@ -67,7 +70,23 @@ impl Snapshot {
     }
 
     fn available_to(&self, client: &Client) -> bool {
-        self.client.process == client.process && self.client.sid == client.sid && self.active()
+        self.client == *client && self.active()
+    }
+
+    fn write_previews(
+        &self,
+        matches: &[DictionaryMatch],
+        body: &mut Vec<u8>,
+    ) -> Result<usize, String> {
+        for &item in matches {
+            let text = self.dictionary.text(item, self.converter.as_deref());
+            if self.dictionary.command(item).is_some() {
+                add_text(body, &text)?;
+            } else {
+                add_text(body, &preview(&text, self.mode))?;
+            }
+        }
+        Ok(matches.len())
     }
 }
 
@@ -85,7 +104,7 @@ impl BrokerState {
         code: &str,
         flags: u8,
         mode: InputMode,
-        with_commands: bool,
+        operation: Operation,
         body: &mut Vec<u8>,
     ) -> Result<usize, String> {
         let dictionaries = self
@@ -102,7 +121,7 @@ impl BrokerState {
             converter.as_deref(),
             &dictionaries.ranking,
         );
-        if !with_commands {
+        if operation != Operation::Lookup {
             // RI01 的舊操作只回傳詞條；新版客戶端在宿主內產生命令結果。
             matches.retain(|item| dictionary.command(*item).is_none());
         }
@@ -110,50 +129,48 @@ impl BrokerState {
         if count > MAX_COUNT {
             return Err("候選數量過多".into());
         }
+        let paged = operation == Operation::StrokePageLookup;
+        let mut snapshot = Snapshot {
+            token: 0,
+            client: client.clone(),
+            created: Instant::now(),
+            mode,
+            dictionary,
+            matches,
+            converter,
+        };
         body.extend_from_slice(&0u64.to_le_bytes());
-        for &item in &matches {
-            let value = dictionary.text(item, converter.as_deref());
-            if dictionary.command(item).is_some() {
-                add_text(body, &value)?;
-            } else {
-                add_text(body, &preview(&value, mode))?;
-            }
+        if paged {
+            body.extend_from_slice(&(count as u32).to_le_bytes());
         }
+        let page_end = if paged {
+            count.min(STROKE_PAGE_SIZE)
+        } else {
+            count
+        };
+        snapshot.write_previews(&snapshot.matches[..page_end], body)?;
         if count > 0 {
             // 預覽已序列化，持鎖期間只管理快照，其他客戶可同時查字。
             let mut snapshots = self
                 .snapshots
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            snapshots.retain(Snapshot::active);
+            snapshots.retain(|snapshot| snapshot.active());
             let token = loop {
                 let token = new_snapshot_token()?;
                 if !snapshots.iter().any(|entry| entry.token == token) {
                     break token;
                 }
             };
-            let mut indices = snapshots
-                .iter()
-                .map(|item| item.matches.len())
-                .sum::<usize>();
-            while snapshots.len() >= MAX_SNAPSHOTS || indices + count > MAX_SNAPSHOT_INDICES {
-                let removed = snapshots.pop_front().expect("快照上限超出");
-                indices -= removed.matches.len();
-            }
-            snapshots.push_back(Snapshot {
-                token,
-                client: client.clone(),
-                created: Instant::now(),
-                dictionary,
-                matches,
-                converter,
-            });
+            trim_snapshots(&mut snapshots, client, count);
+            snapshot.token = token;
+            snapshots.push_back(Arc::new(snapshot));
             body[..8].copy_from_slice(&token.to_le_bytes());
         }
-        Ok(count)
+        Ok(page_end)
     }
 
-    fn selected(&self, client: &Client, token: u64, index: usize) -> Result<Selection, String> {
+    fn snapshot(&self, client: &Client, token: u64) -> Result<Arc<Snapshot>, String> {
         let snapshots = self
             .snapshots
             .lock()
@@ -164,13 +181,45 @@ impl BrokerState {
         if snapshot.is_none() {
             diagnostics::event(Level::Detail, "broker", "snapshot_unavailable", &[]);
         }
-        let snapshot = snapshot.ok_or("候選快照已過期")?;
+        snapshot.cloned().ok_or_else(|| "候選快照已過期".into())
+    }
+
+    fn selected(&self, client: &Client, token: u64, index: usize) -> Result<Selection, String> {
+        let snapshot = self.snapshot(client, token)?;
         let entry = *snapshot.matches.get(index).ok_or("候選編號無效")?;
         Ok(Selection {
             dictionary: snapshot.dictionary.clone(),
             entry,
             converter: snapshot.converter.clone(),
         })
+    }
+}
+
+fn trim_snapshots(snapshots: &mut VecDeque<Arc<Snapshot>>, client: &Client, count: usize) {
+    let (mut own, mut own_indices, mut all_indices) =
+        snapshots
+            .iter()
+            .fold((0, 0, 0), |(own, own_indices, all), entry| {
+                let size = entry.matches.len();
+                if entry.client == *client {
+                    (own + 1, own_indices + size, all + size)
+                } else {
+                    (own, own_indices, all + size)
+                }
+            });
+    while own >= MAX_CLIENT_SNAPSHOTS || own_indices + count > MAX_CLIENT_INDICES {
+        let index = snapshots
+            .iter()
+            .position(|entry| entry.client == *client)
+            .expect("超過同一程序的快照上限");
+        let removed = snapshots.remove(index).expect("已找到需清除的快照");
+        own -= 1;
+        own_indices -= removed.matches.len();
+        all_indices -= removed.matches.len();
+    }
+    while snapshots.len() >= MAX_SNAPSHOTS || all_indices + count > MAX_SNAPSHOT_INDICES {
+        let removed = snapshots.pop_front().expect("超過全部快照上限");
+        all_indices -= removed.matches.len();
     }
 }
 
@@ -268,7 +317,37 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
             } else {
                 Cow::Borrowed(code)
             };
-            state.lookup(&client, &code, flags, mode, operation == Lookup, &mut body)?
+            state.lookup(&client, &code, flags, mode, operation, &mut body)?
+        }
+        StrokePageLookup if flags <= 3 && InputMode::Stroke.accepts_lookup(&payload) => {
+            let code = std::str::from_utf8(&payload).map_err(|_| "查字編碼無效")?;
+            if !code
+                .chars()
+                .all(|key| crate::dictionary::stroke_key(key).is_some())
+            {
+                return Err("分頁查詢只接受筆劃鍵".into());
+            }
+            state.lookup(
+                &client,
+                code,
+                flags,
+                InputMode::Stroke,
+                operation,
+                &mut body,
+            )?
+        }
+        StrokePage if flags == 0 && length == 12 => {
+            let token = u64::from_le_bytes(payload[..8].try_into().expect("八位元組"));
+            let start = read_u32(&payload[8..]) as usize;
+            let snapshot = state.snapshot(&client, token)?;
+            if snapshot.mode != InputMode::Stroke
+                || start >= snapshot.matches.len()
+                || !start.is_multiple_of(STROKE_PAGE_SIZE)
+            {
+                return Err("筆劃候選頁無效".into());
+            }
+            let end = (start + STROKE_PAGE_SIZE).min(snapshot.matches.len());
+            snapshot.write_previews(&snapshot.matches[start..end], &mut body)?
         }
         Resolve | ReverseMatch
             if length == 12 && (flags == 0 || (operation == Resolve && flags == 1)) =>
@@ -380,6 +459,7 @@ pub(crate) fn set_test_permission(sid: &str, enabled: bool) -> Result<(), String
 
 pub(crate) fn serve(replace: bool) -> Result<(), String> {
     let root = project_files::executable_root()?;
+    super::identity::allow_process_query()?;
     let name = pipe_name(&root)?;
     let security = make_security()?;
     if replace {

@@ -2,14 +2,16 @@
 use crate::win32::{registry, wide};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 use std::time::SystemTime;
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
 };
+use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
 
 use crate::tsf::ffi::{self, Guid, HResult, Raw};
 use crate::tsf::MODULE;
@@ -59,6 +61,21 @@ pub(crate) fn runtime_root() -> Option<&'static Path> {
 
 pub(crate) fn installed(root: &Path) -> bool {
     root.join("bin").is_dir()
+}
+
+pub(crate) fn valid_release(release: &str) -> bool {
+    let Some(version) = release.strip_prefix('v') else {
+        return false;
+    };
+    let mut parts = version.split('.');
+    let major = parts.next().unwrap_or("");
+    let minor = parts.next().unwrap_or("");
+    let numeric = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    !major.starts_with('0')
+        && numeric(major)
+        && numeric(minor)
+        && parts.next().is_none_or(numeric)
+        && parts.next().is_none()
 }
 
 pub(crate) fn binaries(root: &Path) -> PathBuf {
@@ -161,6 +178,28 @@ pub(crate) fn configure_user_data(directory: &Path) -> Result<(), String> {
         .map_err(|rc| format!("無法開啟資料目錄設定（{rc}）"))?;
     key.set_string(Some("DataDirectory"), directory.as_os_str())
         .map_err(|rc| format!("無法寫入登錄設定（{rc}）"))
+}
+
+pub(crate) fn read_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    // 拒絕正在覆寫的檔案，仍允許編輯器以重新命名方式原子儲存。
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+        .open(path)?;
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "檔案大小超出上限",
+        ));
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn read_text_bounded(path: &Path, limit: u64) -> io::Result<String> {
+    String::from_utf8(read_bounded(path, limit)?)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

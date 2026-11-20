@@ -369,9 +369,17 @@ def main():
         raise RuntimeError("測試未收到重啟訊號")
     convert("简体", False)
     press(ord("Z"))
+    before_stale = store.content()
+    print("READY_STALE", flush=True)
+    if sys.stdin.readline().strip() != "stale":
+        raise RuntimeError("測試未收到快照失效訊號")
+    press(ord("1"))
+    if store.content() != before_stale:
+        raise RuntimeError("舊快照失效時不可直接提交重新查到的候選")
     press(ord("1"))
     if not store.content().endswith("即时更新词条"):
         raise RuntimeError("重啟後私人詞條應可直接選取，亦應保留簡體模式")
+    print("PASS: 原候選快照失效後重新查詢，第二次選字才會上屏。", flush=True)
 
     def check_menu():
         press(0x73)
@@ -456,9 +464,18 @@ def main():
     count = t.DWORD()
     check("Full wildcard count", t.call(candidates, 9, [c.POINTER(t.DWORD)], c.byref(count)))
     assert count.value > 100_000, f"通配首筆應涵蓋整份碼表，實際收到 {count.value} 個候選"
+    value = t.PTR()
+    check("Read a candidate on page two", t.call(candidates, 11, [t.DWORD, t.PPTR], 9, c.byref(value)))
+    page_two = c.wstring_at(value, oleauto.SysStringLen(value))
+    assert page_two, "應可讀取第二頁候選"
+    oleauto.SysFreeString(value)
     t.release(candidates)
     t.release(element)
-    press(0x1B)
+    for _ in range(9):
+        press(0x27)
+    press(ord("1"))
+    assert store.content() == before + page_two, "第二頁首項預覽和上屏結果應一致"
+    before = store.content()
     press(0x68)
     press(ord("K"))
     press(0x67)

@@ -1,4 +1,13 @@
 use super::*;
+
+#[test]
+fn preview_keeps_graphemes_and_counts_crlf_as_one_newline() {
+    assert_eq!(
+        preview("甲e\u{301}👩‍💻\r\n乙", InputMode::Stroke),
+        "甲e\u{301}👩‍💻↵..."
+    );
+    assert_eq!(preview("🧑🏽‍💻\r\n字", InputMode::Cangjie), "🧑🏽‍💻↵字");
+}
 use crate::dictionary::{decode_dictionary_text, Ranking, DICTIONARY_FILES};
 use std::collections::HashMap;
 use std::path::Path;
@@ -228,7 +237,8 @@ fn backspace_escape_and_ascii_transition_preserve_raw_case() {
 fn multiline_is_not_truncated_when_selected() {
     let long = format!("{}\\n第二行", "長".repeat(2000));
     let table = format!("---\n...\n{long}\tzz\n");
-    let dictionary = Arc::new(Dictionary::parse([("base", "...\n"), ("custom", &table)]).unwrap());
+    let dictionary =
+        Arc::new(Dictionary::parse([("base", "...\n日\ta\n"), ("custom", &table)]).unwrap());
     let mut session = Session::new(dictionary);
     session.handle(Key::ToggleMode);
     session.handle(Key::Letter('z'));
