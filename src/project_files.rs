@@ -77,6 +77,12 @@ const LOCAL_APP_DATA: Guid = Guid::new(
     0x4fcf,
     [0x9d, 0x55, 0x7b, 0x8e, 0x7f, 0x15, 0x70, 0x91],
 );
+const PROGRAM_FILES_X64: Guid = Guid::new(
+    0x6d809377,
+    0x6af0,
+    0x444b,
+    [0x89, 0x57, 0xa3, 0x77, 0x3f, 0x02, 0x20, 0x0e],
+);
 
 #[link(name = "shell32")]
 extern "system" {
@@ -94,16 +100,24 @@ extern "system" {
 }
 
 pub(crate) fn user_root() -> Result<PathBuf, String> {
+    known_folder(&LOCAL_APP_DATA).map(|folder| folder.join("OxideIME"))
+}
+
+pub(crate) fn install_root() -> Result<PathBuf, String> {
+    known_folder(&PROGRAM_FILES_X64).map(|folder| folder.join("OxideIME"))
+}
+
+fn known_folder(folder: &Guid) -> Result<PathBuf, String> {
     unsafe {
         let mut path = std::ptr::null_mut();
-        let hr = SHGetKnownFolderPath(&LOCAL_APP_DATA, 0, std::ptr::null_mut(), &mut path);
+        let hr = SHGetKnownFolderPath(folder, 0, std::ptr::null_mut(), &mut path);
         if hr < 0 || path.is_null() {
-            return Err(format!("找不到使用者資料目錄（0x{:08X}）", hr as u32));
+            return Err(format!("找不到 Windows 資料夾（0x{:08X}）", hr as u32));
         }
         let len = (0..).take_while(|index| *path.add(*index) != 0).count();
         let directory = PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(path, len)));
         CoTaskMemFree(path.cast());
-        Ok(directory.join("OxideIME"))
+        Ok(directory)
     }
 }
 

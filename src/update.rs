@@ -1,6 +1,6 @@
 //! 由維護程序以登入者權限同步已選擇的公開來源。
 #[cfg(feature = "private-discord")]
-mod discord;
+pub(crate) mod discord;
 mod files;
 mod jyutping;
 mod ranking;
@@ -298,22 +298,38 @@ fn status(changed: bool, revision: &str) -> String {
     format!("{verb}（{revision}）")
 }
 
-pub(super) fn run(root: &Path, notify: impl FnOnce(&str)) -> Result<(), String> {
+pub(crate) struct Report {
+    pub(crate) summary: String,
+    pub(crate) failed: bool,
+}
+
+impl Report {
+    pub(crate) fn status(self) -> Result<(), String> {
+        if self.failed {
+            Err("部分公用資料更新失敗，詳見 last-update.txt".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+pub(super) fn run(root: &Path, notify: impl FnOnce(&str)) -> Result<Report, String> {
     let result = update_enabled_groups(root, notify);
+    let success = result.as_ref().is_ok_and(|report| !report.failed);
     diagnostics::event(
-        if result.is_ok() {
+        if success {
             diagnostics::Level::Info
         } else {
             diagnostics::Level::Error
         },
         "update",
         "run",
-        &[("ok", i64::from(result.is_ok()))],
+        &[("ok", i64::from(success))],
     );
     result
 }
 
-fn update_enabled_groups(root: &Path, notify: impl FnOnce(&str)) -> Result<(), String> {
+fn update_enabled_groups(root: &Path, notify: impl FnOnce(&str)) -> Result<Report, String> {
     type Refresh = fn(&Update<'_>) -> Result<String, Failure>;
     let groups: [(&str, &str, Refresh); 5] = [
         ("opencc", "繁轉簡", opencc),
@@ -352,7 +368,7 @@ fn update_enabled_groups(root: &Path, notify: impl FnOnce(&str)) -> Result<(), S
         .duration_since(UNIX_EPOCH)
         .map_err(message)?
         .as_secs();
-    let mut log = format!("UTC Unix 時間 {timestamp}\n");
+    let mut summary = String::new();
     let mut failed = false;
     let mut changed_files = Vec::new();
     for (key, label, update) in groups {
@@ -387,8 +403,9 @@ fn update_enabled_groups(root: &Path, notify: impl FnOnce(&str)) -> Result<(), S
                 ("elapsed_ms", diagnostics::millis(started.elapsed())),
             ],
         );
-        log.push_str(&format!("{label}　{result}\n"));
+        summary.push_str(&format!("{label}　{result}\n"));
     }
+    let log = format!("UTC Unix 時間 {timestamp}\n{summary}");
     write_atomic(&setting.join("last-update.txt"), log.as_bytes())?;
     drop(_lock);
     if !changed_files.is_empty() {
@@ -397,9 +414,5 @@ fn update_enabled_groups(root: &Path, notify: impl FnOnce(&str)) -> Result<(), S
             changed_files.join("\n")
         ));
     }
-    if failed {
-        Err("部分公用資料更新失敗，詳見 last-update.txt".into())
-    } else {
-        Ok(())
-    }
+    Ok(Report { summary, failed })
 }

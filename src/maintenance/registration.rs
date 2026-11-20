@@ -1,0 +1,620 @@
+//! 管理已知的 TSF 登錄、安裝權限及事件供應者。
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, OpenOptions};
+use std::io;
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
+use std::ptr;
+
+use windows_sys::Win32::Foundation::{
+    LocalFree, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, ERROR_PATH_NOT_FOUND,
+    INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use windows_sys::Win32::Security::{
+    Authorization::{
+        BuildTrusteeWithNameW, BuildTrusteeWithSidW, ConvertStringSidToSidW, GetSecurityInfo,
+        SetEntriesInAclW, SetSecurityInfo, EXPLICIT_ACCESS_W, SET_ACCESS, SE_FILE_OBJECT,
+    },
+    DACL_SECURITY_INFORMATION,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, READ_CONTROL, SYNCHRONIZE, WRITE_DAC,
+};
+use windows_sys::Win32::System::{
+    Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    },
+    Threading::{
+        OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    },
+};
+
+use super::{events, windows, RELEASE};
+use crate::win32::{
+    hidden_command,
+    registry::{Key, HKLM},
+    wide,
+};
+use crate::{broker, project_files};
+
+const SERVER_KEY: &str =
+    r"SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\InprocServer32";
+const PROFILE_KEY: &str = concat!(
+    r"SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}",
+    r"\LanguageProfile\0x00000404\{21A75529-20A1-4CF2-B7D8-1BB94267E1C9}"
+);
+const RUN_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
+const RUN_NAME: &str = "OxideIme";
+const VIEW_64: u32 = 0x0100;
+const VIEW_32: u32 = 0x0200;
+const QUERY: u32 = 0x0001;
+const SET: u32 = 0x0002;
+
+#[derive(Clone, Copy)]
+enum Binary {
+    Dll64,
+    Dll32,
+    Broker,
+    Maintenance,
+}
+
+impl Binary {
+    fn parts(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Dll64 => ("oxide_ime_", ".dll"),
+            Self::Dll32 => ("oxide_ime_", "_x86.dll"),
+            Self::Broker => ("oxide_ime_broker_", ".exe"),
+            Self::Maintenance => ("oxide_ime_maintenance_", ".exe"),
+        }
+    }
+
+    fn matches(self, path: &Path) -> bool {
+        let (prefix, suffix) = self.parts();
+        path.file_name()
+            .and_then(OsStr::to_str)
+            .and_then(|name| {
+                let name = name.to_ascii_lowercase();
+                let version = name.strip_prefix(prefix)?.strip_suffix(suffix)?;
+                Some(windows::valid_release(version))
+            })
+            .unwrap_or(false)
+    }
+
+    fn current(self, bin: &Path) -> PathBuf {
+        let (prefix, suffix) = self.parts();
+        bin.join(format!("{prefix}{RELEASE}{suffix}"))
+    }
+}
+
+fn owned(bin: &Path, path: &Path, binary: Binary) -> bool {
+    path.is_absolute()
+        && std::path::absolute(path).is_ok_and(|path| {
+            path.parent()
+                .is_some_and(|parent| windows::same_path(parent, bin))
+                && binary.matches(&path)
+        })
+}
+
+fn ordinary(path: &Path, directory: bool) -> Result<(), String> {
+    let metadata =
+        fs::symlink_metadata(path).map_err(|error| format!("{}：{error}", path.display()))?;
+    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || (directory && !metadata.is_dir())
+        || (!directory && !metadata.is_file())
+    {
+        return Err(format!(
+            "程式路徑含有重新解析點或類型不符。{}",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn existing_key(view: u32, name: &str, access: u32) -> Result<Option<Key>, String> {
+    match unsafe { Key::open(HKLM, name, view | access) } {
+        Ok(key) => Ok(Some(key)),
+        Err(code) if [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND].contains(&(code as u32)) => {
+            Ok(None)
+        }
+        Err(code) => Err(format!("無法開啟 Windows 登錄 {name}（{code}）")),
+    }
+}
+
+fn read(view: u32, path: &str, name: Option<&str>) -> Result<Option<OsString>, String> {
+    let Some(key) = existing_key(view, path, QUERY)? else {
+        return Ok(None);
+    };
+    key.string(name)
+        .map_err(|code| format!("無法讀取 Windows 登錄 {path}（{code}）"))
+        .map(|value| value.filter(|value| !value.is_empty()))
+}
+
+fn set(view: u32, path: &str, name: Option<&str>, value: &OsStr) -> Result<(), String> {
+    existing_key(view, path, SET)?
+        .ok_or_else(|| format!("找不到既有 Windows 登錄 {path}"))?
+        .set_string(name, value)
+        .map_err(|code| format!("無法寫入 Windows 登錄 {path}（{code}）"))
+}
+
+fn delete(view: u32, path: &str, name: &str) -> Result<(), String> {
+    if let Some(key) = existing_key(view, path, SET)? {
+        key.remove_value(name)
+            .map_err(|code| format!("無法移除 Windows 登錄 {path}（{code}）"))?;
+    }
+    Ok(())
+}
+
+fn com_server(view: u32, dll: &Path, remove: bool) -> Result<(), String> {
+    ordinary(dll, false)?;
+    let system = windows::system_directory()?;
+    let directory = if view == VIEW_32 {
+        system
+            .parent()
+            .ok_or("找不到 Windows 目錄")?
+            .join("SysWOW64")
+    } else {
+        system
+    };
+    let mut command = hidden_command(directory.join("regsvr32.exe"));
+    command.arg("/s");
+    if remove {
+        command.arg("/u");
+    }
+    let result = command
+        .arg(dll)
+        .status()
+        .map_err(|error| error.to_string())?;
+    if result.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "無法更新 TSF 登錄（{}，{result}）。",
+            dll.display()
+        ))
+    }
+}
+
+struct LocalMemory(*mut std::ffi::c_void);
+
+impl Drop for LocalMemory {
+    fn drop(&mut self) {
+        unsafe { LocalFree(self.0) };
+    }
+}
+
+fn grant_read(path: &Path, directory: bool, event_service: bool) -> Result<(), String> {
+    let result = |error| format!("無法授予讀取權限 {}（{error}）", path.display());
+    let file = OpenOptions::new()
+        .access_mode(READ_CONTROL | WRITE_DAC)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .map_err(result)?;
+    let metadata = file.metadata().map_err(result)?;
+    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || metadata.is_dir() != directory
+    {
+        return Err(format!(
+            "無法變更重新解析點或類型不符路徑的權限。{}",
+            path.display()
+        ));
+    }
+    let handle = file.as_raw_handle();
+    let mut old_acl = ptr::null_mut();
+    let mut security = LocalMemory(ptr::null_mut());
+    win32_result(unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut old_acl,
+            ptr::null_mut(),
+            &mut security.0,
+        )
+    })
+    .map_err(result)?;
+    // 空指標表示無 DACL，已允許讀取。
+    if old_acl.is_null() {
+        return Ok(());
+    }
+
+    let mut sids = [LocalMemory(ptr::null_mut()), LocalMemory(ptr::null_mut())];
+    let mut entries = [EXPLICIT_ACCESS_W {
+        grfAccessPermissions: FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
+        grfAccessMode: SET_ACCESS,
+        ..Default::default()
+    }; 2];
+    let entries = if event_service {
+        &mut entries[..1]
+    } else {
+        for ((entry, sid), value) in entries
+            .iter_mut()
+            .zip(&mut sids)
+            .zip(["S-1-15-2-1", "S-1-15-2-2"])
+        {
+            if unsafe { ConvertStringSidToSidW(wide(value).as_ptr(), &mut sid.0) } == 0 {
+                return Err(result(io::Error::last_os_error()));
+            }
+            unsafe { BuildTrusteeWithSidW(&mut entry.Trustee, sid.0) };
+        }
+        &mut entries[..]
+    };
+    let service_name = wide(r"NT SERVICE\EventLog");
+    if event_service {
+        unsafe { BuildTrusteeWithNameW(&mut entries[0].Trustee, service_name.as_ptr()) };
+    }
+    let mut new_acl = ptr::null_mut();
+    win32_result(unsafe {
+        SetEntriesInAclW(
+            entries.len() as u32,
+            entries.as_ptr(),
+            old_acl,
+            &mut new_acl,
+        )
+    })
+    .map_err(result)?;
+    let acl = LocalMemory(new_acl.cast());
+    win32_result(unsafe {
+        SetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            acl.0.cast(),
+            ptr::null(),
+        )
+    })
+    .map_err(result)
+}
+
+fn win32_result(status: u32) -> io::Result<()> {
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(status as i32))
+    }
+}
+
+fn stop_owned(bin: &Path) -> Result<(), String> {
+    let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if raw == INVALID_HANDLE_VALUE {
+        return Err(format!(
+            "無法列出執行中的程序（{}）",
+            io::Error::last_os_error()
+        ));
+    }
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut found = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) };
+    let mut image = vec![0u16; 32_768];
+    while found != 0 {
+        let name = OsString::from_wide(
+            entry
+                .szExeFile
+                .split(|unit| *unit == 0)
+                .next()
+                .unwrap_or(&[]),
+        );
+        if entry.th32ProcessID != std::process::id() {
+            if let Some(binary) = [Binary::Broker, Binary::Maintenance]
+                .into_iter()
+                .find(|binary| binary.matches(Path::new(&name)))
+            {
+                let raw = unsafe {
+                    OpenProcess(
+                        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE,
+                        0,
+                        entry.th32ProcessID,
+                    )
+                };
+                if !raw.is_null() {
+                    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+                    let handle = process.as_raw_handle();
+                    let mut length = image.len() as u32;
+                    if unsafe {
+                        QueryFullProcessImageNameW(handle, 0, image.as_mut_ptr(), &mut length)
+                    } != 0
+                        && owned(
+                            bin,
+                            Path::new(&OsString::from_wide(&image[..length as usize])),
+                            binary,
+                        )
+                    {
+                        stop_process(handle)?;
+                    }
+                }
+            }
+        }
+        found = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+        Ok(())
+    } else {
+        Err(format!("未能完成程序清單（{error}）"))
+    }
+}
+
+fn stop_process(process: std::os::windows::io::RawHandle) -> Result<(), String> {
+    if unsafe { TerminateProcess(process, 0) } == 0 {
+        let error = io::Error::last_os_error();
+        if unsafe { WaitForSingleObject(process, 0) } == WAIT_OBJECT_0 {
+            return Ok(());
+        }
+        return Err(format!("未能停止 Oxide IME 程序（{error}）"));
+    }
+    match unsafe { WaitForSingleObject(process, 4_000) } {
+        WAIT_OBJECT_0 => Ok(()),
+        WAIT_TIMEOUT => Err("Oxide IME 程序未能在限時內停止".into()),
+        _ => Err(format!(
+            "未能確認 Oxide IME 程序已停止（{}）",
+            io::Error::last_os_error()
+        )),
+    }
+}
+
+fn run_path(value: &str) -> Option<&Path> {
+    Some(Path::new(
+        value.strip_prefix('"')?.strip_suffix("\" --session")?,
+    ))
+}
+
+struct Existing {
+    dll64: Option<PathBuf>,
+    dll32: Option<PathBuf>,
+    run: Option<OsString>,
+    icon: Option<OsString>,
+    resource: Option<PathBuf>,
+    detailed: bool,
+}
+
+impl Existing {
+    fn read(bin: &Path, installed: bool, prepare_only: bool) -> Result<Self, String> {
+        let server = |view, binary| -> Result<_, String> {
+            let value = read(view, SERVER_KEY, None)?.map(PathBuf::from);
+            if value.as_ref().is_some_and(|path| !owned(bin, path, binary)) {
+                return Err("Windows 正登記另一套 Oxide IME。請先在該安裝解除登錄。".into());
+            }
+            Ok(value)
+        };
+        let dll64 = server(VIEW_64, Binary::Dll64)?;
+        let dll32 = server(VIEW_32, Binary::Dll32)?;
+        let run = if installed {
+            read(VIEW_64, RUN_KEY, Some(RUN_NAME))?
+        } else {
+            None
+        };
+        if let Some(run) = &run {
+            if !run
+                .to_str()
+                .and_then(run_path)
+                .is_some_and(|path| owned(bin, path, Binary::Maintenance))
+            {
+                return Err("同名登入啟動項目由其他目錄持有。".into());
+            }
+        }
+
+        let mut current = Self {
+            dll64,
+            dll32,
+            run,
+            icon: None,
+            resource: None,
+            detailed: false,
+        };
+        if !prepare_only {
+            current.resource = events::resource_path()
+                .map_err(|error| format!("無法讀取 Oxide IME 事件供應者（{error}）"))?;
+            if let Some(resource) = &current.resource {
+                if !owned(bin, resource, Binary::Maintenance) {
+                    return Err("Oxide IME 事件通道由另一個安裝登記。".into());
+                }
+                current.detailed = events::detailed_enabled().unwrap_or(false);
+            }
+            if current.dll64.is_some() {
+                current.icon = read(VIEW_64, PROFILE_KEY, Some("IconFile"))?;
+            }
+        }
+        Ok(current)
+    }
+}
+
+#[derive(Default)]
+struct Changes {
+    dll64: bool,
+    dll32: bool,
+    events: bool,
+}
+
+impl Changes {
+    fn restore(&self, old: &Existing, manifest: &Path, dll64: &Path, dll32: &Path) -> Vec<String> {
+        let restore = |view, previous: Option<&Path>, current: &Path| {
+            if let Some(path) = previous {
+                set(view, SERVER_KEY, None, path.as_os_str())
+            } else {
+                com_server(view, current, true)
+            }
+        };
+        let mut errors = Vec::new();
+        let mut attempt = |result: Result<(), String>| {
+            if let Err(error) = result {
+                errors.push(error);
+            }
+        };
+        if self.events {
+            if let Some(resource) = &old.resource {
+                attempt(events::install_manifest(manifest, resource));
+                attempt(events::set_detailed(old.detailed).map_err(|error| error.to_string()));
+            } else {
+                attempt(events::remove_manifest(manifest));
+            }
+        }
+        if self.dll32 {
+            attempt(restore(VIEW_32, old.dll32.as_deref(), dll32));
+        }
+        if self.dll64 {
+            attempt(restore(VIEW_64, old.dll64.as_deref(), dll64));
+            if old.dll64.is_some() {
+                let icon = match &old.icon {
+                    Some(icon) => set(VIEW_64, PROFILE_KEY, Some("IconFile"), icon),
+                    None => delete(VIEW_64, PROFILE_KEY, "IconFile"),
+                };
+                attempt(icon);
+            }
+        }
+        errors
+    }
+}
+
+fn register(
+    bin: &Path,
+    exe: &Path,
+    installed: bool,
+    manifest: &Path,
+    old: &Existing,
+) -> Result<(), String> {
+    let dll64 = Binary::Dll64.current(bin);
+    let dll32 = Binary::Dll32.current(bin);
+    ordinary(&dll64, false)?;
+    ordinary(&dll32, false)?;
+    if installed {
+        grant_read(bin, true, false)?;
+    } else {
+        grant_read(exe, false, true)?;
+    }
+    grant_read(&dll64, false, false)?;
+    grant_read(&dll32, false, false)?;
+
+    let mut changes = Changes::default();
+    let result = (|| {
+        if old.dll64.is_some() {
+            changes.dll64 = true;
+            set(VIEW_64, SERVER_KEY, None, dll64.as_os_str())?;
+            set(VIEW_64, PROFILE_KEY, Some("IconFile"), dll64.as_os_str())?;
+        } else {
+            com_server(VIEW_64, &dll64, false)?;
+            changes.dll64 = true;
+        }
+        if old.dll32.is_some() {
+            changes.dll32 = true;
+            set(VIEW_32, SERVER_KEY, None, dll32.as_os_str())?;
+        } else {
+            com_server(VIEW_32, &dll32, false)?;
+            changes.dll32 = true;
+        }
+        changes.events = true;
+        events::install_manifest(manifest, exe)?;
+        if old.detailed && !events::detailed_enabled().unwrap_or(false) {
+            events::set_detailed(true)
+                .map_err(|error| format!("無法還原詳細日誌設定（{error}）"))?;
+        }
+        if installed {
+            let mut command = OsString::from("\"");
+            command.push(exe);
+            command.push("\" --session");
+            set(VIEW_64, RUN_KEY, Some(RUN_NAME), &command)?;
+        }
+        Ok(())
+    })();
+    result.map_err(|failure| {
+        let rollback = changes.restore(old, manifest, &dll64, &dll32);
+        if rollback.is_empty() {
+            failure
+        } else {
+            format!("{failure} 回復登錄失敗。{}", rollback.join("。"))
+        }
+    })
+}
+
+pub(super) fn manage(root: &Path, action: &OsStr) -> Result<(), String> {
+    if !broker::is_elevated()? {
+        return Err("這項操作需要管理員權限".into());
+    }
+    if !cfg!(target_arch = "x86_64") {
+        return Err("輸入法登錄管理需要 x64 維護程式".into());
+    }
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let installed = project_files::installed(root);
+    if installed && !windows::same_path(root, &project_files::install_root()?) {
+        return Err("找不到受保護的 Oxide IME 安裝目錄。".into());
+    }
+    let bin = project_files::binaries(root);
+    ordinary(root, true)?;
+    ordinary(&bin, true)?;
+    ordinary(&exe, false)?;
+    if !owned(&bin, &exe, Binary::Maintenance) {
+        return Err("維護程式不在本安裝的程式目錄。".into());
+    }
+
+    let prepare_only = action == "--prepare-upgrade";
+    let old = Existing::read(&bin, installed, prepare_only)?;
+    if prepare_only {
+        return stop_owned(&bin);
+    }
+    let manifest = windows::ManifestFile::create()?;
+    if action == "--register" {
+        register(&bin, &exe, installed, manifest.path(), &old)?;
+        if installed && windows::clean_binaries(root, RELEASE)? {
+            println!("OXIDE_IME_RESTART_REQUIRED");
+        }
+    } else {
+        if let Some(dll) = &old.dll32 {
+            com_server(VIEW_32, dll, true)?;
+        }
+        if let Some(dll) = &old.dll64 {
+            com_server(VIEW_64, dll, true)?;
+        }
+        if old.run.is_some() {
+            delete(VIEW_64, RUN_KEY, RUN_NAME)?;
+        }
+        stop_owned(&bin)?;
+        if old.resource.is_some() {
+            events::remove_manifest(manifest.path())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ownership_checks_location_architecture_and_version() {
+        let bin = Path::new(r"C:\Program Files\OxideIME\bin");
+        assert!(owned(
+            bin,
+            Path::new(r"c:\PROGRAM FILES\OxideIME\BIN\oxide_ime_V3.0.dll"),
+            Binary::Dll64
+        ));
+        assert!(!owned(
+            bin,
+            Path::new(r"C:\Program Files\OxideIME\bin\oxide_ime_v3.0_x86.dll"),
+            Binary::Dll64
+        ));
+        assert!(!owned(
+            bin,
+            Path::new(r"C:\Program Files\OxideIME\bin\..\oxide_ime_v3.0.dll"),
+            Binary::Dll64
+        ));
+        assert!(!owned(bin, Path::new(r"oxide_ime_v3.0.dll"), Binary::Dll64));
+        assert!(run_path(
+            r#""C:\Program Files\OxideIME\bin\oxide_ime_maintenance_v3.0.exe" --session"#
+        )
+        .is_some());
+        assert!(run_path(
+            r#""C:\Program Files\OxideIME\bin\oxide_ime_maintenance_v3.0.exe" --session --other"#
+        )
+        .is_none());
+    }
+}

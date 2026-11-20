@@ -26,9 +26,24 @@ fn sdk_resource_compiler() -> Option<PathBuf> {
 }
 
 fn compile_resource(rc: &Path, source: &Path, output: &Path, directory: &Path) {
-    let status = Command::new(rc)
-        .current_dir(directory)
-        .arg("/nologo")
+    let mut compiler = Command::new(rc);
+    compiler.current_dir(directory).arg("/nologo");
+    if source == Path::new("assets/oxide-ime-maintenance.rc") {
+        let sdk_bin = rc
+            .parent()
+            .and_then(Path::parent)
+            .expect("找不到 SDK 版本目錄");
+        let include = sdk_bin
+            .join("../../Include")
+            .join(sdk_bin.file_name().unwrap());
+        for folder in ["um", "shared"] {
+            compiler.arg("/I").arg(include.join(folder));
+        }
+        if std::env::var_os("CARGO_FEATURE_PRIVATE_DISCORD").is_some() {
+            compiler.args(["/D", "OXIDE_PRIVATE_DISCORD"]);
+        }
+    }
+    let status = compiler
         .arg(format!("/fo{}", output.display()))
         .arg(source)
         .status()
@@ -95,6 +110,8 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/oxide-ime.ico");
     println!("cargo:rerun-if-changed=assets/oxide-ime.def");
     println!("cargo:rerun-if-changed=assets/oxide-ime-events.man");
+    println!("cargo:rerun-if-changed=assets/oxide-ime-maintenance.rc");
+    println!("cargo:rerun-if-changed=assets/oxide-ime-maintenance.manifest");
     println!("cargo:rerun-if-changed=release-version.txt");
     for variable in [
         "RUST_IME_RELEASE",
@@ -130,6 +147,24 @@ fn main() {
         "cargo:rustc-link-arg-bin=oxide-ime-maintenance={}",
         output.display()
     );
+    let output = out.join("oxide-ime-maintenance.res");
+    compile_resource(
+        &rc,
+        Path::new("assets/oxide-ime-maintenance.rc"),
+        &output,
+        project,
+    );
+    println!(
+        "cargo:rustc-link-arg-bin=oxide-ime-maintenance={}",
+        output.display()
+    );
+    println!(
+        "cargo:rustc-link-arg-bin=oxide-ime-maintenance=/MANIFESTINPUT:{}",
+        project
+            .join("assets/oxide-ime-maintenance.manifest")
+            .display()
+    );
+    println!("cargo:rustc-link-arg-bin=oxide-ime-maintenance=/MANIFEST:EMBED");
     // COM 入口只供動態載入，毋須產生匯入程式庫。
     println!("cargo:rustc-link-arg-cdylib=/NOIMPLIB");
     let exports = project.join("assets/oxide-ime.def");
