@@ -299,13 +299,37 @@ impl Dictionary {
             }
         }
         if ordered_by_table {
-            // 沒有固定首筆時按原碼表遍歷。大量未排名的字保留原次序，
-            // 穩定排序只需區分列入排名的少數字及完整匹配。
-            ordered.sort_by_key(|&(prediction, rank, _)| (prediction, rank));
-        } else {
-            ordered.sort_unstable();
+            // 未排名的字已按原碼表排列。只排序有排名的字，再按匹配類別合併。
+            let mut ranked = Vec::new();
+            let mut unranked_exact = Vec::new();
+            ordered.retain(|&item| {
+                let (prediction, rank, index) = item;
+                if rank != usize::MAX {
+                    ranked.push(item);
+                    false
+                } else if prediction {
+                    true
+                } else {
+                    unranked_exact.push(index);
+                    false
+                }
+            });
+            ranked.sort_unstable();
+            let (ranked_exact, ranked_predictions) =
+                ranked.split_at(ranked.partition_point(|&(prediction, _, _)| !prediction));
+            let index = |&(_, _, index): &(bool, usize, usize)| index;
+            return self.render_matches(
+                ranked_exact
+                    .iter()
+                    .map(index)
+                    .chain(unranked_exact)
+                    .chain(ranked_predictions.iter().map(index))
+                    .chain(ordered.iter().map(index)),
+                converter,
+            );
         }
-        self.render_matches(ordered, converter)
+        ordered.sort_unstable();
+        self.render_matches(ordered.into_iter().map(|(_, _, index)| index), converter)
     }
 
     fn append_ordered(
@@ -388,13 +412,13 @@ impl Dictionary {
 
     fn render_matches(
         &self,
-        ordered: Vec<(bool, usize, usize)>,
+        ordered: impl IntoIterator<Item = usize>,
         converter: Option<&Converter>,
     ) -> Vec<DictionaryMatch> {
         // 排序後去重，確保完整匹配優先。
         let mut seen = HashSet::new();
         let mut result = Vec::new();
-        for (_, _, index) in ordered {
+        for index in ordered {
             let entry = &self.entries[index];
             if let Some(converter) = converter {
                 for (form, text) in converter.candidate_forms(&entry.text).enumerate() {
