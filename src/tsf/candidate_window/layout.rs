@@ -14,35 +14,11 @@ use super::{
 #[link(name = "gdi32")]
 extern "system" {
     fn GetTextExtentPoint32W(dc: Raw, text: *const u16, count: i32, size: *mut Size) -> i32;
-    fn GetTextMetricsW(dc: Raw, metrics: *mut TextMetric) -> i32;
     fn GetTextFaceW(dc: Raw, count: i32, face: *mut u16) -> i32;
     fn GetFontData(dc: Raw, table: u32, offset: u32, data: Raw, bytes: u32) -> u32;
 }
 
-#[repr(C)]
-#[derive(Default)]
-struct TextMetric {
-    height: i32,
-    ascent: i32,
-    descent: i32,
-    internal_leading: i32,
-    external_leading: i32,
-    average_width: i32,
-    max_width: i32,
-    weight: i32,
-    overhang: i32,
-    digitized_aspect_x: i32,
-    digitized_aspect_y: i32,
-    first_char: u16,
-    last_char: u16,
-    default_char: u16,
-    break_char: u16,
-    italic: u8,
-    underlined: u8,
-    struck_out: u8,
-    pitch_and_family: u8,
-    charset: u8,
-}
+pub(super) const PANEL_FONT_POINTS: i32 = 17;
 
 pub(super) struct CandidateFont {
     pub(super) handle: Raw,
@@ -96,10 +72,10 @@ impl CandidateWindow {
             SelectObject(dc, self.model.font)
         };
         let dpi = GetDeviceCaps(dc, LOGPIXELSY).max(1);
-        self.ensure_styled_fonts(dc, dpi, compact);
+        self.ensure_styled_fonts(dc, dpi);
         let (_, fonts) = self.styled_fonts.as_ref().expect("字型已初始化");
         let scale = |n: i32| (n * dpi + 48) / 96;
-        let margin = scale(if compact { 9 } else { 12 }).max(1);
+        let margin = scale(12).max(1);
         let gap = scale(5).max(1);
         let padding = scale(2).max(1);
         let page = if let WindowContent::Candidates(page) = content {
@@ -229,20 +205,19 @@ impl CandidateWindow {
         Some((x, y))
     }
 
-    unsafe fn ensure_styled_fonts(&mut self, dc: Raw, dpi: i32, toast: bool) {
-        let points = if toast { 18 } else { 17 };
+    unsafe fn ensure_styled_fonts(&mut self, dc: Raw, dpi: i32) {
         if self
             .styled_fonts
             .as_ref()
-            .is_some_and(|(key, _)| *key == (dpi, points))
+            .is_some_and(|(key, _)| *key == dpi)
         {
             return;
         }
-        let height = -((points * dpi + 36) / 72);
-        let create = |face: &str, width| {
+        let height = -((PANEL_FONT_POINTS * dpi + 36) / 72);
+        let create = |face: &str| {
             CreateFontW(
                 height,
-                width,
+                0,
                 0,
                 0,
                 400,
@@ -257,37 +232,9 @@ impl CandidateWindow {
                 wide(face).as_ptr(),
             )
         };
-        let create_wider = |face: &str| {
-            let normal = create(face, 0);
-            if normal.is_null() {
-                return normal;
-            }
-            let old = SelectObject(dc, normal);
-            if old.is_null() || old as isize == -1 {
-                return normal;
-            }
-            let mut metrics = TextMetric::default();
-            let measured = GetTextMetricsW(dc, &mut metrics) != 0;
-            SelectObject(dc, old);
-            if !measured || metrics.average_width <= 0 {
-                return normal;
-            }
-            let width = (metrics.average_width * 110 + 50) / 100;
-            let wider = create(face, width);
-            if wider.is_null() {
-                return normal;
-            }
-            DeleteObject(normal);
-            wider
-        };
         let open = |names: &[&str]| {
             for name in names {
-                // 候選用字型原有的字寬及間距，浮標保留稍闊的樣式。
-                let handle = if toast {
-                    create_wider(name)
-                } else {
-                    create(name, 0)
-                };
+                let handle = create(name);
                 if handle.is_null() {
                     continue;
                 }
@@ -329,6 +276,6 @@ impl CandidateWindow {
         fonts.extend(open(&["全字庫正楷體", "TW-Kai"]));
         fonts.extend(open(&["KaiTi", "楷体", "SimKai"]));
         fonts.extend(open(&["標楷體", "DFKai-SB"]));
-        self.styled_fonts = Some(((dpi, points), fonts));
+        self.styled_fonts = Some((dpi, fonts));
     }
 }

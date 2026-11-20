@@ -1,55 +1,18 @@
-//! 透過本機 Windows 認證傳送簡轉繁選詞通知。
-use std::ffi::c_void;
+//! 透過使用者資料目錄的設定傳送簡轉繁選詞通知。
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::Stdio;
-use std::ptr;
 
-use crate::win32::{hidden_command, wide, LocalTime};
+use crate::win32::{hidden_command, LocalTime};
 
 use super::files::write_atomic;
 use super::message;
 use super::s2t::Choices;
 
-const CREDENTIAL_TARGET: &str = "OxideIME/DiscordWebhook";
+const SETTINGS_FILE: &str = "discord-webhook.txt";
 const SENT_FILE: &str = ".s2t-discord-sent.json";
 const URL_PREFIX: &str = "https://discord.com/api/webhooks/";
-
-#[repr(C)]
-struct Credential {
-    flags: u32,
-    kind: u32,
-    target: *mut u16,
-    comment: *mut u16,
-    last_written: [u32; 2],
-    blob_size: u32,
-    blob: *const u8,
-    persist: u32,
-    attribute_count: u32,
-    attributes: *mut c_void,
-    alias: *mut u16,
-    username: *mut u16,
-}
-
-#[link(name = "advapi32")]
-extern "system" {
-    fn CredReadW(
-        target: *const u16,
-        kind: u32,
-        flags: u32,
-        credential: *mut *mut Credential,
-    ) -> i32;
-    fn CredFree(buffer: *mut c_void);
-}
-
-struct StoredCredential(*mut Credential);
-
-impl Drop for StoredCredential {
-    fn drop(&mut self) {
-        unsafe { CredFree(self.0.cast()) };
-    }
-}
 
 fn valid_webhook(url: &str) -> bool {
     url.strip_prefix(URL_PREFIX)
@@ -66,47 +29,25 @@ fn valid_webhook(url: &str) -> bool {
         })
 }
 
-fn webhook() -> Result<Option<String>, String> {
-    const CRED_TYPE_GENERIC: u32 = 1;
-    const ERROR_NOT_FOUND: i32 = 1168;
-    let mut raw = ptr::null_mut();
-    if unsafe {
-        CredReadW(
-            wide(CREDENTIAL_TARGET).as_ptr(),
-            CRED_TYPE_GENERIC,
-            0,
-            &mut raw,
-        )
-    } == 0
-    {
-        let code = io::Error::last_os_error().raw_os_error().unwrap_or(0);
-        return if code == ERROR_NOT_FOUND {
-            Ok(None)
-        } else {
-            Err(format!("無法讀取 Windows 認證（{code}）"))
-        };
+fn webhook(setting: &Path) -> Result<Option<String>, String> {
+    const MAX_BYTES: u64 = 512;
+    let file = match fs::File::open(setting.join(SETTINGS_FILE)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("無法開啟 Discord 設定（{error}）")),
+    };
+    let mut url = String::new();
+    file.take(MAX_BYTES + 1)
+        .read_to_string(&mut url)
+        .map_err(|error| format!("無法讀取 Discord 設定（{error}）"))?;
+    let value = url.trim_start_matches('\u{feff}').trim();
+    if url.len() as u64 > MAX_BYTES || (!value.is_empty() && !valid_webhook(value)) {
+        return Err("Discord Webhook 網址格式無效".into());
     }
-    let credential = StoredCredential(raw);
-    let data = unsafe { &*credential.0 };
-    let size = data.blob_size as usize;
-    if data.blob.is_null() || !(2..=1024).contains(&size) {
-        return Err("Windows 認證中的 Discord 網址格式無效".into());
-    }
-    let bytes = unsafe { std::slice::from_raw_parts(data.blob, size) };
-    let (pairs, remainder) = bytes.as_chunks::<2>();
-    if !remainder.is_empty() {
-        return Err("Windows 認證中的 Discord 網址格式無效".into());
-    }
-    let units: Vec<_> = pairs.iter().copied().map(u16::from_le_bytes).collect();
-    let url = String::from_utf16(&units).map_err(|_| "Windows 認證中的 Discord 網址格式無效")?;
-    let url = url.trim_matches(|ch: char| ch == '\0' || ch.is_whitespace());
-    if !valid_webhook(url) {
-        return Err("Windows 認證中的 Discord 網址格式無效".into());
-    }
-    Ok(Some(url.to_owned()))
+    Ok((!value.is_empty()).then(|| value.to_owned()))
 }
 
-fn format_message(timestamp: &str, changes: &[(&str, &str)]) -> String {
+fn format_message(timestamp: &str, host: &str, changes: &[(&str, &str)]) -> String {
     let mut result = format!(
         "時間：{timestamp}\n程式：{}\n狀態：成功\n結果：簡轉繁詞組自動採用 {count} 個雙候選詞嘅首選",
         crate::PRODUCT_NAME,
@@ -133,7 +74,7 @@ fn format_message(timestamp: &str, changes: &[(&str, &str)]) -> String {
             result.push('）');
         }
     }
-    result.push_str("\n主機：localhost\n----------------------------");
+    result.push_str(&format!("\n主機：{host}\n----------------------------"));
     result
 }
 
@@ -197,17 +138,21 @@ pub(super) fn notify_s2t(
     curl: &Path,
     choices: &Choices,
 ) -> Result<Option<usize>, String> {
+    let Some(url) = webhook(setting)? else {
+        return Ok(None);
+    };
     notify_new_choices(&setting.join(SENT_FILE), choices, |changes| {
-        let Some(url) = webhook()? else {
-            return Ok(false);
-        };
         let now = LocalTime::now();
         let date = format!(
             "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
             now.year, now.month, now.day, now.hour, now.minute, now.second
         );
+        let host = option_env!("OXIDE_IME_DISCORD_HOST")
+            .map(str::to_owned)
+            .or_else(|| std::env::var("COMPUTERNAME").ok())
+            .unwrap_or_else(|| "Windows".into());
         let body = serde_json::json!({
-            "content": format_message(&date, changes),
+            "content": format_message(&date, &host, changes),
             "allowed_mentions": { "parse": [] },
         });
         request(curl, &url, &body.to_string())?;
@@ -259,12 +204,32 @@ mod tests {
         assert!(!valid_webhook(
             "https://discord.com/api/webhooks/123/key\nurl = other"
         ));
-        let result = format_message("2026-11-20 08:00:00", &[("升平", "昇平")]);
-        assert_eq!(result, "時間：2026-11-20 08:00:00\n程式：Oxide IME\n狀態：成功\n結果：簡轉繁詞組自動採用 1 個雙候選詞嘅首選（「升平」→「昇平」）\n主機：localhost\n----------------------------");
+        let result = format_message("2026-11-20 08:00:00", "測試電腦", &[("升平", "昇平")]);
+        assert_eq!(result, "時間：2026-11-20 08:00:00\n程式：Oxide IME\n狀態：成功\n結果：簡轉繁詞組自動採用 1 個雙候選詞嘅首選（「升平」→「昇平」）\n主機：測試電腦\n----------------------------");
         let many = vec![("詞組", "首選"); 300];
-        let result = format_message("2026-11-20 08:00:00", &many);
+        let result = format_message("2026-11-20 08:00:00", "測試電腦", &many);
         assert!(result.encode_utf16().count() < 2000);
         assert!(result.contains("另有"));
+    }
+
+    #[test]
+    fn reads_only_a_valid_configured_endpoint() {
+        let setting = crate::tests::fixture_dir("discord-config");
+        let path = setting.join(SETTINGS_FILE);
+        let url = "https://discord.com/api/webhooks/123/Example-Token_1";
+        assert_eq!(webhook(&setting).unwrap(), None);
+        fs::write(&path, format!("\u{feff}  {url}\r\n")).unwrap();
+        assert_eq!(webhook(&setting).unwrap().as_deref(), Some(url));
+        fs::write(&path, " \r\n").unwrap();
+        assert_eq!(webhook(&setting).unwrap(), None);
+        fs::write(&path, format!("{url}?wait=true")).unwrap();
+        assert_eq!(
+            webhook(&setting).unwrap_err(),
+            "Discord Webhook 網址格式無效"
+        );
+        fs::write(&path, format!("{url}{}", " ".repeat(512))).unwrap();
+        assert!(webhook(&setting).is_err());
+        crate::tests::remove_fixture(&setting);
     }
 
     #[test]

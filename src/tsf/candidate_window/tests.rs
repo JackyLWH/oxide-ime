@@ -287,7 +287,8 @@ fn candidate_window_shows_and_hides_without_activation() {
         assert!(!dc.is_null());
         assert!(window.model.layered, "應啟用透明圓角繪製");
         let (key, fonts) = window.styled_fonts.as_ref().unwrap();
-        assert_eq!(*key, (GetDeviceCaps(dc, LOGPIXELSY), 17));
+        let font_dpi = GetDeviceCaps(dc, LOGPIXELSY);
+        assert_eq!(*key, font_dpi);
         for font in fonts {
             let mut logical: LogFont = std::mem::zeroed();
             let size = std::mem::size_of::<LogFont>() as i32;
@@ -296,7 +297,7 @@ fn candidate_window_shows_and_hides_without_activation() {
                 size
             );
             assert_eq!(logical.weight, 400, "候選字體應使用正常粗幼");
-            assert_eq!(logical.height, -((17 * key.0 + 36) / 72));
+            assert_eq!(logical.height, -((PANEL_FONT_POINTS * font_dpi + 36) / 72));
         }
         let runs = &window.model.items[0].runs;
         assert_eq!(runs.len(), 2);
@@ -559,6 +560,7 @@ fn candidate_window_shows_and_hides_without_activation() {
             },
         ];
         window.update_switches(&switches, None);
+        assert_eq!(window.styled_fonts.as_ref().unwrap().0, font_dpi);
         assert_eq!(window.model.border_width, border_width);
         assert_eq!(window.model.corner_diameter, corner_diameter);
         let len = GetWindowTextW(window.window, text.as_mut_ptr(), text.len() as i32);
@@ -582,8 +584,44 @@ fn candidate_window_shows_and_hides_without_activation() {
         let len = GetWindowTextW(window.window, text.as_mut_ptr(), text.len() as i32);
         assert_eq!(String::from_utf16_lossy(&text[..len as usize]), "中");
         assert!(window.model.corner_diameter > 0);
-        assert_eq!(window.styled_fonts.as_ref().unwrap().0 .1, 18);
+        assert_eq!(window.styled_fonts.as_ref().unwrap().0, font_dpi);
         capture_if_requested(&window, "stage18-toast.bmp");
+        let shared_text = [("中".into(), true)];
+        let anchor = Some(Rect {
+            left: 100,
+            top: 100,
+            right: 101,
+            bottom: 120,
+        });
+        let selected_pixels = |window: &CandidateWindow| {
+            let model = &window.model;
+            let surface = render_surface(model).unwrap();
+            let rect = model.items[0].rect;
+            let step = model.width as usize;
+            let radius = (model.corner_diameter as usize).div_ceil(2);
+            let width = (model.items[0].runs[0].width + model.padding * 2) as usize;
+            let left = rect.left as usize + radius;
+            let right = rect.left as usize + width - radius;
+            surface
+                .bitmap
+                .pixels()
+                .chunks_exact(step)
+                .skip(rect.top as usize + radius)
+                .take((rect.bottom - rect.top) as usize - radius * 2)
+                .flat_map(|row| row[left..right].iter().copied())
+                .collect::<Vec<_>>()
+        };
+        let toast_pixels = selected_pixels(&window);
+        assert!(!toast_pixels.is_empty());
+        for kind in [WindowContent::Candidates(0), WindowContent::Switches] {
+            window.reset();
+            window.update_items(&shared_text, kind, "中", anchor);
+            assert!(
+                selected_pixels(&window) == toast_pixels,
+                "選取文字應用相同的灰階繪製"
+            );
+        }
+        window.show_toast("中", anchor, None);
         let mut toast_rect = Rect::default();
         assert_ne!(GetWindowRect(window.window, &mut toast_rect), 0);
         assert!(toast_rect.left >= 101 && toast_rect.bottom <= 100);
@@ -601,7 +639,7 @@ fn candidate_window_shows_and_hides_without_activation() {
             let len = GetWindowTextW(window.window, text.as_mut_ptr(), text.len() as i32);
             assert_eq!(String::from_utf16_lossy(&text[..len as usize]), label);
             assert!(window.model.corner_diameter > 0);
-            assert_eq!(window.styled_fonts.as_ref().unwrap().0 .1, 18);
+            assert_eq!(window.styled_fonts.as_ref().unwrap().0, font_dpi);
             let mut rect = Rect::default();
             assert_ne!(GetWindowRect(window.window, &mut rect), 0);
             assert!(rect.left >= 101 && rect.bottom <= 100);

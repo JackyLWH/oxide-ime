@@ -7,6 +7,7 @@ mod presentation;
 mod scintilla;
 
 use std::mem::offset_of;
+#[cfg(test)]
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -21,7 +22,9 @@ use super::ffi::{
 };
 use super::language_bar::LanguageBar;
 use super::ui_element::{Callbacks as UiCallbacks, CandidateUi, ToastUi};
-use super::{MODULE, OBJECTS};
+#[cfg(test)]
+use super::MODULE;
+use super::OBJECTS;
 use crate::diagnostics::{self, Level};
 use crate::dictionary::{Dictionaries, DictionaryStore, InputMode};
 use crate::engine::{Key, Session};
@@ -60,11 +63,14 @@ fn dictionaries(mode: InputMode) -> Result<Option<Dictionaries>, HResult> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if loaded.is_none() {
+        let root = project_files::dll_root().map_err(|_| ffi::E_FAIL);
+        #[cfg(test)]
         let root = if MODULE.load(Ordering::Relaxed).is_null() {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            Ok(PathBuf::from(env!("CARGO_MANIFEST_DIR")))
         } else {
-            project_files::dll_root().map_err(|_| ffi::E_FAIL)?
+            root
         };
+        let root = root?;
         *loaded = Some(DictionaryStore::for_root(&root).map_err(|_| ffi::E_FAIL)?);
     }
     loaded
@@ -94,7 +100,6 @@ struct TextService {
     toast_ui: ToastUi,
     toast_label: &'static str,
     toast_anchor: Option<Rect>,
-    sandbox_hint_shown: bool,
     mouse_hook: Raw,
     menu_mouse_hook: Raw,
     deferred: Option<DeferredInput>,
@@ -162,7 +167,6 @@ pub unsafe fn create(iid: *const Guid, out: *mut Raw) -> HResult {
         toast_ui: ToastUi::new(),
         toast_label: "英",
         toast_anchor: None,
-        sandbox_hint_shown: false,
         mouse_hook: ptr::null_mut(),
         menu_mouse_hook: ptr::null_mut(),
         deferred: None,
@@ -420,7 +424,6 @@ unsafe extern "system" fn on_set_focus(this: Raw, foreground: i32) -> HResult {
         (*service).window.reset();
         (*service).mode_toast.reset();
         (*service).shift_pending = false;
-        (*service).sandbox_hint_shown = false;
         (*service).eaten_keys.fill(false);
     } else {
         synchronize_modes(service);

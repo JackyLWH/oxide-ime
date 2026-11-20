@@ -3,6 +3,9 @@
 #define DLLx86 "oxide_ime_" + Release + "_x86.dll"
 #define Broker "oxide_ime_broker_" + Release + ".exe"
 #define Maintenance "oxide_ime_maintenance_" + Release + ".exe"
+#ifndef SetupFileName
+#define SetupFileName "OxideIme-Setup-" + Release
+#endif
 
 [Setup]
 AppId={{4F7BC212-59FE-424E-80CF-B13713B28EDA}
@@ -24,7 +27,7 @@ SetupIconFile=..\assets\oxide-ime.ico
 UninstallDisplayIcon={app}\bin\{#DLL}
 WizardStyle=modern
 OutputDir={#OutputFolder}
-OutputBaseFilename=OxideIme-Setup-{#Release}
+OutputBaseFilename={#SetupFileName}
 Compression=lzma2
 SolidCompression=yes
 SetupLogging=yes
