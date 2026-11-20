@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 use super::candidate_window::CandidateWindow;
 use super::composition::{self, CompositionState};
@@ -91,6 +92,7 @@ struct TextService {
     key_mgr: Raw,
     client_id: u32,
     focus_epoch: u32,
+    next_mode_check: Option<Instant>,
     session: Option<Session>,
     composition: CompositionState,
     window: CandidateWindow,
@@ -158,6 +160,7 @@ pub unsafe fn create(iid: *const Guid, out: *mut Raw) -> HResult {
         key_mgr: ptr::null_mut(),
         client_id: 0,
         focus_epoch: 0,
+        next_mode_check: None,
         session: None,
         composition: CompositionState::new(),
         window: CandidateWindow::new(),
@@ -410,6 +413,7 @@ unsafe extern "system" fn deactivate(this: Raw) -> HResult {
 unsafe extern "system" fn on_set_focus(this: Raw, foreground: i32) -> HResult {
     let service = key_owner(this);
     (*service).focus_epoch = (*service).focus_epoch.wrapping_add(1);
+    (*service).next_mode_check = None;
     diagnostics::event(
         Level::Detail,
         "tsf",

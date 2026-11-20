@@ -324,7 +324,8 @@ pub struct RangeVtbl {
     pub collapse: unsafe extern "system" fn(Raw, u32, i32) -> HResult,
     pub before_compare_start: [usize; 2],
     pub compare_start: unsafe extern "system" fn(Raw, u32, Raw, i32, *mut i32) -> HResult,
-    pub before_clone: [usize; 4],
+    pub compare_end: unsafe extern "system" fn(Raw, u32, Raw, i32, *mut i32) -> HResult,
+    pub before_clone: [usize; 3],
     pub clone_range: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
 }
 

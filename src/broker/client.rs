@@ -1,11 +1,12 @@
 //! 沙盒宿主使用的字庫查詢接口。
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::pipe::{client_pipe_name, open_client, pipe_name, read_all, server_process, write_all};
+use super::identity;
+use super::pipe::{client_pipe_name, open_client, pipe_name, read_all, write_all};
 use super::protocol::{
     decode_response, decode_single, read_u32, Operation, EXTENDED_MODES, LOOKUP_MODE_SHIFT, MAGIC,
-    MAX_BODY, MAX_PREFIX, TIMEOUT,
+    MAX_BODY, MAX_COUNT, MAX_PREFIX, RAW_STROKE_KEYS, STROKE_PAGE_SIZE, TIMEOUT,
 };
 use super::{ModeAction, Modes};
 use crate::diagnostics::{self, Level, WarningLimit};
@@ -83,7 +84,9 @@ fn exchange(
         };
     *phase = 1;
     let pipe = open_client(name, deadline)?;
-    let responding_pid = expected_pid.map(|_| server_process(&pipe)).transpose()?;
+    *phase = 5;
+    // 核對 Windows 回報的程序身分後才傳送編碼或剪貼簿內容。
+    let _peer = identity::verify_server(&pipe, expected_pid)?;
     let extended = clipboard && payload.len() > u16::MAX as usize;
     let mut request = Vec::with_capacity(12 + payload.len());
     request.extend_from_slice(MAGIC);
@@ -110,15 +113,77 @@ fn exchange(
     let mut body = vec![0; length];
     *phase = 4;
     read_all(&pipe, &mut body, deadline)?;
-    if responding_pid != expected_pid {
-        return Err("命名管道尚未由新字庫服務接手".into());
-    }
     Ok((count, body))
 }
 
 pub(crate) struct RemoteCandidates {
     pub snapshot: u64,
     pub previews: Vec<Arc<str>>,
+}
+
+pub(crate) struct RemoteStrokePages {
+    pub snapshot: u64,
+    pub count: usize,
+    page: Mutex<(usize, Vec<String>)>,
+}
+
+impl RemoteStrokePages {
+    pub(crate) fn preview(&self, index: usize) -> Option<String> {
+        if index >= self.count {
+            return None;
+        }
+        let start = index / STROKE_PAGE_SIZE * STROKE_PAGE_SIZE;
+        let mut page = self.page.lock().unwrap_or_else(|error| error.into_inner());
+        if page.0 != start {
+            let mut payload = [0u8; 12];
+            payload[..8].copy_from_slice(&self.snapshot.to_le_bytes());
+            payload[8..].copy_from_slice(&(start as u32).to_le_bytes());
+            let data = client_pipe_name().and_then(|name| {
+                request(name, Operation::StrokePage, 0, &payload)
+                    .and_then(|(count, body)| decode_stroke_page(&body, count, self.count - start))
+            });
+            *page = (start, data.unwrap_or_default());
+        }
+        page.1.get(index - start).cloned()
+    }
+}
+
+fn decode_stroke_page(body: &[u8], count: usize, remaining: usize) -> Result<Vec<String>, String> {
+    if count != remaining.min(STROKE_PAGE_SIZE) {
+        return Err("筆劃候選頁資料不完整".into());
+    }
+    Ok(decode_response(body, count)?
+        .into_iter()
+        .map(str::to_owned)
+        .collect())
+}
+
+pub(crate) fn lookup_stroke_pages(
+    code: &str,
+    limit: bool,
+    simplified: bool,
+) -> Result<RemoteStrokePages, String> {
+    if code.len() > MAX_PREFIX || !InputMode::Stroke.accepts_lookup(code.as_bytes()) {
+        return Err("查字編碼無效".into());
+    }
+    let (count, body) = request(
+        client_pipe_name()?,
+        Operation::StrokePageLookup,
+        u8::from(limit) | (u8::from(simplified) << 1),
+        code.as_bytes(),
+    )?;
+    let header = body.get(..12).ok_or("候選資料不完整")?;
+    let snapshot = u64::from_le_bytes(header[..8].try_into().expect("八位元組"));
+    let total = read_u32(&header[8..]) as usize;
+    if total > MAX_COUNT || (snapshot == 0) != (total == 0) {
+        return Err("候選快照無效".into());
+    }
+    let page = decode_stroke_page(&body[12..], count, total)?;
+    Ok(RemoteStrokePages {
+        snapshot,
+        count: total,
+        page: Mutex::new((0, page)),
+    })
 }
 
 pub(crate) fn lookup(
@@ -133,13 +198,18 @@ pub(crate) fn lookup(
             previews: Vec::new(),
         });
     }
-    if !mode.accepts_code(prefix.as_bytes()) {
+    if !mode.accepts_lookup(prefix.as_bytes()) {
         return Err("查字編碼無效".into());
+    }
+    let mut flags =
+        u8::from(limit) | (u8::from(simplified) << 1) | ((mode as u8) << LOOKUP_MODE_SHIFT);
+    if mode == InputMode::Stroke {
+        flags |= RAW_STROKE_KEYS;
     }
     let (count, body) = request(
         client_pipe_name()?,
         Operation::Lookup,
-        u8::from(limit) | (u8::from(simplified) << 1) | ((mode as u8) << LOOKUP_MODE_SHIFT),
+        flags,
         prefix.as_bytes(),
     )?;
     let snapshot = u64::from_le_bytes(

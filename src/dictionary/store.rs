@@ -1,6 +1,6 @@
 //! 各宿主程序按專案字典的檔案狀態重新載入，失敗時保留上一份有效字庫。
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 use super::{Dictionary, InputMode, Ranking, DICTIONARY_FILES};
@@ -38,6 +38,7 @@ pub(crate) struct DictionaryStore {
     attempted: Option<Tables>,
     current: Option<Arc<Dictionary>>,
     stroke: Cache<Dictionary>,
+    stroke_source: Weak<Dictionary>,
     ranking: Cache<Ranking>,
     fuzzy_stamp: Option<FileStamp>,
     fuzzy: Option<Arc<Fuzzy>>,
@@ -64,6 +65,7 @@ impl DictionaryStore {
             attempted: None,
             current: None,
             stroke: Cache::empty(),
+            stroke_source: Weak::new(),
             ranking: Cache::empty(),
             fuzzy_stamp: None,
             fuzzy: None,
@@ -74,11 +76,18 @@ impl DictionaryStore {
     pub(crate) fn dictionaries(&mut self, mode: InputMode) -> Result<Dictionaries, String> {
         let cangjie = self.refresh()?;
         let stroke = if mode == InputMode::Stroke {
+            if !self.stroke_source.upgrade().is_some_and(|previous| {
+                Arc::ptr_eq(&previous, &cangjie)
+                    || previous.custom_entries() == cangjie.custom_entries()
+            }) {
+                self.stroke.invalidate();
+            }
+            self.stroke_source = Arc::downgrade(&cangjie);
             self.stroke.get(
                 &self.directory,
                 [public_data::STROKE],
                 "stroke",
-                |[source]| Dictionary::parse_stroke(source),
+                |[source]| Dictionary::parse_stroke(source, &cangjie),
             )
         } else {
             None
@@ -118,7 +127,7 @@ impl DictionaryStore {
         if self.fuzzy_stamp != stamp {
             let source = stamp
                 .as_ref()
-                .and_then(|_| std::fs::read_to_string(&path).ok());
+                .and_then(|_| project_files::read_text_bounded(&path, 64 * 1024).ok());
             if let Some(source) = source {
                 if FileStamp::read(&path).ok() == stamp {
                     self.fuzzy_stamp = stamp;
@@ -172,11 +181,23 @@ impl DictionaryStore {
         }
         let custom_path = before.custom.as_ref().map(|_| custom.as_path());
         let started = Instant::now();
+        let publication = match crate::update::publication_reader(&self.directory) {
+            Ok(guard) => guard,
+            Err(error) => return self.current.clone().ok_or(error),
+        };
         let mut loaded = Dictionary::load(&base, custom_path);
+        let retry = loaded.as_ref().is_err_and(|error| error.retry);
         if loaded.is_err() && custom_path.is_some() && self.current.is_none() && self.installed {
             diagnostics::event(Level::Warning, "dictionary", "use_base_table", &[]);
             loaded = Dictionary::load(&base, None);
         }
+        let _publication = match publication {
+            Some(guard) => Some(guard),
+            None => match crate::update::publication_reader(&self.directory) {
+                Ok(guard) => guard,
+                Err(error) => return self.current.clone().ok_or(error),
+            },
+        };
         // 編輯器可能正在覆寫或替換檔案；不要發佈讀取期間改變的半成品。
         if Self::stamps(&base, &custom).ok().as_ref() != Some(&before) {
             diagnostics::event(Level::Detail, "dictionary", "changed_during_read", &[]);
@@ -186,7 +207,9 @@ impl DictionaryStore {
                 .ok_or_else(|| "字庫正在更新，請再試一次".into());
         }
         let has_custom = before.custom.is_some();
-        self.attempted = Some(before);
+        if !retry {
+            self.attempted = Some(before);
+        }
         match loaded {
             Ok(dictionary) => {
                 diagnostics::event(
@@ -212,7 +235,7 @@ impl DictionaryStore {
                         &[("keep_previous", i64::from(self.current.is_some()))],
                     );
                 }
-                self.current.clone().ok_or(error)
+                self.current.clone().ok_or(error.message)
             }
         }
     }
@@ -222,6 +245,34 @@ impl DictionaryStore {
 mod tests {
     use super::*;
     use crate::engine::{Key, Session};
+
+    #[test]
+    fn stroke_refreshes_shortcuts_and_keeps_the_last_valid_copy() {
+        let dir = crate::tests::fixture_dir("stroke-shortcut-reload");
+        std::fs::write(dir.join(DICTIONARY_FILES[0]), "...\n日\ta\n").unwrap();
+        std::fs::write(dir.join(public_data::STROKE), "...\n一\th\n").unwrap();
+        let custom = dir.join(DICTIONARY_FILES[1]);
+        std::fs::write(&custom, "...\n舊詞條\tmynote\n").unwrap();
+        let mut store = DictionaryStore::new(dir.clone());
+        let text = |view: &Dictionaries| {
+            let stroke = view.stroke.as_ref().unwrap();
+            let item = stroke.lookup(InputMode::Stroke, "mynote", true, None, &view.ranking)[0];
+            stroke.text(item, None).into_owned()
+        };
+        let original = store.dictionaries(InputMode::Stroke).unwrap();
+        assert_eq!(text(&original), "舊詞條");
+        std::fs::write(&custom, "...\n更新後詞條\tmynote\n").unwrap();
+        let updated = store.dictionaries(InputMode::Stroke).unwrap();
+        assert_eq!(text(&updated), "更新後詞條");
+        assert_eq!(text(&original), "舊詞條");
+        std::fs::write(&custom, "無效字庫").unwrap();
+        let fallback = store.dictionaries(InputMode::Stroke).unwrap();
+        assert!(Arc::ptr_eq(
+            updated.stroke.as_ref().unwrap(),
+            fallback.stroke.as_ref().unwrap()
+        ));
+        crate::tests::remove_fixture(&dir);
+    }
 
     #[test]
     fn saved_changes_reload_and_invalid_intermediate_files_keep_the_last_good_table() {
@@ -266,6 +317,29 @@ mod tests {
     }
 
     #[test]
+    fn partial_and_open_main_tables_keep_the_previous_dictionary() {
+        use std::io::Write;
+
+        let dir = crate::tests::fixture_dir("dictionary-main-save");
+        let base = dir.join(public_data::CANGJIE);
+        std::fs::write(&base, "...\n日\ta\n").unwrap();
+        let mut store = DictionaryStore::new(dir.clone());
+        let original = store.refresh().unwrap();
+        std::fs::write(&base, "...\n").unwrap();
+        assert!(Arc::ptr_eq(&original, &store.refresh().unwrap()));
+
+        let mut saving = std::fs::File::create(&base).unwrap();
+        saving
+            .write_all("...\n有效但仍在寫入\tb\n".as_bytes())
+            .unwrap();
+        saving.flush().unwrap();
+        assert!(Arc::ptr_eq(&original, &store.refresh().unwrap()));
+        drop(saving);
+        assert!(!Arc::ptr_eq(&original, &store.refresh().unwrap()));
+        crate::tests::remove_fixture(&dir);
+    }
+
+    #[test]
     fn installed_commands_follow_the_user_dictionary() {
         use crate::commands::Command;
 
@@ -282,7 +356,7 @@ mod tests {
 
         std::fs::write(
             &custom,
-            include_str!("../../assets/templates/cangjie3_custom.dict.yaml"),
+            include_str!("../../assets/templates/custom.dict.yaml"),
         )
         .unwrap();
         let dictionary = store.refresh().unwrap();

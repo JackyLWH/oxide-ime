@@ -2,14 +2,14 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read};
+use std::io;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::public_data::{BUILD_TEMPLATES, MAX_BYTES, STROKE_TEMPLATE, TEMPLATES};
+use crate::public_data::{BUILD_TEMPLATES, CUSTOM_TEMPLATE, MAX_BYTES, STROKE_TEMPLATE, TEMPLATES};
 use crate::tsf::ffi::Raw;
 use crate::win32::wide;
 
@@ -116,9 +116,11 @@ pub(crate) fn register_initial_sources(
     } else {
         Baseline::read(data)?
     };
-    let (stroke_name, stroke_bytes) = STROKE_TEMPLATE;
+    let added = [CUSTOM_TEMPLATE, STROKE_TEMPLATE];
     if !fresh
-        && baseline.sha256.contains_key(stroke_name)
+        && added
+            .iter()
+            .all(|(name, _)| baseline.sha256.contains_key(*name))
         && (templates.is_none()
             || BUILD_TEMPLATES
                 .iter()
@@ -132,14 +134,16 @@ pub(crate) fn register_initial_sources(
         let setting = data.join("setting");
         fs::create_dir_all(&setting).map_err(message)?;
         let guard = writer(&setting)?;
+        recover_locked(data, &setting)?;
         // 取得寫入鎖後重新讀取，保留其他程序剛提交的雜湊。
         baseline = Baseline::read(data)?;
         Some(guard)
     };
-    let mut sources = Vec::new();
-    if !baseline.sha256.contains_key(stroke_name) {
-        sources.push((stroke_name, Cow::Borrowed(stroke_bytes)));
-    }
+    let mut sources: Vec<_> = added
+        .into_iter()
+        .filter(|(name, _)| !baseline.sha256.contains_key(*name))
+        .map(|(name, bytes)| (name, Cow::Borrowed(bytes)))
+        .collect();
     if let Some(templates) = templates {
         for name in BUILD_TEMPLATES {
             if !baseline.sha256.contains_key(name) {
@@ -163,16 +167,7 @@ pub(crate) fn register_initial_sources(
 }
 
 fn read_table(path: &Path) -> io::Result<Vec<u8>> {
-    let file = File::open(path)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "檔案大小超出上限",
-        ));
-    }
-    Ok(bytes)
+    crate::project_files::read_bounded(path, MAX_BYTES)
 }
 
 pub(crate) fn write_atomic(destination: &Path, contents: &[u8]) -> Result<(), String> {
@@ -228,7 +223,7 @@ fn finish(setting: &Path, count: usize) -> Result<(), String> {
 
 fn restore(data: &Path, setting: &Path, changes: &[Change]) -> Result<(), String> {
     let dictionaries = data.join("dictionaries");
-    for (index, change) in changes.iter().enumerate() {
+    for (index, change) in changes.iter().enumerate().rev() {
         let path = dictionaries.join(&change.name);
         match read_table(&path) {
             Ok(bytes) if digest(&bytes)? == change.after => {
@@ -247,12 +242,19 @@ fn restore(data: &Path, setting: &Path, changes: &[Change]) -> Result<(), String
 }
 
 pub(super) fn recover(data: &Path, setting: &Path) -> Result<(), String> {
+    if !setting.join(PENDING).try_exists().map_err(message)? {
+        return Ok(());
+    }
+    let _writer = writer(setting)?;
+    recover_locked(data, setting)
+}
+
+fn recover_locked(data: &Path, setting: &Path) -> Result<(), String> {
     let pending = match fs::read(setting.join(PENDING)) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(message(error)),
     };
-    let _writer = writer(setting)?;
     let changes: Vec<Change> = serde_json::from_slice(&pending).map_err(message)?;
     if changes.is_empty()
         || changes.len() > 2
@@ -275,6 +277,7 @@ pub(super) fn recover(data: &Path, setting: &Path) -> Result<(), String> {
 
 pub(super) enum Failure {
     Changed(Vec<String>),
+    Recovery(String),
     Other(String),
 }
 
@@ -335,6 +338,7 @@ pub(super) fn replace(
     inputs: &[(&str, &str)],
 ) -> Result<bool, Failure> {
     let _writer = writer(setting)?;
+    recover_locked(data, setting).map_err(Failure::Recovery)?;
     let mut baseline = Baseline::read(data)?;
     let dictionaries = data.join("dictionaries");
     let mut rejected = changed_inputs(&dictionaries, inputs);
@@ -402,7 +406,6 @@ pub(super) fn replace(
         &setting.join(PENDING),
         &serde_json::to_vec(&changes).map_err(message)?,
     )?;
-    let mut published = Vec::new();
     let result = (|| {
         for (path, old, new, change) in &prepared {
             if let Some(change) = change {
@@ -410,7 +413,6 @@ pub(super) fn replace(
                     return Err(Failure::Changed(vec![change.name.clone()]));
                 }
                 write_atomic(path, new)?;
-                published.push((path, old, new));
                 baseline
                     .sha256
                     .insert(change.name.clone(), change.after.clone());
@@ -430,15 +432,14 @@ pub(super) fn replace(
         baseline.write(data)?;
         Ok(())
     })();
-    if result.is_err() {
-        for (path, old, new) in published.into_iter().rev() {
-            if read_table(path).is_ok_and(|bytes| &bytes == new) {
-                write_atomic(path, old)?;
-            }
+    match result {
+        Ok(()) => finish(setting, changes.len()).map_err(Failure::Recovery)?,
+        Err(error) => {
+            recover_locked(data, setting).map_err(Failure::Recovery)?;
+            return Err(error);
         }
     }
-    finish(setting, changes.len())?;
-    result.map(|()| true)
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -614,7 +615,28 @@ mod tests {
         fs::write(setting.join(PENDING), serde_json::to_vec(&changes).unwrap()).unwrap();
         fs::write(&characters, new).unwrap();
         assert!(publication_reader(&dictionaries).is_err());
-        recover(&data, &setting).unwrap();
+        let rank = dictionaries.join(public_data::RANKING);
+        fs::write(&rank, public_data::INITIAL_RANKING).unwrap();
+        let other = [(public_data::RANKING, b"new ranking".as_slice())];
+        let blocked = OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&characters)
+            .unwrap();
+        let journal = fs::read(setting.join(PENDING)).unwrap();
+        assert!(matches!(
+            replace(&data, &setting, &other, &[]),
+            Err(Failure::Recovery(_)),
+        ));
+        assert_eq!(fs::read(setting.join(PENDING)).unwrap(), journal);
+        assert_eq!(fs::read(backup(&setting, 0)).unwrap(), original);
+        assert_eq!(
+            fs::read(&rank).unwrap(),
+            public_data::INITIAL_RANKING.as_bytes()
+        );
+        drop(blocked);
+        assert!(matches!(replace(&data, &setting, &other, &[]), Ok(true)));
+        assert!(!setting.join(PENDING).exists());
         assert_eq!(fs::read(&characters).unwrap(), original);
         assert!(publication_reader(&dictionaries).is_ok());
         assert!(matches!(replace(&data, &setting, &group, &[]), Ok(true)));

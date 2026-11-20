@@ -2,7 +2,7 @@
 use super::{
     preview, Command, HomophoneAnchor, HomophoneFrame, HomophoneSelection, Match, Session,
 };
-use crate::dictionary::{allowed_text, stroke_key, InputMode};
+use crate::dictionary::{allowed_text, InputMode};
 use std::{borrow::Cow, collections::HashSet, sync::Arc};
 
 impl Session {
@@ -217,6 +217,7 @@ impl Session {
             self.clipboard_snapshot = None;
         }
         self.lookup_failed = false;
+        self.remote_strokes = None;
         self.matches = (if let Some(exact) = self.reverse_exact {
             let entries = if raw.is_empty() {
                 Vec::new()
@@ -244,15 +245,7 @@ impl Session {
         }) {
             self.homophone_matches(anchor, tone)
         } else {
-            if self.input_mode == InputMode::Stroke {
-                let code: String = raw
-                    .chars()
-                    .filter_map(|key| stroke_key(key).map(|(code, _)| code))
-                    .collect();
-                self.lookup_dictionary(&code)
-            } else {
-                self.lookup_dictionary(&raw)
-            }
+            self.lookup_dictionary(&raw)
         })
         .into();
         self.selected = 0;
@@ -282,6 +275,21 @@ impl Session {
                     None => Some(Match::Local(item)),
                 })
                 .collect();
+        }
+        if mode == InputMode::Stroke
+            && raw
+                .chars()
+                .all(|key| crate::dictionary::stroke_key(key).is_some())
+        {
+            // 只有公開筆劃鍵的輸入不用展開動態指令。保留少量預覽，其餘逐頁取得。
+            if let Ok(strokes) =
+                crate::broker::lookup_stroke_pages(raw, self.limit_chars, self.simplification)
+            {
+                if strokes.count > 0 {
+                    self.remote_strokes = Some(Arc::new(strokes));
+                }
+                return Vec::new();
+            }
         }
         let Ok(entries) = crate::broker::lookup(mode, raw, self.limit_chars, self.simplification)
         else {

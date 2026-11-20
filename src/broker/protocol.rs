@@ -1,11 +1,13 @@
 //! RI01 的長度欄位、文字編碼與封包上限。
 use std::time::Duration;
 
-pub(super) const MAX_PREFIX: usize = 256;
+pub(super) const MAX_PREFIX: usize = crate::dictionary::MAX_CODE_LEN;
 pub(super) const MAX_BODY: usize = 64 * 1024 * 1024;
 // 筆劃單一通配碼可涵蓋十萬以上的異體與延伸區字。
 pub(super) const MAX_COUNT: usize = 250_000;
+pub(super) const STROKE_PAGE_SIZE: usize = 9;
 pub(super) const LOOKUP_MODE_SHIFT: u8 = 2;
+pub(super) const RAW_STROKE_KEYS: u8 = 0x10;
 pub(super) const EXTENDED_MODES: u8 = 0x80;
 pub(super) const TIMEOUT: Duration = Duration::from_millis(750);
 pub(super) const MAGIC: &[u8; 4] = b"RI01";
@@ -23,6 +25,8 @@ pub(super) enum Operation {
     Jyutping = 8,
     Homophones = 9,
     Modes = 10,
+    StrokePageLookup = 11,
+    StrokePage = 12,
 }
 
 impl TryFrom<u8> for Operation {
@@ -40,6 +44,8 @@ impl TryFrom<u8> for Operation {
             8 => Self::Jyutping,
             9 => Self::Homophones,
             10 => Self::Modes,
+            11 => Self::StrokePageLookup,
+            12 => Self::StrokePage,
             _ => return Err("查字要求無效".into()),
         };
         Ok(operation)

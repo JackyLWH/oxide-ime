@@ -4,7 +4,7 @@ mod store;
 
 use crate::commands::Command;
 use crate::diagnostics::{self, Level};
-use crate::public_data::{CANGJIE, CUSTOM};
+use crate::public_data::{CANGJIE, CUSTOM, MAX_BYTES};
 use crate::simplify::Converter;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -15,13 +15,22 @@ pub(crate) use mode::{stroke_key, InputMode};
 pub(crate) use store::{Dictionaries, DictionaryStore};
 
 pub(crate) const DICTIONARY_FILES: [&str; 2] = [CANGJIE, CUSTOM];
+pub(crate) const MAX_CODE_LEN: usize = 256;
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Entry {
     code: String,
     text: String,
     allowed_in_hong_kong: bool,
     custom: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LookupKind {
+    Cangjie,
+    Quick,
+    Stroke,
+    Shortcut,
 }
 
 impl Entry {
@@ -86,29 +95,40 @@ pub(crate) struct DictionaryMatch {
 }
 
 #[derive(Debug)]
+pub(crate) struct LoadError {
+    message: String,
+    retry: bool,
+}
+
+#[derive(Debug)]
 pub(crate) struct Dictionary {
     entries: Vec<Entry>,
     by_code: Vec<usize>,
+    by_shortcut: Vec<usize>,
     by_quick: OnceLock<Vec<usize>>,
     max_code_len: usize,
 }
 
 impl Dictionary {
-    pub(crate) fn load(base: &Path, custom: Option<&Path>) -> Result<Self, String> {
+    pub(crate) fn load(base: &Path, custom: Option<&Path>) -> Result<Self, LoadError> {
         let mut tables = Vec::new();
         for (table, path) in std::iter::once(base).chain(custom).enumerate() {
-            let content = std::fs::read_to_string(path).map_err(|err| {
-                diagnostics::event(
-                    Level::Warning,
-                    "dictionary",
-                    "read_error",
-                    &[
-                        ("table", table as i64),
-                        ("win32", i64::from(err.raw_os_error().unwrap_or(0))),
-                    ],
-                );
-                format!("無法讀取 {}：{err}", path.display())
-            })?;
+            let content =
+                crate::project_files::read_text_bounded(path, MAX_BYTES).map_err(|err| {
+                    diagnostics::event(
+                        Level::Warning,
+                        "dictionary",
+                        "read_error",
+                        &[
+                            ("table", table as i64),
+                            ("win32", i64::from(err.raw_os_error().unwrap_or(0))),
+                        ],
+                    );
+                    LoadError {
+                        message: format!("無法讀取 {}：{err}", path.display()),
+                        retry: matches!(err.raw_os_error(), Some(32 | 33)), // 共享或鎖定衝突
+                    }
+                })?;
             tables.push((path.to_string_lossy(), content));
         }
         Self::parse(
@@ -116,21 +136,34 @@ impl Dictionary {
                 .iter()
                 .map(|(name, text)| (name.as_ref(), text.as_str())),
         )
+        .map_err(|message| LoadError {
+            message,
+            retry: false,
+        })
     }
 
     pub(crate) fn parse<'a>(
         tables: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> Result<Self, String> {
-        Self::parse_tables(tables, InputMode::Cangjie)
+        Self::parse_tables(tables, InputMode::Cangjie, &[])
     }
 
-    pub(crate) fn parse_stroke(source: &str) -> Result<Self, String> {
-        Self::parse_tables([(crate::public_data::STROKE, source)], InputMode::Stroke)
+    pub(crate) fn parse_stroke(source: &str, cangjie: &Self) -> Result<Self, String> {
+        Self::parse_tables(
+            [(crate::public_data::STROKE, source)],
+            InputMode::Stroke,
+            cangjie.custom_entries(),
+        )
+    }
+
+    fn custom_entries(&self) -> &[Entry] {
+        &self.entries[self.entries.partition_point(|entry| !entry.custom)..]
     }
 
     fn parse_tables<'a>(
         tables: impl IntoIterator<Item = (&'a str, &'a str)>,
         mode: InputMode,
+        shortcuts: &[Entry],
     ) -> Result<Self, String> {
         let mut entries = Vec::new();
         for (table, (name, source)) in tables.into_iter().enumerate() {
@@ -164,13 +197,22 @@ impl Dictionary {
                 invalid_row(table, 0, 3);
                 return Err(format!("{name} 缺少字庫表頭結束標記"));
             }
+            if table == 0 && entries.is_empty() {
+                return Err(format!("{name} 沒有有效詞條"));
+            }
         }
+        entries.extend_from_slice(shortcuts);
         Ok(Self::index(entries))
     }
 
     fn index(entries: Vec<Entry>) -> Self {
         let mut by_code: Vec<_> = (0..entries.len()).collect();
         by_code.sort_unstable_by(|&left, &right| entries[left].code.cmp(&entries[right].code));
+        let by_shortcut = by_code
+            .iter()
+            .copied()
+            .filter(|&index| entries[index].custom)
+            .collect();
         let max_code_len = entries
             .iter()
             .map(|entry| entry.code.len())
@@ -179,6 +221,7 @@ impl Dictionary {
         Self {
             entries,
             by_code,
+            by_shortcut,
             by_quick: OnceLock::new(),
             max_code_len,
         }
@@ -192,20 +235,97 @@ impl Dictionary {
         converter: Option<&Converter>,
         ranking: &Ranking,
     ) -> Vec<DictionaryMatch> {
-        if !mode.accepts_code(prefix.as_bytes())
-            || prefix.len()
-                > if mode == InputMode::Quick {
-                    2
-                } else {
-                    self.max_code_len
-                }
-        {
+        if !mode.accepts_lookup(prefix.as_bytes()) || prefix.len() > self.max_code_len {
             return Vec::new();
         }
-        let indices = if mode == InputMode::Quick {
+        let mut ordered = Vec::new();
+        let mut ordered_by_table = false;
+        match mode {
+            InputMode::Cangjie => {
+                self.append_ordered(
+                    &mut ordered,
+                    LookupKind::Cangjie,
+                    prefix,
+                    limit_chars,
+                    ranking,
+                );
+            }
+            InputMode::Quick => {
+                if prefix.len() <= 2 {
+                    self.append_ordered(
+                        &mut ordered,
+                        LookupKind::Quick,
+                        prefix,
+                        limit_chars,
+                        ranking,
+                    );
+                }
+                self.append_ordered(
+                    &mut ordered,
+                    LookupKind::Shortcut,
+                    prefix,
+                    limit_chars,
+                    ranking,
+                );
+            }
+            InputMode::Stroke => {
+                let strokes: Option<String> = prefix
+                    .chars()
+                    .map(|key| stroke_key(key).map(|(code, _)| code))
+                    .collect();
+                if let Some(strokes) = strokes {
+                    ordered_by_table = strokes.starts_with('*');
+                    self.append_ordered(
+                        &mut ordered,
+                        LookupKind::Stroke,
+                        &strokes,
+                        limit_chars,
+                        ranking,
+                    );
+                }
+                if prefix.bytes().all(|byte| byte.is_ascii_lowercase()) {
+                    let shortcuts_start = ordered.len();
+                    self.append_ordered(
+                        &mut ordered,
+                        LookupKind::Shortcut,
+                        prefix,
+                        limit_chars,
+                        ranking,
+                    );
+                    if ordered_by_table {
+                        ordered[shortcuts_start..].sort_unstable_by_key(|&(_, _, index)| index);
+                    }
+                }
+            }
+        }
+        if ordered_by_table {
+            // 沒有固定首筆時按原碼表遍歷。大量未排名的字保留原次序，
+            // 穩定排序只需區分列入排名的少數字及完整匹配。
+            ordered.sort_by_key(|&(prediction, rank, _)| (prediction, rank));
+        } else {
+            ordered.sort_unstable();
+        }
+        self.render_matches(ordered, converter)
+    }
+
+    fn append_ordered(
+        &self,
+        ordered: &mut Vec<(bool, usize, usize)>,
+        kind: LookupKind,
+        prefix: &str,
+        limit_chars: bool,
+        ranking: &Ranking,
+    ) {
+        let by_table = kind == LookupKind::Stroke && prefix.starts_with('*');
+        let indices = if by_table {
+            &[][..]
+        } else if kind == LookupKind::Quick {
             let quick = self.by_quick.get_or_init(|| {
                 let mut quick: Vec<_> = (0..self.entries.len())
-                    .filter(|&index| Command::from_marker(&self.entries[index].text).is_none())
+                    .filter(|&index| {
+                        let entry = &self.entries[index];
+                        !entry.custom && Command::from_marker(&entry.text).is_none()
+                    })
                     .collect();
                 quick.sort_unstable_by_key(|&index| self.entries[index].quick());
                 quick
@@ -215,40 +335,63 @@ impl Dictionary {
             })
         } else {
             let literal = prefix.split_once('*').map_or(prefix, |(start, _)| start);
-            prefix_indices(&self.by_code, literal.as_bytes(), |index| {
+            let index = if kind == LookupKind::Shortcut {
+                &self.by_shortcut
+            } else {
+                &self.by_code
+            };
+            prefix_indices(index, literal.as_bytes(), |index| {
                 self.entries[index].code.as_bytes()
             })
         };
-        let mut ordered = Vec::with_capacity(indices.len());
-        for &index in indices {
+        ordered.reserve(if by_table {
+            self.entries.len()
+        } else {
+            indices.len()
+        });
+        let mut append = |index: usize| {
             let entry = &self.entries[index];
             if limit_chars && !entry.allowed_in_hong_kong {
-                continue;
+                return;
             }
-            let code_len = if mode == InputMode::Quick {
+            if kind == LookupKind::Stroke && entry.custom {
+                return;
+            }
+            let code_len = if kind == LookupKind::Quick {
                 entry.code.len().min(2)
             } else {
                 entry.code.len()
             };
-            if mode == InputMode::Stroke
+            if kind == LookupKind::Stroke
                 && (code_len < prefix.len()
                     || !prefix
                         .bytes()
                         .zip(entry.code.bytes())
                         .all(|(input, stroke)| input == b'*' || input == stroke))
             {
-                continue;
+                return;
             }
             let prediction = code_len != prefix.len();
-            let rank = if prediction || mode != InputMode::Cangjie {
+            let rank = if prediction || kind != LookupKind::Cangjie {
                 ranking.rank(&entry.text)
             } else {
                 0
             };
             ordered.push((prediction, rank, index));
+        };
+        if by_table {
+            (0..self.entries.len()).for_each(append);
+        } else {
+            indices.iter().copied().for_each(&mut append);
         }
-        // 用原碼表序號作最後比較，並在排序後去重，確保完整匹配優先。
-        ordered.sort_unstable();
+    }
+
+    fn render_matches(
+        &self,
+        ordered: Vec<(bool, usize, usize)>,
+        converter: Option<&Converter>,
+    ) -> Vec<DictionaryMatch> {
+        // 排序後去重，確保完整匹配優先。
         let mut seen = HashSet::new();
         let mut result = Vec::new();
         for (_, _, index) in ordered {

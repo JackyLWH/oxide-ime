@@ -224,6 +224,7 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
         snapshot_checked = False
         offline_checked = False
         restarted = False
+        stale_checked = False
         clipboard_checked = False
         shared_checked = False
         sent = set()
@@ -255,7 +256,10 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
                     raise c.WinError(c.get_last_error())
                 shared_checked = True
             if not reloaded and b"READY_FOR_RELOAD" in output:
-                private.write_text("---\n...\n即時更新詞條\tz\n" + COMMAND_MARKERS, encoding="utf-8")
+                private.write_text(
+                    "---\n...\n即時更新詞條\tz\n跨方案測試詞\\n第二行\tmynote\n" + COMMAND_MARKERS,
+                    encoding="utf-8",
+                )
                 data = c.create_string_buffer(b"continue\n")
                 written = w.DWORD()
                 if not kernel.WriteFile(input_write, data, 9, c.byref(written), None) or written.value != 9:
@@ -289,6 +293,23 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
                 if not kernel.WriteFile(input_write, data, 10, c.byref(written), None) or written.value != 10:
                     raise c.WinError(c.get_last_error())
                 restarted = True
+            if not stale_checked and b"READY_STALE" in output:
+                server_ref[0].terminate()
+                server_ref[0].wait(timeout=5)
+                server_ref[0] = subprocess.Popen([str(broker)], creationflags=subprocess.CREATE_NO_WINDOW, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                probe = subprocess.run([str(broker), "--check", str(server_ref[0].pid)], timeout=5)
+                for _ in range(20):
+                    if probe.returncode == 0:
+                        break
+                    time.sleep(0.1)
+                    probe = subprocess.run([str(broker), "--check", str(server_ref[0].pid)], timeout=5)
+                if probe.returncode != 0:
+                    raise RuntimeError("重啟後未能核對新字庫服務身分")
+                reply = b"stale\n"
+                written = w.DWORD()
+                if not kernel.WriteFile(input_write, c.create_string_buffer(reply), len(reply), c.byref(written), None):
+                    raise c.WinError(c.get_last_error())
+                stale_checked = True
             if restarted and not clipboard_checked and b"READY_CLIPBOARD" in output:
                 set_permission(broker, "--test-allow", sid_text(kernel, sid))
                 reply = b"clipboard\n"
@@ -362,7 +383,8 @@ def main():
             for name in ("appcontainer_tsf_child.py", "tsf_real_store_test.py"):
                 shutil.copy2(ROOT / "tests" / name, tests / name)
             test_dll = outputs / "rust_ime_sandbox_fixture.dll"
-            broker = outputs / "rust-ime-broker.exe"
+            version = (ROOT / "release-version.txt").read_text(encoding="utf-8").strip()
+            broker = outputs / f"oxide_ime_broker_{version}.exe"
             shutil.copy2(dll, test_dll)
             desktop_dll = test_dll
             if args.desktop_dll:
@@ -375,7 +397,7 @@ def main():
             (data / "jyut6ping3.chars.dict.csv.json").write_text(
                 '{"日":{"jat6":"預設"},"逸":{"jat6":"預設"},"我":{"ngo5":"預設"}}', encoding="utf-8"
             )
-            private = data / "cangjie3_custom.dict.yaml"
+            private = data / "custom.dict.yaml"
             private.write_text("---\n...\n這是一條長文測試詞條超過二十個字元測試完整輸出" + "長" * 100 + "\\n第二行\tz\n" + COMMAND_MARKERS, encoding="utf-8")
             conversion = data / "s2t"
             conversion.mkdir()

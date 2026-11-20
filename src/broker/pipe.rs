@@ -152,6 +152,7 @@ extern "system" {
     fn GetNamedPipeClientSessionId(pipe: Raw, session: *mut u32) -> i32;
     fn GetNamedPipeClientProcessId(pipe: Raw, process: *mut u32) -> i32;
     fn GetNamedPipeServerProcessId(pipe: Raw, process: *mut u32) -> i32;
+    fn GetNamedPipeServerSessionId(pipe: Raw, session: *mut u32) -> i32;
 }
 
 #[link(name = "advapi32")]
@@ -177,7 +178,7 @@ pub(super) unsafe fn own_handle(raw: Raw) -> Result<OwnedHandle, String> {
     }
 }
 
-pub(super) struct LocalMemory(Raw);
+pub(super) struct LocalMemory(pub(super) Raw);
 impl Drop for LocalMemory {
     fn drop(&mut self) {
         unsafe { LocalFree(self.0) };
@@ -563,6 +564,18 @@ pub(super) fn server_process(pipe: &OwnedHandle) -> Result<u32, String> {
         return Err(last_error());
     }
     Ok(pid)
+}
+
+pub(super) fn verify_server_session(pipe: &OwnedHandle) -> Result<(), String> {
+    let mut server = 0;
+    let mut current = 0;
+    if unsafe { GetNamedPipeServerSessionId(pipe.as_raw_handle(), &mut server) } == 0
+        || unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut current) } == 0
+        || server != current
+    {
+        return Err("字庫服務不屬於目前工作階段".into());
+    }
+    Ok(())
 }
 
 pub(super) fn open_client(name: &[u16], deadline: Instant) -> Result<OwnedHandle, String> {

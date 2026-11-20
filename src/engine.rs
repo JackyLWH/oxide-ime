@@ -9,6 +9,7 @@ use crate::commands::{self, Command, CommandProvider};
 use crate::dictionary::{stroke_key, Dictionaries, Dictionary, DictionaryMatch, InputMode};
 use crate::punctuation::{self, Mapping};
 use std::sync::Arc;
+use unicode_segmentation::UnicodeSegmentation;
 
 const PREVIEW_LIMIT: usize = 20;
 const RADICALS: [char; 26] = [
@@ -22,15 +23,15 @@ pub(crate) fn preview(text: &str, mode: InputMode) -> String {
         InputMode::Cangjie => (PREVIEW_LIMIT, "…"),
         InputMode::Quick | InputMode::Stroke => (4, "..."),
     };
-    let mut chars = text.chars();
+    let mut graphemes = text.graphemes(true);
     let mut result = String::new();
-    for ch in chars.by_ref().take(limit) {
-        result.push(match ch {
-            '\n' | '\r' => '↵',
-            _ => ch,
+    for grapheme in graphemes.by_ref().take(limit) {
+        result.push_str(match grapheme {
+            "\n" | "\r" | "\r\n" => "↵",
+            _ => grapheme,
         });
     }
-    if chars.next().is_some() {
+    if graphemes.next().is_some() {
         result.push_str(suffix);
     }
     result
@@ -60,15 +61,15 @@ pub(crate) enum Key {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Edit {
     None,
+    CandidatesRefreshed,
     Inspect,
     Preedit(String),
     Commit(String),
     CommitCandidate(String),
     /// TSF 在獨立編輯工作階段結束預編輯，供下一個工作階段插入多行文字。
     PrepareMultiline,
+    InsertMultiline(String),
     ConfirmMultilineCaret,
-    /// 多行提交失敗時，以宿主原有的 UTF-16 還原組字前的選取內容。
-    RestoreSelection(Arc<[u16]>),
     Insert(String),
     Cancel,
     CancelExternal,
@@ -168,6 +169,7 @@ pub(crate) struct Session {
     double_quote_close: bool,
     raw: String,
     matches: Arc<[Match]>,
+    remote_strokes: Option<Arc<crate::broker::RemoteStrokePages>>,
     lookup_failed: bool,
     selected: usize,
     homophone_frames: Vec<HomophoneFrame>,
@@ -214,6 +216,7 @@ impl Session {
             double_quote_close: false,
             raw: String::new(),
             matches: Arc::default(),
+            remote_strokes: None,
             lookup_failed: false,
             selected: 0,
             homophone_frames: Vec::new(),
@@ -409,6 +412,8 @@ impl Session {
                 .choices
                 .get(index)
                 .map(|text| (*text).to_owned())
+        } else if let Some(strokes) = &self.remote_strokes {
+            strokes.preview(index)
         } else {
             self.matches
                 .get(index)
@@ -419,7 +424,8 @@ impl Session {
     fn shows_lookup_message(&self) -> bool {
         self.current_count() == 0
             && self.is_composing()
-            && (self.raw.len() <= 6
+            && (self.lookup_failed
+                || self.raw.len() <= 6
                 || self.homophone_anchor().is_some()
                 || self.reverse_exact.is_some()
                 || self.input_mode == InputMode::Stroke)
@@ -431,8 +437,13 @@ impl Session {
     }
 
     fn current_count(&self) -> usize {
-        self.punctuation_candidates()
-            .map_or(self.matches.len(), |punctuation| punctuation.choices.len())
+        if let Some(punctuation) = self.punctuation_candidates() {
+            punctuation.choices.len()
+        } else {
+            self.remote_strokes
+                .as_ref()
+                .map_or(self.matches.len(), |strokes| strokes.count)
+        }
     }
 
     fn set_current_selection(&mut self, value: usize) {
@@ -469,7 +480,7 @@ impl Session {
             return true;
         }
         match key {
-            Key::Letter(ch) | Key::Numpad(ch) if self.stroke_input() => stroke_key(ch).is_some(),
+            Key::Numpad(ch) => self.stroke_input() && stroke_key(ch).is_some(),
             Key::Letter(ch) => ch.is_ascii_alphabetic() && (!self.ascii_mode || self.full_shape),
             Key::Symbol(ch) => {
                 punctuation::mapping(ch, self.ascii_mode, self.full_shape, self.ascii_punct)
@@ -525,16 +536,15 @@ impl Session {
                 }
                 Outcome::handled(Edit::None)
             }
+            Key::Numpad(ch) if !self.stroke_input() || stroke_key(ch).is_none() => {
+                Outcome::handled(Edit::None)
+            }
             Key::Letter(ch) | Key::Numpad(ch) => {
-                if self.stroke_input() {
-                    if stroke_key(ch).is_none() {
-                        return Outcome::handled(Edit::None);
-                    }
-                } else if matches!(key, Key::Numpad(_)) {
-                    return Outcome::handled(Edit::None);
-                }
                 if self.ascii_mode {
                     return self.insert_symbol(ch);
+                }
+                if self.raw.len() >= crate::dictionary::MAX_CODE_LEN {
+                    return Outcome::handled(Edit::None);
                 }
                 if self.reverse_exact.is_none() && self.input_mode == InputMode::Cangjie {
                     self.advance_homophone(ch);
@@ -649,9 +659,15 @@ impl Session {
         }
     }
 
-    fn selection_changed(&self) -> Outcome {
+    fn selection_changed(&mut self) -> Outcome {
         if self.raw.is_empty() && self.punctuation.is_some() {
             Outcome::handled(Edit::Preedit(self.preedit()))
+        } else if self
+            .remote_strokes
+            .as_ref()
+            .is_some_and(|strokes| strokes.preview(self.selected).is_none())
+        {
+            self.refresh_remote_selection()
         } else {
             Outcome::handled(Edit::None)
         }
@@ -662,6 +678,11 @@ impl Session {
         let mut batch_candidate = false;
         if let Some(punctuation) = self.punctuation_candidates() {
             text = punctuation.choices[index].to_owned();
+        } else if let Some(strokes) = &self.remote_strokes {
+            match crate::broker::resolve(strokes.snapshot, index as u32) {
+                Ok(selected) => text.push_str(&selected),
+                Err(_) => return self.refresh_remote_selection(),
+            }
         } else {
             let item = &self.matches[index];
             batch_candidate = match item {
@@ -680,11 +701,7 @@ impl Session {
                     snapshot, index, ..
                 } => match crate::broker::resolve(*snapshot, *index) {
                     Ok(selected) => text.push_str(&selected),
-                    Err(_) => {
-                        self.matches = Arc::default();
-                        self.lookup_failed = true;
-                        return Outcome::handled(Edit::None);
-                    }
+                    Err(_) => return self.refresh_remote_selection(),
                 },
             }
         }
@@ -693,6 +710,16 @@ impl Session {
             Edit::CommitCandidate(text)
         } else {
             Edit::Commit(text)
+        })
+    }
+
+    fn refresh_remote_selection(&mut self) -> Outcome {
+        // 服務重啟或快照淘汰後重新查碼。由使用者確認新版排序再選一次。
+        self.refresh();
+        Outcome::handled(if self.lookup_failed {
+            Edit::None
+        } else {
+            Edit::CandidatesRefreshed
         })
     }
 
@@ -723,6 +750,7 @@ impl Session {
         self.raw.clear();
         self.punctuation = None;
         self.matches = Arc::default();
+        self.remote_strokes = None;
         self.lookup_failed = false;
         self.selected = 0;
         self.homophone_frames.clear();
@@ -738,14 +766,12 @@ impl Session {
             return prefix.to_owned();
         }
         if self.input_mode == InputMode::Stroke {
-            return prefix
+            let strokes: Option<String> = self
+                .raw
                 .chars()
-                .chain(
-                    self.raw
-                        .chars()
-                        .filter_map(|key| stroke_key(key).map(|(_, display)| display)),
-                )
+                .map(|key| stroke_key(key).map(|(_, display)| display))
                 .collect();
+            return format!("{prefix}{}", strokes.as_deref().unwrap_or(&self.raw));
         }
         if let Some(anchor) = self.homophone_anchor() {
             if !self.matches.is_empty() || self.raw.len() > 6 {
