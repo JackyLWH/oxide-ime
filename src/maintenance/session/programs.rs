@@ -1,12 +1,14 @@
 //! 以執行檔及程序建立時間識別新開啟的指定程式。
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Read};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::tsf::ffi::Raw;
 use crate::win32::GetForegroundWindow;
@@ -112,7 +114,7 @@ fn filetime_now() -> u64 {
 
 const LOL_IMAGE: &str = "league of legends.exe";
 
-fn path_key(path: &Path) -> Option<String> {
+pub(in crate::maintenance) fn path_key(path: &Path) -> Option<String> {
     if path.to_str()?.eq_ignore_ascii_case(LOL_IMAGE) {
         return Some(LOL_IMAGE.to_owned());
     }
@@ -129,10 +131,40 @@ fn path_key(path: &Path) -> Option<String> {
     Some(path.to_lowercase())
 }
 
-#[derive(Deserialize)]
-struct Rule {
-    path: PathBuf,
-    delay_ms: u64,
+pub(in crate::maintenance) const RULES_FILE: &str = "restart-programs.json";
+pub(in crate::maintenance) const MAX_RULES: usize = 128;
+pub(in crate::maintenance) const MAX_DELAY_MS: u64 = 600_000;
+pub(in crate::maintenance) const DEFAULT_DELAY_MS: u64 = 1_500;
+
+#[derive(Deserialize, Serialize)]
+pub(in crate::maintenance) struct Rule {
+    pub(in crate::maintenance) path: PathBuf,
+    pub(in crate::maintenance) delay_ms: u64,
+}
+
+pub(in crate::maintenance) fn load_rules(directory: &Path) -> io::Result<Vec<Rule>> {
+    const MAX_BYTES: u64 = 256 * 1024;
+    let file = match File::open(directory.join(RULES_FILE)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(vec![Rule {
+                path: "League of Legends.exe".into(),
+                delay_ms: DEFAULT_DELAY_MS,
+            }]);
+        }
+        Err(error) => return Err(error),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "指定程式設定超出大小上限",
+        ));
+    }
+    Ok(serde_json::from_slice(
+        bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes),
+    )?)
 }
 
 struct Monitored {
@@ -178,18 +210,10 @@ impl Watch {
     }
 
     pub(super) fn reload(&mut self, directory: &Path) {
-        let path = directory.join("restart-programs.json");
-        let loaded = match std::fs::read(&path) {
-            Ok(bytes) if bytes.len() <= 256 * 1024 => serde_json::from_slice::<Vec<Rule>>(
-                bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes),
-            )
-            .ok(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                serde_json::from_str(crate::maintenance::DEFAULT_RESTART_PROGRAMS).ok()
-            }
-            _ => None,
+        let Ok(loaded) = load_rules(directory) else {
+            return;
         };
-        let Some(loaded) = loaded else { return };
+        let path = directory.join(RULES_FILE);
         let modified = std::fs::metadata(path)
             .ok()
             .and_then(|metadata| metadata.modified().ok())
@@ -199,8 +223,8 @@ impl Watch {
             .unwrap_or(self.started);
         let since = modified.max(self.started);
         let mut rules = HashMap::new();
-        for rule in loaded.into_iter().take(128) {
-            if let Some(path) = path_key(&rule.path).filter(|_| rule.delay_ms <= 600_000) {
+        for rule in loaded.into_iter().take(MAX_RULES) {
+            if let Some(path) = path_key(&rule.path).filter(|_| rule.delay_ms <= MAX_DELAY_MS) {
                 let since = self.rules.get(&path).map_or(since, |old| old.since);
                 rules.insert(
                     path,

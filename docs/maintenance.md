@@ -5,9 +5,9 @@
 | `src/` | 倉頡字庫、轉換和粵拼引擎，Windows TSF、候選窗、字庫服務及維護程式。 |
 | `src/engine/` | 候選查詢、F4 選項與輸入引擎測試。 |
 | `src/tsf/` | DLL 的 COM 匯出、Windows 輸入服務及原生介面。 |
-| `src/maintenance/` | 登入及重啟協調、使用者資料初始化、事件通道和維護介面。Windows PowerShell 原始碼在建置時內嵌入維護程式。 |
+| `src/maintenance/` | 登入及重啟協調、使用者資料初始化、原生維護視窗、事件日誌及 TSF 安裝管理。 |
 | `scripts/` | 開發建置、註冊及診斷腳本。`setup.iss` 管理安裝、升級及解除安裝。 |
-| `assets/` | 編譯用圖示、COM 匯出定義、事件資訊清單和初始字庫範本。重建來源位於 `assets/templates/build/`。 |
+| `assets/` | 編譯用圖示、COM 匯出定義、維護視窗資源、事件資訊清單和初始字庫範本。重建來源位於 `assets/templates/build/`。 |
 | `data/` | 開發用資料，初始結構等同 `%LOCALAPPDATA%\OxideIME\data\`。 |
 | `tests/` | Windows、AppContainer 及 RIME 的隔離測試和樣本。 |
 | `licenses/` | 安裝程式原樣加入 `C:\Program Files\OxideIME\licenses\` 的授權與來源說明。 |
@@ -52,13 +52,13 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline -PrivateDiscord
 | `msvc.ps1` | 尋找 MSVC 建置環境，供 XAML 與入口探針測試。 |
 | `register.ps1`、`update-dll.ps1`、`unregister.ps1` | 管理員從開發目錄更新或移除 TSF 登錄，委由 Maintenance 執行。 |
 | `sandbox-broker.ps1` | 開發版以一般使用者權限執行沙盒字庫服務。正式版由登入維護程序啟動 Broker。 |
-| `diagnostics.ps1`、`src/maintenance/events.ps1` | 從開發目錄讀取或管理事件檢視器通道，共用維護程式的事件讀取邏輯。 |
-| `src/maintenance/dialogs.ps1` | 選擇資料目錄、更新項目、匯出日誌及設定指定程式的視窗。 |
-| `src/maintenance/registration.ps1` | 安裝、升級及解除安裝的 Windows 系統登錄和事件通道設定。 |
+| `diagnostics.ps1` | 從開發目錄呼叫 Maintenance 的 `--events` 介面，讀取或管理事件檢視器通道。 |
 | `tests/tsf_xaml_test.ps1`、`tests/tsf_x86_test.ps1` | x64／x86 XAML 宿主測試與 x86 獨立 COM 登錄測試。 |
 | `scripts/diagnostics/` 中的兩個 LoL 追蹤腳本及 `build-entry-probe.ps1` | LoL 入口及系統事件診斷，留作開發排查。 |
 
 原本的獨立 LoL 復原執行檔、安裝管理腳本和公用更新排程腳本已由 Maintenance 接管。Inno Setup 執行受保護的 Maintenance 做 x64／x86 註冊及清理。使用者資料初始化和背景更新由登入者以一般權限執行。自訂資料路徑用 `HKCU\Software\OxideIME\DataDirectory` 定位。從開發目錄執行時，讀取的詞庫、更新設定和套用的公用更新都位於專案的 `data/`。
+
+正式安裝和維護使用 Rust 與 Windows API。正式程式以系統的 `regsvr32.exe` 載入兩種位元架構的 TSF DLL，並以 `wevtutil.exe` 註冊事件資訊清單，或從一般權限視窗提升權限管理事件通道。PowerShell 腳本保留在開發目錄。
 
 ## 驗證
 
