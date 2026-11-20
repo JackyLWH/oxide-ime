@@ -25,6 +25,14 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline
 
 第二個命令將四個發行元件、授權及 `assets/templates/build/` 的四個重建來源檔封裝成 `OxideIme-Setup-v2.0.exe`。安裝期間會將重建來源解壓至暫存目錄，初次初始化或從舊版升級時補到登入者的 `data/dictionaries/build/`。其他 Windows 帳戶可各自執行安裝程式取得這些來源。Maintenance 更新字庫時，讀取使用者目錄的副本並比對 `.initialized`。其餘公用字庫初始範本仍由 Maintenance 內嵌。
 
+公開安裝包使用預設建置。自用版可另存帶有 Discord 通知的安裝包。
+
+~~~powershell
+pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline -PrivateDiscord
+~~~
+
+自用安裝包檔名以 `-Private.exe` 結尾，使用獨立編譯快取。通知中的主機名稱預設取自 Windows 電腦名稱，自用建置前可設定 `OXIDE_IME_DISCORD_HOST` 環境變數更改顯示名稱。在自用版的 **中／英 → 輸入 Discord Webhook 網址…** 貼上完整網址。設定以 UTF-8 純文字儲存在資料目錄的 `setting/discord-webhook.txt`，留空並儲存會停用通知。通知僅包含新識別到的公開詞組和選詞結果。
+
 ## 重建字庫範本
 
 - 倉頡沿用 Maintenance 的 `--stage-cangjie <work/快照目錄>`，從 Cangjie3-Plus 的同一 Git 提交取得字庫及 MIT 授權。將核對過的字典放入 `assets/templates/cangjie3.dict.yaml`。

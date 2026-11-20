@@ -108,11 +108,15 @@ def verify_mode_menu(button):
         "重新啟動輸入法", "指定程式重啟設定…", "",
         "詳細日誌", "匯出日誌…", "清空 Oxide IME 日誌…", "", "關於 Oxide IME",
     ]
+    if "--private-discord" in sys.argv:
+        expected.insert(5, "輸入 Discord Webhook 網址…")
     assert labels == expected
-    assert [i for i, (_, flags, _) in enumerate(entries) if flags == 4] == [2, 5, 8, 12]
+    assert [i for i, (_, flags, _) in enumerate(entries) if flags == 4] == [
+        i for i, label in enumerate(expected) if not label
+    ]
     channel = subprocess.run(["wevtutil.exe", "gl", "OxideIme/Diagnostic", "/f:xml"], capture_output=True)
     enabled = channel.returncode == 0 and ET.fromstring(channel.stdout).get("enabled") == "true"
-    assert entries[9][1] == int(enabled)
+    assert entries[labels.index("詳細日誌")][1] == int(enabled)
     assert call(button, 9, [DWORD], entries[2][0]) == c.c_long(0x80070057).value
     print("PASS: TSF 右鍵選單的項目、分隔及詳細日誌勾號。", flush=True)
 

@@ -1,27 +1,32 @@
 //! 將 OpenCC 簡轉繁詞組按同文堂的香港用字規則重建為 JSON。
 use std::collections::{BTreeMap, HashSet};
 
+#[cfg(any(test, feature = "private-discord"))]
 use serde::{Deserialize, Serialize};
 
 use super::message;
 
 const TAI_EXCEPTIONS: [&str; 6] = ["臺灣", "臺北", "臺中", "臺南", "臺東", "臺西"];
 
+#[cfg(any(test, feature = "private-discord"))]
 #[derive(Deserialize, PartialEq, Eq, Serialize)]
 pub(super) struct Choice {
     candidates: [String; 2],
     pub(super) output: String,
 }
 
+#[cfg(any(test, feature = "private-discord"))]
 pub(super) type Choices = BTreeMap<String, Choice>;
 
 struct Resolved {
     phrases: BTreeMap<String, String>,
+    #[cfg(any(test, feature = "private-discord"))]
     choices: Choices,
 }
 
 pub(super) struct Build {
     pub(super) json: String,
+    #[cfg(feature = "private-discord")]
     pub(super) choices: Choices,
 }
 
@@ -43,6 +48,7 @@ impl Rules {
     fn apply(&self, source: &str) -> Result<Resolved, String> {
         let mut seen = HashSet::new();
         let mut phrases = BTreeMap::new();
+        #[cfg(any(test, feature = "private-discord"))]
         let mut choices = Choices::new();
         for line in source.trim_start_matches('\u{feff}').lines().map(str::trim) {
             if line.is_empty() || line.starts_with('#') {
@@ -75,6 +81,9 @@ impl Rules {
             if !TAI_EXCEPTIONS.iter().any(|part| value.contains(part)) {
                 value = value.replace('檯', "枱").replace('臺', "台");
             }
+            #[cfg(not(any(test, feature = "private-discord")))]
+            let _ = alternative;
+            #[cfg(any(test, feature = "private-discord"))]
             if let Some(second) = alternative {
                 choices.insert(
                     key.to_owned(),
@@ -92,17 +101,25 @@ impl Rules {
                 return Err(format!("同文堂規則的詞組「{key}」已從 OpenCC 上游移除"));
             }
         }
-        Ok(Resolved { phrases, choices })
+        Ok(Resolved {
+            phrases,
+            #[cfg(any(test, feature = "private-discord"))]
+            choices,
+        })
     }
 }
 
 pub(super) fn build(source: &str, rules: [&str; 3]) -> Result<Build, String> {
-    let Resolved { phrases, choices } = Rules::parse(rules)?.apply(source)?;
-    if phrases.len() < 40_000 {
+    let resolved = Rules::parse(rules)?.apply(source)?;
+    if resolved.phrases.len() < 40_000 {
         return Err("OpenCC 簡轉繁詞組表不完整".into());
     }
-    let json = serde_json::to_string(&phrases).map_err(message)?;
-    Ok(Build { json, choices })
+    let json = serde_json::to_string(&resolved.phrases).map_err(message)?;
+    Ok(Build {
+        json,
+        #[cfg(feature = "private-discord")]
+        choices: resolved.choices,
+    })
 }
 
 #[cfg(test)]

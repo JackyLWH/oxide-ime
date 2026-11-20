@@ -63,6 +63,8 @@ pub(super) fn run() -> Result<(), String> {
             }
             let result = match action.to_str() {
                 Some("Restart") => session::restart(&root, || true).map(|_| ()),
+                #[cfg(feature = "private-discord")]
+                Some("DiscordSettings") => dialog(&root, action, release, architecture).map(|_| ()),
                 Some(
                     "OpenData" | "OpenProgram" | "CheckUpdates" | "UpdateSettings" | "ExportLogs"
                     | "Diagnostics" | "ClearLogs" | "About" | "RestartSettings",
@@ -151,13 +153,26 @@ const DEFAULT_RESTART_PROGRAMS: &str = r#"[{"path":"League of Legends.exe","dela
 
 fn dialog(root: &Path, action: &OsStr, release: &OsStr, arch: &OsStr) -> Result<String, String> {
     let data = project_files::user_data(root)?;
+    let source = concat!(
+        include_str!("maintenance/events.ps1"),
+        "\n",
+        include_str!("maintenance/dialog-support.ps1"),
+        "\n",
+        include_str!("maintenance/dialogs.ps1")
+    );
+    #[cfg(feature = "private-discord")]
+    let source = if action == "DiscordSettings" {
+        concat!(
+            include_str!("maintenance/dialog-support.ps1"),
+            "\n",
+            include_str!("maintenance/discord-settings.ps1")
+        )
+    } else {
+        source
+    };
     powershell(
         root,
-        concat!(
-            include_str!("maintenance/events.ps1"),
-            "\n",
-            include_str!("maintenance/dialogs.ps1")
-        ),
+        source,
         &[
             ("OXIDE_IME_ACTION", action),
             (

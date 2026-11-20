@@ -254,7 +254,7 @@ fn inside_round_rect(x: i32, y: i32, width: i32, height: i32, radius: i32) -> bo
     (dx as i64) * (dx as i64) + (dy as i64) * (dy as i64) <= (radius as i64) * (radius as i64)
 }
 
-fn composite_candidate_text(model: &PaintModel, mask: &[u32], output: &mut [u32]) {
+fn composite_text(model: &PaintModel, mask: &[u32], output: &mut [u32]) {
     let scale = SUPERSAMPLE as usize;
     let width = model.width as usize;
     let stride = width * scale;
@@ -312,13 +312,8 @@ pub(super) unsafe fn render_surface(model: &PaintModel) -> Option<Surface> {
     {
         return None;
     }
-    let candidates = model.page.is_some();
-    if candidates {
-        paint_background(source.dc, model);
-        paint_page(source.dc, model);
-    } else {
-        paint_contents(source.dc, model);
-    }
+    paint_background(source.dc, model);
+    paint_page(source.dc, model);
     GdiFlush();
     let mut output = Surface::new(model.width, model.height)?;
     let source_pixels = source.bitmap.pixels();
@@ -355,13 +350,11 @@ pub(super) unsafe fn render_surface(model: &PaintModel) -> Option<Surface> {
                 | (blue / samples);
         }
     }
-    if candidates {
-        // 重用超取樣點陣圖，獨立繪製字形，避免加粗圓角及頁碼。
-        source.bitmap.pixels_mut().fill(0);
-        paint_items(source.dc, model, true);
-        GdiFlush();
-        composite_candidate_text(model, source.bitmap.pixels(), output_pixels);
-    }
+    // 候選、F4 及狀態浮標共用灰階字形，圓角及頁碼各自繪製。
+    source.bitmap.pixels_mut().fill(0);
+    paint_items(source.dc, model, true);
+    GdiFlush();
+    composite_text(model, source.bitmap.pixels(), output_pixels);
     Some(output)
 }
 

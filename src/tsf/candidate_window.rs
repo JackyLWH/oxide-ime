@@ -4,7 +4,7 @@ use crate::win32::{GetAncestor, GetFocus};
 mod layout;
 mod paint;
 mod placement;
-use layout::CandidateFont;
+use layout::{CandidateFont, PANEL_FONT_POINTS};
 use placement::{fit_toast, monitor_work_area};
 
 use std::ptr;
@@ -278,7 +278,7 @@ unsafe extern "system" fn window_proc(
 
 pub(crate) struct CandidateWindow {
     window: Raw,
-    styled_fonts: Option<((i32, i32), Vec<CandidateFont>)>,
+    styled_fonts: Option<(i32, Vec<CandidateFont>)>,
     anchor: Option<Rect>,
     rounded: bool,
     model: Box<PaintModel>,
@@ -623,7 +623,7 @@ impl CandidateWindow {
         if !self.model.page_font.is_null() {
             DeleteObject(self.model.page_font);
         }
-        let height = -((17 * dpi.max(1) + 36) / 72);
+        let height = -((PANEL_FONT_POINTS * dpi.max(1) + 36) / 72);
         self.model.font = CreateFontW(
             height,
             0,

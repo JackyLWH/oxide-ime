@@ -241,31 +241,18 @@ def main():
     if store.content() != "日":
         raise RuntimeError("倉頡組字文字不正確")
     opened = ui_sink.opened[previous_opened:]
-    if len(opened) != 2 or not set(opened).issubset(ui_sink.updated[previous_updates:]):
-        raise RuntimeError("沙盒宿主沒有收到首次沙盒提示、候選顯示和內容更新")
+    if len(opened) != 1 or opened[0] not in ui_sink.updated[previous_updates:]:
+        raise RuntimeError("首次沙盒組字應只顯示候選")
     oleauto = c.WinDLL("oleaut32")
     oleauto.SysStringLen.argtypes = [t.PTR]
     oleauto.SysStringLen.restype = t.ULONG
     oleauto.SysFreeString.argtypes = [t.PTR]
-    # 依標準介面辨識各 UI element。提示與候選的開啟次序可不同。
-    candidates, candidate_id, hint = None, None, None
-    for element_id in opened:
-        element = t.PTR()
-        check("host UI element", t.call(ui_manager, 6, [t.DWORD, t.PPTR], element_id, c.byref(element)))
-        hr, listing = t.query(element, t.guid("85fad185-58ce-497a-9460-355366b64b9a"))
-        if hr >= 0:
-            candidates, candidate_id = listing, element_id
-        else:
-            hr, reading = t.query(element, t.guid("ea1ea139-19df-11d7-a6d2-00065b84435c"))
-            check("sandbox reading UI", hr)
-            value = t.PTR()
-            check("sandbox hint", t.call(reading, 9, [t.PPTR], c.byref(value)))
-            hint = c.wstring_at(value, oleauto.SysStringLen(value))
-            oleauto.SysFreeString(value)
-            t.release(reading)
-        t.release(element)
-    if not candidates or hint != "沙盒應用":
-        raise RuntimeError("沙盒宿主應同時收到候選及可自行繪製的狀態提示")
+    candidate_id = opened[0]
+    element = t.PTR()
+    check("host UI element", t.call(ui_manager, 6, [t.DWORD, t.PPTR], candidate_id, c.byref(element)))
+    hr, candidates = t.query(element, t.guid("85fad185-58ce-497a-9460-355366b64b9a"))
+    check("sandbox candidate UI", hr)
+    t.release(element)
     count = t.DWORD()
     check("candidate count", t.call(candidates, 9, [c.POINTER(t.DWORD)], c.byref(count)))
     if count.value < 2:
