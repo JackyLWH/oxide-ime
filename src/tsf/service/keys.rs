@@ -106,9 +106,6 @@ pub(super) fn translate_key(
     if !ctrl && !shift && !alt && !win && key == 0x73 && !composing {
         return Some(Key::Menu);
     }
-    if ctrl && !shift && !alt && !win && key == 0x5a && composing {
-        return Some(Key::SearchHomophones);
-    }
     if stroke_input && !menu_open && !ctrl && !shift && !alt && !win && (0x64..=0x69).contains(&key)
     {
         return Some(Key::Numpad((b'0' + (key - 0x60) as u8) as char));
@@ -269,18 +266,14 @@ mod tests {
             ),
             Some(Key::ToggleMode)
         );
-        assert_eq!(
-            translate_key(
-                0x56,
-                Modifiers {
-                    ctrl: true,
-                    ..Modifiers::default()
-                },
-                true,
-                false
-            ),
-            Some(Key::Block)
-        );
+        let control = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        for key in [0x56, 0x5a] {
+            assert_eq!(translate_key(key, control, false, false), None);
+            assert_eq!(translate_key(key, control, true, false), Some(Key::Block));
+        }
         assert_eq!(
             translate_key(0x1b, Modifiers::default(), true, false),
             Some(Key::Escape)

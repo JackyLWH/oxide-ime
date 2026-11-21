@@ -45,7 +45,6 @@ pub(crate) enum Key {
     ToggleMode,
     ToggleSimplification,
     ToggleOption(Switch),
-    SearchHomophones,
     Letter(char),
     Numpad(char),
     Symbol(char),
@@ -135,7 +134,6 @@ struct HomophoneAnchor {
     source: Arc<str>,
     reverse: Arc<str>,
     command_start: usize,
-    explicit: bool,
 }
 
 #[derive(Clone)]
@@ -281,8 +279,7 @@ impl Session {
             && (self.reverse_exact.is_some()
                 || self.homophone_anchor().is_some()
                 || matches!(key, Key::ToggleJyutping)
-                || (self.input_mode == InputMode::Cangjie
-                    && matches!(key, Key::SearchHomophones | Key::Letter('z' | 'Z'))))
+                || (self.input_mode == InputMode::Cangjie && matches!(key, Key::Letter('z' | 'Z'))))
     }
 
     pub(crate) fn set_fuzzy(&mut self, fuzzy: Arc<crate::homophone::Fuzzy>) {
@@ -585,15 +582,7 @@ impl Session {
             Key::Numpad(ch) if !self.stroke_input() || stroke_key(ch).is_none() => {
                 Outcome::handled(Edit::None)
             }
-            Key::Letter(ch) | Key::Numpad(ch) => self.append_key(ch, false),
-            Key::SearchHomophones
-                if self.reverse_exact.is_none()
-                    && self.input_mode == InputMode::Cangjie
-                    && self.punctuation.is_none() =>
-            {
-                self.append_key('z', true)
-            }
-            Key::SearchHomophones => Outcome::handled(Edit::None),
+            Key::Letter(ch) | Key::Numpad(ch) => self.append_key(ch),
             Key::Backspace => {
                 if self.raw.is_empty() {
                     return self.cancel_composition();
@@ -664,18 +653,15 @@ impl Session {
         }
     }
 
-    fn append_key(&mut self, ch: char, explicit_homophone: bool) -> Outcome {
+    fn append_key(&mut self, ch: char) -> Outcome {
         if self.ascii_mode {
             return self.insert_symbol(ch);
         }
         if self.raw.len() >= crate::dictionary::MAX_CODE_LEN {
             return Outcome::handled(Edit::None);
         }
-        if self.reverse_exact.is_none()
-            && self.input_mode == InputMode::Cangjie
-            && !self.advance_homophone(ch, explicit_homophone)
-        {
-            return Outcome::handled(Edit::None);
+        if self.reverse_exact.is_none() && self.input_mode == InputMode::Cangjie {
+            self.advance_homophone(ch);
         }
         self.raw.push(ch);
         self.refresh();
