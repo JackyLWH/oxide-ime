@@ -8,8 +8,8 @@ mod protocol;
 mod server;
 
 pub(crate) use client::{
-    check, clipboard_enabled, convert_clipboard, homophones, jyutping, lookup, modes, resolve,
-    resolve_original, reverse, reverse_match,
+    check, clipboard_enabled, convert_clipboard, has_exact_code, homophones, jyutping, lookup,
+    modes, resolve, resolve_original, reverse, reverse_match,
 };
 pub(crate) use client::{lookup_stroke_pages, RemoteStrokePages};
 pub(crate) use modes::{ModeAction, Modes};

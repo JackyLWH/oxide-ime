@@ -1,5 +1,6 @@
 //! 使用原生 TSF composition 更新組字，並在單一編輯工作階段提交文字。
 use std::ptr;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use super::display_attribute::INPUT_ATTRIBUTE;
@@ -14,6 +15,7 @@ use crate::maintenance::caret::Correction;
 
 const MAX_ORIGINAL_UTF16: usize = 8 * 1024 * 1024;
 const MAX_DIAGNOSTIC_UTF16: usize = 32 * 1024;
+pub(crate) const WRITE_UNCERTAIN: HResult = 0x8004a001u32 as i32;
 
 struct ActiveComposition {
     object: ComPtr,
@@ -30,7 +32,7 @@ struct MultilineSelection {
 
 pub(crate) struct CompositionState {
     active: Option<ActiveComposition>,
-    multiline: Option<MultilineSelection>,
+    multiline: Option<Rc<MultilineSelection>>,
     inserted: Option<ComPtr>,
     correction: Option<Correction>,
     display_atom: u32,
@@ -59,6 +61,10 @@ impl CompositionState {
 
     pub(crate) fn original(&self) -> Option<Arc<[u16]>> {
         self.active.as_ref().map(|active| active.original.clone())
+    }
+
+    pub(crate) fn has_prepared_commit(&self) -> bool {
+        self.multiline.is_some()
     }
 
     pub(crate) fn finish_multiline(&mut self) -> Option<Correction> {
@@ -256,9 +262,13 @@ unsafe fn insert_at_selection(
     encoded: &[u16],
     flags: u32,
     trace: Option<u32>,
+    is_current: impl Fn() -> bool,
 ) -> Result<Option<ComPtr>, HResult> {
     let insert = ComPtr::query(context, &ffi::IID_ITfInsertAtSelection)?;
     let length = i32::try_from(encoded.len()).map_err(|_| ffi::E_FAIL)?;
+    if !is_current() {
+        return Err(ffi::E_FAIL);
+    }
     let mut range = ptr::null_mut();
     let hr = (ffi::vtable::<InsertAtSelectionVtbl>(insert.as_raw()).insert_text)(
         insert.as_raw(),
@@ -280,10 +290,12 @@ unsafe fn insert_at_selection(
         if let Some(edit_id) = trace {
             inspect_write(range.as_raw(), cookie, encoded, edit_id);
         }
-        if let Some(caret) = caret_at_end(range.as_raw(), cookie) {
-            let hr = set_caret(context, cookie, caret.as_raw());
-            if hr < 0 {
-                diagnostics::result("edit", "set_inserted_caret", hr);
+        if is_current() {
+            if let Some(caret) = caret_at_end(range.as_raw(), cookie) {
+                let hr = set_caret(context, cookie, caret.as_raw());
+                if hr < 0 {
+                    diagnostics::result("edit", "set_inserted_caret", hr);
+                }
             }
         }
     }
@@ -431,6 +443,27 @@ unsafe fn caret_and_anchor(context: Raw, cookie: u32, range: Raw) -> Option<Rect
     text_anchor(context, cookie, caret.as_raw())
 }
 
+unsafe fn anchor_at_start(context: Raw, cookie: u32, range: Raw) -> Option<Rect> {
+    let anchor = clone_range(range).ok()?;
+    let raw = anchor.as_raw();
+    let hr = (ffi::vtable::<RangeVtbl>(raw).collapse)(raw, cookie, 0); // TF_ANCHOR_START
+    (hr >= 0)
+        .then(|| text_anchor(context, cookie, raw))
+        .flatten()
+}
+
+pub(crate) unsafe fn inspect_anchor(
+    state: *const CompositionState,
+    context: Raw,
+    cookie: u32,
+) -> Option<Rect> {
+    if !(*state).is_active() || (*state).context() != context {
+        return None;
+    }
+    let range = composition_range((*state).object()).ok()?;
+    anchor_at_start(context, cookie, range.as_raw())
+}
+
 unsafe fn matches_selection(
     prepared: &MultilineSelection,
     context: Raw,
@@ -461,10 +494,14 @@ unsafe fn start(
     context: Raw,
     cookie: u32,
     sink: Raw,
+    is_current: &impl Fn() -> bool,
 ) -> Result<(), HResult> {
     let range = selection_range(context, cookie)?;
     let original = read_range(range.as_raw(), cookie, MAX_ORIGINAL_UTF16)?;
     let manager = ComPtr::query(context, &ffi::IID_ITfContextComposition)?;
+    if !is_current() {
+        return Err(ffi::E_FAIL);
+    }
     let mut composition = ptr::null_mut();
     let hr = (ffi::vtable::<ContextCompositionVtbl>(manager.as_raw()).start)(
         manager.as_raw(),
@@ -473,8 +510,13 @@ unsafe fn start(
         sink,
         &mut composition,
     );
+    let object = ComPtr::from_out(hr, composition)?;
+    if !is_current() {
+        (ffi::vtable::<CompositionVtbl>(object.as_raw()).end)(object.as_raw(), cookie);
+        return Err(ffi::E_FAIL);
+    }
     (*state).active = Some(ActiveComposition {
-        object: ComPtr::from_out(hr, composition)?,
+        object,
         context: ComPtr::retain(context),
         original: original.into(),
         display_applied: false,
@@ -504,14 +546,34 @@ unsafe fn rewrite_and_finish(
     text: &[u16],
     move_caret: bool,
     trace: Option<u32>,
+    is_current: &impl Fn() -> bool,
 ) -> Result<Option<Rect>, HResult> {
     let object = (*state).object();
     let range = composition_range(object)?;
+    let before = trace.and_then(|_| read_range(range.as_raw(), cookie, MAX_ORIGINAL_UTF16).ok());
+    if !is_current() || (*state).object() != object {
+        return Err(ffi::E_FAIL);
+    }
     let hr = set_range_text(range.as_raw(), cookie, text);
-    if let Some(edit_id) = trace {
+    let detailed_trace = trace.filter(|_| diagnostics::detailed());
+    if let Some(edit_id) = detailed_trace {
         trace_write("set_text", text, edit_id, hr);
     }
     if hr < 0 {
+        if trace.is_some()
+            && before.as_ref().is_none_or(|before| {
+                read_range(range.as_raw(), cookie, before.len())
+                    .ok()
+                    .as_ref()
+                    != Some(before)
+            })
+        {
+            if (*state).object() == object {
+                clear_display_attribute(context, cookie, range.as_raw());
+                finish(state, object, cookie);
+            }
+            return Err(WRITE_UNCERTAIN);
+        }
         return Err(hr);
     }
     // SetText 可同步觸發宿主終止組字。只處理本次寫入所屬的範圍。
@@ -522,15 +584,15 @@ unsafe fn rewrite_and_finish(
         .filter(|active| active.object.as_raw() == object)
         .map(|active| active.display_applied)
     {
-        if applied || move_caret || trace.is_some() {
+        if applied || move_caret || detailed_trace.is_some() {
             if let Ok(updated) = composition_range(object) {
-                if let Some(edit_id) = trace {
+                if let Some(edit_id) = detailed_trace {
                     inspect_write(updated.as_raw(), cookie, text, edit_id);
                 }
                 if applied {
                     clear_display_attribute(context, cookie, updated.as_raw());
                 }
-                if move_caret {
+                if move_caret && is_current() && (*state).object() == object {
                     anchor = caret_and_anchor(context, cookie, updated.as_raw());
                 }
             }
@@ -544,10 +606,14 @@ unsafe fn prepare_multiline(
     state: *mut CompositionState,
     context: Raw,
     cookie: u32,
+    is_current: &impl Fn() -> bool,
 ) -> Result<Option<Rect>, HResult> {
     let object = (*state).object();
     let original = (*state).original().ok_or(ffi::E_UNEXPECTED)?;
     let range = composition_range(object)?;
+    if !is_current() || (*state).object() != object {
+        return Err(ffi::E_FAIL);
+    }
     // 先還原原選取文字，再離開組字。若後續插入遭拒或宿主已移動選取，
     // 文件已包含原文，毋須用另一個編輯工作階段補寫。
     let hr = set_range_text(range.as_raw(), cookie, &original);
@@ -560,15 +626,17 @@ unsafe fn prepare_multiline(
     if let Ok(range) = composition_range(object) {
         clear_display_attribute(context, cookie, range.as_raw());
         let active_end = if original.is_empty() { 0 } else { 2 }; // TF_AE_END
-        if (*state).object() == object
+        if is_current()
+            && (*state).object() == object
             && set_selection(context, cookie, range.as_raw(), active_end) >= 0
+            && is_current()
             && (*state).object() == object
         {
-            (*state).multiline = Some(MultilineSelection {
+            (*state).multiline = Some(Rc::new(MultilineSelection {
                 context: ComPtr::retain(context),
                 range,
                 original,
-            });
+            }));
         }
     }
     finish(state, object, cookie);
@@ -583,6 +651,7 @@ pub(crate) unsafe fn apply(
     sink: Raw,
     edit: &Edit,
     trace_id: u32,
+    is_current: impl Fn() -> bool,
 ) -> Result<Option<Rect>, HResult> {
     if context.is_null() {
         return Err(ffi::E_POINTER);
@@ -600,12 +669,15 @@ pub(crate) unsafe fn apply(
             if (*state).is_active() {
                 return Err(ffi::E_UNEXPECTED);
             }
-            if matches!(edit, Edit::InsertMultiline(_)) {
-                let prepared = (*state).multiline.take().ok_or(ffi::E_UNEXPECTED)?;
+            let prepared = if matches!(edit, Edit::InsertMultiline(_)) {
+                let prepared = (*state).multiline.clone().ok_or(ffi::E_UNEXPECTED)?;
                 if !matches_selection(&prepared, context, cookie)? {
                     return Err(ffi::E_FAIL);
                 }
-            }
+                Some(prepared)
+            } else {
+                None
+            };
             let encoded: Vec<u16> = text.encode_utf16().collect();
             let flags = if text.contains(['\n', '\r']) {
                 // 瀏覽器在這裡重新建立預設組字，可能令富文字編輯器重複套用多行內容。
@@ -621,14 +693,30 @@ pub(crate) unsafe fn apply(
             } else {
                 None
             };
-            let inserted = insert_at_selection(
+            let result = insert_at_selection(
                 context,
                 cookie,
                 &encoded,
                 flags,
                 diagnostics::detailed().then_some(trace_id),
-            )?;
-            if flags == ffi::TF_IAS_NO_DEFAULT_COMPOSITION && !(*state).is_active() {
+                &is_current,
+            );
+            let inserted = match result {
+                Ok(inserted) => inserted,
+                Err(hr) => {
+                    if let Some(prepared) = prepared {
+                        if !matches!(matches_selection(&prepared, context, cookie), Ok(true)) {
+                            return Err(WRITE_UNCERTAIN);
+                        }
+                    }
+                    return Err(hr);
+                }
+            };
+            if prepared.is_some() {
+                drop((*state).multiline.take());
+            }
+            if flags == ffi::TF_IAS_NO_DEFAULT_COMPOSITION && !(*state).is_active() && is_current()
+            {
                 (*state).inserted = inserted;
                 (*state).correction = correction;
             }
@@ -643,7 +731,12 @@ pub(crate) unsafe fn apply(
         Edit::Preedit(text) => {
             let fresh = !(*state).is_active();
             if fresh {
-                start(state, context, cookie, sink)?;
+                if let Some(prepared) = (*state).multiline.clone() {
+                    if !matches_selection(&prepared, context, cookie)? {
+                        return Err(ffi::E_FAIL);
+                    }
+                }
+                start(state, context, cookie, sink, &is_current)?;
             }
             let object = (*state).object();
             let range = match composition_range(object) {
@@ -656,6 +749,12 @@ pub(crate) unsafe fn apply(
                 }
             };
             let encoded: Vec<u16> = text.encode_utf16().collect();
+            if !is_current() || (*state).object() != object {
+                if fresh {
+                    finish(state, object, cookie);
+                }
+                return Err(ffi::E_FAIL);
+            }
             let hr = set_range_text(range.as_raw(), cookie, &encoded);
             if hr < 0 {
                 if fresh {
@@ -663,11 +762,17 @@ pub(crate) unsafe fn apply(
                 }
                 return Err(hr);
             }
+            drop((*state).multiline.take());
             if (*state).object() == object {
                 if let Ok(updated_range) = composition_range(object) {
                     // 屬性只影響顯示；已寫入的字根仍然只送出一次。
                     apply_display_attribute(state, object, context, cookie, updated_range.as_raw());
-                    return Ok(caret_and_anchor(context, cookie, updated_range.as_raw()));
+                    if is_current() && (*state).object() == object {
+                        if let Some(caret) = caret_at_end(updated_range.as_raw(), cookie) {
+                            set_caret(context, cookie, caret.as_raw());
+                        }
+                        return Ok(anchor_at_start(context, cookie, updated_range.as_raw()));
+                    }
                 }
             }
             Ok(None)
@@ -677,11 +782,19 @@ pub(crate) unsafe fn apply(
                 return Err(ffi::E_UNEXPECTED);
             }
             let encoded: Vec<u16> = text.encode_utf16().collect();
-            let trace = diagnostics::detailed().then_some(trace_id);
-            rewrite_and_finish(state, context, cookie, &encoded, true, trace)
+            rewrite_and_finish(
+                state,
+                context,
+                cookie,
+                &encoded,
+                true,
+                Some(trace_id),
+                &is_current,
+            )
         }
-        Edit::PrepareMultiline => prepare_multiline(state, context, cookie),
+        Edit::PrepareMultiline => prepare_multiline(state, context, cookie, &is_current),
         Edit::Cancel | Edit::CancelExternal => {
+            drop((*state).multiline.take());
             let Some(original) = (*state)
                 .active
                 .as_ref()
@@ -696,6 +809,7 @@ pub(crate) unsafe fn apply(
                 &original,
                 *edit == Edit::Cancel,
                 None,
+                &is_current,
             )
         }
     }

@@ -14,8 +14,8 @@ use super::pipe::{
     project_id, read_all, request_stop, stopped, write_all, Raw,
 };
 use super::protocol::{
-    add_text, read_u32, Operation, EXTENDED_MODES, LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY, MAX_COUNT,
-    MAX_PREFIX, RAW_STROKE_KEYS, STROKE_PAGE_SIZE,
+    add_text, read_u32, Operation, Status, EXTENDED_MODES, LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY,
+    MAX_COUNT, MAX_PREFIX, RAW_STROKE_KEYS, STROKE_PAGE_SIZE,
 };
 use crate::diagnostics::{self, Level, WarningLimit};
 use crate::dictionary::{Dictionary, DictionaryMatch, DictionaryStore, InputMode};
@@ -24,6 +24,7 @@ use crate::project_files;
 use crate::simplify::{self, Converter};
 
 const MAX_CLIENTS: usize = 8;
+const MAX_CLIPBOARD_BYTES_IN_FLIGHT: usize = 2 * MAX_BODY;
 const MAX_SNAPSHOTS: usize = 512;
 const MAX_SNAPSHOT_INDICES: usize = 2_000_000;
 const MAX_CLIENT_SNAPSHOTS: usize = 32;
@@ -62,6 +63,38 @@ struct BrokerState {
     snapshots: Mutex<VecDeque<Arc<Snapshot>>>,
     permissions: permissions::Permissions,
     modes: Mutex<ModeStore>,
+    clipboard_bytes: AtomicUsize,
+}
+
+struct ClipboardReservation<'a> {
+    in_flight: &'a AtomicUsize,
+    bytes: usize,
+}
+
+impl<'a> ClipboardReservation<'a> {
+    fn acquire(in_flight: &'a AtomicUsize, bytes: usize) -> Option<Self> {
+        let mut current = in_flight.load(Ordering::Relaxed);
+        loop {
+            let total = current
+                .checked_add(bytes)
+                .filter(|&n| n <= MAX_CLIPBOARD_BYTES_IN_FLIGHT)?;
+            match in_flight.compare_exchange_weak(
+                current,
+                total,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(Self { in_flight, bytes }),
+                Err(used) => current = used,
+            }
+        }
+    }
+}
+
+impl Drop for ClipboardReservation<'_> {
+    fn drop(&mut self) {
+        self.in_flight.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
 }
 
 impl Snapshot {
@@ -250,14 +283,29 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
     }
     let flags = header[4];
     let operation = Operation::try_from(header[5])?;
+    let sid = permissions::client_sid(&pipe)?;
+    let client = Client { process, sid };
     let mut length = u16::from_le_bytes([header[6], header[7]]) as usize;
     if operation == ConvertClipboard {
-        deadline = Instant::now() + Duration::from_secs(5);
-    }
-    if operation == ConvertClipboard && length == 0 {
-        let mut extended = [0u8; 4];
-        read_all(&pipe, &mut extended, deadline)?;
-        length = read_u32(&extended) as usize;
+        if flags != 0 {
+            return reply(&pipe, Status::Invalid, 0, &[], deadline);
+        }
+        // 先以管道標頭的來源身分驗證授權，再讀取其餘長度及內容。
+        if !client
+            .sid
+            .as_deref()
+            .is_some_and(|sid| state.permissions.enabled(sid))
+        {
+            return reply(&pipe, Status::AccessDenied, 0, &[], deadline);
+        }
+        if length == 0 {
+            let mut extended = [0u8; 4];
+            read_all(&pipe, &mut extended, deadline)?;
+            length = read_u32(&extended) as usize;
+        }
+        if length == 0 {
+            return reply(&pipe, Status::Invalid, 0, &[], deadline);
+        }
     }
     if length
         > if operation == ConvertClipboard {
@@ -266,12 +314,24 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
             MAX_PREFIX
         }
     {
-        return Err("查字要求無效".into());
+        return reply(&pipe, Status::TooLarge, 0, &[], deadline);
     }
-    let mut payload = vec![0; length];
+    let mut payload = Vec::new();
+    let _reservation = if operation == ConvertClipboard {
+        let Some(reservation) = ClipboardReservation::acquire(&state.clipboard_bytes, length)
+        else {
+            return reply(&pipe, Status::Busy, 0, &[], deadline);
+        };
+        deadline = Instant::now() + Duration::from_secs(5);
+        Some(reservation)
+    } else {
+        None
+    };
+    if payload.try_reserve_exact(length).is_err() {
+        return reply(&pipe, Status::Busy, 0, &[], deadline);
+    }
+    payload.resize(length, 0);
     read_all(&pipe, &mut payload, deadline)?;
-    let sid = permissions::client_sid(&pipe)?;
-    let client = Client { process, sid };
     diagnostics::event(
         Level::Detail,
         "broker",
@@ -284,6 +344,13 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
     );
     let mut body = Vec::new();
     let count = match operation {
+        ExactCangjie if flags <= 1 && InputMode::Cangjie.accepts_code(&payload) => {
+            let code = std::str::from_utf8(&payload).map_err(|_| "查字編碼無效")?;
+            body.push(u8::from(
+                state.dictionary()?.has_exact_code(code, flags != 0),
+            ));
+            0
+        }
         LegacyLookup | Lookup => {
             let raw_stroke_keys = flags & RAW_STROKE_KEYS != 0;
             let mode = InputMode::from_id((flags & !RAW_STROKE_KEYS) >> LOOKUP_MODE_SHIFT)
@@ -336,17 +403,22 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
                 &mut body,
             )?
         }
-        StrokePage if flags == 0 && length == 12 => {
+        StrokePage if flags <= 1 && length == 12 => {
             let token = u64::from_le_bytes(payload[..8].try_into().expect("八位元組"));
             let start = read_u32(&payload[8..]) as usize;
             let snapshot = state.snapshot(&client, token)?;
             if snapshot.mode != InputMode::Stroke
                 || start >= snapshot.matches.len()
-                || !start.is_multiple_of(STROKE_PAGE_SIZE)
+                || (flags == 0 && !start.is_multiple_of(STROKE_PAGE_SIZE))
+                || (flags == 1 && start != 0)
             {
                 return Err("筆劃候選頁無效".into());
             }
-            let end = (start + STROKE_PAGE_SIZE).min(snapshot.matches.len());
+            let end = if flags == 1 {
+                snapshot.matches.len()
+            } else {
+                (start + STROKE_PAGE_SIZE).min(snapshot.matches.len())
+            };
             snapshot.write_previews(&snapshot.matches[start..end], &mut body)?
         }
         Resolve | ReverseMatch
@@ -385,14 +457,7 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
             add_text(&mut body, &dictionary.reverse(text))?;
             1
         }
-        ConvertClipboard
-            if flags == 0
-                && length > 0
-                && client
-                    .sid
-                    .as_deref()
-                    .is_some_and(|sid| state.permissions.enabled(sid)) =>
-        {
+        ConvertClipboard => {
             let text = std::str::from_utf8(&payload).map_err(|_| "轉換文字編碼無效")?;
             let converted =
                 crate::commands::convert_clipboard_text(text).ok_or("無法讀取私人轉換規則")?;
@@ -439,13 +504,23 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
         }
         _ => return Err("查字要求無效".into()),
     };
+    reply(&pipe, Status::Success, count as u32, &body, deadline)
+}
+
+fn reply(
+    pipe: &OwnedHandle,
+    status: Status,
+    count: u32,
+    body: &[u8],
+    deadline: Instant,
+) -> Result<(), String> {
     let mut response = [0u8; 16];
     response[..4].copy_from_slice(MAGIC);
-    response[8..12].copy_from_slice(&(count as u32).to_le_bytes());
+    response[4..8].copy_from_slice(&(status as u32).to_le_bytes());
+    response[8..12].copy_from_slice(&count.to_le_bytes());
     response[12..].copy_from_slice(&(body.len() as u32).to_le_bytes());
-    write_all(&pipe, &response, deadline)?;
-    write_all(&pipe, &body, deadline)?;
-    Ok(())
+    write_all(pipe, &response, deadline)?;
+    write_all(pipe, body, deadline)
 }
 
 #[cfg(feature = "integration-fixtures")]
@@ -478,6 +553,7 @@ pub(crate) fn serve(replace: bool) -> Result<(), String> {
         snapshots: Mutex::new(VecDeque::new()),
         permissions: permissions::Permissions::new(id),
         modes: Mutex::new(ModeStore::new(id, &root)?),
+        clipboard_bytes: AtomicUsize::new(0),
     });
     diagnostics::event(Level::Info, "broker", "ready", &[]);
     static PIPE_FAILURE: WarningLimit = WarningLimit::new();
@@ -528,4 +604,21 @@ pub(crate) fn serve(replace: bool) -> Result<(), String> {
     }
     diagnostics::event(Level::Info, "broker", "stop_requested", &[]);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_conversion_budget_releases_capacity_after_failure_or_completion() {
+        let budget = AtomicUsize::new(0);
+        let first = ClipboardReservation::acquire(&budget, MAX_BODY).unwrap();
+        let second = ClipboardReservation::acquire(&budget, MAX_BODY).unwrap();
+        assert!(ClipboardReservation::acquire(&budget, 1).is_none());
+        drop(first);
+        assert!(ClipboardReservation::acquire(&budget, MAX_BODY).is_some());
+        drop(second);
+        assert_eq!(budget.load(Ordering::Relaxed), 0);
+    }
 }

@@ -2,7 +2,7 @@
 use super::{
     preview, Command, HomophoneAnchor, HomophoneFrame, HomophoneSelection, Match, Session,
 };
-use crate::dictionary::{allowed_text, InputMode};
+use crate::dictionary::{allowed_text, decode_dictionary_text, InputMode};
 use std::{borrow::Cow, collections::HashSet, sync::Arc};
 
 impl Session {
@@ -13,7 +13,7 @@ impl Session {
     fn remember_homophone_selection(&mut self) {
         let selection = self.matches.get(self.selected).map(|item| match item {
             Match::Local(item) => {
-                HomophoneSelection::Original(Arc::from(self.local_dictionary().original(*item)))
+                HomophoneSelection::Dictionary(self.local_dictionary().source(*item).clone())
             }
             Match::Remote { preview, .. } => HomophoneSelection::RemotePreview(preview.clone()),
             Match::Homophone { original, .. } | Match::Generated { text: original, .. } => {
@@ -26,7 +26,7 @@ impl Session {
         }
     }
 
-    pub(super) fn advance_homophone(&mut self, ch: char) {
+    pub(super) fn advance_homophone(&mut self, ch: char, explicit: bool) -> bool {
         while self.homophone_frames.len() < self.raw.len() {
             self.homophone_frames.push(HomophoneFrame::default());
         }
@@ -38,63 +38,90 @@ impl Session {
         if self.punctuation.is_none() {
             if let Some(previous) = previous {
                 let key = ch.to_ascii_lowercase();
-                // 保留 xz 作倉頡碼，即使 x 已顯示補全候選。
-                if key == 'z'
-                    && (previous.anchor.is_some()
+                let anchor = previous.anchor.as_deref();
+                let start = key == 'z'
+                    && self.matches.get(self.selected).is_some()
+                    && (explicit
+                        || anchor.is_some()
                         || (!self.raw.eq_ignore_ascii_case("x")
                             && self
                                 .raw
                                 .bytes()
-                                .all(|byte| (b'a'..=b'y').contains(&byte.to_ascii_lowercase()))))
+                                .all(|byte| (b'a'..=b'y').contains(&byte.to_ascii_lowercase()))));
+                let next_tone = key == 'x' && anchor.is_some();
+                if (start || next_tone)
+                    && (explicit
+                        || anchor.is_some_and(|anchor| anchor.explicit)
+                        || !self.has_exact_code_after(key))
                 {
-                    // 只有啟動同音搜尋時才需要遠端候選的完整原文。
-                    let source = match (&previous.selection, self.matches.get(self.selected)) {
-                        (Some(HomophoneSelection::Original(text)), _) => Some(text.clone()),
-                        (
-                            Some(HomophoneSelection::RemotePreview(_)),
-                            Some(Match::Remote {
-                                snapshot, index, ..
-                            }),
-                        ) => crate::broker::resolve_original(*snapshot, *index)
-                            .ok()
-                            .map(Arc::from),
-                        _ => None,
-                    };
-                    if let Some(source) = source.filter(|source| {
-                        !source.is_empty()
-                            && source.as_ref() != "「輸入錯誤」"
-                            && source.as_ref() != "「输入错误」"
-                    }) {
-                        let reverse = if let Some(dictionaries) = &self.dictionaries {
-                            dictionaries.cangjie.reverse(&source)
-                        } else {
-                            match self.matches.get(self.selected) {
-                                Some(Match::Remote {
-                                    snapshot, index, ..
-                                }) => crate::broker::reverse_match(*snapshot, *index)
-                                    .unwrap_or_default(),
-                                _ => crate::broker::reverse(&source).unwrap_or_default(),
-                            }
-                        };
-                        let command_start = previous
-                            .anchor
-                            .as_ref()
-                            .map_or(self.raw.len(), |anchor| anchor.command_start);
-                        next.anchor = Some(Arc::new(HomophoneAnchor {
-                            source,
-                            reverse: Arc::from(reverse),
-                            command_start,
-                        }));
-                    }
-                } else if key == 'x' {
-                    if let Some(anchor) = &previous.anchor {
-                        next.anchor = Some(anchor.clone());
+                    if start {
+                        next.anchor = self.new_homophone_anchor(previous, explicit);
+                    } else {
+                        next.anchor = previous.anchor.clone();
                         next.tone_index = previous.tone_index.saturating_add(1);
                     }
                 }
             }
         }
+        if explicit && next.anchor.is_none() {
+            return false;
+        }
         self.homophone_frames.push(next);
+        true
+    }
+
+    fn has_exact_code_after(&self, ch: char) -> bool {
+        let mut code = self.raw.to_ascii_lowercase();
+        code.push(ch);
+        if let Some(dictionaries) = &self.dictionaries {
+            dictionaries.cangjie.has_exact_code(&code, self.limit_chars)
+        } else {
+            crate::broker::has_exact_code(&code, self.limit_chars)
+        }
+    }
+
+    fn new_homophone_anchor(
+        &self,
+        previous: &HomophoneFrame,
+        explicit: bool,
+    ) -> Option<Arc<HomophoneAnchor>> {
+        let item = self.matches.get(self.selected)?;
+        let source = match item {
+            Match::Local(item) => {
+                let dictionary = self.local_dictionary();
+                match dictionary.original(*item) {
+                    Cow::Borrowed(_) => dictionary.source(*item).clone(),
+                    Cow::Owned(text) => Arc::from(text),
+                }
+            }
+            Match::Remote {
+                snapshot, index, ..
+            } => Arc::from(crate::broker::resolve_original(*snapshot, *index).ok()?),
+            Match::Homophone { original, .. } | Match::Generated { text: original, .. } => {
+                original.clone()
+            }
+        };
+        if source.is_empty() || matches!(source.as_ref(), "「輸入錯誤」" | "「输入错误」")
+        {
+            return None;
+        }
+        let reverse = if let Some(dictionaries) = &self.dictionaries {
+            dictionaries.cangjie.reverse(&source)
+        } else {
+            match item {
+                Match::Remote {
+                    snapshot, index, ..
+                } => crate::broker::reverse_match(*snapshot, *index).unwrap_or_default(),
+                _ => crate::broker::reverse(&source).unwrap_or_default(),
+            }
+        };
+        let anchor = previous.anchor.as_deref();
+        Some(Arc::new(HomophoneAnchor {
+            source,
+            reverse: Arc::from(reverse),
+            command_start: anchor.map_or(self.raw.len(), |anchor| anchor.command_start),
+            explicit: explicit || anchor.is_some_and(|anchor| anchor.explicit),
+        }))
     }
 
     pub(super) fn restore_homophone_selection(&mut self) {
@@ -110,6 +137,9 @@ impl Session {
             (Match::Remote { preview, .. }, HomophoneSelection::RemotePreview(previous)) => {
                 preview == previous
             }
+            (Match::Local(item), HomophoneSelection::Dictionary(source)) => {
+                self.local_dictionary().source(*item) == source
+            }
             (Match::Local(item), HomophoneSelection::Original(source)) => {
                 self.local_dictionary().original(*item) == source.as_ref()
             }
@@ -117,6 +147,10 @@ impl Session {
                 Match::Homophone { original, .. } | Match::Generated { text: original, .. },
                 HomophoneSelection::Original(source),
             ) => original == source,
+            (
+                Match::Homophone { original, .. } | Match::Generated { text: original, .. },
+                HomophoneSelection::Dictionary(source),
+            ) => original.as_ref() == decode_dictionary_text(Cow::Borrowed(source)).as_ref(),
             (Match::Remote { preview: value, .. }, HomophoneSelection::Original(source)) => {
                 if let Some(converter) = self.converter() {
                     converter

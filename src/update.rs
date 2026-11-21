@@ -5,8 +5,8 @@ mod files;
 mod jyutping;
 mod ranking;
 mod s2t;
+pub(crate) mod settings;
 
-use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -20,7 +20,7 @@ use crate::public_data;
 use crate::simplify::Converter;
 use crate::win32::hidden_command;
 use files::Failure;
-pub(crate) use files::{publication_reader, register_initial_sources, write_atomic};
+pub(crate) use files::{digest, publication_reader, register_initial_sources, write_atomic};
 
 const OPENCC: &str = "BYVoid/OpenCC";
 const RIME: &str = "rime/rime-cantonese";
@@ -223,14 +223,12 @@ pub(super) fn rebuild_jyutping(csv: &Path, words: &Path, destination: &Path) -> 
     let read = |path: &Path| fs::read_to_string(path).map_err(message);
     let contents = jyutping::build(&read(csv)?, &read(words)?)?;
     // 開發用匯出只接受新路徑。正式更新由資料保護流程發佈。
-    use std::io::Write as _;
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destination)
-        .map_err(message)?
-        .write_all(contents.as_bytes())
-        .map_err(message)
+    crate::project_files::write_staged(
+        destination,
+        contents.as_bytes(),
+        crate::project_files::publish_new,
+    )
+    .map_err(message)
 }
 
 fn cangjie_yaml(source: &str, sha: &str) -> Result<String, String> {
@@ -281,6 +279,7 @@ fn cangjie(update: &Update<'_>) -> Result<String, Failure> {
 
 pub(super) fn stage_cangjie(folder: &Path) -> Result<(), String> {
     let _lock = exclusive(folder)?;
+    files::recover_snapshot(folder)?;
     let download = Download::new(folder)?;
     let source = download.latest(CANGJIE, "master")?;
     let contents = cangjie_yaml(&source.file("cj3.txt")?, &source.sha)?;
@@ -288,9 +287,11 @@ pub(super) fn stage_cangjie(folder: &Path) -> Result<(), String> {
     if !license.starts_with("MIT License") {
         return Err("Cangjie3-Plus 授權檔案與預期不符".into());
     }
-    write_atomic(&folder.join("LICENSE.txt"), license.as_bytes())?;
-    write_atomic(&folder.join(public_data::CANGJIE), contents.as_bytes())?;
-    Ok(())
+    files::replace_snapshot(folder, contents.as_bytes(), license.as_bytes())
+}
+
+pub(crate) fn recover_pending(data: &Path, setting: &Path) -> Result<bool, String> {
+    files::recover(data, setting)
 }
 
 fn status(changed: bool, revision: &str) -> String {
@@ -331,35 +332,34 @@ pub(super) fn run(root: &Path, notify: impl FnOnce(&str)) -> Result<Report, Stri
 
 fn update_enabled_groups(root: &Path, notify: impl FnOnce(&str)) -> Result<Report, String> {
     type Refresh = fn(&Update<'_>) -> Result<String, Failure>;
-    let groups: [(&str, &str, Refresh); 5] = [
-        ("opencc", "繁轉簡", opencc),
-        ("s2t", "簡轉繁詞組", s2t),
-        ("jyutping", "粵拼", jyutping),
-        ("ranking", "常用字及字頻", ranking::update),
-        ("cangjie", "倉頡", cangjie),
+    let groups: [(&str, Refresh); settings::GROUPS.len()] = [
+        ("繁轉簡", opencc),
+        ("簡轉繁詞組", s2t),
+        ("粵拼", jyutping),
+        ("常用字及字頻", ranking::update),
+        ("倉頡", cangjie),
     ];
     let data = crate::project_files::user_data(root)?;
     let setting = data.join("setting");
-    let config = match fs::read_to_string(setting.join("update-policy.txt")) {
-        Ok(config) => config,
+    let _lock = exclusive(&setting)?;
+    if !files::recover(&data, &setting)
+        .map_err(|error| format!("字庫更新已停止，未能完成復原：{error}"))?
+    {
+        return Err("另一個程序正在讀取或復原字庫，請稍後再試".into());
+    }
+    let policy = match settings::read_policy(&setting) {
+        Ok(policy) => policy,
         Err(error)
             if error.kind() == std::io::ErrorKind::NotFound
                 && !crate::project_files::installed(root) =>
         {
-            "opencc\ns2t\njyutping\nranking".into()
+            settings::Policy::default_for(false)
         }
         Err(error) => return Err(message(error)),
     };
-    let active: HashSet<&str> = config.split_ascii_whitespace().collect();
-    if !active
-        .iter()
-        .all(|key| groups.iter().any(|group| group.0 == *key))
-    {
+    if !policy.valid {
         return Err("公用資料更新選項無效".into());
     }
-    let _lock = exclusive(&setting)?;
-    files::recover(&data, &setting)
-        .map_err(|error| format!("字庫更新已停止，未能完成復原：{error}"))?;
     let context = Update {
         data: &data,
         setting: &setting,
@@ -372,11 +372,15 @@ fn update_enabled_groups(root: &Path, notify: impl FnOnce(&str)) -> Result<Repor
     let mut summary = String::new();
     let mut failed = false;
     let mut changed_files = Vec::new();
-    for (key, label, update) in groups {
+    for ((key, (label, update)), enabled) in settings::GROUPS
+        .into_iter()
+        .zip(groups)
+        .zip(policy.selected)
+    {
         let started = Instant::now();
         let mut applied = true;
         let mut recovery_blocked = false;
-        let result = if active.contains(key) {
+        let result = if enabled {
             match update(&context) {
                 Ok(result) => result,
                 Err(Failure::Other(error)) => {
@@ -406,7 +410,7 @@ fn update_enabled_groups(root: &Path, notify: impl FnOnce(&str)) -> Result<Repor
             "update",
             key,
             &[
-                ("enabled", i64::from(active.contains(key))),
+                ("enabled", i64::from(enabled)),
                 ("ok", i64::from(applied)),
                 ("elapsed_ms", diagnostics::millis(started.elapsed())),
             ],
@@ -426,4 +430,58 @@ fn update_enabled_groups(root: &Path, notify: impl FnOnce(&str)) -> Result<Repor
         ));
     }
     Ok(Report { summary, failed })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manually_checks_a_bom_policy_when_the_interval_is_disabled() {
+        let root = crate::tests::fixture_dir("audit-manual-bom");
+        let data = root.join("data");
+        let setting = data.join("setting");
+        fs::create_dir_all(&setting).unwrap();
+        // 缺少字頻重建輸入，更新會在發出任何網絡請求前報告使用者變更。
+        fs::write(data.join(".initialized"), r#"{"format":1,"sha256":{}}"#).unwrap();
+        fs::write(setting.join("update-policy.txt"), "\u{feff}ranking\r\n").unwrap();
+        fs::write(setting.join("update-interval.txt"), "\u{feff}0\r\n").unwrap();
+        let mut notice = None;
+        let report = run(&root, |value| notice = Some(value.to_owned())).unwrap();
+        assert!(report.failed);
+        assert!(notice.unwrap().contains(public_data::CUHK_RANK));
+        assert!(report.summary.contains("常用字及字頻　已取消此組更新"));
+        assert!(report.summary.contains("繁轉簡　已停用更新"));
+        crate::tests::remove_fixture(&root);
+    }
+
+    #[test]
+    fn failed_snapshot_publication_keeps_previous_license() {
+        let folder = crate::tests::fixture_dir("audit-snapshot-failure");
+        let dictionary = folder.join(public_data::CANGJIE);
+        fs::write(folder.join("LICENSE.txt"), b"previous license").unwrap();
+        fs::write(&dictionary, b"previous dictionary").unwrap();
+        let previous = OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&dictionary)
+            .unwrap();
+        assert!(
+            files::replace_snapshot(&folder, b"updated dictionary", b"updated license").is_err()
+        );
+        assert_eq!(
+            fs::read(folder.join("LICENSE.txt")).unwrap(),
+            b"previous license"
+        );
+        assert_eq!(fs::read(&dictionary).unwrap(), b"previous dictionary");
+        drop(previous);
+        files::replace_snapshot(&folder, b"updated dictionary", b"updated license").unwrap();
+        assert_eq!(
+            fs::read(folder.join("LICENSE.txt")).unwrap(),
+            b"updated license"
+        );
+        assert_eq!(fs::read(&dictionary).unwrap(), b"updated dictionary");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+        crate::tests::remove_fixture(&folder);
+    }
 }

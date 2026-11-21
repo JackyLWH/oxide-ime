@@ -383,6 +383,10 @@ impl CandidateWindow {
         self.anchor = None;
     }
 
+    pub(crate) fn relocate(&mut self, anchor: Rect) {
+        self.anchor = Some(anchor);
+    }
+
     pub(crate) fn update(
         &mut self,
         candidates: &[CandidateView],

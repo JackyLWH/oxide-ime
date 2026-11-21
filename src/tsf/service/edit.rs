@@ -7,7 +7,8 @@ use std::sync::{
 };
 use std::time::Instant;
 
-use super::input::{discard_pending_preedit, finish_pending_preedit, is_pending_preedit};
+use super::focus::FocusStamp;
+use super::input::{discard_pending_edit, finish_pending_edit, is_pending_edit};
 use super::{processor_add_ref, processor_release, scintilla, TextService};
 use crate::diagnostics::{self, Level, WarningLimit};
 use crate::engine::Edit;
@@ -25,15 +26,30 @@ struct EditSession {
     service: *mut TextService,
     edit: Edit,
     trace_id: u32,
+    focus: FocusStamp,
+    composition_anchor: bool,
     deferred: bool,
     may_run: bool,
     result: Option<Result<Option<Rect>, HResult>>,
 }
 
-pub(super) enum Preedit {
+pub(super) enum EditResult {
     Applied(Option<Rect>),
-    Retry(u32, Edit),
-    Failed,
+    Retry(DeferredEdit),
+    Rejected,
+    Uncertain,
+}
+
+pub(super) struct DeferredEdit {
+    pub id: u32,
+    pub edit: Edit,
+    pub continuation: Option<CommitContinuation>,
+}
+
+pub(super) enum CommitContinuation {
+    Multiline(String),
+    Scintilla(scintilla::Selection, CString),
+    ConfirmCaret,
 }
 
 struct Attempt {
@@ -58,98 +74,110 @@ pub(super) unsafe fn request_edit(
     context: Raw,
     edit: Edit,
 ) -> Option<Option<Rect>> {
+    match request_session(service, context, edit, FocusStamp::capture(service), false) {
+        EditResult::Applied(anchor) => Some(anchor),
+        _ => None,
+    }
+}
+
+pub(super) unsafe fn request_action(
+    service: *mut TextService,
+    context: Raw,
+    edit: Edit,
+    focus: FocusStamp,
+) -> EditResult {
+    let batch = matches!(edit, Edit::CommitCandidate(_));
     let text = match edit {
-        Edit::Commit(text) => text,
-        Edit::CommitCandidate(text) => {
-            if text.len() >= scintilla::MIN_BATCH_BYTES
-                && replace_in_notepad_plus_plus(service, context, &text)
-            {
-                return Some(None);
-            }
-            text
-        }
-        edit => return request_edit_session(service, context, edit),
+        Edit::Commit(text) | Edit::CommitCandidate(text) => text,
+        edit => return request_session(service, context, edit, focus, true),
     };
-    if text.contains(['\n', '\r'])
+    if (*service).composition.has_prepared_commit() {
+        return continue_commit(service, context, focus, CommitContinuation::Multiline(text));
+    }
+    let scintilla = if batch
+        && text.len() >= scintilla::MIN_BATCH_BYTES
+        && (*service).composition.context() == context
+        && (*service)
+            .composition
+            .original()
+            .is_some_and(|text| text.is_empty())
+    {
+        scintilla::Selection::focused().zip(CString::new(text.as_str()).ok())
+    } else {
+        None
+    };
+    let continuation = if let Some((target, text)) = scintilla {
+        CommitContinuation::Scintilla(target, text)
+    } else if text.contains(['\n', '\r'])
         && !is_notepad_plus_plus()
         && (*service).composition.context() == context
         && !context.is_null()
     {
-        let _context = ffi::ComPtr::retain(context);
-        let focus_epoch = (*service).focus_epoch;
-        // 結束組字後再整段插入。富文字網頁的 DOM 在 IME compositionend 期間
-        // 重新整理多個段落時，可能把換行前的字元移到文字末尾。
-        if request_edit_session(service, context, Edit::PrepareMultiline).is_some() {
-            let same_focus = focus_epoch == (*service).focus_epoch;
-            let committed = if same_focus {
-                request_edit_session(service, context, Edit::InsertMultiline(text))
-            } else {
-                None
-            };
-            if committed.is_some() && focus_epoch == (*service).focus_epoch {
-                let _ = request_edit_session(service, context, Edit::ConfirmMultilineCaret);
-            }
-            let correction = (*service).composition.finish_multiline();
-            if focus_epoch == (*service).focus_epoch {
-                if let (Some(correction), Ok(root)) = (correction, crate::project_files::dll_root())
-                {
-                    correction.apply(&root);
-                }
-            }
-            if committed.is_none() {
-                diagnostics::event(
-                    Level::Warning,
-                    "edit",
-                    "multiline_interrupted",
-                    &[("same_focus", i64::from(same_focus))],
-                );
-            }
-            // 準備階段已離開組字。吸收選字按鍵，避免數字漏入文件。
-            return Some(committed.flatten());
+        // 富文字宿主要在 compositionend 完成後才插入多行，避免重排段落。
+        CommitContinuation::Multiline(text)
+    } else {
+        return request_session(service, context, Edit::Commit(text), focus, true);
+    };
+    match request_session(service, context, Edit::PrepareMultiline, focus, true) {
+        EditResult::Applied(_) => continue_commit(service, context, focus, continuation),
+        EditResult::Retry(mut pending) => {
+            pending.continuation = Some(continuation);
+            EditResult::Retry(pending)
         }
+        result => result,
     }
-    request_edit_session(service, context, Edit::Commit(text))
 }
 
-unsafe fn replace_in_notepad_plus_plus(
+pub(super) unsafe fn continue_commit(
     service: *mut TextService,
     context: Raw,
-    text: &str,
-) -> bool {
-    let composition = &(*service).composition;
-    if composition.context() != context
-        || !composition.original().is_some_and(|text| text.is_empty())
-    {
-        return false;
+    focus: FocusStamp,
+    continuation: CommitContinuation,
+) -> EditResult {
+    if !focus.is_current(service, context) {
+        return EditResult::Rejected;
     }
-    let Some(target) = scintilla::Selection::focused() else {
-        return false;
-    };
-    let Ok(text) = CString::new(text) else {
-        return false;
-    };
-    let focus_epoch = (*service).focus_epoch;
-    let prepared = request_edit_session(service, context, Edit::Cancel).is_some();
-    let same_focus = focus_epoch == (*service).focus_epoch;
-    let same_target = scintilla::Selection::focused() == Some(target);
-    if !prepared && same_focus && same_target && (*service).composition.context() == context {
-        return false; // 原組字仍可使用一般 TSF 提交。
+    match continuation {
+        CommitContinuation::Multiline(text) => {
+            match request_session(service, context, Edit::InsertMultiline(text), focus, true) {
+                EditResult::Applied(_) => confirm_multiline(service, context, focus),
+                EditResult::Retry(mut pending) => {
+                    pending.continuation = Some(CommitContinuation::ConfirmCaret);
+                    EditResult::Retry(pending)
+                }
+                result => result,
+            }
+        }
+        CommitContinuation::Scintilla(target, text) => {
+            if scintilla::Selection::focused() != Some(target)
+                || !focus.is_current(service, context)
+            {
+                return EditResult::Rejected;
+            }
+            if target.replace(&text) {
+                (*service).composition.finish_multiline();
+                EditResult::Applied(None)
+            } else {
+                EditResult::Uncertain
+            }
+        }
+        CommitContinuation::ConfirmCaret => confirm_multiline(service, context, focus),
     }
-    if prepared && same_focus && same_target {
-        target.replace(&text);
-    } else {
-        diagnostics::event(
-            Level::Warning,
-            "edit",
-            "scintilla_interrupted",
-            &[
-                ("prepared", i64::from(prepared)),
-                ("same_focus", i64::from(same_focus)),
-                ("same_target", i64::from(same_target)),
-            ],
-        );
+}
+
+unsafe fn confirm_multiline(
+    service: *mut TextService,
+    context: Raw,
+    focus: FocusStamp,
+) -> EditResult {
+    let _ = request_session(service, context, Edit::ConfirmMultilineCaret, focus, false);
+    let correction = (*service).composition.finish_multiline();
+    if focus.is_current(service, context) {
+        if let (Some(correction), Ok(root)) = (correction, crate::project_files::dll_root()) {
+            correction.apply(&root);
+        }
     }
-    true
+    EditResult::Applied(None)
 }
 
 // Scintilla 可原樣替換組字範圍；單次編輯避免額外的文字更新。
@@ -163,47 +191,58 @@ fn is_notepad_plus_plus() -> bool {
     })
 }
 
-unsafe fn request_edit_session(
+unsafe fn request_session(
     service: *mut TextService,
     context: Raw,
     edit: Edit,
-) -> Option<Option<Rect>> {
+    focus: FocusStamp,
+    retry: bool,
+) -> EditResult {
     if context.is_null() || (*service).client_id == 0 {
-        return None;
-    }
-    let trace_id = EDIT_ID.fetch_add(1, Ordering::Relaxed);
-    submit(service, context, edit, trace_id, false)
-        .invoked?
-        .ok()
-}
-
-pub(super) unsafe fn request_preedit(
-    service: *mut TextService,
-    context: Raw,
-    edit: Edit,
-) -> Preedit {
-    if (*service).client_id == 0 {
-        return Preedit::Failed;
+        return EditResult::Rejected;
     }
     let id = EDIT_ID.fetch_add(1, Ordering::Relaxed);
-    let attempt = submit(service, context, edit, id, false);
+    let attempt = submit(service, context, edit, id, focus, false, false);
     match (attempt.invoked, attempt.retry) {
-        (Some(Ok(anchor)), _) => Preedit::Applied(anchor),
-        (None, Some(edit)) => Preedit::Retry(id, edit),
-        _ => Preedit::Failed,
+        (Some(result), _) => edit_result(result),
+        (None, Some(edit)) if retry => EditResult::Retry(DeferredEdit {
+            id,
+            edit,
+            continuation: None,
+        }),
+        _ => EditResult::Rejected,
     }
 }
 
-pub(super) unsafe fn retry_preedit(
+pub(super) fn edit_result(result: Result<Option<Rect>, HResult>) -> EditResult {
+    match result {
+        Ok(anchor) => EditResult::Applied(anchor),
+        Err(composition::WRITE_UNCERTAIN) => EditResult::Uncertain,
+        Err(_) => EditResult::Rejected,
+    }
+}
+
+pub(super) unsafe fn inspect_anchor(
+    service: *mut TextService,
+    context: Raw,
+    focus: FocusStamp,
+) -> Option<Rect> {
+    let id = EDIT_ID.fetch_add(1, Ordering::Relaxed);
+    submit(service, context, Edit::Inspect, id, focus, false, true)
+        .invoked?
+        .ok()
+        .flatten()
+}
+
+pub(super) unsafe fn retry_edit(
     service: *mut TextService,
     context: Raw,
     edit: Edit,
     trace_id: u32,
+    focus: FocusStamp,
 ) -> bool {
-    let attempt = submit(service, context, edit, trace_id, true);
-    attempt
-        .invoked
-        .map_or(attempt.queued, |result| result.is_ok())
+    let attempt = submit(service, context, edit, trace_id, focus, true, false);
+    attempt.queued || attempt.invoked.is_some()
 }
 
 unsafe fn submit(
@@ -211,7 +250,9 @@ unsafe fn submit(
     context: Raw,
     edit: Edit,
     trace_id: u32,
+    focus: FocusStamp,
     deferred: bool,
+    composition_anchor: bool,
 ) -> Attempt {
     static FAILED_EDIT: WarningLimit = WarningLimit::new();
     let operation = match edit {
@@ -237,6 +278,8 @@ unsafe fn submit(
         service,
         edit,
         trace_id,
+        focus,
+        composition_anchor,
         deferred,
         may_run: true,
         result: None,
@@ -263,9 +306,13 @@ unsafe fn submit(
     (*session).may_run = queued && invoked.is_none();
     let retry = (!deferred
         && invoked.is_none()
-        && matches!((*session).edit, Edit::Preedit(_))
-        && (matches!(hr, ffi::E_UNEXPECTED | ffi::TF_E_SYNCHRONOUS)
-            || matches!(session_hr, ffi::TF_S_ASYNC | ffi::TF_E_SYNCHRONOUS)))
+        && (matches!(
+            hr,
+            ffi::E_UNEXPECTED | ffi::TF_E_SYNCHRONOUS | ffi::TF_E_LOCKED
+        ) || matches!(
+            session_hr,
+            ffi::TF_S_ASYNC | ffi::TF_E_SYNCHRONOUS | ffi::TF_E_LOCKED
+        )))
     .then(|| std::mem::replace(&mut (*session).edit, Edit::None));
     ffi::release(session.cast());
     let ok = hr >= 0 && (queued || invoked.is_some_and(|result| result.is_ok()));
@@ -330,11 +377,11 @@ unsafe extern "system" fn edit_release(this: Raw) -> u32 {
         if (*edit).deferred && (*edit).result.is_none() {
             let service = (*edit).service;
             let id = (*edit).trace_id;
-            if discard_pending_preedit(service, id) {
+            if discard_pending_edit(service, id) {
                 diagnostics::event(
                     Level::Warning,
                     "edit",
-                    "preedit_retry_discarded",
+                    "edit_retry_discarded",
                     &[("edit_id", i64::from(id))],
                 );
             }
@@ -350,33 +397,54 @@ unsafe extern "system" fn do_edit_session(this: Raw, cookie: u32) -> HResult {
     let edit = this as *mut EditSession;
     let service = (*edit).service;
     let id = (*edit).trace_id;
-    if !(*edit).may_run || ((*edit).deferred && !is_pending_preedit(service, id)) {
+    if !(*edit).may_run || ((*edit).deferred && !is_pending_edit(service, id)) {
         return ffi::S_OK;
     }
     (*edit).may_run = false;
+    if (*edit).edit != Edit::CancelExternal && !(*edit).focus.is_current(service, (*edit).context) {
+        if (*edit).deferred {
+            discard_pending_edit(service, id);
+            return ffi::S_OK;
+        }
+        (*edit).result = Some(Err(ffi::E_FAIL));
+        return ffi::E_FAIL;
+    }
     let sink = ptr::addr_of_mut!((*service).composition_sink_vtbl).cast();
-    let result = composition::apply(
-        ptr::addr_of_mut!((*service).composition),
-        (*edit).context,
-        cookie,
-        sink,
-        &(*edit).edit,
-        id,
-    );
+    let state = ptr::addr_of_mut!((*service).composition);
+    let result = if (*edit).composition_anchor {
+        Ok(composition::inspect_anchor(state, (*edit).context, cookie))
+    } else {
+        composition::apply(
+            state,
+            (*edit).context,
+            cookie,
+            sink,
+            &(*edit).edit,
+            id,
+            || {
+                (*edit).edit == Edit::CancelExternal
+                    || (*edit).focus.is_current(service, (*edit).context)
+            },
+        )
+    };
     (*edit).result = Some(result);
     let hr = result.err().unwrap_or(ffi::S_OK);
     if (*edit).deferred {
         diagnostics::event(
             if hr >= 0 { Level::Info } else { Level::Warning },
             "edit",
-            "preedit_retry_complete",
+            "edit_retry_complete",
             &[
                 ("edit_id", i64::from(id)),
                 ("hresult", diagnostics::hresult(hr)),
                 ("anchor", i64::from(matches!(result, Ok(Some(_))))),
             ],
         );
-        finish_pending_preedit(service, (*edit).context, id, result);
+        finish_pending_edit(service, id, edit_result(result));
     }
-    hr
+    if hr == composition::WRITE_UNCERTAIN {
+        ffi::E_FAIL
+    } else {
+        hr
+    }
 }

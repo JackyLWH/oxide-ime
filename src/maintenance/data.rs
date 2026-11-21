@@ -5,12 +5,16 @@ use std::path::Path;
 
 use super::windows;
 use crate::public_data;
+use crate::update::settings::{GROUPS, INTERVAL, POLICY};
 
-pub(super) const GROUPS: [&str; 5] = ["opencc", "s2t", "jyutping", "ranking", "cangjie"];
 pub(super) const DEFAULT_POLICY: &str = "opencc,s2t,jyutping,ranking,cangjie";
-pub(super) const POLICY: &str = "update-policy.txt";
-pub(super) const INTERVAL: &str = "update-interval.txt";
 pub(super) const REPORT: &str = "last-update.txt";
+const GUIDE: &[u8] = include_bytes!("../../docs/installation.md");
+
+pub(super) fn refresh_guide(docs: &Path) -> Result<(), String> {
+    fs::create_dir_all(docs).map_err(error)?;
+    crate::update::write_atomic(&docs.join("安裝及使用.md"), GUIDE)
+}
 
 pub(super) fn initialise(
     data: &Path,
@@ -36,17 +40,11 @@ fn initialise_at(
     templates: Option<&Path>,
     policy: &str,
 ) -> Result<Vec<String>, String> {
-    const GUIDE: &[u8] = include_bytes!("../../docs/installation.md");
     let Some(_lock) = windows::Lock::acquire_for("InitializeData", 5_000)? else {
         return Err("另一個維護程序正在初始化使用者資料".into());
     };
     if data.join(".initialized").is_file() {
-        let notices = crate::update::register_initial_sources(data, templates, false, write_new)?;
-        if templates.is_some() {
-            fs::create_dir_all(docs).map_err(error)?;
-            crate::update::write_atomic(&docs.join("安裝及使用.md"), GUIDE)?;
-        }
-        return Ok(notices);
+        return crate::update::register_initial_sources(data, templates, false, write_new);
     }
     let mut notices = Vec::new();
     let dictionaries = data.join("dictionaries");

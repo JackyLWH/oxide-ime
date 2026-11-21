@@ -1,8 +1,9 @@
 //! 已安裝的 DLL、字庫服務及資料目錄共用的路徑規則。
-use crate::win32::{registry, wide};
+use crate::win32::{registry, wide, wide_os};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
@@ -11,7 +12,13 @@ use std::{
     fs,
     io::{self, Read, Write},
 };
-use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
+use windows_sys::Win32::Foundation::GENERIC_READ;
+use windows_sys::Win32::Storage::FileSystem::{
+    FileIdInfo, FileRenameInfo, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
+    MoveFileExW, SetFileInformationByHandle, DELETE, FILE_ATTRIBUTE_READONLY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_RENAME_INFO,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, MOVEFILE_WRITE_THROUGH,
+};
 
 use crate::tsf::ffi::{self, Guid, HResult, Raw};
 use crate::tsf::MODULE;
@@ -100,6 +107,12 @@ const PROGRAM_FILES_X64: Guid = Guid::new(
     0x444b,
     [0x89, 0x57, 0xa3, 0x77, 0x3f, 0x02, 0x20, 0x0e],
 );
+const PROGRAM_DATA: Guid = Guid::new(
+    0x62ab5d82,
+    0xfdc1,
+    0x4dc3,
+    [0xa9, 0xdd, 0x07, 0x0d, 0x1d, 0x49, 0x5d, 0x97],
+);
 
 #[link(name = "shell32")]
 extern "system" {
@@ -122,6 +135,10 @@ pub(crate) fn user_root() -> Result<PathBuf, String> {
 
 pub(crate) fn install_root() -> Result<PathBuf, String> {
     known_folder(&PROGRAM_FILES_X64).map(|folder| folder.join("OxideIME"))
+}
+
+pub(crate) fn program_data() -> Result<PathBuf, String> {
+    known_folder(&PROGRAM_DATA)
 }
 
 fn known_folder(folder: &Guid) -> Result<PathBuf, String> {
@@ -186,6 +203,10 @@ pub(crate) fn read_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
         .read(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
         .open(path)?;
+    read_bounded_file(&file, limit)
+}
+
+pub(crate) fn read_bounded_file(file: &fs::File, limit: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
@@ -250,6 +271,102 @@ pub(crate) fn replace_file(destination: &Path, contents: &[u8]) -> io::Result<()
     })
 }
 
+pub(crate) fn publish_new(stage: &Path, destination: &Path) -> io::Result<()> {
+    let source = wide_os(stage.as_os_str());
+    let target = wide_os(destination.as_os_str());
+    if unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), MOVEFILE_WRITE_THROUGH) } != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+// 以同一個句柄核對和移動檔案。核對時拒絕他人寫入、刪除或重新命名。
+pub(crate) fn open_for_move(path: &Path) -> io::Result<fs::File> {
+    let file = fs::OpenOptions::new()
+        .access_mode(GENERIC_READ | DELETE)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "非一般檔案"));
+    }
+    if metadata.file_attributes() & FILE_ATTRIBUTE_READONLY != 0 {
+        return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+    }
+    Ok(file)
+}
+
+pub(crate) fn move_open_file(file: &fs::File, destination: &Path) -> io::Result<()> {
+    use std::mem::{offset_of, size_of};
+
+    let destination = std::path::absolute(destination)?;
+    let name = wide_os(destination.as_os_str());
+    let name_offset = offset_of!(FILE_RENAME_INFO, FileName);
+    let size = size_of::<FILE_RENAME_INFO>() + name.len() * size_of::<u16>();
+    let mut info = vec![0usize; size.div_ceil(size_of::<usize>())];
+    let buffer = info.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    // 緩衝區使用 FILE_RENAME_INFO 所需對齊，並含完整寬字元名稱。
+    // 全零旗標表示目的地若已有檔案就拒絕移動。
+    let renamed = unsafe {
+        (*buffer).FileNameLength = ((name.len() - 1) * size_of::<u16>()) as u32;
+        let target = buffer.cast::<u8>().add(name_offset).cast::<u16>();
+        std::ptr::copy_nonoverlapping(name.as_ptr(), target, name.len());
+        SetFileInformationByHandle(
+            file.as_raw_handle().cast(),
+            FileRenameInfo,
+            buffer.cast(),
+            size as u32,
+        )
+    };
+    if renamed != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+pub(crate) fn file_identity(file: &fs::File) -> io::Result<(u64, [u8; 16])> {
+    let mut info = FILE_ID_INFO::default();
+    let found = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle().cast(),
+            FileIdInfo,
+            std::ptr::from_mut(&mut info).cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if found != 0 {
+        Ok((info.VolumeSerialNumber, info.FileId.Identifier))
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+pub(crate) fn rename_stable_identity(file: &fs::File) -> Option<(u64, [u8; 16])> {
+    let mut name = [0u16; 32];
+    let found = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle().cast(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    };
+    let name = String::from_utf16_lossy(name.split(|unit| *unit == 0).next()?);
+    if found != 0 && matches!(name.as_str(), "NTFS" | "ReFS") {
+        file_identity(file).ok()
+    } else {
+        // FAT 的檔案識別碼可能隨改名而改變，這類磁碟以內容校驗。
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,6 +397,21 @@ mod tests {
             }
         });
         assert_eq!(fs::read_dir(&root).unwrap().count(), 5);
+        crate::tests::remove_fixture(&root);
+    }
+
+    #[test]
+    fn new_output_publication_never_overwrites_existing_contents() {
+        let root = crate::tests::fixture_dir("staged-new-output");
+        let output = root.join("output");
+        fs::write(&output, b"existing").unwrap();
+        assert!(write_staged(&output, b"new", publish_new).is_err());
+        assert_eq!(fs::read(&output).unwrap(), b"existing");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+
+        let other = root.join("new");
+        write_staged(&other, b"ready", publish_new).unwrap();
+        assert_eq!(fs::read(other).unwrap(), b"ready");
         crate::tests::remove_fixture(&root);
     }
 }

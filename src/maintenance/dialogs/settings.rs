@@ -11,10 +11,11 @@ use windows_sys::Win32::UI::{
     Controls::*, Input::KeyboardAndMouse::EnableWindow, WindowsAndMessaging::*,
 };
 
-use super::{data, picker, windows};
+use super::{picker, windows};
 use crate::maintenance::session::programs::{
     self, Rule, DEFAULT_DELAY_MS, MAX_DELAY_MS, MAX_RULES, RULES_FILE,
 };
+use crate::update::settings::{self, GROUPS, INTERVAL as INTERVAL_FILE, PERIODS, POLICY};
 use crate::win32::{wide, wide_os};
 
 const UPDATES: u16 = 101;
@@ -27,23 +28,14 @@ const REMOVE: i32 = 122;
 const DELAY: i32 = 123;
 const SPIN: i32 = 124;
 
-const GROUPS: [&str; 5] = ["opencc", "s2t", "jyutping", "ranking", "cangjie"];
-const PERIODS: [(&str, &str); 5] = [
-    ("7", "每 7 天"),
-    ("1", "每天"),
-    ("14", "每 14 天"),
-    ("30", "每 30 天"),
-    ("0", "只手動檢查"),
-];
+const PERIOD_LABELS: [&str; PERIODS.len()] =
+    ["每 7 天", "每天", "每 14 天", "每 30 天", "只手動檢查"];
 
 pub(super) fn selected_updates(setting: &Path, installed: bool) -> Result<[bool; 5], String> {
-    match fs::read_to_string(setting.join(data::POLICY)) {
-        Ok(value) => {
-            let value = value.trim_start_matches('\u{feff}');
-            Ok(GROUPS.map(|group| value.split_ascii_whitespace().any(|key| key == group)))
-        }
+    match settings::read_policy(setting) {
+        Ok(policy) => Ok(policy.selected),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            Ok([true, true, true, true, installed])
+            Ok(settings::Policy::default_for(installed).selected)
         }
         Err(error) => Err(format!("無法讀取定期更新設定（{error}）")),
     }
@@ -54,16 +46,16 @@ fn save(path: &Path, value: &[u8]) -> Result<(), String> {
         .map_err(|error| format!("無法儲存 {}（{error}）", path.display()))
 }
 
-fn save_updates(setting: &Path, selected: &[&str], period: &str) -> Result<(), String> {
+fn save_updates(setting: &Path, selected: &[&str], period: u64) -> Result<(), String> {
     fs::create_dir_all(setting).map_err(|error| error.to_string())?;
-    let interval = setting.join(data::INTERVAL);
+    let interval = setting.join(INTERVAL_FILE);
     let previous = match fs::read(&interval) {
         Ok(bytes) => Some(bytes),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.to_string()),
     };
     save(&interval, format!("{period}\n").as_bytes())?;
-    if let Err(error) = save(&setting.join(data::POLICY), selected.join("\n").as_bytes()) {
+    if let Err(error) = save(&setting.join(POLICY), selected.join("\n").as_bytes()) {
         let restored = if let Some(previous) = previous {
             save(&interval, &previous)
         } else {
@@ -82,16 +74,9 @@ pub(super) fn updates(setting: &Path, installed: bool) -> Result<(), String> {
         return Ok(());
     };
     let selected = selected_updates(setting, installed)?;
-    let stored = match fs::read_to_string(setting.join(data::INTERVAL)) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(format!("無法讀取更新週期（{error}）")),
-    };
-    let stored = stored.trim_start_matches('\u{feff}').trim();
-    let period = PERIODS
-        .iter()
-        .position(|(key, _)| *key == stored)
-        .unwrap_or(0);
+    let stored =
+        settings::read_interval(setting).map_err(|error| format!("無法讀取更新週期（{error}）"))?;
+    let period = PERIODS.iter().position(|days| *days == stored).unwrap_or(0);
     show(UPDATES, |window, message, wparam, _| {
         match (message, command(wparam)) {
             (WM_INITDIALOG, _) => {
@@ -100,7 +85,7 @@ pub(super) fn updates(setting: &Path, installed: bool) -> Result<(), String> {
                         CheckDlgButton(window, FIRST_GROUP + index as i32, u32::from(enabled));
                     }
                 }
-                for (_, label) in PERIODS {
+                for label in PERIOD_LABELS {
                     send(
                         window,
                         INTERVAL,
@@ -123,7 +108,7 @@ pub(super) fn updates(setting: &Path, installed: bool) -> Result<(), String> {
                     })
                     .collect();
                 let period = send(window, INTERVAL, CB_GETCURSEL, 0, 0);
-                let &(period, _) = PERIODS.get(period as usize).ok_or("請選擇更新週期")?;
+                let &period = PERIODS.get(period as usize).ok_or("請選擇更新週期")?;
                 save_updates(setting, &choices, period)?;
                 accept(window)
             }
@@ -640,21 +625,21 @@ mod tests {
     #[test]
     fn failed_policy_write_restores_the_old_interval() {
         let setting = crate::tests::fixture_dir("update-settings");
-        fs::create_dir(setting.join(data::POLICY)).unwrap();
-        fs::write(setting.join(data::INTERVAL), "7\n").unwrap();
-        assert!(save_updates(&setting, &["s2t"], "14").is_err());
+        fs::create_dir(setting.join(POLICY)).unwrap();
+        fs::write(setting.join(INTERVAL_FILE), "7\n").unwrap();
+        assert!(save_updates(&setting, &["s2t"], 14).is_err());
         assert_eq!(
-            fs::read_to_string(setting.join(data::INTERVAL)).unwrap(),
+            fs::read_to_string(setting.join(INTERVAL_FILE)).unwrap(),
             "7\n"
         );
-        fs::remove_dir(setting.join(data::POLICY)).unwrap();
-        save_updates(&setting, &["s2t"], "0").unwrap();
+        fs::remove_dir(setting.join(POLICY)).unwrap();
+        save_updates(&setting, &["s2t"], 0).unwrap();
         assert_eq!(
             selected_updates(&setting, true).unwrap(),
             [false, true, false, false, false]
         );
         assert_eq!(
-            fs::read_to_string(setting.join(data::INTERVAL)).unwrap(),
+            fs::read_to_string(setting.join(INTERVAL_FILE)).unwrap(),
             "0\n"
         );
         crate::tests::remove_fixture(&setting);

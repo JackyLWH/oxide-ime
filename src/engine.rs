@@ -45,6 +45,7 @@ pub(crate) enum Key {
     ToggleMode,
     ToggleSimplification,
     ToggleOption(Switch),
+    SearchHomophones,
     Letter(char),
     Numpad(char),
     Symbol(char),
@@ -53,6 +54,7 @@ pub(crate) enum Key {
     Enter,
     Space,
     Select(usize),
+    SelectCandidate(usize),
     Previous,
     Next,
     Block,
@@ -133,10 +135,12 @@ struct HomophoneAnchor {
     source: Arc<str>,
     reverse: Arc<str>,
     command_start: usize,
+    explicit: bool,
 }
 
 #[derive(Clone)]
 enum HomophoneSelection {
+    Dictionary(Arc<str>),
     Original(Arc<str>),
     RemotePreview(Arc<str>),
 }
@@ -277,7 +281,8 @@ impl Session {
             && (self.reverse_exact.is_some()
                 || self.homophone_anchor().is_some()
                 || matches!(key, Key::ToggleJyutping)
-                || (self.input_mode == InputMode::Cangjie && matches!(key, Key::Letter('z' | 'Z'))))
+                || (self.input_mode == InputMode::Cangjie
+                    && matches!(key, Key::SearchHomophones | Key::Letter('z' | 'Z'))))
     }
 
     pub(crate) fn set_fuzzy(&mut self, fuzzy: Arc<crate::homophone::Fuzzy>) {
@@ -357,7 +362,48 @@ impl Session {
         if index == 0 && self.shows_lookup_message() {
             return Some(self.lookup_message().to_owned());
         }
+        if let Some(strokes) = &self.remote_strokes {
+            return strokes.ui_preview(index);
+        }
         self.candidate_text(index)
+    }
+
+    pub(crate) fn prepare_ui_candidates(&self) {
+        if !self.menu_open {
+            if let Some(strokes) = &self.remote_strokes {
+                strokes.prepare_ui();
+            }
+        }
+    }
+
+    pub(crate) fn same_ui_strings(&self, other: &Self) -> bool {
+        if self.menu_open != other.menu_open {
+            return false;
+        }
+        if self.menu_open {
+            return SWITCHES
+                .iter()
+                .all(|&switch| self.switch_labels(switch) == other.switch_labels(switch));
+        }
+        let message = |session: &Self| {
+            session
+                .shows_lookup_message()
+                .then(|| session.lookup_message())
+        };
+        if self.shows_lookup_message() || other.shows_lookup_message() {
+            return message(self) == message(other);
+        }
+        if let (Some(left), Some(right)) = (&self.remote_strokes, &other.remote_strokes) {
+            return Arc::ptr_eq(left, right);
+        }
+        self.remote_strokes.is_none()
+            && other.remote_strokes.is_none()
+            && self.punctuation_candidates().map(|p| p.choices)
+                == other.punctuation_candidates().map(|p| p.choices)
+            && Arc::ptr_eq(&self.matches, &other.matches)
+            && self.simplification == other.simplification
+            && (!self.simplification || Arc::ptr_eq(&self.converter, &other.converter))
+            && self.input_mode == other.input_mode
     }
 
     pub(crate) fn ui_set_selection(&mut self, index: usize) -> Option<Edit> {
@@ -539,20 +585,15 @@ impl Session {
             Key::Numpad(ch) if !self.stroke_input() || stroke_key(ch).is_none() => {
                 Outcome::handled(Edit::None)
             }
-            Key::Letter(ch) | Key::Numpad(ch) => {
-                if self.ascii_mode {
-                    return self.insert_symbol(ch);
-                }
-                if self.raw.len() >= crate::dictionary::MAX_CODE_LEN {
-                    return Outcome::handled(Edit::None);
-                }
-                if self.reverse_exact.is_none() && self.input_mode == InputMode::Cangjie {
-                    self.advance_homophone(ch);
-                }
-                self.raw.push(ch);
-                self.refresh();
-                Outcome::handled(Edit::Preedit(self.preedit()))
+            Key::Letter(ch) | Key::Numpad(ch) => self.append_key(ch, false),
+            Key::SearchHomophones
+                if self.reverse_exact.is_none()
+                    && self.input_mode == InputMode::Cangjie
+                    && self.punctuation.is_none() =>
+            {
+                self.append_key('z', true)
             }
+            Key::SearchHomophones => Outcome::handled(Edit::None),
             Key::Backspace => {
                 if self.raw.is_empty() {
                     return self.cancel_composition();
@@ -600,6 +641,8 @@ impl Session {
                     Outcome::handled(Edit::None)
                 }
             }
+            Key::SelectCandidate(index) if index < self.current_count() => self.commit_index(index),
+            Key::SelectCandidate(_) => Outcome::handled(Edit::None),
             Key::Previous => {
                 self.set_current_selection(self.current_selection().saturating_sub(1));
                 self.selection_changed()
@@ -619,6 +662,24 @@ impl Session {
             }
             Key::Block => Outcome::handled(Edit::None),
         }
+    }
+
+    fn append_key(&mut self, ch: char, explicit_homophone: bool) -> Outcome {
+        if self.ascii_mode {
+            return self.insert_symbol(ch);
+        }
+        if self.raw.len() >= crate::dictionary::MAX_CODE_LEN {
+            return Outcome::handled(Edit::None);
+        }
+        if self.reverse_exact.is_none()
+            && self.input_mode == InputMode::Cangjie
+            && !self.advance_homophone(ch, explicit_homophone)
+        {
+            return Outcome::handled(Edit::None);
+        }
+        self.raw.push(ch);
+        self.refresh();
+        Outcome::handled(Edit::Preedit(self.preedit()))
     }
 
     fn toggle_ascii(&mut self) -> Outcome {
@@ -716,11 +777,7 @@ impl Session {
     fn refresh_remote_selection(&mut self) -> Outcome {
         // 服務重啟或快照淘汰後重新查碼。由使用者確認新版排序再選一次。
         self.refresh();
-        Outcome::handled(if self.lookup_failed {
-            Edit::None
-        } else {
-            Edit::CandidatesRefreshed
-        })
+        Outcome::handled(Edit::CandidatesRefreshed)
     }
 
     fn lookup_message(&self) -> &'static str {

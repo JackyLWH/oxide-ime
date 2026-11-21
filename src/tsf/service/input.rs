@@ -4,13 +4,14 @@ use std::ptr;
 use std::time::{Duration, Instant};
 
 use super::super::{
-    ffi::{ComPtr, HResult, Raw, Rect},
+    ffi::{ComPtr, Raw, Rect},
     language_bar::mode_label,
     ui_element::CandidateUi,
 };
 use super::{
     dictionaries,
-    edit::{self, request_edit},
+    edit::{self, request_edit, CommitContinuation, EditResult},
+    focus::{is_current_context, same_object, FocusStamp},
     keys::{modifiers, shift_key, translate_key},
     mouse::{install_mouse_hook, remove_mouse_hook},
     presentation::{show_mode_toast, update_window},
@@ -20,7 +21,6 @@ use crate::broker::{self, ModeAction};
 use crate::diagnostics::{self, Level};
 use crate::dictionary::InputMode;
 use crate::engine::{Edit, Key, Session};
-use crate::win32::{GetFocus, GetForegroundWindow};
 
 pub(super) const DISMISS_MENU: usize = 1;
 pub(super) const CANDIDATES_REFRESHED: &str = "候選已更新，請再選一次";
@@ -33,21 +33,42 @@ const MODE_RETRY: Duration = Duration::from_millis(150);
 pub(super) struct DeferredInput {
     id: u32,
     context: ComPtr,
-    focus_epoch: u32,
-    focus_window: Raw,
-    foreground: Raw,
-    transition: Option<(Key, Session, KeyState)>,
-    keys: VecDeque<Key>,
+    focus: FocusStamp,
+    waiting: Option<Transition>,
+    ready: VecDeque<Transition>,
 }
 
 impl DeferredInput {
+    unsafe fn new(context: Raw, focus: FocusStamp) -> Self {
+        Self {
+            id: 0,
+            context: ComPtr::retain(context),
+            focus,
+            waiting: None,
+            ready: VecDeque::new(),
+        }
+    }
+
     unsafe fn has_focus(&self, service: *const TextService) -> bool {
-        self.focus_epoch == (*service).focus_epoch
-            && self.focus_window == GetFocus()
-            && self.foreground == GetForegroundWindow()
+        self.focus.is_current(service, self.context.as_raw())
     }
 }
 
+struct Transition {
+    key: Key,
+    next: Session,
+    previous: KeyState,
+    work: Option<Work>,
+    refreshed: bool,
+    commits_candidate: bool,
+}
+
+enum Work {
+    Edit(Edit),
+    Commit(CommitContinuation),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct KeyState {
     ascii: bool,
     simplified: bool,
@@ -58,19 +79,73 @@ struct KeyState {
     composing: bool,
 }
 
+impl KeyState {
+    fn of(session: &Session) -> Self {
+        Self {
+            ascii: session.ascii_mode,
+            simplified: session.simplification,
+            startup: session.startup_ascii,
+            input_mode: session.input_mode,
+            menu: session.menu_open,
+            reverse: session.reverse_exact(),
+            composing: session.is_composing(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum KeyResult {
+    Pass,
+    Applied,
+    Queued,
+    Refreshed,
+    Interrupted,
+}
+
+impl KeyResult {
+    pub(super) fn eaten(self) -> bool {
+        self != Self::Pass
+    }
+
+    pub(super) fn ui_accepted(self) -> bool {
+        matches!(self, Self::Applied | Self::Queued)
+    }
+}
+
+struct DispatchGuard {
+    service: *mut TextService,
+    previous: bool,
+}
+
+impl DispatchGuard {
+    unsafe fn enter(service: *mut TextService) -> Self {
+        let previous = std::mem::replace(&mut (*service).dispatching, true);
+        Self { service, previous }
+    }
+}
+
+impl Drop for DispatchGuard {
+    fn drop(&mut self) {
+        unsafe { (*self.service).dispatching = self.previous }
+    }
+}
+
 pub(super) unsafe fn cancel_pending(service: *mut TextService) -> bool {
     let had_deferred = (*service).deferred.take().is_some();
+    let had_prepared = (*service).composition.has_prepared_commit();
     let context = (*service).composition.context();
     if (*service).composition.is_active()
         && request_edit(service, context, Edit::CancelExternal).is_none()
     {
         return false;
     }
+    (*service).composition.finish_multiline();
     let had_menu = (*service).session.as_mut().is_some_and(|session| {
         session.reset_preedit();
         session.close_menu()
     });
-    if !context.is_null() || had_menu || had_deferred {
+    if !context.is_null() || had_menu || had_deferred || had_prepared {
+        super::layout::stop(service);
         remove_mouse_hook(service);
         CandidateUi::end(ptr::addr_of_mut!((*service).candidate_ui));
         (*service).window.reset();
@@ -93,46 +168,76 @@ pub(super) unsafe fn cancel_from_click(service: *mut TextService) {
     }
 }
 
-pub(super) unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> bool {
-    // 滑鼠選字或 TSF UI 回呼提供的 context 也必須跨過候選與組字結束。
+pub(super) unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> KeyResult {
+    if (*service).dispatching || (*service).client_id == 0 {
+        return KeyResult::Pass;
+    }
+    let _dispatch = DispatchGuard::enter(service);
+    // 候選和組字可在宿主回呼期間結束；持有本次動作使用的 context。
     let _context = (!context.is_null()).then(|| ComPtr::retain(context));
-    while let Some(pending) = (*service).deferred.as_mut() {
-        if pending.context.as_raw() != context || !pending.has_focus(service) {
-            (*service).deferred.take();
-            break;
-        } else if pending.transition.is_some() {
-            // 組字寫入排隊時，保留同一文件後續的選字或按鍵順序。
-            if pending.keys.len() < MAX_DEFERRED_KEYS {
-                pending.keys.push_back(key);
-                return true;
-            }
-            let pending = (*service).deferred.take().expect("組字尚在等候");
-            notice_preedit_cancelled(service, &pending);
-            diagnostics::event(Level::Warning, "edit", "preedit_queue_full", &[]);
-            return true;
-        } else {
-            let id = pending.id;
-            replay_keys(service, id);
+    let focus = FocusStamp::capture(service);
+    if !context.is_null() && !focus.is_current(service, context) {
+        return KeyResult::Pass;
+    }
+    let mut pending = (*service).deferred.take().filter(|pending| {
+        same_object(pending.context.as_raw(), context) && pending.has_focus(service)
+    });
+    if let Some(queued) = pending.as_ref() {
+        if queued.ready.len() >= MAX_DEFERRED_KEYS {
+            notice_input_cancelled(service, queued);
+            diagnostics::event(Level::Warning, "edit", "input_queue_full", &[]);
+            return KeyResult::Interrupted;
+        }
+    } else {
+        let active = (*service).composition.context();
+        let ui_context = CandidateUi::context(ptr::addr_of!((*service).candidate_ui));
+        let stale_composition = !active.is_null()
+            && (!same_object(active, context)
+                || (*service)
+                    .session
+                    .as_ref()
+                    .is_none_or(|session| !session.is_composing()));
+        let stale_ui = !ui_context.is_null() && !same_object(ui_context, context);
+        if !context.is_null() && (stale_composition || stale_ui) && !cancel_pending(service) {
+            return KeyResult::Pass;
+        }
+        if key == Key::ToggleMode {
+            synchronize_modes(service);
         }
     }
-    if !context.is_null()
-        && (*service).composition.is_active()
-        && (*service).composition.context() != context
-        && !cancel_pending(service)
-    {
-        return false;
-    }
-    if key == Key::ToggleMode {
-        synchronize_modes(service);
-    }
-    let Some(mut next) = (*service).session.clone() else {
-        return false;
+    let source = pending
+        .as_ref()
+        .and_then(projected_session)
+        .or((*service).session.as_ref());
+    let Some(transition) = source.and_then(|source| prepare_key(source, key)) else {
+        (*service).deferred = pending;
+        return KeyResult::Pass;
     };
+    if let Some(mut queued) = pending.take() {
+        queued.ready.push_back(transition);
+        (*service).deferred = Some(queued);
+        process_ready(service);
+        KeyResult::Queued
+    } else if context.is_null() {
+        if matches!(transition.work, Some(Work::Edit(Edit::None))) {
+            finish_transition(service, context, focus, transition, None, false);
+            KeyResult::Applied
+        } else {
+            KeyResult::Pass
+        }
+    } else {
+        run_transition(service, DeferredInput::new(context, focus), transition)
+    }
+}
+
+fn prepare_key(source: &Session, key: Key) -> Option<Transition> {
+    let mut next = source.clone();
     if !next.is_composing() {
         next.refresh_converter();
     }
-    // 選字時先提交使用者已看見的候選；下一次輸入再採用新版字庫。
-    if !next.is_composing() || !matches!(key, Key::Select(_) | Key::Space) {
+    // 選字使用已顯示的快照，新組字再採用新版字庫。
+    if !next.is_composing() || !matches!(key, Key::Select(_) | Key::SelectCandidate(_) | Key::Space)
+    {
         if let Ok(Some(updated)) = dictionaries(next.input_mode) {
             next.update_dictionaries(updated);
         }
@@ -143,76 +248,218 @@ pub(super) unsafe fn perform_key(service: *mut TextService, context: Raw, key: K
             next.set_fuzzy(store.fuzzy());
         }
     }
-    let previous = KeyState {
-        reverse: next.reverse_exact(),
-        ascii: next.ascii_mode,
-        simplified: next.simplification,
-        startup: next.startup_ascii,
-        input_mode: next.input_mode,
-        menu: next.menu_open,
-        composing: (*service).composition.is_active(),
-    };
+    let previous = KeyState::of(&next);
     let outcome = next.handle(key);
-    if !outcome.handled {
+    outcome.handled.then(|| Transition {
+        key,
+        next,
+        previous,
+        refreshed: outcome.edit == Edit::CandidatesRefreshed,
+        commits_candidate: previous.composing
+            && matches!(outcome.edit, Edit::Commit(_) | Edit::CommitCandidate(_)),
+        work: Some(Work::Edit(outcome.edit)),
+    })
+}
+
+pub(super) unsafe fn perform_ui_selection(
+    service: *mut TextService,
+    context: Raw,
+    index: usize,
+) -> bool {
+    if (*service).dispatching || (*service).deferred.is_some() || context.is_null() {
         return false;
     }
-    let refreshed = outcome.edit == Edit::CandidatesRefreshed;
-    let anchor = match outcome.edit {
-        Edit::None if next.menu_open && !context.is_null() => {
-            request_edit(service, context, Edit::Inspect).flatten()
+    let _dispatch = DispatchGuard::enter(service);
+    let pending = DeferredInput::new(context, FocusStamp::capture(service));
+    if !pending.has_focus(service) {
+        return false;
+    }
+    let Some(mut next) = (*service).session.clone() else {
+        return false;
+    };
+    let previous = KeyState::of(&next);
+    let Some(edit) = next.ui_set_selection(index) else {
+        return false;
+    };
+    let transition = Transition {
+        key: Key::SelectCandidate(index),
+        next,
+        previous,
+        refreshed: edit == Edit::CandidatesRefreshed,
+        commits_candidate: false,
+        work: Some(Work::Edit(edit)),
+    };
+    // SetSelection 要同步回報結果。暫時取不到鎖時，由宿主重新選取，
+    // 避免使用先前索引的 Finalize 先於這次選取。
+    run_transition_with_retry(service, pending, transition, false).ui_accepted()
+}
+
+unsafe fn run_transition(
+    service: *mut TextService,
+    pending: DeferredInput,
+    transition: Transition,
+) -> KeyResult {
+    run_transition_with_retry(service, pending, transition, true)
+}
+
+unsafe fn run_transition_with_retry(
+    service: *mut TextService,
+    mut pending: DeferredInput,
+    mut transition: Transition,
+    retry: bool,
+) -> KeyResult {
+    let context = pending.context.as_raw();
+    if !pending.has_focus(service) {
+        return KeyResult::Pass;
+    }
+    let result = match transition.work.take().expect("等候的動作尚未執行") {
+        Work::Edit(Edit::None) if transition.next.menu_open && !transition.previous.menu => {
+            EditResult::Applied(request_edit(service, context, Edit::Inspect).flatten())
         }
-        Edit::None | Edit::CandidatesRefreshed => None,
-        _ if context.is_null() => return false,
-        preedit @ Edit::Preedit(_) => {
-            let focus_epoch = (*service).focus_epoch;
-            let focus_window = GetFocus();
-            let foreground = GetForegroundWindow();
-            match edit::request_preedit(service, context, preedit) {
-                edit::Preedit::Applied(anchor) => anchor,
-                edit::Preedit::Retry(id, preedit)
-                    if (*service).focus_epoch == focus_epoch
-                        && GetFocus() == focus_window
-                        && GetForegroundWindow() == foreground =>
-                {
-                    (*service).deferred = Some(DeferredInput {
-                        id,
-                        context: ComPtr::retain(context),
-                        focus_epoch,
-                        focus_window,
-                        foreground,
-                        transition: Some((key, next, previous)),
-                        keys: VecDeque::new(),
-                    });
-                    let accepted = edit::retry_preedit(service, context, preedit, id);
-                    update_mouse_watch(service);
-                    return accepted;
-                }
-                _ => return false,
-            }
-        }
-        edit => {
-            let Some(anchor) = request_edit(service, context, edit) else {
-                return false;
-            };
-            anchor
+        Work::Edit(Edit::None | Edit::CandidatesRefreshed) => EditResult::Applied(None),
+        Work::Edit(edit) => edit::request_action(service, context, edit, pending.focus),
+        Work::Commit(continuation) => {
+            edit::continue_commit(service, context, pending.focus, continuation)
         }
     };
-    complete_key(service, context, key, next, previous, anchor, true);
-    if refreshed {
+    if !pending.has_focus(service) {
+        return if transition.commits_candidate
+            || matches!(result, EditResult::Applied(_) | EditResult::Uncertain)
+        {
+            KeyResult::Interrupted
+        } else {
+            KeyResult::Pass
+        };
+    }
+    if let EditResult::Retry(work) = result {
+        if !retry {
+            return KeyResult::Pass;
+        }
+        let focus = pending.focus;
+        let commits_candidate = transition.commits_candidate;
+        pending.id = work.id;
+        transition.work = work.continuation.map(Work::Commit);
+        pending.waiting = Some(transition);
+        (*service).deferred = Some(pending);
+        let accepted = edit::retry_edit(service, context, work.edit, work.id, focus);
+        update_mouse_watch(service);
+        return if accepted {
+            KeyResult::Queued
+        } else if commits_candidate {
+            KeyResult::Interrupted
+        } else {
+            KeyResult::Pass
+        };
+    }
+    resolve_transition(service, pending, transition, result, false)
+}
+
+unsafe fn resolve_transition(
+    service: *mut TextService,
+    pending: DeferredInput,
+    transition: Transition,
+    result: EditResult,
+    was_deferred: bool,
+) -> KeyResult {
+    let context = pending.context.as_raw();
+    match result {
+        EditResult::Applied(anchor) => {
+            let refreshed = transition.refreshed;
+            let expected = KeyState::of(&transition.next);
+            finish_transition(
+                service,
+                context,
+                pending.focus,
+                transition,
+                anchor,
+                !was_deferred,
+            );
+            if !pending.ready.is_empty() && pending.has_focus(service) {
+                if (*service)
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| KeyState::of(session) == expected)
+                {
+                    (*service).deferred = Some(pending);
+                } else {
+                    notice_input_cancelled(service, &pending);
+                }
+            }
+            if refreshed {
+                KeyResult::Refreshed
+            } else {
+                KeyResult::Applied
+            }
+        }
+        EditResult::Rejected => {
+            if transition.commits_candidate
+                || (*service).composition.has_prepared_commit()
+                || (transition.previous.composing && !(*service).composition.is_active())
+            {
+                show_mode_toast(service, "未能上屏，請再選一次", None, context);
+                KeyResult::Interrupted
+            } else {
+                if was_deferred || !pending.ready.is_empty() {
+                    notice_input_cancelled(service, &pending);
+                }
+                KeyResult::Pass
+            }
+        }
+        EditResult::Uncertain => {
+            (*service).composition.finish_multiline();
+            finish_transition(service, context, pending.focus, transition, None, false);
+            if pending.has_focus(service) {
+                show_mode_toast(service, "上屏結果不確定", None, context);
+            }
+            KeyResult::Interrupted
+        }
+        EditResult::Retry(_) => unreachable!(),
+    }
+}
+
+unsafe fn finish_transition(
+    service: *mut TextService,
+    context: Raw,
+    focus: FocusStamp,
+    transition: Transition,
+    anchor: Option<Rect>,
+    inspect_anchor: bool,
+) {
+    if transition.refreshed {
+        // 失效快照的宿主仍可能緊接 SetSelection 呼叫 Finalize。
+        // 結束舊 COM 元素，要求宿主在新元素上重新選取。
+        CandidateUi::end(ptr::addr_of_mut!((*service).candidate_ui));
+    }
+    if !context.is_null() && !focus.is_current(service, context) {
+        return;
+    }
+    if transition.next.is_composing()
+        && !(*service).composition.is_active()
+        && !(*service).composition.has_prepared_commit()
+    {
+        return;
+    }
+    let refreshed = transition.refreshed;
+    complete_key(service, context, focus, transition, anchor, inspect_anchor);
+    if refreshed && focus.is_current(service, context) {
         show_mode_toast(service, CANDIDATES_REFRESHED, anchor, context);
     }
-    true
 }
 
 unsafe fn complete_key(
     service: *mut TextService,
     context: Raw,
-    key: Key,
-    mut next: Session,
-    previous: KeyState,
+    focus: FocusStamp,
+    transition: Transition,
     mut anchor: Option<Rect>,
     inspect_anchor: bool,
 ) {
+    let Transition {
+        key,
+        mut next,
+        previous,
+        ..
+    } = transition;
     if (!previous.composing && next.is_composing()) || (!previous.menu && next.menu_open) {
         (*service).window.reset();
     }
@@ -287,8 +534,11 @@ unsafe fn complete_key(
     if toast_label.is_some() && anchor.is_none() && inspect_anchor && !context.is_null() {
         anchor = request_edit(service, context, Edit::Inspect).flatten();
     }
+    if !context.is_null() && !focus.is_current(service, context) {
+        return;
+    }
     update_window(service, anchor, context);
-    if let Some(label) = toast_label {
+    if let Some(label) = toast_label.filter(|_| focus.matches_windows(service)) {
         show_mode_toast(service, label, anchor, context);
     }
     update_mouse_watch(service);
@@ -313,91 +563,95 @@ pub(super) unsafe fn window_event(owner: Raw, kind: usize, token: isize) {
         DISMISS_MENU if (*service).menu_mouse_hook == token as Raw && token != 0 => {
             cancel_pending(service);
         }
-        REPLAY_KEYS => replay_keys(service, token as u32),
+        REPLAY_KEYS
+            if (*service)
+                .deferred
+                .as_ref()
+                .is_some_and(|pending| pending.id == token as u32) =>
+        {
+            if !(*service).dispatching {
+                let _dispatch = DispatchGuard::enter(service);
+                process_ready(service);
+            }
+        }
         PREEDIT_CANCELLED if token as u32 == (*service).focus_epoch => {
             let context = (*service).composition.context();
             show_mode_toast(service, "輸入已取消", None, context);
         }
+        super::layout::REFRESH_LAYOUT => super::layout::refresh(service, token as u32),
         _ => {}
     }
 }
 
-unsafe fn notice_preedit_cancelled(service: *mut TextService, pending: &DeferredInput) {
+unsafe fn notice_input_cancelled(service: *mut TextService, pending: &DeferredInput) {
     if pending.has_focus(service) && (*service).window.ensure_window() {
         // 回呼有時仍持有編輯鎖，待離開回呼後才顯示提示。
         (*service)
             .window
-            .post_event(PREEDIT_CANCELLED, pending.focus_epoch as isize);
+            .post_event(PREEDIT_CANCELLED, pending.focus.epoch as isize);
     }
     update_mouse_watch(service);
 }
 
-unsafe fn replay_keys(service: *mut TextService, id: u32) {
-    if (*service)
+unsafe fn process_ready(service: *mut TextService) {
+    while (*service)
         .deferred
         .as_ref()
-        .is_some_and(|pending| id == pending.id && pending.transition.is_none())
+        .is_some_and(|pending| pending.waiting.is_none())
     {
-        let pending = (*service).deferred.take().expect("已檢查等候中的按鍵");
-        for &key in &pending.keys {
-            if !pending.has_focus(service) {
-                break;
-            }
-            perform_key(service, pending.context.as_raw(), key);
-        }
+        let mut pending = (*service).deferred.take().expect("已檢查等候中的動作");
+        let Some(transition) = pending.ready.pop_front() else {
+            break;
+        };
+        run_transition(service, pending, transition);
     }
 }
 
-pub(super) unsafe fn is_pending_preedit(service: *mut TextService, id: u32) -> bool {
-    (*service).deferred.as_ref().is_some_and(|pending| {
-        id == pending.id && pending.transition.is_some() && pending.has_focus(service)
-    })
-}
-
-pub(super) unsafe fn discard_pending_preedit(service: *mut TextService, id: u32) -> bool {
-    if (*service)
+pub(super) unsafe fn is_pending_edit(service: *const TextService, id: u32) -> bool {
+    (*service)
         .deferred
         .as_ref()
-        .is_some_and(|pending| id == pending.id && pending.transition.is_some())
-    {
-        let pending = (*service).deferred.take().expect("已檢查等候中的組字");
-        notice_preedit_cancelled(service, &pending);
-        true
-    } else {
-        false
-    }
+        .is_some_and(|pending| id == pending.id && pending.waiting.is_some())
 }
 
-pub(super) unsafe fn finish_pending_preedit(
-    service: *mut TextService,
-    context: Raw,
-    id: u32,
-    result: Result<Option<Rect>, HResult>,
-) {
-    if !is_pending_preedit(service, id) {
+pub(super) unsafe fn discard_pending_edit(service: *mut TextService, id: u32) -> bool {
+    if !is_pending_edit(service, id) {
+        return false;
+    }
+    let pending = (*service).deferred.take().expect("已檢查等候中的編輯");
+    notice_input_cancelled(service, &pending);
+    true
+}
+
+pub(super) unsafe fn finish_pending_edit(service: *mut TextService, id: u32, result: EditResult) {
+    if !is_pending_edit(service, id) {
         return;
     }
-    let mut pending = (*service).deferred.take().expect("已檢查等候中的組字");
-    let (key, next, previous) = pending.transition.take().expect("等候中的組字");
-    if let Ok(anchor) = result {
-        complete_key(service, context, key, next, previous, anchor, false);
-        if !pending.keys.is_empty() && pending.has_focus(service) {
-            (*service).deferred = Some(pending);
-            if (*service).window.ensure_window() {
-                (*service).window.post_event(REPLAY_KEYS, id as isize);
-            }
-        }
+    let _dispatch = DispatchGuard::enter(service);
+    let mut pending = (*service).deferred.take().expect("已檢查等候中的編輯");
+    if !pending.has_focus(service) {
+        update_mouse_watch(service);
+        return;
+    }
+    let transition = pending.waiting.take().expect("等候中的編輯");
+    if transition.work.is_some() && matches!(result, EditResult::Applied(_)) {
+        pending.ready.push_front(transition);
+        (*service).deferred = Some(pending);
     } else {
-        notice_preedit_cancelled(service, &pending);
+        resolve_transition(service, pending, transition, result, true);
+    }
+    if (*service).deferred.is_some() && (*service).window.ensure_window() {
+        (*service).window.post_event(REPLAY_KEYS, id as isize);
     }
 }
 
 pub(super) unsafe fn synchronize_modes(service: *mut TextService) -> bool {
+    let may_refresh = (*service).deferred.is_none();
     let Some(session) = (*service).session.as_mut() else {
         return true;
     };
     // 已顯示的候選跟組字保留一組模式。新焦點及下一次組字採用共用狀態。
-    if !session.is_composing() {
+    if may_refresh && !session.is_composing() {
         let delay = match broker::modes(ModeAction::Read) {
             Ok(modes) => {
                 session.set_modes(modes);
@@ -412,34 +666,62 @@ pub(super) unsafe fn synchronize_modes(service: *mut TextService) -> bool {
     ascii
 }
 
-pub(super) unsafe fn observe_key_down(service: *mut TextService, key: usize) -> Option<Key> {
+pub(super) unsafe fn observe_key_down(
+    service: *mut TextService,
+    context: Raw,
+    key: usize,
+) -> Option<Key> {
     let mods = modifiers();
     if shift_key(key) {
         (*service).shift_pending = mods.can_toggle_shift();
         return None;
     }
     (*service).shift_pending = false;
-    // 多數宿主先試探再執行同一個按鍵，兩個回呼共用剛取得的狀態。
+    if (*service).dispatching || context.is_null() || !is_current_context(service, context) {
+        return None;
+    }
+    // 多數宿主先試探再執行同一按鍵，兩個回呼共用剛取得的模式。
     if (*service)
         .next_mode_check
         .is_none_or(|next| Instant::now() >= next)
     {
         synchronize_modes(service);
     }
-    let session = session_for_keys(&*service)?;
-    translate_key(
-        key,
-        mods,
-        session.is_composing() || (session.reverse_exact().is_some() && !session.menu_open),
-        session.menu_open,
-        session.stroke_input(),
-    )
-}
-
-pub(super) fn session_for_keys(service: &TextService) -> Option<&Session> {
-    service
+    let valid_pending = (*service)
         .deferred
         .as_ref()
-        .and_then(|pending| pending.transition.as_ref().map(|(_, next, _)| next))
-        .or(service.session.as_ref())
+        .map(|pending| (pending.focus, pending.context.as_raw()))
+        .is_some_and(|(focus, pending)| {
+            focus.matches_windows(service) && same_object(pending, context)
+        });
+    let session = valid_pending
+        .then_some((*service).deferred.as_ref())
+        .flatten()
+        .and_then(projected_session)
+        .or((*service).session.as_ref())?;
+    let action = translate_key(
+        key,
+        mods,
+        session.is_composing(),
+        session.menu_open,
+        session.stroke_input(),
+        session.reverse_exact().is_some(),
+    )?;
+    if let Key::Select(row) = action {
+        if let Some(choice) =
+            CandidateUi::index_for_host_row(ptr::addr_of!((*service).candidate_ui), session, row)
+        {
+            let action = choice.map_or(Key::Block, Key::SelectCandidate);
+            return session.accepts(action).then_some(action);
+        }
+    }
+    session.accepts(action).then_some(action)
+}
+
+fn projected_session(pending: &DeferredInput) -> Option<&Session> {
+    pending
+        .ready
+        .back()
+        .or(pending.waiting.as_ref())
+        .map(|transition| &transition.next)
 }

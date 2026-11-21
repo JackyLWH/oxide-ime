@@ -52,6 +52,12 @@ impl Registration {
         let Some(manager) = (*this).manager() else {
             return (*this).fallback_show();
         };
+        let (show, id) = Self::begin_request(manager, element, (*this).fallback_show());
+        (*this).id = id;
+        show
+    }
+
+    unsafe fn begin_request(manager: Raw, element: Raw, fallback: bool) -> (bool, Option<u32>) {
         let mut show = 1;
         let mut id = 0;
         let hr =
@@ -70,10 +76,9 @@ impl Registration {
             ],
         );
         if hr < 0 {
-            return (*this).fallback_show();
+            return (fallback, None);
         }
-        (*this).id = Some(id);
-        show != 0
+        (show != 0, Some(id))
     }
 
     unsafe fn update(this: *const Self) {
