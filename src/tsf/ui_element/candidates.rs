@@ -9,6 +9,14 @@ use crate::tsf::ffi::{
 };
 use crate::tsf::OBJECTS;
 
+const DOCUMENT_CHANGED: u32 = 0x01;
+const COUNT_CHANGED: u32 = 0x02;
+const SELECTION_CHANGED: u32 = 0x04;
+const STRINGS_CHANGED: u32 = 0x08;
+const PAGE_INDEX_CHANGED: u32 = 0x10;
+const CURRENT_PAGE_CHANGED: u32 = 0x20;
+const ALL_CHANGED: u32 = 0x3f;
+
 const ELEMENT_GUID: Guid = Guid::new(
     0x4b8697e4,
     0x1a42,
@@ -16,6 +24,7 @@ const ELEMENT_GUID: Guid = Guid::new(
     [0x84, 0xc7, 0xad, 0x9f, 0x33, 0xef, 0x1a, 0xa2],
 );
 
+#[derive(Clone, Copy)]
 pub(crate) struct Callbacks {
     pub owner: Raw,
     pub set_selection: unsafe fn(Raw, usize) -> bool,
@@ -33,6 +42,7 @@ struct Element {
     context: Option<ComPtr>,
     shown: bool,
     pages: Vec<u32>,
+    changes: u32,
 }
 
 impl Element {
@@ -40,6 +50,13 @@ impl Element {
         self.context
             .as_ref()
             .map_or(ptr::null_mut(), |context| context.as_raw())
+    }
+
+    fn page_of(&self, selected: Option<usize>) -> usize {
+        let selected = selected.unwrap_or(0) as u32;
+        self.pages
+            .partition_point(|&start| start <= selected)
+            .saturating_sub(1)
     }
 }
 
@@ -68,6 +85,7 @@ static VTABLE: CandidateUiVtbl = CandidateUiVtbl {
 
 pub(crate) struct CandidateUi {
     registration: Registration,
+    callbacks: Option<Callbacks>,
     element: Raw,
 }
 
@@ -75,6 +93,7 @@ impl CandidateUi {
     pub(crate) fn new() -> Self {
         Self {
             registration: Registration::default(),
+            callbacks: None,
             element: ptr::null_mut(),
         }
     }
@@ -86,6 +105,10 @@ impl CandidateUi {
         require_manager: bool,
     ) {
         self.registration.attach(manager, require_manager);
+        self.callbacks = Some(callbacks);
+    }
+
+    fn create_element(callbacks: Callbacks) -> Raw {
         let element = Box::into_raw(Box::new(Element {
             vtbl: &VTABLE,
             refs: AtomicU32::new(1),
@@ -94,9 +117,10 @@ impl CandidateUi {
             context: None,
             shown: false,
             pages: Vec::new(),
+            changes: ALL_CHANGED,
         }));
         OBJECTS.fetch_add(1, Ordering::SeqCst);
-        self.element = element.cast();
+        element.cast()
     }
 
     pub(crate) fn has_manager(&self) -> bool {
@@ -119,24 +143,63 @@ impl CandidateUi {
         }
     }
 
-    pub(crate) unsafe fn replace_snapshot(this: *mut Self, snapshot: Session) {
-        if !(*this).element.is_null() {
-            (*((*this).element as *mut Element)).snapshot = Some(snapshot);
+    /// 外部宿主繪製時，數字鍵使用該宿主分頁後的可見列。
+    pub(crate) unsafe fn index_for_host_row(
+        this: *const Self,
+        session: &Session,
+        row: usize,
+    ) -> Option<Option<usize>> {
+        let element = ((*this).element as *const Element).as_ref()?;
+        if element.shown || (*this).registration.id.is_none() {
+            return None;
         }
+        if !element.snapshot.as_ref()?.same_ui_strings(session) {
+            return None;
+        }
+        let index = session.ui_selection()?;
+        let count = session.ui_count();
+        let page = element
+            .pages
+            .partition_point(|&start| start as usize <= index)
+            .checked_sub(1)?;
+        let start = element.pages[page] as usize;
+        let end = element.pages.get(page + 1).map_or(count, |&n| n as usize);
+        Some((row < end - start).then_some(start + row))
     }
 
     /// 傳入原始指標，避免 TSF 同步回呼時保留跨 COM 呼叫的 Rust 可變參考。
     pub(crate) unsafe fn update(this: *mut Self, snapshot: Session, context: Raw) -> bool {
-        if (*this).element.is_null() {
-            return (*this).registration.fallback_show();
-        }
-        let element = (*this).element as *mut Element;
         let count = snapshot.ui_count();
         if count == 0 {
             Self::end(this);
             return false;
         }
-        let unchanged = (*element).snapshot.as_ref().is_some_and(|previous| {
+        let fresh = (*this).element.is_null();
+        if fresh {
+            let Some(callbacks) = (*this).callbacks else {
+                return (*this).registration.fallback_show();
+            };
+            (*this).element = Self::create_element(callbacks);
+        }
+        let element = (*this).element as *mut Element;
+        let _keep = ComPtr::retain(element.cast());
+        let registration = ptr::addr_of_mut!((*this).registration);
+        let previous = (*element).snapshot.as_ref();
+        let selection = snapshot.ui_selection();
+        let old_selection = previous.and_then(Session::ui_selection);
+        let old_page = (*element).page_of(old_selection);
+        let context_changed = (*element).context() != context;
+        let mut changes = if context_changed { DOCUMENT_CHANGED } else { 0 };
+        if previous.is_none_or(|previous| previous.ui_count() != count) {
+            changes |= COUNT_CHANGED;
+        }
+        if old_selection != selection {
+            changes |= SELECTION_CHANGED;
+        }
+        if previous.is_none_or(|previous| !previous.same_ui_strings(&snapshot)) {
+            changes |= STRINGS_CHANGED;
+        }
+        let unchanged = previous.is_some_and(|previous| {
             previous.ui_count() == count
                 && previous.menu_open == snapshot.menu_open
                 && previous.page_size() == snapshot.page_size()
@@ -151,45 +214,76 @@ impl CandidateUi {
             (*element)
                 .pages
                 .extend((0..count).step_by(step).map(|n| n as u32));
+            changes |= PAGE_INDEX_CHANGED;
+        }
+        if old_page != (*element).page_of(selection) {
+            changes |= PAGE_INDEX_CHANGED | CURRENT_PAGE_CHANGED;
+        }
+        (*element).changes = if fresh { ALL_CHANGED } else { changes };
+        if (*registration).has_manager()
+            && (!(*registration).fallback_show() || (!fresh && !(*element).shown))
+        {
+            snapshot.prepare_ui_candidates();
         }
         (*element).snapshot = Some(snapshot);
-        if (*element).context() != context {
+        if context_changed {
             let context = (!context.is_null()).then(|| ComPtr::retain(context));
             drop(std::mem::replace(&mut (*element).context, context));
         }
-        let registration = ptr::addr_of_mut!((*this).registration);
-        if (*registration).id.is_some() {
-            Registration::update(registration);
-        } else {
-            (*element).shown = Registration::begin(registration, (*this).element);
-            if !(*element).shown {
-                // 由宿主繪製時，首次 Begin 後也要通知宿主讀取候選內容。
+        if !fresh {
+            if changes != 0 {
                 Registration::update(registration);
             }
+        } else if let Some(manager) = (*registration).manager() {
+            let manager = ComPtr::retain(manager);
+            let (show, id) = Registration::begin_request(
+                manager.as_raw(),
+                element.cast(),
+                (*registration).fallback_show(),
+            );
+            if (*this).element != element.cast() {
+                if let Some(id) = id {
+                    let manager = manager.as_raw();
+                    (ffi::vtable::<ffi::UiElementMgrVtbl>(manager).end)(manager, id);
+                }
+                return false;
+            }
+            (*registration).id = id;
+            (*element).shown = show;
+            if !show {
+                // 由宿主繪製時，首次 Begin 後也要通知宿主讀取候選內容。
+                if let Some(snapshot) = &(*element).snapshot {
+                    snapshot.prepare_ui_candidates();
+                }
+                Registration::update(registration);
+            }
+        } else {
+            (*element).shown = (*registration).fallback_show();
         }
-        (*element).shown
+        (*this).element == element.cast() && (*element).shown
     }
 
     pub(crate) unsafe fn end(this: *mut Self) {
-        Registration::end(ptr::addr_of_mut!((*this).registration));
-        if !(*this).element.is_null() {
-            let element = (*this).element as *mut Element;
+        let element = std::mem::replace(&mut (*this).element, ptr::null_mut()) as *mut Element;
+        let context = if element.is_null() {
+            None
+        } else {
+            (*element).callbacks.owner = ptr::null_mut();
             (*element).snapshot = None;
             (*element).shown = false;
             (*element).pages.clear();
-            drop((*element).context.take());
+            (*element).context.take()
+        };
+        Registration::end(ptr::addr_of_mut!((*this).registration));
+        drop(context);
+        if !element.is_null() {
+            ffi::release(element.cast());
         }
     }
 
     pub(crate) unsafe fn detach(this: *mut Self) {
-        if !(*this).element.is_null() {
-            (*((*this).element as *mut Element)).callbacks.owner = ptr::null_mut();
-        }
+        (*this).callbacks = None;
         Self::end(this);
-        let element = std::mem::replace(&mut (*this).element, ptr::null_mut());
-        if !element.is_null() {
-            ffi::release(element);
-        }
         drop((*this).registration.manager.take());
     }
 }
@@ -247,11 +341,12 @@ unsafe extern "system" fn guid(_: Raw, out: *mut Guid) -> HResult {
 }
 unsafe extern "system" fn show(this: Raw, value: i32) -> HResult {
     let element = this as *mut Element;
-    (*element).shown = value != 0;
     let owner = (*element).callbacks.owner;
-    if !owner.is_null() {
-        ((*element).callbacks.show)(owner, value != 0);
+    if owner.is_null() {
+        return ffi::E_FAIL;
     }
+    (*element).shown = value != 0;
+    ((*element).callbacks.show)(owner, value != 0);
     ffi::S_OK
 }
 unsafe extern "system" fn is_shown(this: Raw, out: *mut i32) -> HResult {
@@ -261,11 +356,11 @@ unsafe extern "system" fn is_shown(this: Raw, out: *mut i32) -> HResult {
     *out = (*(this as *mut Element)).shown as i32;
     ffi::S_OK
 }
-unsafe extern "system" fn flags(_: Raw, out: *mut u32) -> HResult {
+unsafe extern "system" fn flags(this: Raw, out: *mut u32) -> HResult {
     if out.is_null() {
         return ffi::E_POINTER;
     }
-    *out = 0x3f;
+    *out = (*(this as *mut Element)).changes;
     ffi::S_OK
 }
 unsafe extern "system" fn document(this: Raw, out: *mut Raw) -> HResult {
@@ -358,15 +453,7 @@ unsafe extern "system" fn current_page(this: Raw, out: *mut u32) -> HResult {
         return ffi::E_POINTER;
     }
     let element = &*(this as *mut Element);
-    let selected = element
-        .snapshot
-        .as_ref()
-        .and_then(Session::ui_selection)
-        .unwrap_or(0) as u32;
-    *out = element
-        .pages
-        .partition_point(|&start| start <= selected)
-        .saturating_sub(1) as u32;
+    *out = element.page_of(element.snapshot.as_ref().and_then(Session::ui_selection)) as u32;
     ffi::S_OK
 }
 unsafe extern "system" fn set_selection(this: Raw, index: u32) -> HResult {
@@ -553,6 +640,8 @@ mod tests {
             let element = manager.element;
             let table = ffi::vtable::<CandidateUiVtbl>(element);
             let mut value = 0;
+            assert_eq!((table.flags)(element, &mut value), ffi::S_OK);
+            assert_eq!(value, ALL_CHANGED);
             assert_eq!((table.count)(element, &mut value), ffi::S_OK);
             assert_eq!(value, 3);
             assert_eq!((table.selection)(element, &mut value), ffi::S_OK);
@@ -578,9 +667,21 @@ mod tests {
             assert_eq!((table.show)(element, 1), ffi::S_OK);
             assert!(calls.shown && CandidateUi::show_allowed(&ui));
             session.handle(Key::Next);
+            assert!(CandidateUi::update(
+                &mut ui,
+                session.clone(),
+                ptr::null_mut()
+            ));
+            assert_eq!((table.flags)(element, &mut value), ffi::S_OK);
+            assert_eq!(value, SELECTION_CHANGED);
             session.handle(Key::Next);
             assert!(CandidateUi::update(&mut ui, session, ptr::null_mut()));
-            assert_eq!(manager.updates, 2);
+            assert_eq!(manager.updates, 3);
+            assert_eq!((table.flags)(element, &mut value), ffi::S_OK);
+            assert_eq!(
+                value,
+                SELECTION_CHANGED | PAGE_INDEX_CHANGED | CURRENT_PAGE_CHANGED
+            );
             assert_eq!((table.current_page)(element, &mut value), ffi::S_OK);
             assert_eq!(value, 1);
             assert_eq!(

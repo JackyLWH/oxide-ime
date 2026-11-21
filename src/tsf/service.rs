@@ -1,7 +1,9 @@
 //! TSF 文字服務：按鍵、組字生命週期及原生候選窗。
 mod edit;
+mod focus;
 mod input;
 mod keys;
+mod layout;
 mod mouse;
 mod presentation;
 mod scintilla;
@@ -19,7 +21,8 @@ use super::composition::{self, CompositionState};
 use super::display_attribute;
 use super::ffi::{
     self, CompositionSinkVtbl, DisplayAttributeProviderVtbl, Guid, HResult, KeyEventSinkVtbl,
-    KeyStrokeMgrVtbl, Raw, Rect, TextInputProcessorExVtbl, UnknownVtbl,
+    KeyStrokeMgrVtbl, Raw, Rect, TextInputProcessorExVtbl, TextLayoutSinkVtbl,
+    ThreadManagerSinkVtbl, UnknownVtbl,
 };
 use super::language_bar::LanguageBar;
 use super::ui_element::{Callbacks as UiCallbacks, CandidateUi, ToastUi};
@@ -30,9 +33,9 @@ use crate::diagnostics::{self, Level};
 use crate::dictionary::{Dictionaries, DictionaryStore, InputMode};
 use crate::engine::{Key, Session};
 use crate::project_files;
+use focus::FocusState;
 use input::{
-    cancel_pending, observe_key_down, perform_key, session_for_keys, synchronize_modes,
-    window_event, DeferredInput,
+    cancel_pending, observe_key_down, perform_key, synchronize_modes, window_event, DeferredInput,
 };
 use keys::{modifiers, shift_key};
 use mouse::remove_mouse_hook;
@@ -87,11 +90,15 @@ struct TextService {
     processor_vtbl: *const TextInputProcessorExVtbl,
     key_sink_vtbl: *const KeyEventSinkVtbl,
     composition_sink_vtbl: *const CompositionSinkVtbl,
+    thread_sink_vtbl: *const ThreadManagerSinkVtbl,
+    layout_sink_vtbl: *const TextLayoutSinkVtbl,
     attribute_provider_vtbl: *const DisplayAttributeProviderVtbl,
     refs: AtomicU32,
     key_mgr: Raw,
     client_id: u32,
     focus_epoch: u32,
+    focus: FocusState,
+    layout: Option<layout::LayoutWatch>,
     next_mode_check: Option<Instant>,
     session: Option<Session>,
     composition: CompositionState,
@@ -105,6 +112,7 @@ struct TextService {
     mouse_hook: Raw,
     menu_mouse_hook: Raw,
     deferred: Option<DeferredInput>,
+    dispatching: bool,
     shift_pending: bool,
     eaten_keys: [bool; 256],
 }
@@ -155,11 +163,15 @@ pub unsafe fn create(iid: *const Guid, out: *mut Raw) -> HResult {
         processor_vtbl: &PROCESSOR_VTBL,
         key_sink_vtbl: &KEY_SINK_VTBL,
         composition_sink_vtbl: &COMPOSITION_SINK_VTBL,
+        thread_sink_vtbl: &focus::THREAD_SINK_VTBL,
+        layout_sink_vtbl: &layout::LAYOUT_SINK_VTBL,
         attribute_provider_vtbl: &ATTRIBUTE_PROVIDER_VTBL,
         refs: AtomicU32::new(1),
         key_mgr: ptr::null_mut(),
         client_id: 0,
         focus_epoch: 0,
+        focus: FocusState::default(),
+        layout: None,
         next_mode_check: None,
         session: None,
         composition: CompositionState::new(),
@@ -173,6 +185,7 @@ pub unsafe fn create(iid: *const Guid, out: *mut Raw) -> HResult {
         mouse_hook: ptr::null_mut(),
         menu_mouse_hook: ptr::null_mut(),
         deferred: None,
+        dispatching: false,
         shift_pending: false,
         eaten_keys: [false; 256],
     }));
@@ -223,6 +236,10 @@ unsafe extern "system" fn processor_query(this: Raw, iid: *const Guid, out: *mut
         *out = ptr::addr_of_mut!((*object).key_sink_vtbl).cast();
     } else if *iid == ffi::IID_ITfCompositionSink {
         *out = ptr::addr_of_mut!((*object).composition_sink_vtbl).cast();
+    } else if *iid == ffi::IID_ITfThreadMgrEventSink {
+        *out = ptr::addr_of_mut!((*object).thread_sink_vtbl).cast();
+    } else if *iid == ffi::IID_ITfTextLayoutSink {
+        *out = ptr::addr_of_mut!((*object).layout_sink_vtbl).cast();
     } else if *iid == ffi::IID_ITfDisplayAttributeProvider {
         *out = ptr::addr_of_mut!((*object).attribute_provider_vtbl).cast();
     } else {
@@ -363,6 +380,7 @@ unsafe fn activate_with_flags(this: Raw, manager: Raw, client_id: u32, flags: u3
         (*service)
             .language_bar
             .attach(manager, service.cast(), mode_icon_clicked, ascii);
+        focus::attach(service, manager);
     }
     diagnostics::event(
         if hr < 0 { Level::Error } else { Level::Info },
@@ -380,6 +398,8 @@ unsafe fn activate_with_flags(this: Raw, manager: Raw, client_id: u32, flags: u3
 
 unsafe extern "system" fn deactivate(this: Raw) -> HResult {
     let service = this as *mut TextService;
+    layout::stop(service);
+    focus::detach(service);
     cancel_pending(service);
     remove_mouse_hook(service);
     CandidateUi::detach(ptr::addr_of_mut!((*service).candidate_ui));
@@ -412,8 +432,6 @@ unsafe extern "system" fn deactivate(this: Raw) -> HResult {
 
 unsafe extern "system" fn on_set_focus(this: Raw, foreground: i32) -> HResult {
     let service = key_owner(this);
-    (*service).focus_epoch = (*service).focus_epoch.wrapping_add(1);
-    (*service).next_mode_check = None;
     diagnostics::event(
         Level::Detail,
         "tsf",
@@ -421,18 +439,32 @@ unsafe extern "system" fn on_set_focus(this: Raw, foreground: i32) -> HResult {
         &[("foreground", i64::from(foreground != 0))],
     );
     if foreground == 0 {
-        cancel_pending(service);
-        remove_mouse_hook(service);
-        CandidateUi::end(ptr::addr_of_mut!((*service).candidate_ui));
-        ToastUi::end(ptr::addr_of_mut!((*service).toast_ui));
-        (*service).window.reset();
-        (*service).mode_toast.reset();
-        (*service).shift_pending = false;
-        (*service).eaten_keys.fill(false);
+        lose_focus(service);
     } else {
+        (*service).next_mode_check = None;
         synchronize_modes(service);
     }
     ffi::S_OK
+}
+
+unsafe fn lose_focus(service: *mut TextService) {
+    (*service).focus_epoch = (*service).focus_epoch.wrapping_add(1);
+    (*service).next_mode_check = None;
+    layout::stop(service);
+    if !cancel_pending(service) {
+        // 宿主仍持有鎖時保留原本的組字物件，讓稍後取得的鎖只還原該範圍。
+        if let Some(session) = (*service).session.as_mut() {
+            session.reset_preedit();
+            session.close_menu();
+        }
+    }
+    remove_mouse_hook(service);
+    CandidateUi::end(ptr::addr_of_mut!((*service).candidate_ui));
+    ToastUi::end(ptr::addr_of_mut!((*service).toast_ui));
+    (*service).window.reset();
+    (*service).mode_toast.reset();
+    (*service).shift_pending = false;
+    (*service).eaten_keys.fill(false);
 }
 
 unsafe extern "system" fn on_test_key_down(
@@ -448,12 +480,7 @@ unsafe extern "system" fn on_test_key_down(
     *eaten = 0;
     let service = key_owner(this);
     // 只預判按鍵。真正修改文件的工作由 OnKeyDown 執行。
-    let action = observe_key_down(service, key);
-    if !context.is_null() && (*service).client_id != 0 {
-        if let (Some(action), Some(session)) = (action, session_for_keys(&*service)) {
-            *eaten = session.accepts(action) as i32;
-        }
-    }
+    *eaten = i32::from(observe_key_down(service, context, key).is_some());
     ffi::S_OK
 }
 
@@ -489,10 +516,10 @@ unsafe extern "system" fn on_key_down(
     *eaten = 0;
     let service = key_owner(this);
     // 有些 TSF 宿主直接呼叫 OnKeyDown／OnKeyUp，不會先試探按鍵。
-    let Some(action) = observe_key_down(service, key) else {
+    let Some(action) = observe_key_down(service, context, key) else {
         return ffi::S_OK;
     };
-    if perform_key(service, context, action) {
+    if perform_key(service, context, action).eaten() {
         *eaten = 1;
         if key < 256 {
             (*service).eaten_keys[key] = true;
@@ -555,6 +582,7 @@ unsafe extern "system" fn on_composition_terminated(
             session.reset_preedit();
         }
         (*service).window.reset();
+        layout::stop(service);
         remove_mouse_hook(service);
         CandidateUi::end(ptr::addr_of_mut!((*service).candidate_ui));
     }

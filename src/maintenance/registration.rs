@@ -34,7 +34,8 @@ use windows_sys::Win32::System::{
     },
 };
 
-use super::{events, windows, RELEASE};
+use super::{events, profile, setup, windows, RELEASE};
+use crate::tsf::registration::PROFILE_KEY;
 use crate::win32::{
     hidden_command,
     registry::{Key, HKLM},
@@ -44,10 +45,6 @@ use crate::{broker, project_files};
 
 const SERVER_KEY: &str =
     r"SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\InprocServer32";
-const PROFILE_KEY: &str = concat!(
-    r"SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}",
-    r"\LanguageProfile\0x00000404\{21A75529-20A1-4CF2-B7D8-1BB94267E1C9}"
-);
 const RUN_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
 const RUN_NAME: &str = "OxideIme";
 const VIEW_64: u32 = 0x0100;
@@ -149,7 +146,7 @@ fn delete(view: u32, path: &str, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn com_server(view: u32, dll: &Path, remove: bool) -> Result<(), String> {
+fn com_server(view: u32, dll: &Path) -> Result<(), String> {
     ordinary(dll, false)?;
     let system = windows::system_directory()?;
     let directory = if view == VIEW_32 {
@@ -160,12 +157,8 @@ fn com_server(view: u32, dll: &Path, remove: bool) -> Result<(), String> {
     } else {
         system
     };
-    let mut command = hidden_command(directory.join("regsvr32.exe"));
-    command.arg("/s");
-    if remove {
-        command.arg("/u");
-    }
-    let result = command
+    let result = hidden_command(directory.join("regsvr32.exe"))
+        .arg("/s")
         .arg(dll)
         .status()
         .map_err(|error| error.to_string())?;
@@ -177,6 +170,14 @@ fn com_server(view: u32, dll: &Path, remove: bool) -> Result<(), String> {
             dll.display()
         ))
     }
+}
+
+fn unregister_server(view: u32) -> Result<(), String> {
+    let x86 = view == VIEW_32;
+    unsafe { profile::unregister_owned_view(x86) }.map_err(|hr| {
+        let architecture = if x86 { "x86" } else { "x64" };
+        format!("無法移除 {architecture} TSF 登錄（0x{:08X}）", hr as u32)
+    })
 }
 
 struct LocalMemory(*mut std::ffi::c_void);
@@ -369,6 +370,30 @@ fn run_path(value: &str) -> Option<&Path> {
     ))
 }
 
+pub(super) fn successor(root: &Path) -> Result<Option<PathBuf>, String> {
+    if !windows::same_path(root, &project_files::install_root()?) {
+        return Ok(None);
+    }
+    let Some(value) = read(VIEW_64, RUN_KEY, Some(RUN_NAME))? else {
+        return Ok(None);
+    };
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let bin = project_files::binaries(root);
+    let Some(path) = value.to_str().and_then(run_path) else {
+        return Err("登入啟動項目的命令無效".into());
+    };
+    if !owned(&bin, path, Binary::Maintenance) {
+        return Err("同名登入啟動項目由其他目錄持有。".into());
+    }
+    if windows::same_path(path, &exe) {
+        return Ok(None);
+    }
+    ordinary(root, true)?;
+    ordinary(&bin, true)?;
+    ordinary(path, false)?;
+    Ok(Some(path.to_path_buf()))
+}
+
 struct Existing {
     dll64: Option<PathBuf>,
     dll32: Option<PathBuf>,
@@ -437,12 +462,12 @@ struct Changes {
 }
 
 impl Changes {
-    fn restore(&self, old: &Existing, manifest: &Path, dll64: &Path, dll32: &Path) -> Vec<String> {
-        let restore = |view, previous: Option<&Path>, current: &Path| {
+    fn restore(&self, old: &Existing, manifest: &Path) -> Vec<String> {
+        let restore = |view, previous: Option<&Path>| {
             if let Some(path) = previous {
                 set(view, SERVER_KEY, None, path.as_os_str())
             } else {
-                com_server(view, current, true)
+                unregister_server(view)
             }
         };
         let mut errors = Vec::new();
@@ -460,10 +485,10 @@ impl Changes {
             }
         }
         if self.dll32 {
-            attempt(restore(VIEW_32, old.dll32.as_deref(), dll32));
+            attempt(restore(VIEW_32, old.dll32.as_deref()));
         }
         if self.dll64 {
-            attempt(restore(VIEW_64, old.dll64.as_deref(), dll64));
+            attempt(restore(VIEW_64, old.dll64.as_deref()));
             if old.dll64.is_some() {
                 let icon = match &old.icon {
                     Some(icon) => set(VIEW_64, PROFILE_KEY, Some("IconFile"), icon),
@@ -502,14 +527,14 @@ fn register(
             set(VIEW_64, SERVER_KEY, None, dll64.as_os_str())?;
             set(VIEW_64, PROFILE_KEY, Some("IconFile"), dll64.as_os_str())?;
         } else {
-            com_server(VIEW_64, &dll64, false)?;
+            com_server(VIEW_64, &dll64)?;
             changes.dll64 = true;
         }
         if old.dll32.is_some() {
             changes.dll32 = true;
             set(VIEW_32, SERVER_KEY, None, dll32.as_os_str())?;
         } else {
-            com_server(VIEW_32, &dll32, false)?;
+            com_server(VIEW_32, &dll32)?;
             changes.dll32 = true;
         }
         changes.events = true;
@@ -527,7 +552,7 @@ fn register(
         Ok(())
     })();
     result.map_err(|failure| {
-        let rollback = changes.restore(old, manifest, &dll64, &dll32);
+        let rollback = changes.restore(old, manifest);
         if rollback.is_empty() {
             failure
         } else {
@@ -536,7 +561,11 @@ fn register(
     })
 }
 
-pub(super) fn manage(root: &Path, action: &OsStr) -> Result<(), String> {
+pub(super) fn manage(
+    root: &Path,
+    action: &OsStr,
+    sources: Option<(&Path, &str)>,
+) -> Result<(), String> {
     if !broker::is_elevated()? {
         return Err("這項操作需要管理員權限".into());
     }
@@ -559,30 +588,64 @@ pub(super) fn manage(root: &Path, action: &OsStr) -> Result<(), String> {
     let prepare_only = action == "--prepare-upgrade";
     let old = Existing::read(&bin, installed, prepare_only)?;
     if prepare_only {
-        return stop_owned(&bin);
+        // 舊版安裝程式會先要求檢查；在新版本提交前保留現有工作階段。
+        return Ok(());
     }
-    let manifest = windows::ManifestFile::create()?;
     if action == "--register" {
-        register(&bin, &exe, installed, manifest.path(), &old)?;
-        if installed && windows::clean_binaries(root, RELEASE)? {
-            println!("OXIDE_IME_RESTART_REQUIRED");
+        let manifest = windows::ManifestFile::create()?;
+        let commit = || register(&bin, &exe, installed, manifest.path(), &old);
+        if let Some((source, hashes)) = sources {
+            if !installed {
+                return Err("只有正式安裝可發佈共用重建來源".into());
+            }
+            setup::with_templates(source, hashes, commit)?;
+        } else {
+            commit()?;
         }
+        if installed {
+            match windows::clean_binaries(root, RELEASE) {
+                Ok(true) => println!("OXIDE_IME_RESTART_REQUIRED"),
+                Ok(false) => (),
+                Err(error) => eprintln!("已提交新版本，無法清理部分舊版程式。{error}"),
+            }
+        }
+        Ok(())
     } else {
-        if let Some(dll) = &old.dll32 {
-            com_server(VIEW_32, dll, true)?;
-        }
-        if let Some(dll) = &old.dll64 {
-            com_server(VIEW_64, dll, true)?;
-        }
-        if old.run.is_some() {
-            delete(VIEW_64, RUN_KEY, RUN_NAME)?;
-        }
-        stop_owned(&bin)?;
-        if old.resource.is_some() {
-            events::remove_manifest(manifest.path())?;
-        }
+        unregister(&bin, installed, &old)
     }
-    Ok(())
+}
+
+fn unregister(bin: &Path, installed: bool, old: &Existing) -> Result<(), String> {
+    let mut errors = Vec::new();
+    let mut attempt = |result| {
+        if let Err(error) = result {
+            errors.push(error);
+        }
+    };
+    if old.dll32.is_some() {
+        attempt(unregister_server(VIEW_32));
+    }
+    if old.dll64.is_some() {
+        attempt(unregister_server(VIEW_64));
+    }
+    if old.run.is_some() {
+        attempt(delete(VIEW_64, RUN_KEY, RUN_NAME));
+    }
+    attempt(stop_owned(bin));
+    if old.resource.is_some() {
+        attempt(
+            windows::ManifestFile::create()
+                .and_then(|manifest| events::remove_manifest(manifest.path())),
+        );
+    }
+    if installed {
+        attempt(setup::unregister_templates());
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("。"))
+    }
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ mod dialogs;
 pub(crate) mod events;
 mod registration;
 mod session;
+mod setup;
 mod windows;
 
 use std::path::Path;
@@ -21,7 +22,8 @@ pub(super) fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let root = project_files::executable_root()?;
     match args.as_slice() {
-        [command] if command == "--session" => session::run(&root),
+        [command] if command == "--session" => session::run(&root, false),
+        [command] if command == "--session-after-upgrade" => session::run(&root, true),
         [command] if command == "--correct-caret" => caret::run(),
         [command] if command == "--update-public" => {
             require_normal_user()?;
@@ -40,7 +42,7 @@ pub(super) fn run() -> Result<(), String> {
             require_normal_user()?;
             crate::update::stage_cangjie(Path::new(folder))
         }
-        [command, updates, templates, rest @ ..] if command == "--initialize" => {
+        [command, updates, rest @ ..] if command == "--initialize" => {
             require_normal_user()?;
             let updates = updates.to_str().ok_or("無效的公用資料選項")?;
             let choose = match rest {
@@ -48,7 +50,9 @@ pub(super) fn run() -> Result<(), String> {
                 [option] if option == "--select-data" => true,
                 _ => return Err("無效的初始化參數".into()),
             };
-            initialise(&root, updates, choose, Some(Path::new(templates)))
+            let sources = setup::templates()?.ok_or("找不到已發布的共用重建來源")?;
+            initialise(&root, updates, choose, Some(&sources.path), true)?;
+            spawn_self("--session").map(|_| ())
         }
         [command] if command == "--release-profile" => change_input_profile(false),
         [command] if command == "--activate-profile" => change_input_profile(true),
@@ -57,7 +61,11 @@ pub(super) fn run() -> Result<(), String> {
                 .iter()
                 .any(|arg| command == arg) =>
         {
-            registration::manage(&root, command)
+            registration::manage(&root, command, None)
+        }
+        [command, sources, hashes] if command == "--register" => {
+            let hashes = hashes.to_str().ok_or("無效的重建來源雜湊")?;
+            registration::manage(&root, command, Some((Path::new(sources), hashes)))
         }
         [command, action, release, architecture] if command == "--action" => {
             if !matches!(architecture.to_str(), Some("x64" | "x86")) {
@@ -96,6 +104,7 @@ fn initialise(
     updates: &str,
     choose: bool,
     templates: Option<&Path>,
+    interactive: bool,
 ) -> Result<(), String> {
     if !project_files::installed(root) {
         return Err("初始化需要正式安裝版".into());
@@ -110,13 +119,12 @@ fn initialise(
     if !directory.is_absolute() {
         return Err("請選擇完整的資料目錄路徑".into());
     }
-    let notices = data::initialise(
-        directory,
-        &project_files::user_root()?.join("docs"),
-        templates,
-        updates,
-    )?;
-    if templates.is_some() && !notices.is_empty() {
+    let docs = project_files::user_root()?.join("docs");
+    let notices = data::initialise(directory, &docs, templates, updates)?;
+    if interactive {
+        data::refresh_guide(&docs)?;
+    }
+    if interactive && !notices.is_empty() {
         windows::warning_dialog(&format!(
             "已保留資料目錄中修改過嘅檔案：\n{}",
             notices.join("、")

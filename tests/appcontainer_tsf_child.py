@@ -4,6 +4,7 @@ from ctypes import wintypes as w
 from pathlib import Path
 import struct
 import sys
+import time
 
 sys.dont_write_bytecode = True
 import tsf_real_store_test as t
@@ -107,7 +108,9 @@ def main():
                 magic, status, count, length = struct.unpack("<4sIII", header)
                 body = read_exact(length)
                 if not allowed:
-                    raise RuntimeError("沒有剪貼簿轉換權限時，不應套用私人轉換規則")
+                    if (magic, status, count, body) != (b"RI01", 2, 0, b""):
+                        raise RuntimeError("未授權時只應回傳拒絕狀態")
+                    return
                 if magic != b"RI01" or status or count != 1 or len(body) != length:
                     raise RuntimeError("私人轉換回應無效")
                 text_length = struct.unpack_from("<I", body)[0]
@@ -455,6 +458,56 @@ def main():
     before = store.content()
     press(0x73)
     press(ord("6"))  # 速成 → 筆劃
+    press(ord("1"))  # 全字 → 香港字
+    press(0x73)
+    started = time.perf_counter()
+    press(0x67)  # 小鍵盤 7，橫
+    published = time.perf_counter()
+    element, value = t.PTR(), t.PTR()
+    check("Horizontal stroke UI element", t.call(ui_manager, 6, [t.DWORD, t.PPTR], ui_sink.opened[-1], c.byref(element)))
+    hr, candidates = t.query(element, t.guid("ea1ea138-19df-11d7-a6d2-00065b84435c"))
+    check("Horizontal stroke candidates", hr)
+    count = t.DWORD()
+    check("Horizontal stroke count", t.call(candidates, 9, [c.POINTER(t.DWORD)], c.byref(count)))
+    assert count.value > 8000
+    enumerate_started = time.perf_counter()
+    for index in range(count.value):
+        check("Read host-drawn preview", t.call(candidates, 11, [t.DWORD, t.PPTR], index, c.byref(value)))
+        assert oleauto.SysStringLen(value) > 0
+        oleauto.SysFreeString(value)
+    enumerated = time.perf_counter()
+    press(0x27)
+    flags = t.DWORD()
+    check("Host selection change flags", t.call(candidates, 7, [c.POINTER(t.DWORD)], c.byref(flags)))
+    print(f"UI-less stroke: {count.value} previews, publish {(published-started)*1000:.2f} ms, enumerate {(enumerated-enumerate_started)*1000:.2f} ms, selection flags 0x{flags.value:02x}", flush=True)
+    assert flags.value == 4, "只移動選字時只應標記選取更新"
+    print("READY_STROKE_EXPIRE", flush=True)
+    assert sys.stdin.readline().strip() == "stroke expired"
+    before_expiry = store.content()
+    opened_before = len(ui_sink.opened)
+    t.call(candidates, 15, [t.DWORD], 12)
+    assert t.call(candidates, 16, []) < 0, "失效的快照不可確認選字"
+    assert store.content() == before_expiry, "失效的快照改動了原文"
+    assert t.call(candidates, 16, []) < 0, "同一舊候選介面不可確認新清單"
+    new_counts = []
+    for new_id in ui_sink.opened[opened_before:]:
+        new_element = t.PTR()
+        check("Updated UI element", t.call(ui_manager, 6, [t.DWORD, t.PPTR], new_id, c.byref(new_element)))
+        hr, new_candidates = t.query(new_element, t.guid("ea1ea138-19df-11d7-a6d2-00065b84435c"))
+        if hr >= 0:
+            check("Refreshed stroke count", t.call(new_candidates, 9, [c.POINTER(t.DWORD)], c.byref(count)))
+            new_counts.append(count.value)
+            t.release(new_candidates)
+        t.release(new_element)
+    assert new_counts == [2], new_counts
+    print("PASS: Broker 重啟更換候選後，舊介面不能選取，新介面回報兩筆。", flush=True)
+    t.release(candidates)
+    t.release(element)
+    press(0x1B)
+    print("READY_STROKE_RESTORE", flush=True)
+    assert sys.stdin.readline().strip() == "stroke restored"
+    press(0x73)
+    press(ord("1"))  # 香港字 → 全字
     press(0x73)
     press(ord("L"))
     element = t.PTR()

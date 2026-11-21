@@ -310,6 +310,33 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
                 if not kernel.WriteFile(input_write, c.create_string_buffer(reply), len(reply), c.byref(written), None):
                     raise c.WinError(c.get_last_error())
                 stale_checked = True
+            if b"READY_STROKE_EXPIRE" in output and b"STROKE_EXPIRED" not in sent:
+                server_ref[0].terminate()
+                server_ref[0].wait(timeout=5)
+                stroke = private.parent / "stroke.dict.yaml"
+                stroke.write_text("...\n一\th\n二\thh\n", encoding="utf-8")
+                server_ref[0] = subprocess.Popen(
+                    [str(broker)], creationflags=subprocess.CREATE_NO_WINDOW,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+                for _ in range(20):
+                    if subprocess.run([str(broker), "--check", str(server_ref[0].pid)], timeout=5).returncode == 0:
+                        break
+                    time.sleep(.1)
+                else:
+                    raise RuntimeError("測試字庫程序未能重新驗證身分")
+                reply = b"stroke expired\n"
+                written = w.DWORD()
+                if not kernel.WriteFile(input_write, c.create_string_buffer(reply), len(reply), c.byref(written), None):
+                    raise c.WinError(c.get_last_error())
+                sent.add(b"STROKE_EXPIRED")
+            if b"READY_STROKE_RESTORE" in output and b"STROKE_RESTORED" not in sent:
+                shutil.copy2(ROOT / "assets/templates/stroke.dict.yaml", private.parent)
+                reply = b"stroke restored\n"
+                written = w.DWORD()
+                if not kernel.WriteFile(input_write, c.create_string_buffer(reply), len(reply), c.byref(written), None):
+                    raise c.WinError(c.get_last_error())
+                sent.add(b"STROKE_RESTORED")
             if restarted and not clipboard_checked and b"READY_CLIPBOARD" in output:
                 set_permission(broker, "--test-allow", sid_text(kernel, sid))
                 reply = b"clipboard\n"

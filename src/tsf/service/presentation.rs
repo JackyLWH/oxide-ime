@@ -6,13 +6,13 @@ use super::super::{
     ui_element::{CandidateUi, ToastUi},
 };
 use super::{
-    edit::request_edit,
-    input::{perform_key, CANDIDATES_REFRESHED},
+    focus::is_current_context,
+    input::{perform_key, perform_ui_selection},
     TextService,
 };
-use crate::engine::{Edit, Key};
+use crate::engine::Key;
 
-unsafe fn render_window(service: *mut TextService, anchor: Option<Rect>) {
+pub(super) unsafe fn render_window(service: *mut TextService, anchor: Option<Rect>) {
     let Some(session) = (*service).session.as_ref() else {
         (*service).window.reset();
         return;
@@ -39,6 +39,7 @@ pub(super) unsafe fn update_window(service: *mut TextService, anchor: Option<Rec
         .filter(|session| session.ui_count() != 0)
         .cloned()
     else {
+        super::layout::stop(service);
         CandidateUi::end(candidate_ui);
         if (*service).session.is_some() {
             (*service).window.hide();
@@ -50,7 +51,9 @@ pub(super) unsafe fn update_window(service: *mut TextService, anchor: Option<Rec
     let show = CandidateUi::update(candidate_ui, snapshot, context);
     if show {
         render_window(service, anchor);
+        super::layout::watch(service, context);
     } else {
+        super::layout::stop(service);
         (*service).window.hide();
     }
 }
@@ -81,8 +84,10 @@ pub(super) unsafe fn mode_icon_clicked(owner: Raw) {
 
 pub(super) unsafe fn candidate_clicked(owner: Raw, index: usize) {
     let service = owner as *mut TextService;
-    let context = current_context(service);
-    let _ = perform_key(service, context, Key::Select(index));
+    if (*service).deferred.is_none() && (*service).window.visible_rect().is_some() {
+        let context = current_context(service);
+        let _ = perform_key(service, context, Key::Select(index));
+    }
 }
 
 unsafe fn current_context(service: *mut TextService) -> Raw {
@@ -96,60 +101,41 @@ unsafe fn current_context(service: *mut TextService) -> Raw {
 
 pub(super) unsafe fn ui_set_selection(owner: Raw, index: usize) -> bool {
     let service = owner as *mut TextService;
-    let Some(mut next) = (*service).session.clone() else {
-        return false;
-    };
-    let Some(edit) = next.ui_set_selection(index) else {
-        return false;
-    };
-    let refreshed = edit == Edit::CandidatesRefreshed;
-    let mut anchor = None;
-    let context = (*service).composition.context();
-    if !matches!(edit, Edit::None | Edit::CandidatesRefreshed) {
-        let Some(result) = request_edit(service, context, edit) else {
-            return false;
-        };
-        anchor = result;
-    }
-    (*service).session = Some(next.clone());
-    CandidateUi::replace_snapshot(ptr::addr_of_mut!((*service).candidate_ui), next);
-    if CandidateUi::show_allowed(ptr::addr_of!((*service).candidate_ui)) {
-        render_window(service, anchor);
-    }
-    if refreshed {
-        show_mode_toast(service, CANDIDATES_REFRESHED, anchor, context);
-    }
-    true
+    perform_ui_selection(service, current_context(service), index)
 }
 
 pub(super) unsafe fn ui_finalize(owner: Raw) -> bool {
     let service = owner as *mut TextService;
+    if (*service).deferred.is_some() {
+        return false;
+    }
     let Some(session) = (*service).session.as_ref() else {
         return false;
     };
     let Some(index) = session.ui_selection() else {
         return false;
     };
-    let position = if session.menu_open {
-        index
-    } else {
-        index % session.page_size()
-    };
     let context = current_context(service);
-    perform_key(service, context, Key::Select(position))
+    !context.is_null() && perform_key(service, context, Key::SelectCandidate(index)).ui_accepted()
 }
 
 pub(super) unsafe fn ui_abort(owner: Raw) -> bool {
     let service = owner as *mut TextService;
+    if (*service).deferred.is_some() {
+        return false;
+    }
     let context = current_context(service);
-    perform_key(service, context, Key::Escape)
+    !context.is_null() && perform_key(service, context, Key::Escape).ui_accepted()
 }
 
 pub(super) unsafe fn ui_show(owner: Raw, show: bool) {
     let service = owner as *mut TextService;
-    if show {
+    let context = current_context(service);
+    if show && !context.is_null() && is_current_context(service, context) {
         render_window(service, None);
+        super::layout::watch(service, context);
     } else {
+        super::layout::stop(service);
         (*service).window.hide();
     }
 }

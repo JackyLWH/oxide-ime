@@ -8,6 +8,132 @@ fn preview_keeps_graphemes_and_counts_crlf_as_one_newline() {
     );
     assert_eq!(preview("🧑🏽‍💻\r\n字", InputMode::Cangjie), "🧑🏽‍💻↵字");
 }
+
+#[test]
+fn audit_cangjie_keeps_real_and_private_exact_codes_ending_in_z() {
+    let base = include_str!("../../assets/templates/cangjie3.dict.yaml");
+    let dict = Dictionary::parse([("base", base), ("custom", "...\n審查詞條\taz\n")]).unwrap();
+    let mut session = Session::new(Arc::new(dict));
+    session.ascii_mode = false;
+    session.limit_chars = false;
+    for (code, expected) in [("nnz", "𠄏"), ("az", "審查詞條")] {
+        for key in code.chars() {
+            session.handle(Key::Letter(key));
+        }
+        assert_eq!(session.ui_text(0).as_deref(), Some(expected), "{code}");
+        assert!(session.homophone_anchor().is_none());
+        session.handle(Key::Escape);
+    }
+    session.handle(Key::Letter('n'));
+    session.handle(Key::Letter('n'));
+    session.handle(Key::SearchHomophones);
+    assert_eq!(session.homophone_anchor().unwrap().source.as_ref(), "了");
+    session.handle(Key::Letter('x'));
+    assert_eq!(session.homophone_frames.last().unwrap().tone_index, 1);
+}
+
+#[test]
+fn audit_quick_clipboard_precedes_same_code_punctuation() {
+    struct Clipboard;
+    impl CommandProvider for Clipboard {
+        fn clipboard(&self) -> Option<commands::ClipboardSnapshot> {
+            Some(commands::ClipboardSnapshot::new(
+                "原文測試".into(),
+                Some("轉換測試".into()),
+            ))
+        }
+        fn time(&self) -> String {
+            String::new()
+        }
+        fn date(&self) -> String {
+            String::new()
+        }
+    }
+    let base = include_str!("../../assets/templates/cangjie3.dict.yaml");
+    let custom = include_str!("../../assets/templates/custom.dict.yaml");
+    let dict = Arc::new(Dictionary::parse([("base", base), ("custom", custom)]).unwrap());
+    let make_session = || {
+        let mut session = Session::new(dict.clone());
+        session.ascii_mode = false;
+        session.input_mode = InputMode::Quick;
+        session.command_provider = Arc::new(Clipboard);
+        for key in "zv".chars() {
+            session.handle(Key::Letter(key));
+        }
+        session
+    };
+    let mut session = make_session();
+    let items: Vec<_> = (0..session.ui_count())
+        .filter_map(|index| session.ui_text(index))
+        .collect();
+    assert_eq!(items, ["原文測試", "轉換測試", "｜", "》", "〝"]);
+    assert_eq!(
+        session.handle(Key::Select(0)).edit,
+        Edit::CommitCandidate("原文測試".into())
+    );
+    assert_eq!(
+        make_session().handle(Key::Select(1)).edit,
+        Edit::CommitCandidate("轉換測試".into())
+    );
+}
+
+#[test]
+fn audit_newline_marker_preserves_unc_and_unrelated_backslashes() {
+    let input = r"\\server\share\folder\\another\n末行";
+    assert_eq!(
+        decode_dictionary_text(input.into()),
+        "\\\\server\\share\\folder\\\\another\n末行",
+    );
+    assert_eq!(
+        decode_dictionary_text(r"\\server\share".into()),
+        r"\\server\share"
+    );
+    assert_eq!(decode_dictionary_text(r"a\\nb\nc".into()), "a\\nb\nc");
+}
+
+#[test]
+fn audit_oversize_shortcut_does_not_hide_valid_shortcuts() {
+    let maximum = "a".repeat(crate::dictionary::MAX_CODE_LEN);
+    let custom = format!("...\n超長碼\t{maximum}b\n上限\t{maximum}\n短碼\taa\n");
+    let dict = Dictionary::parse([("base", "...\n日\ta\n"), ("custom", &custom)]).unwrap();
+    let matches = dict.lookup(
+        InputMode::Cangjie,
+        &maximum,
+        true,
+        None,
+        &Ranking::default(),
+    );
+    let terms: Vec<_> = matches.iter().map(|item| dict.text(*item, None)).collect();
+    assert_eq!(terms, ["上限"]);
+}
+
+#[test]
+fn audit_homophone_history_shares_long_candidate_text() {
+    let text = "長".repeat(20_000) + r"\n末行";
+    let code = "reviewmessage";
+    let table = format!("...\n{text}\t{code}\n");
+    let mut session = Session::new(Arc::new(
+        Dictionary::parse([("test", table.as_str())]).unwrap(),
+    ));
+    session.ascii_mode = false;
+    for key in code.chars() {
+        session.handle(Key::Letter(key));
+    }
+    let stored: Vec<_> = session
+        .homophone_frames
+        .iter()
+        .filter_map(|frame| match &frame.selection {
+            Some(HomophoneSelection::Dictionary(source)) => Some(source),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(stored.len(), code.len() - 1);
+    assert!(stored.iter().all(|source| Arc::ptr_eq(stored[0], source)));
+    assert_eq!(
+        session.handle(Key::Space).edit,
+        Edit::Commit(format!("{}\n末行", "長".repeat(20_000)))
+    );
+}
 use crate::dictionary::{decode_dictionary_text, Ranking, DICTIONARY_FILES};
 use std::collections::HashMap;
 use std::path::Path;
@@ -552,7 +678,7 @@ fn homophone_history_restores_remote_previews_after_reordering() {
         session.raw.push('a');
         session.matches = vec![remote("甲", 0), remote(displayed, 1)].into();
         session.selected = 1;
-        session.advance_homophone('b');
+        session.advance_homophone('b', false);
 
         session.homophone_frames.pop();
         session.matches = vec![remote("甲", 0), remote("乙", 1), remote(displayed, 2)].into();

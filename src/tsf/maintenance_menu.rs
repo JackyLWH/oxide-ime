@@ -3,7 +3,8 @@ use crate::win32::{allow_foreground, hidden_command, wide, GetFocus};
 use std::ptr;
 
 use super::ffi::{
-    self, ComPtr, ContextFullVtbl, ContextViewVtbl, HResult, Raw, ThreadManagerVtbl, UnknownVtbl,
+    self, ComPtr, ContextFullVtbl, ContextViewVtbl, DocumentManagerVtbl, HResult, Raw,
+    ThreadManagerVtbl, UnknownVtbl,
 };
 use crate::{diagnostics, project_files};
 
@@ -45,13 +46,6 @@ struct MenuVtbl {
     base: UnknownVtbl,
     add_menu_item:
         unsafe extern "system" fn(Raw, u32, u32, Raw, Raw, *const u16, u32, *mut Raw) -> HResult,
-}
-
-#[repr(C)]
-struct DocumentManagerVtbl {
-    base: UnknownVtbl,
-    before_top: [usize; 3],
-    get_top: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
 }
 
 #[link(name = "user32")]

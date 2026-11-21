@@ -9,8 +9,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::{
     broker, broker_command, data, initialise, log_session, profile as registration, project_files,
-    require_normal_user, spawn_self, windows,
+    require_normal_user, setup, spawn_self, windows,
 };
+use crate::update::{self, settings};
+use crate::win32::hidden_command;
 
 const SETTINGS_POLL: Duration = Duration::from_secs(2);
 const UPDATE_POLL: Duration = Duration::from_secs(60);
@@ -22,14 +24,16 @@ struct BrokerWatch {
     child: Option<(Child, Instant)>,
     retry_at: Instant,
     delay: Duration,
+    replace: bool,
 }
 
 impl BrokerWatch {
-    fn new(now: Instant) -> Self {
+    fn new(now: Instant, replace: bool) -> Self {
         Self {
             child: None,
             retry_at: now,
             delay: SETTINGS_POLL,
+            replace,
         }
     }
 
@@ -54,7 +58,7 @@ impl BrokerWatch {
             );
             self.child = None;
         }
-        if broker::check(None).is_ok() {
+        if !self.replace && broker::check(None).is_ok() {
             // 手動重啟可能已交由另一個 Broker 接手。
             self.retry_at = now;
             self.delay = SETTINGS_POLL;
@@ -66,13 +70,18 @@ impl BrokerWatch {
         let Ok(Some(_lock)) = windows::Lock::acquire("Restart") else {
             return;
         };
-        if broker::check(None).is_ok() {
+        if !self.replace && broker::check(None).is_ok() {
             return;
         }
         self.retry_at = now + self.delay;
         self.delay = (self.delay * 2).min(BROKER_MAX_DELAY);
-        match broker_command(root).spawn() {
+        let mut command = broker_command(root);
+        if self.replace {
+            command.arg("--restart-broker");
+        }
+        match command.spawn() {
             Ok(child) => {
+                self.replace = false;
                 self.child = Some((child, now));
                 log_session("broker_start_requested", true);
             }
@@ -81,22 +90,54 @@ impl BrokerWatch {
     }
 }
 
-pub(super) fn run(root: &Path) -> Result<(), String> {
+pub(super) fn run(root: &Path, after_upgrade: bool) -> Result<(), String> {
     require_normal_user()?;
-    let Some(_lock) = windows::Lock::acquire("Session")? else {
+    let timeout = if after_upgrade { 10_000 } else { 0 };
+    let Some(_lock) = windows::Lock::acquire_for("Session", timeout)? else {
         return Ok(());
     };
-    initialise(root, data::DEFAULT_POLICY, false, None)?;
-    let directory = project_files::user_data(root)?.join("setting");
-    let mut broker_watch = BrokerWatch::new(Instant::now());
+    let initialise_sources = || {
+        let sources = setup::templates()?;
+        initialise(
+            root,
+            data::DEFAULT_POLICY,
+            false,
+            sources.as_ref().map(|source| source.path.as_path()),
+            false,
+        )
+    };
+    let mut retry_sources = initialise_sources().is_err();
+    if retry_sources {
+        log_session("setup_sources_deferred", false);
+        initialise(root, data::DEFAULT_POLICY, false, None, false)?;
+    }
+    let mut next_initialise = Instant::now() + UPDATE_POLL;
+    let user_data = project_files::user_data(root)?;
+    let directory = user_data.join("setting");
+    let mut broker_watch = BrokerWatch::new(Instant::now(), after_upgrade);
     log_session("session_started", true);
     let mut programs = programs::Watch::new();
     let mut next_settings = Instant::now();
     let mut next_update = Instant::now();
+    let mut next_update_attempt = next_update;
     let mut updater: Option<Child> = None;
     loop {
         let now = Instant::now();
         if now >= next_settings {
+            if let Ok(Some(successor)) = super::registration::successor(root) {
+                let started = hidden_command(successor)
+                    .arg("--session-after-upgrade")
+                    .spawn();
+                log_session("session_upgrade_requested", started.is_ok());
+                if started.is_ok() {
+                    return Ok(());
+                }
+            }
+            if retry_sources && now >= next_initialise {
+                retry_sources = initialise_sources().is_err();
+                log_session("setup_sources_retried", !retry_sources);
+                next_initialise = now + UPDATE_POLL;
+            }
             broker_watch.poll(root, now);
             programs.reload(&directory);
             next_settings = now + SETTINGS_POLL;
@@ -125,12 +166,16 @@ pub(super) fn run(root: &Path) -> Result<(), String> {
             {
                 updater.take();
             }
-            if updater.is_none() && update_due(&directory, SystemTime::now()) {
+            if updater.is_none()
+                && recover_updates(&user_data, &directory)
+                && now >= next_update_attempt
+                && update_due(&directory, SystemTime::now())
+            {
                 match spawn_self("--update-scheduled") {
                     Ok(child) => {
                         updater = Some(child);
                         // 如果無法寫下檢查紀錄，也留時間給網路或資料目錄恢復。
-                        next_update = now + Duration::from_secs(3600);
+                        next_update_attempt = now + Duration::from_secs(3600);
                     }
                     Err(_) => log_session("update_start_failed", false),
                 }
@@ -144,22 +189,28 @@ pub(super) fn run(root: &Path) -> Result<(), String> {
     }
 }
 
+fn recover_updates(data: &Path, setting: &Path) -> bool {
+    match update::recover_pending(data, setting) {
+        Ok(ready) => ready,
+        Err(_) => {
+            log_session("update_recovery_failed", false);
+            false
+        }
+    }
+}
+
 fn update_due(directory: &Path, now: SystemTime) -> bool {
-    let Ok(policy) = fs::read_to_string(directory.join(data::POLICY)) else {
+    let Ok(policy) = settings::read_policy(directory) else {
         return false;
     };
-    if policy.split_ascii_whitespace().next().is_none() {
+    if !policy.valid || !policy.selected.contains(&true) {
         return false;
     }
-    let days = fs::read_to_string(directory.join(data::INTERVAL))
-        .ok()
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .filter(|days| matches!(days, 0 | 1 | 7 | 14 | 30))
-        .unwrap_or(7);
+    let days = settings::read_interval(directory).unwrap_or(settings::DEFAULT_PERIOD);
     if days == 0 {
         return false;
     }
-    let last = [data::REPORT, data::POLICY]
+    let last = [data::REPORT, settings::POLICY]
         .into_iter()
         .filter_map(|file| fs::metadata(directory.join(file)).ok()?.modified().ok())
         .next();
@@ -215,4 +266,23 @@ pub(super) fn restart(root: &Path, still_requested: impl Fn() -> bool) -> Result
         return Err("Oxide IME 已啟用。Windows 未能釋放先前的輸入服務。".into());
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bom_policy_and_interval_respect_scheduling_settings() {
+        let setting = crate::tests::fixture_dir("audit-update-schedule-bom");
+        let now = SystemTime::now() + Duration::from_secs(8 * 86_400);
+        fs::write(setting.join(settings::POLICY), "\u{feff}ranking\r\n").unwrap();
+        fs::write(setting.join(settings::INTERVAL), "\u{feff}0\r\n").unwrap();
+        assert!(!update_due(&setting, now));
+        fs::write(setting.join(settings::INTERVAL), "\u{feff}1\r\n").unwrap();
+        assert!(update_due(&setting, now));
+        fs::write(setting.join(settings::POLICY), "\u{feff}\r\n").unwrap();
+        assert!(!update_due(&setting, now));
+        crate::tests::remove_fixture(&setting);
+    }
 }

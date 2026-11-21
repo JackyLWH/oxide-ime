@@ -94,7 +94,7 @@ impl Selection {
     }
 
     /// 在同一執行緒同步傳送；Scintilla 自行將取代合併成一次復原。
-    pub(super) unsafe fn replace(self, text: &CStr) {
+    pub(super) unsafe fn replace(self, text: &CStr) -> bool {
         let started = Instant::now();
         SendMessageW(self.window, SCI_REPLACESEL, 0, text.as_ptr() as isize);
         let bytes = text.to_bytes().len() as isize;
@@ -119,5 +119,6 @@ impl Selection {
                 ("expected_length", i64::from(complete)),
             ],
         );
+        complete
     }
 }
