@@ -1,23 +1,29 @@
 //! 防止更新覆蓋使用者的詞庫。每組驗證、發佈、提交基準或還原。
+mod publication;
+
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::ptr;
 
 use serde::{Deserialize, Serialize};
+use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
 
-use crate::public_data::{BUILD_TEMPLATES, CUSTOM_TEMPLATE, MAX_BYTES, TEMPLATES};
+use crate::public_data::{BUILD_TEMPLATES, CANGJIE, CUSTOM_TEMPLATE, MAX_BYTES, TEMPLATES};
 use crate::tsf::ffi::Raw;
 use crate::win32::wide;
 
 use super::message;
+use publication::Publication;
 
 const MARKER: &str = ".initialized";
 const PENDING: &str = ".dictionary-update.json";
 const TRANSACTION_LOCK: &str = ".dictionary-update-lock";
+const SNAPSHOT_PENDING: &str = ".cangjie-snapshot-update.json";
+const LICENSE: &str = "LICENSE.txt";
 
 #[link(name = "bcrypt")]
 extern "system" {
@@ -39,7 +45,7 @@ extern "system" {
     fn BCryptCloseAlgorithmProvider(handle: Raw, flags: u32) -> i32;
 }
 
-fn digest(bytes: &[u8]) -> Result<String, String> {
+pub(crate) fn digest(bytes: &[u8]) -> Result<String, String> {
     use std::fmt::Write as _;
     let len = u32::try_from(bytes.len()).map_err(message)?;
     let mut handle = ptr::null_mut();
@@ -124,6 +130,15 @@ pub(crate) fn register_initial_sources(
                 .iter()
                 .all(|name| baseline.sha256.contains_key(*name)))
     {
+        // 即使所有來源已登記，登入也要處理上次更新中斷的紀錄。
+        if recover(data, &data.join("setting")).is_err() {
+            crate::diagnostics::event(
+                crate::diagnostics::Level::Warning,
+                "update",
+                "startup_recovery_failed",
+                &[],
+            );
+        }
         return Ok(Vec::new());
     }
     let _writer = if fresh {
@@ -131,7 +146,7 @@ pub(crate) fn register_initial_sources(
     } else {
         let setting = data.join("setting");
         fs::create_dir_all(&setting).map_err(message)?;
-        let guard = writer(&setting)?;
+        let guard = writer(&setting).map_err(message)?;
         recover_locked(data, &setting)?;
         // 取得寫入鎖後重新讀取，保留其他程序剛提交的雜湊。
         baseline = Baseline::read(data)?;
@@ -167,7 +182,7 @@ fn read_table(path: &Path) -> io::Result<Vec<u8>> {
     crate::project_files::read_bounded(path, MAX_BYTES)
 }
 
-pub(super) fn write_atomic(destination: &Path, contents: &[u8]) -> Result<(), String> {
+pub(crate) fn write_atomic(destination: &Path, contents: &[u8]) -> Result<(), String> {
     crate::project_files::replace_file(destination, contents)
         .map_err(|error| format!("{}：{error}", destination.display()))
 }
@@ -188,7 +203,7 @@ pub(crate) fn publication_reader(dictionaries: &Path) -> Result<Option<File>, St
     Ok(guard)
 }
 
-fn writer(setting: &Path) -> Result<File, String> {
+fn writer(setting: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
         .write(true)
@@ -196,80 +211,37 @@ fn writer(setting: &Path) -> Result<File, String> {
         .truncate(false)
         .share_mode(0)
         .open(setting.join(TRANSACTION_LOCK))
-        .map_err(message)
 }
 
-#[derive(Deserialize, Serialize)]
-struct Change {
-    name: String,
-    before: String,
-    after: String,
-}
-
-fn backup(setting: &Path, index: usize) -> PathBuf {
-    setting.join(format!(".dictionary-update-{index}.bak"))
-}
-
-fn finish(setting: &Path, count: usize) -> Result<(), String> {
-    fs::remove_file(setting.join(PENDING)).map_err(message)?;
-    for index in 0..count {
-        let _ = fs::remove_file(backup(setting, index));
-    }
-    Ok(())
-}
-
-fn restore(data: &Path, setting: &Path, changes: &[Change]) -> Result<(), String> {
-    let dictionaries = data.join("dictionaries");
-    for (index, change) in changes.iter().enumerate().rev() {
-        let path = dictionaries.join(&change.name);
-        match read_table(&path) {
-            Ok(bytes) if digest(&bytes)? == change.after => {
-                let old = read_table(&backup(setting, index)).map_err(message)?;
-                if digest(&old)? != change.before {
-                    return Err(format!("復原檔案校驗失敗：{}", change.name));
-                }
-                write_atomic(&path, &old)?;
-            }
-            Ok(_) => (), // 現有檔案係舊版，或者使用者已再修改。
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-            Err(error) => return Err(format!("無法讀取待復原檔案 {}：{error}", change.name)),
-        }
-    }
-    finish(setting, changes.len())
-}
-
-pub(super) fn recover(data: &Path, setting: &Path) -> Result<(), String> {
+pub(super) fn recover(data: &Path, setting: &Path) -> Result<bool, String> {
     if !setting.join(PENDING).try_exists().map_err(message)? {
-        return Ok(());
+        return Ok(true);
     }
-    let _writer = writer(setting)?;
-    recover_locked(data, setting)
+    let _writer = match writer(setting) {
+        Ok(lock) => lock,
+        Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => {
+            return Ok(false);
+        }
+        Err(error) => return Err(message(error)),
+    };
+    recover_locked(data, setting)?;
+    Ok(true)
 }
 
 fn recover_locked(data: &Path, setting: &Path) -> Result<(), String> {
-    let pending = match fs::read(setting.join(PENDING)) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(message(error)),
+    let dictionaries = data.join("dictionaries");
+    let marker = setting.join(PENDING);
+    let Some(pending) = Publication::read(&dictionaries, &marker, |name| {
+        TEMPLATES.iter().any(|(allowed, _)| *allowed == name)
+    })?
+    else {
+        return Ok(());
     };
-    let changes: Vec<Change> = serde_json::from_slice(&pending).map_err(message)?;
-    if changes.is_empty()
-        || changes.len() > 2
-        || changes
-            .iter()
-            .any(|change| !TEMPLATES.iter().any(|(name, _)| *name == change.name))
-    {
-        return Err("字庫更新復原紀錄無效".into());
-    }
     let baseline = Baseline::read(data)?;
-    if changes
-        .iter()
-        .all(|change| baseline.sha256.get(&change.name) == Some(&change.after))
-    {
-        finish(setting, changes.len())
-    } else {
-        restore(data, setting, &changes)
-    }
+    let committed = pending
+        .changes()
+        .all(|(name, after)| baseline.sha256.get(name).map(String::as_str) == Some(after));
+    pending.recover(committed)
 }
 
 pub(super) enum Failure {
@@ -334,7 +306,7 @@ pub(super) fn replace(
     files: &[(&str, &[u8])],
     inputs: &[(&str, &str)],
 ) -> Result<bool, Failure> {
-    let _writer = writer(setting)?;
+    let _writer = writer(setting).map_err(message)?;
     recover_locked(data, setting).map_err(Failure::Recovery)?;
     let mut baseline = Baseline::read(data)?;
     let dictionaries = data.join("dictionaries");
@@ -347,17 +319,8 @@ pub(super) fn replace(
                 let before = digest(&old)?;
                 if baseline.sha256.get(name) != Some(&before) {
                     rejected.push(name.to_owned());
-                } else {
-                    let change = (old != new)
-                        .then(|| -> Result<_, String> {
-                            Ok(Change {
-                                name: name.into(),
-                                before,
-                                after: digest(new)?,
-                            })
-                        })
-                        .transpose()?;
-                    prepared.push((path, old, new, change));
+                } else if old != new {
+                    prepared.push((name, new, Some(before)));
                 }
             }
             Err(error)
@@ -374,63 +337,34 @@ pub(super) fn replace(
     if !rejected.is_empty() {
         return Err(Failure::Changed(rejected));
     }
-    let changes: Vec<_> = prepared
-        .iter()
-        .filter_map(|(_, _, _, change)| change.as_ref())
-        .collect();
-    if changes.is_empty() {
+    if prepared.is_empty() {
         return Ok(false);
     }
-    for (index, (_, old, _, _)) in prepared
-        .iter()
-        .filter(|(_, _, _, change)| change.is_some())
-        .enumerate()
-    {
-        write_atomic(&backup(setting, index), old)?;
-    }
-    for ((name, _), (path, old, _, _)) in files.iter().zip(&prepared) {
-        if !read_table(path).is_ok_and(|current| &current == old) {
-            rejected.push((*name).to_owned());
-        }
-    }
-    if !rejected.is_empty() {
-        for index in 0..changes.len() {
-            let _ = fs::remove_file(backup(setting, index));
-        }
-        return Err(Failure::Changed(rejected));
-    }
-    write_atomic(
-        &setting.join(PENDING),
-        &serde_json::to_vec(&changes).map_err(message)?,
-    )?;
+    let marker = setting.join(PENDING);
+    let pending = Publication::prepare(&dictionaries, &marker, prepared)?;
     let result = (|| {
-        for (path, old, new, change) in &prepared {
-            if let Some(change) = change {
-                if !read_table(path).is_ok_and(|bytes| &bytes == old) {
-                    return Err(Failure::Changed(vec![change.name.clone()]));
-                }
-                write_atomic(path, new)?;
-                baseline
-                    .sha256
-                    .insert(change.name.clone(), change.after.clone());
-            }
-        }
+        pending.publish()?;
         // 涵蓋沒有內容變動但仍屬於此組的成員，亦保留發佈期間的外部編輯。
         let mut edited = changed_inputs(&dictionaries, inputs);
-        edited.extend(files.iter().zip(&prepared).filter_map(
-            |(&(name, expected), (path, _, _, _))| match read_table(path) {
+        edited.extend(files.iter().filter_map(|&(name, expected)| {
+            match read_table(&dictionaries.join(name)) {
                 Ok(bytes) if bytes == expected => None,
                 _ => Some(name.to_owned()),
-            },
-        ));
+            }
+        }));
         if !edited.is_empty() {
             return Err(Failure::Changed(edited));
         }
+        baseline.sha256.extend(
+            pending
+                .changes()
+                .map(|(name, after)| (name.to_owned(), after.to_owned())),
+        );
         baseline.write(data)?;
         Ok(())
     })();
     match result {
-        Ok(()) => finish(setting, changes.len()).map_err(Failure::Recovery)?,
+        Ok(()) => pending.recover(true).map_err(Failure::Recovery)?,
         Err(error) => {
             recover_locked(data, setting).map_err(Failure::Recovery)?;
             return Err(error);
@@ -439,10 +373,174 @@ pub(super) fn replace(
     Ok(true)
 }
 
+pub(super) fn recover_snapshot(folder: &Path) -> Result<(), String> {
+    let marker = folder.join(SNAPSHOT_PENDING);
+    if let Some(pending) =
+        Publication::read(folder, &marker, |name| matches!(name, LICENSE | CANGJIE))?
+    {
+        pending.recover(false)?;
+    }
+    Ok(())
+}
+
+pub(super) fn replace_snapshot(
+    folder: &Path,
+    dictionary: &[u8],
+    license: &[u8],
+) -> Result<(), String> {
+    let files = [(LICENSE, license), (CANGJIE, dictionary)];
+    let mut prepared = Vec::new();
+    for (name, new) in files {
+        let before = match read_table(&folder.join(name)) {
+            Ok(old) if old == new => continue,
+            Ok(old) => Some(digest(&old)?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(format!("{name}：{error}")),
+        };
+        prepared.push((name, new, before));
+    }
+    if prepared.is_empty() {
+        return Ok(());
+    }
+    let marker = folder.join(SNAPSHOT_PENDING);
+    let mut pending = Publication::prepare(folder, &marker, prepared)?;
+    let committed = (|| {
+        pending.publish().map_err(|error| match error {
+            Failure::Changed(names) => format!("快照檔案已更改：{}", names.join("、")),
+            Failure::Recovery(error) | Failure::Other(error) => error,
+        })?;
+        for (name, expected) in files {
+            if !read_table(&folder.join(name)).is_ok_and(|bytes| bytes == expected) {
+                return Err(format!("快照檔案已更改：{name}"));
+            }
+        }
+        pending.mark_committed()
+    })();
+    match committed {
+        Ok(()) => pending.recover(true),
+        Err(error) => {
+            recover_snapshot(folder)
+                .map_err(|recovery| format!("{error}。未能復原倉頡快照（{recovery}）"))?;
+            Err(error)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::public_data;
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+
+    thread_local! {
+        static EDITOR: RefCell<Option<(PathBuf, &'static [u8])>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn save_from_editor(destination: &Path) {
+        if let Some((path, contents)) = EDITOR.with(|editor| editor.take()) {
+            assert_eq!(destination, path);
+            std::thread::spawn(move || crate::project_files::replace_file(&path, contents))
+                .join()
+                .unwrap()
+                .unwrap();
+        }
+    }
+
+    fn synthetic_data(prefix: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let data = crate::tests::fixture_dir(prefix);
+        let setting = data.join("setting");
+        let dictionaries = data.join("dictionaries");
+        fs::create_dir(&setting).unwrap();
+        fs::create_dir(&dictionaries).unwrap();
+        let path = dictionaries.join(public_data::JYUTPING);
+        let mut baseline = initial_baseline().unwrap();
+        for name in BUILD_TEMPLATES {
+            baseline
+                .sha256
+                .insert(name.to_owned(), digest(b"original").unwrap());
+        }
+        baseline.sha256.insert(
+            public_data::JYUTPING.to_owned(),
+            digest(b"original").unwrap(),
+        );
+        baseline.write(&data).unwrap();
+        fs::write(&path, b"original").unwrap();
+        (data, setting, path)
+    }
+
+    fn backup(setting: &Path) -> PathBuf {
+        setting.join(".dictionary-update-0.bak")
+    }
+
+    fn legacy_journal(setting: &Path, name: &str, before: &[u8], after: &[u8]) {
+        let changes = serde_json::json!([{
+            "name": name,
+            "before": digest(before).unwrap(),
+            "after": digest(after).unwrap(),
+        }]);
+        fs::write(backup(setting), before).unwrap();
+        fs::write(setting.join(PENDING), serde_json::to_vec(&changes).unwrap()).unwrap();
+    }
+
+    fn interrupt_legacy_update(setting: &Path, path: &Path) {
+        legacy_journal(setting, public_data::JYUTPING, b"original", b"update");
+        fs::write(path, b"update").unwrap();
+    }
+
+    #[test]
+    fn complete_baseline_recovers_on_initialisation_with_updates_disabled() {
+        let (data, setting, path) = synthetic_data("audit-startup-recovery");
+        fs::write(setting.join("update-interval.txt"), "0\r\n").unwrap();
+        interrupt_legacy_update(&setting, &path);
+        assert!(publication_reader(path.parent().unwrap()).is_err());
+        register_initial_sources(&data, None, false, |_, _| panic!("已完成初始化")).unwrap();
+        assert!(publication_reader(path.parent().unwrap()).is_ok());
+        assert_eq!(fs::read(path).unwrap(), b"original");
+        crate::tests::remove_fixture(&data);
+    }
+
+    #[test]
+    fn recovery_retries_after_the_publication_writer_releases_its_lock() {
+        let (data, setting, path) = synthetic_data("pending-recovery-writer");
+        let lock = writer(&setting).unwrap();
+        interrupt_legacy_update(&setting, &path);
+        assert!(!recover(&data, &setting).unwrap());
+        register_initial_sources(&data, None, false, |_, _| panic!("已完成初始化")).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"update");
+        drop(lock);
+        assert!(recover(&data, &setting).unwrap());
+        assert!(publication_reader(path.parent().unwrap()).is_ok());
+        assert_eq!(fs::read(path).unwrap(), b"original");
+        crate::tests::remove_fixture(&data);
+    }
+
+    #[test]
+    fn publication_preserves_an_atomic_save_after_its_final_comparison() {
+        let (data, setting, path) = synthetic_data("audit-publish-race");
+        EDITOR.with(|editor| editor.replace(Some((path.clone(), b"editor"))));
+        let files = [(public_data::JYUTPING, b"update".as_slice())];
+        let result = replace(&data, &setting, &files, &[]);
+        assert_eq!(fs::read(&path).unwrap(), b"editor");
+        assert!(matches!(result, Err(Failure::Changed(_))));
+        assert_eq!(
+            Baseline::read(&data).unwrap().sha256[public_data::JYUTPING],
+            digest(b"original").unwrap()
+        );
+        assert!(!setting.join(PENDING).exists());
+        crate::tests::remove_fixture(&data);
+    }
+
+    #[test]
+    fn rollback_preserves_an_atomic_save_after_its_final_comparison() {
+        let (data, setting, path) = synthetic_data("audit-rollback-race");
+        interrupt_legacy_update(&setting, &path);
+        EDITOR.with(|editor| editor.replace(Some((path.clone(), b"editor"))));
+        recover(&data, &setting).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"editor");
+        assert!(!setting.join(PENDING).exists());
+        crate::tests::remove_fixture(&data);
+    }
 
     #[test]
     fn edited_or_missing_build_input_blocks_publication() {
@@ -603,13 +701,7 @@ mod tests {
         assert!(!setting.join(PENDING).exists());
         drop(reader);
 
-        let changes = [Change {
-            name: public_data::CHARACTERS.into(),
-            before: digest(original).unwrap(),
-            after: digest(new).unwrap(),
-        }];
-        fs::write(backup(&setting, 0), original).unwrap();
-        fs::write(setting.join(PENDING), serde_json::to_vec(&changes).unwrap()).unwrap();
+        legacy_journal(&setting, public_data::CHARACTERS, original, new);
         fs::write(&characters, new).unwrap();
         assert!(publication_reader(&dictionaries).is_err());
         let rank = dictionaries.join(public_data::RANKING);
@@ -626,7 +718,7 @@ mod tests {
             Err(Failure::Recovery(_)),
         ));
         assert_eq!(fs::read(setting.join(PENDING)).unwrap(), journal);
-        assert_eq!(fs::read(backup(&setting, 0)).unwrap(), original);
+        assert_eq!(fs::read(backup(&setting)).unwrap(), original);
         assert_eq!(
             fs::read(&rank).unwrap(),
             public_data::INITIAL_RANKING.as_bytes()

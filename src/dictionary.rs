@@ -18,7 +18,7 @@ pub(crate) const MAX_CODE_LEN: usize = 256;
 #[derive(Debug)]
 struct Entry {
     code: String,
-    text: String,
+    text: Arc<str>,
     allowed_in_hong_kong: bool,
     custom: bool,
 }
@@ -142,9 +142,20 @@ impl Dictionary {
                     invalid_row(table, line_number + 1, 2);
                     return Err(format!("{name} 第 {} 行的詞條或編碼無效", line_number + 1));
                 }
+                if code.len() > MAX_CODE_LEN {
+                    invalid_row(table, line_number + 1, 4);
+                    if table == 0 {
+                        return Err(format!(
+                            "{name} 第 {} 行的編碼超過 {MAX_CODE_LEN} 鍵",
+                            line_number + 1
+                        ));
+                    }
+                    // 跳過無法輸入的私人碼，保留同一檔案內的其他快捷碼。
+                    continue;
+                }
                 entries.push(Entry {
                     code: code.to_owned(),
-                    text: text.to_owned(),
+                    text: Arc::from(text),
                     allowed_in_hong_kong: allowed_text(text),
                     custom: table > 0,
                 });
@@ -166,6 +177,17 @@ impl Dictionary {
         Self { entries, by_code }
     }
 
+    pub(crate) fn has_exact_code(&self, code: &str, limit_chars: bool) -> bool {
+        let start = self
+            .by_code
+            .partition_point(|&index| self.entries[index].code.as_str() < code);
+        self.by_code[start..]
+            .iter()
+            .map(|&index| &self.entries[index])
+            .take_while(|entry| entry.code == code)
+            .any(|entry| !limit_chars || entry.allowed_in_hong_kong)
+    }
+
     pub(crate) fn lookup(
         &self,
         prefix: &str,
@@ -173,7 +195,10 @@ impl Dictionary {
         converter: Option<&Converter>,
         ranking: &Ranking,
     ) -> Vec<DictionaryMatch> {
-        if prefix.is_empty() || !prefix.bytes().all(|byte| byte.is_ascii_lowercase()) {
+        if prefix.is_empty()
+            || prefix.len() > MAX_CODE_LEN
+            || !prefix.bytes().all(|byte| byte.is_ascii_lowercase())
+        {
             return Vec::new();
         }
         let start = self
@@ -209,7 +234,7 @@ impl Dictionary {
                         result.push(DictionaryMatch { entry: index, form });
                     }
                 }
-            } else if seen.insert(Cow::Borrowed(entry.text.as_str())) {
+            } else if seen.insert(Cow::Borrowed(entry.text.as_ref())) {
                 result.push(DictionaryMatch {
                     entry: index,
                     form: 0,
@@ -224,7 +249,7 @@ impl Dictionary {
         item: DictionaryMatch,
         converter: Option<&'a Converter>,
     ) -> Cow<'a, str> {
-        let text = self.entries[item.entry].text.as_str();
+        let text = self.source(item).as_ref();
         let rendered = if let Some(converter) = converter {
             converter
                 .candidate_forms(text)
@@ -237,7 +262,11 @@ impl Dictionary {
     }
 
     pub(crate) fn original(&self, item: DictionaryMatch) -> Cow<'_, str> {
-        decode_dictionary_text(Cow::Borrowed(&self.entries[item.entry].text))
+        decode_dictionary_text(Cow::Borrowed(self.source(item)))
+    }
+
+    pub(crate) fn source(&self, item: DictionaryMatch) -> &Arc<str> {
+        &self.entries[item.entry].text
     }
 
     pub(crate) fn command(&self, item: DictionaryMatch) -> Option<Command> {
@@ -253,7 +282,7 @@ impl Dictionary {
         self.entries
             .iter()
             .filter(|entry| {
-                entry.text == text
+                entry.text.as_ref() == text
                     || (entry.text.contains("\\n")
                         && decode_dictionary_text(Cow::Borrowed(&entry.text)) == text)
             })
@@ -291,24 +320,17 @@ pub(crate) fn decode_dictionary_text(text: Cow<'_, str>) -> Cow<'_, str> {
     if !text.contains("\\n") {
         return text;
     }
-    let mut chars = text.chars().peekable();
     let mut result = String::with_capacity(text.len());
-    while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            match chars.peek().copied() {
-                Some('n') => {
-                    chars.next();
-                    result.push('\n');
-                }
-                Some('\\') => {
-                    chars.next();
-                    result.push('\\');
-                }
-                _ => result.push(ch),
-            }
-        } else {
-            result.push(ch);
-        }
+    let mut rest = text.as_ref();
+    while let Some(index) = rest.find("\\n") {
+        let before = &rest[..index];
+        let text_before = before.trim_end_matches('\\');
+        let slashes = before.len() - text_before.len() + 1;
+        result.push_str(text_before);
+        result.extend(std::iter::repeat_n('\\', slashes / 2));
+        result.push(if slashes % 2 == 0 { 'n' } else { '\n' });
+        rest = &rest[index + 2..];
     }
+    result.push_str(rest);
     Cow::Owned(result)
 }

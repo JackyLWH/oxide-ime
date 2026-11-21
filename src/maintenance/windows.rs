@@ -3,6 +3,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::windows::ffi::OsStringExt;
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -260,7 +261,23 @@ fn binary_release(name: &str) -> Option<&str> {
 pub(super) use crate::project_files::valid_release;
 
 pub(super) fn clean_binaries(root: &Path, current: &str) -> Result<bool, String> {
-    let mut reboot = false;
+    clean_binary_group(root, current, |path| {
+        let path = wide_os(path.as_os_str());
+        const MOVEFILE_DELAY_UNTIL_REBOOT: u32 = 4;
+        if unsafe { MoveFileExW(path.as_ptr(), ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT) } != 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    })
+}
+
+fn clean_binary_group(
+    root: &Path,
+    current: &str,
+    mut defer: impl FnMut(&Path) -> io::Result<()>,
+) -> Result<bool, String> {
+    let mut old_files = Vec::new();
     for entry in fs::read_dir(root.join("bin")).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
         let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
@@ -272,19 +289,28 @@ pub(super) fn clean_binaries(root: &Path, current: &str) -> Result<bool, String>
         {
             continue;
         }
-        let path = entry.path();
-        if let Err(error) = fs::remove_file(&path) {
-            if error.kind() == io::ErrorKind::NotFound {
-                continue;
+        old_files.push(entry.path());
+    }
+    // 任一舊元件仍在使用時，保留整組程式，以便登入工作仍可重新啟動舊字庫服務。
+    let in_use = old_files.iter().any(|path| {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(path)
+            .is_err_and(|error| error.kind() != io::ErrorKind::NotFound)
+    });
+    let mut reboot = false;
+    for path in old_files {
+        if !in_use {
+            match fs::remove_file(&path) {
+                Ok(()) => continue,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => (),
             }
-            let path = wide_os(path.as_os_str());
-            const MOVEFILE_DELAY_UNTIL_REBOOT: u32 = 4;
-            if unsafe { MoveFileExW(path.as_ptr(), ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT) } == 0
-            {
-                return Err(format!("無法清理舊版程式 {name}（{error}）"));
-            }
-            reboot = true;
         }
+        defer(&path).map_err(|error| format!("無法清理舊版程式 {}（{error}）", path.display()))?;
+        reboot = true;
     }
     Ok(reboot)
 }
@@ -315,6 +341,32 @@ mod tests {
             .collect::<Vec<_>>();
         files.sort();
         assert_eq!(files, ["oxide_ime_v1.1.dll", "unrelated_v1.0.dll"]);
+        crate::tests::remove_fixture(&root);
+    }
+
+    #[test]
+    fn one_in_use_old_binary_retains_the_entire_runtime() {
+        let root = crate::tests::fixture_dir("upgrade-locked-binary");
+        let bin = root.join("bin");
+        fs::create_dir(&bin).unwrap();
+        let binary = bin.join("oxide_ime_maintenance_v1.0.exe");
+        let broker = bin.join("oxide_ime_broker_v1.0.exe");
+        fs::write(&binary, b"fixture").unwrap();
+        fs::write(&broker, b"fixture").unwrap();
+        let locked = OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&binary)
+            .unwrap();
+        let mut pending = Vec::new();
+        assert!(clean_binary_group(&root, "v1.1", |path| {
+            pending.push(path.to_path_buf());
+            Ok(())
+        })
+        .unwrap());
+        assert!(binary.is_file() && broker.is_file());
+        assert!(pending.contains(&binary) && pending.contains(&broker));
+        drop(locked);
         crate::tests::remove_fixture(&root);
     }
 }

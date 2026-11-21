@@ -79,7 +79,7 @@ impl Session {
                 self.menu_selected = (self.menu_selected + 1).min(SWITCHES.len() - 1);
                 Outcome::handled(Edit::None)
             }
-            Key::Select(index) if index < SWITCHES.len() => {
+            Key::Select(index) | Key::SelectCandidate(index) if index < SWITCHES.len() => {
                 self.menu_selected = index;
                 self.toggle_option(SWITCHES[index])
             }

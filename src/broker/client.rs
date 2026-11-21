@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 use super::identity;
 use super::pipe::{client_pipe_name, open_client, pipe_name, read_all, write_all};
 use super::protocol::{
-    decode_response, decode_single, read_u32, Operation, MAGIC, MAX_BODY, MAX_PREFIX, TIMEOUT,
+    decode_response, decode_single, read_u32, Operation, Status, MAGIC, MAX_BODY, MAX_PREFIX,
+    TIMEOUT,
 };
 use super::{ModeAction, Modes};
 use crate::diagnostics::{self, Level, WarningLimit};
@@ -86,7 +87,7 @@ fn exchange(
     // 核對 Windows 回報的程序身分後才傳送編碼或剪貼簿內容。
     let _peer = identity::verify_server(&pipe, expected_pid)?;
     let extended = clipboard && payload.len() > u16::MAX as usize;
-    let mut request = Vec::with_capacity(12 + payload.len());
+    let mut request = Vec::with_capacity(12 + if clipboard { 0 } else { payload.len() });
     request.extend_from_slice(MAGIC);
     request.push(flags);
     request.push(operation as u8);
@@ -94,14 +95,29 @@ fn exchange(
     if extended {
         request.extend_from_slice(&(payload.len() as u32).to_le_bytes());
     }
-    request.extend_from_slice(payload);
+    if !clipboard {
+        request.extend_from_slice(payload);
+    }
     *phase = 2;
     write_all(&pipe, &request, deadline)?;
+    // 若服務已拒絕轉換，先嘗試讀回拒絕原因。
+    let upload_error = clipboard
+        .then(|| write_all(&pipe, payload, deadline).err())
+        .flatten();
     let mut header = [0u8; 16];
     *phase = 3;
-    read_all(&pipe, &mut header, deadline)?;
-    if &header[..4] != MAGIC || read_u32(&header[4..8]) != 0 {
+    if let Err(error) = read_all(&pipe, &mut header, deadline) {
+        return Err(upload_error.unwrap_or(error));
+    }
+    if &header[..4] != MAGIC {
         return Err("字庫未能處理查詢".into());
+    }
+    let status = read_u32(&header[4..8]);
+    if status != Status::Success as u32 {
+        return Err(Status::message(status).into());
+    }
+    if let Some(error) = upload_error {
+        return Err(error);
     }
     let count = read_u32(&header[8..12]) as usize;
     let length = read_u32(&header[12..16]) as usize;
@@ -157,6 +173,19 @@ pub(crate) fn lookup(
 
 pub(crate) fn resolve(snapshot: u64, index: u32) -> Result<String, String> {
     snapshot_text(Operation::Resolve, snapshot, index, 0)
+}
+
+pub(crate) fn has_exact_code(code: &str, limit: bool) -> bool {
+    client_pipe_name()
+        .and_then(|name| {
+            request(
+                name,
+                Operation::ExactCangjie,
+                u8::from(limit),
+                code.as_bytes(),
+            )
+        })
+        .is_ok_and(|(count, body)| count == 0 && body == [1])
 }
 
 pub(crate) fn resolve_original(snapshot: u64, index: u32) -> Result<String, String> {

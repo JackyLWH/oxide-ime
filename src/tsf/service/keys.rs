@@ -1,6 +1,6 @@
 //! 將 Windows 按鍵轉成輸入引擎辨識的操作。
 use super::ffi;
-use crate::engine::{Key, Switch, PAGE_SIZE};
+use crate::engine::{Key, Switch};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Modifiers {
@@ -81,6 +81,7 @@ pub(super) fn translate_key(
     modifiers: Modifiers,
     composing: bool,
     menu_open: bool,
+    reverse: bool,
 ) -> Option<Key> {
     let Modifiers {
         shift,
@@ -104,7 +105,10 @@ pub(super) fn translate_key(
     if !ctrl && !shift && !alt && !win && key == 0x73 && !composing {
         return Some(Key::Menu);
     }
-    if composing {
+    if ctrl && !shift && !alt && !win && key == 0x5a && composing {
+        return Some(Key::SearchHomophones);
+    }
+    if composing || (reverse && !menu_open) {
         // Caps Lock 必須交給系統切換狀態；單獨 Shift 由 key sink 處理。
         if key == 0x14 || shift_key(key) {
             return None;
@@ -123,7 +127,7 @@ pub(super) fn translate_key(
             0x1b => Key::Escape,
             0x0d => Key::Enter,
             0x20 => Key::Space,
-            0x31..=0x39 if key - 0x31 < PAGE_SIZE => Key::Select(key - 0x31),
+            0x31..=0x39 => Key::Select(key - 0x31),
             0x25 | 0x26 => Key::Previous,
             0x27 | 0x28 => Key::Next,
             _ => Key::Block,
@@ -169,6 +173,16 @@ pub(super) fn translate_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn translate_key(
+        key: usize,
+        modifiers: Modifiers,
+        composing: bool,
+        menu_open: bool,
+    ) -> Option<Key> {
+        super::translate_key(key, modifiers, composing, menu_open, false)
+    }
+
     #[test]
     fn control_slash_toggles_simplification_during_and_outside_composition() {
         let control = Modifiers {
@@ -291,8 +305,8 @@ mod tests {
             Some(Key::Symbol('/'))
         );
         for key in [
-            0x09, 0x21, 0x22, 0x30, 0x33, 0x60, 0x61, 0x69, 0x6a, 0x6b, 0x6d, 0x6e, 0x6f, 0x73,
-            0xbe, 0xbf,
+            0x09, 0x21, 0x22, 0x30, 0x60, 0x61, 0x69, 0x6a, 0x6b, 0x6d, 0x6e, 0x6f, 0x73, 0xbe,
+            0xbf,
         ] {
             assert_eq!(
                 translate_key(key, Modifiers::default(), true, false),

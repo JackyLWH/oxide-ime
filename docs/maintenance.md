@@ -23,7 +23,7 @@ pwsh -NoProfile -File .\scripts\build-release.ps1 -Offline
 pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline
 ~~~
 
-第二個命令將四個發行元件、授權及 `assets/templates/build/` 的四個重建來源檔封裝成 `OxideIme-Setup-v1.0.exe`。安裝期間會將重建來源解壓至暫存目錄，初次初始化或從舊版升級時補到登入者的 `data/dictionaries/build/`。其他 Windows 帳戶可各自執行安裝程式取得這些來源。Maintenance 更新字庫時，讀取使用者目錄的副本並比對 `.initialized`。其餘公用字庫初始範本仍由 Maintenance 內嵌。
+第二個命令將四個發行元件、授權及 `assets/templates/build/` 的四個重建來源檔封裝成 `OxideIme-Setup-v1.0.exe`。安裝程式核對 SHA-256 後，將這四份來源發布至 `%ProgramData%\OxideIME-Sources-<識別碼>\`。系統及管理員可寫入，已驗證的使用者可讀取。各 Windows 帳戶初始化時會將所需來源複製到自己的 `data/dictionaries/build/`。Maintenance 更新字庫時，讀取使用者目錄的副本並比對 `.initialized`。其餘公用字庫初始範本仍由 Maintenance 內嵌。
 
 公開安裝包使用預設建置。自用版可另存帶有 Discord 通知的安裝包。
 
@@ -39,18 +39,18 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline -PrivateDiscord
 - 粵拼用 Maintenance 的 `--rebuild-jyutping <char.csv> <jyut6ping3.words.dict.yaml> <新輸出檔案>`。用同一批來源執行 `Documents/tools` 中的 CSV 轉換及補音工具，核對兩份輸出，再替換範本。使用者更新會下載 CanCLID 原始字音與 Rime Cantonese 詞庫，再執行同一套重建流程。
 - 同文堂的詞組表使用 `Documents/tongwentang/tools/dictionary.py build --output <work/新輸出檔案>`，從 OpenCC 詞組來源重建。可用該工具的 `check --dictionary <範本路徑>` 驗證。手改過的單字表與自訂 JSON 使用同文堂原檔。定期更新會以 OpenCC 官方 `STPhrases.txt` 和 `data/dictionaries/build/s2t-rules/` 的同文堂規則重建詞組。同文堂的指定選詞優先。其餘詞組如有兩個候選，採用 OpenCC 第一個候選，再套用同文堂的字形規則。三個或更多候選仍需在 `STPhrasesMultiOverrideHK.json` 指定選詞。這組更新僅發佈詞組 JSON。
 - 繁轉簡兩份 OpenCC TXT 及常用字排名可各按原有公用資料更新管道另行更新。常用字更新讀取 `data/dictionaries/build/cuhk-rank.txt`。發佈前確認範本是公用版本，並同步核對 `licenses/`。
-- 正式安裝在使用者資料目錄的 `.initialized` 保存 SHA-256。更新只替換符合基準的檔案。安裝程式以 `--initialize <更新選項> <暫存範本目錄>` 交給 Maintenance 設定登入者的資料。
+- 正式安裝在使用者資料目錄的 `.initialized` 保存 SHA-256。更新只替換符合基準的檔案。安裝程式以一般權限執行 `--initialize <更新選項> [--select-data]`。安裝結束碼 `10` 表示機器登錄失敗，`11` 表示機器登錄完成、帳戶資料須在登入時重試。
 
 ## PowerShell 腳本
 
 | 腳本 | 使用位置 |
 | --- | --- |
 | `release-info.ps1` | 統一解析組建及測試用的版本與檔名。 |
-| `build-release.ps1` | 建置 x64／x86 DLL、Broker 和 Maintenance。 |
+| `build-release.ps1` | 建置 x64／x86 DLL、Broker 和 Maintenance。四個產物備妥後再發佈，發佈失敗時復原既有檔案。 |
 | `build-installer.ps1` | 核對公用倉頡來源、建置附初始資料的發行元件，再編譯 `setup.iss`。 |
 | `build-icon.ps1` | 由原始 PNG 重建 ICO。 |
 | `msvc.ps1` | 尋找 MSVC 建置環境，供 XAML 與入口探針測試。 |
-| `register.ps1`、`update-dll.ps1`、`unregister.ps1` | 管理員從開發目錄更新或移除 TSF 登錄，委由 Maintenance 執行。 |
+| `register.ps1`、`update-dll.ps1`、`unregister.ps1` | 管理員從開發目錄更新或移除 TSF 登錄，委由 Maintenance 執行。登錄非預設版時，解除登錄也使用相同的 `-Version`。 |
 | `sandbox-broker.ps1` | 開發版以一般使用者權限執行沙盒字庫服務。正式版由登入維護程序啟動 Broker。 |
 | `diagnostics.ps1` | 從開發目錄呼叫 Maintenance 的 `--events` 介面，讀取或管理事件檢視器通道。 |
 | `tests/tsf_xaml_test.ps1`、`tests/tsf_x86_test.ps1` | x64／x86 XAML 宿主測試與 x86 獨立 COM 登錄測試。 |

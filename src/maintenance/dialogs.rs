@@ -10,7 +10,7 @@ use std::ptr;
 
 use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
 
-use super::{data, events, require_normal_user, spawn_self, windows};
+use super::{events, require_normal_user, spawn_self, windows};
 use crate::win32::{wide, wide_os, LocalTime};
 use crate::{broker, project_files, update};
 

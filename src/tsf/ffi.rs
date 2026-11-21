@@ -22,6 +22,7 @@ pub const TF_ES_READ: u32 = 0x2;
 pub const TF_ES_READWRITE: u32 = 0x6;
 pub const TF_ES_ASYNC: u32 = 0x8;
 pub const TF_E_SYNCHRONOUS: HResult = 0x80040208u32 as i32;
+pub const TF_E_LOCKED: HResult = 0x80040500u32 as i32;
 pub const TF_S_ASYNC: HResult = 0x00040300;
 pub const TF_TMAE_UIELEMENTENABLEDONLY: u32 = 0x4;
 pub const TF_IAS_NO_DEFAULT_COMPOSITION: u32 = 0x80000000;
@@ -151,6 +152,29 @@ pub struct ThreadManagerVtbl {
     pub get_focus: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
     pub before_global_compartment: [usize; 5],
     pub get_global_compartment: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
+}
+
+#[repr(C)]
+pub struct DocumentManagerVtbl {
+    pub base: UnknownVtbl,
+    pub before_top: [usize; 3],
+    pub get_top: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
+}
+
+#[repr(C)]
+pub struct ThreadManagerSinkVtbl {
+    pub base: UnknownVtbl,
+    pub on_init_document: unsafe extern "system" fn(Raw, Raw) -> HResult,
+    pub on_uninit_document: unsafe extern "system" fn(Raw, Raw) -> HResult,
+    pub on_set_focus: unsafe extern "system" fn(Raw, Raw, Raw) -> HResult,
+    pub on_push_context: unsafe extern "system" fn(Raw, Raw) -> HResult,
+    pub on_pop_context: unsafe extern "system" fn(Raw, Raw) -> HResult,
+}
+
+#[repr(C)]
+pub struct TextLayoutSinkVtbl {
+    pub base: UnknownVtbl,
+    pub on_layout_change: unsafe extern "system" fn(Raw, Raw, i32, Raw) -> HResult,
 }
 
 #[repr(C)]
@@ -437,7 +461,8 @@ pub struct CategoryMgrVtbl {
         unsafe extern "system" fn(Raw, *const Guid, *const Guid, *const Guid) -> HResult,
     pub unregister_category:
         unsafe extern "system" fn(Raw, *const Guid, *const Guid, *const Guid) -> HResult,
-    pub before_register_guid: [usize; 9],
+    pub enum_categories_in_item: unsafe extern "system" fn(Raw, *const Guid, *mut Raw) -> HResult,
+    pub before_register_guid: [usize; 8],
     pub register_guid: unsafe extern "system" fn(Raw, *const Guid, *mut u32) -> HResult,
 }
 
@@ -458,6 +483,8 @@ extern "system" {
     pub static CLSID_TF_InputProcessorProfiles: Guid;
     pub static CLSID_TF_ThreadMgr: Guid;
     pub static IID_ITfThreadMgr: Guid;
+    pub static IID_ITfThreadMgrEventSink: Guid;
+    pub static IID_ITfTextLayoutSink: Guid;
     pub static CLSID_TF_CategoryMgr: Guid;
     pub static GUID_TFCAT_TIP_KEYBOARD: Guid;
     pub static GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT: Guid;

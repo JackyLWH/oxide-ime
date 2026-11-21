@@ -39,6 +39,10 @@ class Status(c.Structure):
     _fields_ = [("dynamic", DWORD), ("static", DWORD)]
 
 
+class Rect(c.Structure):
+    _fields_ = [("left", LONG), ("top", LONG), ("right", LONG), ("bottom", LONG)]
+
+
 class Change(c.Structure):
     _fields_ = [("start", LONG), ("old_end", LONG), ("new_end", LONG)]
 
@@ -274,7 +278,11 @@ class MemoryTextStore:
         self.deferred_lock = 0
         self.fail_write_once = False
         self.reject_next_insert = False
+        self.fail_after_insert = False
+        self.before_get_selection = None
         self.selection_after_write = None
+        self.window = None
+        self.layout_origin = None
         self.callbacks = []
         methods = [
             (HR, [c.POINTER(Guid), PPTR], self.query),
@@ -304,7 +312,7 @@ class MemoryTextStore:
             (HR, [c.POINTER(LONG)], self.get_end),
             (HR, [c.POINTER(DWORD)], self.get_active_view),
             (HR, [DWORD, PTR, DWORD, c.POINTER(LONG)], self.unimplemented),
-            (HR, [DWORD, LONG, LONG, PTR, c.POINTER(LONG)], self.unimplemented),
+            (HR, [DWORD, LONG, LONG, c.POINTER(Rect), c.POINTER(LONG)], self.get_text_ext),
             (HR, [DWORD, PTR], self.unimplemented),
             (HR, [DWORD, PPTR], self.get_window),
         ]
@@ -391,6 +399,9 @@ class MemoryTextStore:
         return S_OK
 
     def get_selection(self, this, index, count, result, fetched):
+        if self.before_get_selection:
+            callback, self.before_get_selection = self.before_get_selection, None
+            callback()
         if count:
             result[0] = Selection(self.start, self.end, 2, 0)
             fetched[0] = 1
@@ -467,6 +478,9 @@ class MemoryTextStore:
             end_out[0] = start + count
         if not flags & 0x2:
             self.replace(start, end, text, count, change)
+            if self.fail_after_insert:
+                self.fail_after_insert = False
+                return E_FAIL
         return S_OK
 
     def get_end(self, this, out):
@@ -478,7 +492,15 @@ class MemoryTextStore:
         return S_OK
 
     def get_window(self, this, view, out):
-        out[0] = None
+        out[0] = self.window
+        return S_OK
+
+    def get_text_ext(self, this, view, start, end, out, clipped):
+        if self.layout_origin is None:
+            return HR(0x80040206).value  # TS_E_NOLAYOUT
+        x, y = self.layout_origin
+        out[0] = Rect(x + start * 12, y, x + end * 12 + 1, y + 20)
+        clipped[0] = 0
         return S_OK
 
     def unimplemented(self, *args):
@@ -752,8 +774,13 @@ def main():
         if bytes(resolved) != bytes(INPUT_ATTRIBUTE):
             raise RuntimeError("組字顯示屬性並非輸入法的底線屬性")
     # 既有組字的候選上屏失敗後，可再次選字；原組字不應被清除。
+    store.fail_lock_once = True
+    if key_event(4, 0x32) != 1 or key_event(6, 0x32) != 1 or store.content() != "日":
+        raise RuntimeError("取不到候選寫入鎖時，不應將選字鍵交還宿主")
+    if store.fail_lock_once:
+        raise RuntimeError("未觸發預期的選字鎖失敗")
     store.fail_write_once = True
-    if key_event(4, 0x32) != 1 or key_event(6, 0x32) != 0 or store.content() != "日":
+    if key_event(4, 0x32) != 1 or key_event(6, 0x32) != 1 or store.content() != "日":
         raise RuntimeError("候選寫入失敗時未保留原組字")
     if store.fail_write_once:
         raise RuntimeError("未觸發預期的候選寫入失敗")
@@ -923,6 +950,8 @@ def main():
             press(0x31 + index % 2)
             if store.content() != full_text or store.reject_next_insert:
                 raise RuntimeError("多行插入被拒絕時，原選取文字應保持原位")
+            if formal:
+                press(0x1B)  # 清除仍可重選的候選，再測試宿主自行移動選取。
 
             if formal:
                 select_multiline_candidate()
@@ -932,6 +961,7 @@ def main():
                 if (store.content() != full_text or (store.start, store.end) != (0, 1)
                         or store.write_count != writes + 1):
                     raise RuntimeError("宿主改變選取後，多行上屏不應改寫新選取")
+                press(0x1B)
 
                 original_units = store.text[:]
                 select_multiline_candidate()
@@ -964,7 +994,7 @@ def main():
         raise RuntimeError("宿主終止組字後的文字不正確")
     press(0x42)
     press(0x32)
-    if store.content() != prefix + (moon_completion if stage5 else "日" + moon_completion):
+    if store.content() != prefix + ("" if stage5 else "日") + moon_completion:
         raise RuntimeError("宿主終止組字後未能重新組字")
     print("宿主終止組字：狀態已清理，之後可重新輸入。", flush=True)
 
@@ -1006,9 +1036,11 @@ def main():
         checked("OnSelectionChange", call(store.sink, 4, []))
         user32.DestroyWindow(test_window)
 
+    before_focus_loss = store.content()
     press(0x41)
     checked("key sink loses focus", call(sink, 3, [LONG], 0))
-    if not store.content().endswith(expected + (moon_completion if stage5 else "日" + moon_completion + "a")):
+    if ((stage5 and store.content() != before_focus_loss)
+            or (not stage5 and not store.content().endswith(prefix + "日" + moon_completion))):
         raise RuntimeError("失去輸入焦點時的未完成組字處理不正確")
 
     if mode_button:

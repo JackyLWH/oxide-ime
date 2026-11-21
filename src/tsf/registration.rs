@@ -10,6 +10,10 @@ use super::{CLSID, LANGUAGE, PROFILE};
 use crate::project_files;
 
 const CLASS_KEY: &str = r"SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}";
+pub(crate) const PROFILE_KEY: &str = concat!(
+    r"SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}",
+    r"\LanguageProfile\0x00000404\{21A75529-20A1-4CF2-B7D8-1BB94267E1C9}"
+);
 const DESCRIPTION: &str = crate::PRODUCT_NAME;
 const KEY_WRITE_VIEW: u32 = 0x20006
     | if cfg!(target_arch = "x86") {
@@ -287,20 +291,26 @@ pub unsafe fn register() -> HResult {
 }
 
 pub unsafe fn unregister() -> HResult {
-    let result = if cfg!(target_arch = "x86") {
-        let server = wide(&format!(r"{CLASS_KEY}\InprocServer32"));
-        let status = registry::RegDeleteKeyExW(HKLM, server.as_ptr(), 0x200, 0);
-        if status == 0 || status == 2 {
-            Ok(())
-        } else {
-            Err(win32_error(status))
-        }
-    } else {
-        unregister_inner()
-    };
-    match result {
+    match unregister_owned_view(cfg!(target_arch = "x86")) {
         Ok(()) => ffi::S_OK,
         Err(hr) => hr,
+    }
+}
+
+/// 維護程式只有在確認此登錄檢視指向本安裝後才呼叫。
+pub(crate) unsafe fn unregister_owned_view(x86: bool) -> Result<(), HResult> {
+    if x86 {
+        remove_com_server(HKLM, CLASS_KEY, 0x0200)
+    } else {
+        unregister_inner()
+    }
+}
+
+unsafe fn remove_com_server(parent: Raw, class: &str, view: u32) -> Result<(), HResult> {
+    let server = wide(&format!(r"{class}\InprocServer32"));
+    match registry::RegDeleteKeyExW(parent, server.as_ptr(), view, 0) {
+        0 | 2 | 3 => Ok(()),
+        code => Err(win32_error(code)),
     }
 }
 
@@ -329,40 +339,93 @@ pub unsafe fn install_capability(install: bool, category: *const ffi::Guid) -> H
 
 unsafe fn unregister_inner() -> Result<(), HResult> {
     let _apartment = ComApartment::enter()?;
-    let profile_mgr = profiles()?;
-    let category_mgr = categories()?;
-    let hr = (ffi::vtable::<ProfileMgrVtbl>(profile_mgr.as_raw()).unregister_profile)(
-        profile_mgr.as_raw(),
-        &CLSID,
-        LANGUAGE,
-        &PROFILE,
-        0,
-    );
-    if hr < 0 {
-        return Err(hr);
+    match Key::open(HKLM, PROFILE_KEY, 0x0101) {
+        Ok(_) => {
+            let manager = profiles()?;
+            let manager = manager.as_raw();
+            let hr = (ffi::vtable::<ProfileMgrVtbl>(manager).unregister_profile)(
+                manager, &CLSID, LANGUAGE, &PROFILE, 0,
+            );
+            if hr < 0 {
+                return Err(hr);
+            }
+        }
+        Err(2 | 3) => (),
+        Err(code) => return Err(win32_error(code)),
     }
+
+    let manager = categories()?;
+    let manager = manager.as_raw();
+    let existing = registered_categories(manager)?;
     for category in profile_categories().into_iter().rev() {
-        let hr = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.as_raw()).unregister_category)(
-            category_mgr.as_raw(),
-            &CLSID,
-            category,
-            &CLSID,
-        );
+        if existing.contains(category) {
+            let hr = (ffi::vtable::<CategoryMgrVtbl>(manager).unregister_category)(
+                manager, &CLSID, category, &CLSID,
+            );
+            if hr < 0 {
+                return Err(hr);
+            }
+        }
+    }
+    match registry::RegDeleteTreeW(HKLM, wide(CLASS_KEY).as_ptr()) {
+        0 | 2 | 3 => Ok(()),
+        code => Err(win32_error(code)),
+    }
+}
+
+#[repr(C)]
+struct EnumGuidVtbl {
+    base: ffi::UnknownVtbl,
+    next: unsafe extern "system" fn(Raw, u32, *mut ffi::Guid, *mut u32) -> HResult,
+}
+
+unsafe fn registered_categories(manager: Raw) -> Result<Vec<ffi::Guid>, HResult> {
+    let mut enumerator = ptr::null_mut();
+    let hr = (ffi::vtable::<CategoryMgrVtbl>(manager).enum_categories_in_item)(
+        manager,
+        &CLSID,
+        &mut enumerator,
+    );
+    let enumerator = ComPtr::from_out(hr, enumerator)?;
+    let enumerator = enumerator.as_raw();
+    let mut categories = Vec::new();
+    loop {
+        let (mut guid, mut count) = (ffi::Guid::new(0, 0, 0, [0; 8]), 0);
+        let hr =
+            (ffi::vtable::<EnumGuidVtbl>(enumerator).next)(enumerator, 1, &mut guid, &mut count);
         if hr < 0 {
             return Err(hr);
         }
-    }
-    let status = registry::RegDeleteTreeW(HKLM, wide(CLASS_KEY).as_ptr());
-    if status == 0 || status == 2 {
-        Ok(())
-    } else {
-        Err(win32_error(status))
+        if count == 0 {
+            return Ok(categories);
+        }
+        categories.push(guid);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn com_unregistration_is_independent_of_a_missing_dll_and_retryable() {
+        use crate::win32::registry::HKCU;
+        let class = format!(r"Software\OxideIME-Test-{}", std::process::id());
+        let server = format!(r"{class}\InprocServer32");
+        unsafe {
+            let (key, _) = Key::create(HKCU, &server, 0, 0x0202).unwrap();
+            key.set_string(None, r"C:\missing\oxide_ime_v3.0_x86.dll")
+                .unwrap();
+            drop(key);
+            remove_com_server(HKCU, &class, 0x0200).unwrap();
+            remove_com_server(HKCU, &class, 0x0200).unwrap();
+            assert!(matches!(Key::open(HKCU, &server, 0x0201), Err(2 | 3)));
+            assert_eq!(
+                registry::RegDeleteKeyExW(HKCU, wide(&class).as_ptr(), 0x0200, 0),
+                0
+            );
+        }
+    }
 
     #[test]
     fn display_attribute_category_matches_update_script() {

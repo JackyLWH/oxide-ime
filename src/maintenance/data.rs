@@ -5,12 +5,16 @@ use std::path::Path;
 
 use super::windows;
 use crate::public_data;
+use crate::update::settings::{GROUPS, INTERVAL, POLICY};
 
-pub(super) const GROUPS: [&str; 5] = ["opencc", "s2t", "jyutping", "ranking", "cangjie"];
 pub(super) const DEFAULT_POLICY: &str = "opencc,s2t,jyutping,ranking,cangjie";
-pub(super) const POLICY: &str = "update-policy.txt";
-pub(super) const INTERVAL: &str = "update-interval.txt";
 pub(super) const REPORT: &str = "last-update.txt";
+const GUIDE: &[u8] = include_bytes!("../../docs/installation.md");
+
+pub(super) fn refresh_guide(docs: &Path) -> Result<(), String> {
+    fs::create_dir_all(docs).map_err(error)?;
+    crate::update::write_atomic(&docs.join("安裝及使用.md"), GUIDE)
+}
 
 pub(super) fn initialise(
     data: &Path,
@@ -58,10 +62,7 @@ fn initialise_at(
     ] {
         write_new(&data.join("setting").join(name), bytes)?;
     }
-    write_new(
-        &docs.join("安裝及使用.md"),
-        include_bytes!("../../docs/installation.md"),
-    )?;
+    write_new(&docs.join("安裝及使用.md"), GUIDE)?;
     notices.extend(crate::update::register_initial_sources(
         data, templates, true, write_new,
     )?);

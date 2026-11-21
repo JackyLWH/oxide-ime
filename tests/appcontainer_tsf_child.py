@@ -107,7 +107,9 @@ def main():
                 magic, status, count, length = struct.unpack("<4sIII", header)
                 body = read_exact(length)
                 if not allowed:
-                    raise RuntimeError("沒有剪貼簿轉換權限時，不應套用私人轉換規則")
+                    if (magic, status, count, body) != (b"RI01", 2, 0, b""):
+                        raise RuntimeError("未授權時只應回傳拒絕狀態")
+                    return
                 if magic != b"RI01" or status or count != 1 or len(body) != length:
                     raise RuntimeError("私人轉換回應無效")
                 text_length = struct.unpack_from("<I", body)[0]
