@@ -263,6 +263,10 @@ class ReadDisplayAttribute:
 class MemoryTextStore:
     """測試專用 ITextStoreACP；只存放測試字串，不觸及使用者文件。"""
 
+    refuse_sync_until_grant = False
+    reject_selection_once = False
+    after_set_text = None
+
     def __init__(self):
         self.refs = 1
         self.sink = None
@@ -368,6 +372,9 @@ class MemoryTextStore:
             self.fail_lock_once = False
             session[0] = E_FAIL
             return S_OK
+        if self.deferred_lock and self.refuse_sync_until_grant and flags & 7 == 7:
+            session[0] = c.c_int32(0x80040208).value  # TS_E_SYNCHRONOUS
+            return S_OK
         self.locked = flags
         self.lock_id += 1
         before_write = self.write_count
@@ -410,6 +417,9 @@ class MemoryTextStore:
         return S_OK
 
     def set_selection(self, this, count, selections):
+        if self.reject_selection_once:
+            self.reject_selection_once = False
+            return E_FAIL
         if count != 1:
             return E_FAIL
         self.start, self.end = selections[0].start, selections[0].end
@@ -462,6 +472,9 @@ class MemoryTextStore:
         if self.reject_write():
             return E_FAIL
         self.replace(start, end, text, count, change)
+        if self.after_set_text:
+            callback, self.after_set_text = self.after_set_text, None
+            callback()
         return S_OK
 
     def insert_text(self, this, flags, text, count, start_out, end_out, change):

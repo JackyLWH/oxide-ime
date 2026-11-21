@@ -20,8 +20,26 @@ pub(crate) const WRITE_UNCERTAIN: HResult = 0x8004a001u32 as i32;
 struct ActiveComposition {
     object: ComPtr,
     context: ComPtr,
-    original: Arc<[u16]>,
+    text: CompositionText,
     display_applied: bool,
+}
+
+#[derive(Clone)]
+struct CompositionText {
+    original: Arc<[u16]>,
+    preedit: Option<Rc<[u16]>>,
+    writing: Option<CompositionWrite>,
+}
+
+#[derive(Clone)]
+enum CompositionWrite {
+    Preedit(Rc<[u16]>),
+    Finish,
+}
+
+pub(super) struct Cancellation {
+    pub context: ComPtr,
+    pub object: ComPtr,
 }
 
 struct MultilineSelection {
@@ -32,6 +50,7 @@ struct MultilineSelection {
 
 pub(crate) struct CompositionState {
     active: Option<ActiveComposition>,
+    cancelling: Vec<ActiveComposition>,
     multiline: Option<Rc<MultilineSelection>>,
     inserted: Option<ComPtr>,
     correction: Option<Correction>,
@@ -42,6 +61,7 @@ impl CompositionState {
     pub(crate) fn new() -> Self {
         Self {
             active: None,
+            cancelling: Vec::new(),
             multiline: None,
             inserted: None,
             correction: None,
@@ -60,7 +80,9 @@ impl CompositionState {
     }
 
     pub(crate) fn original(&self) -> Option<Arc<[u16]>> {
-        self.active.as_ref().map(|active| active.original.clone())
+        self.active
+            .as_ref()
+            .map(|active| active.text.original.clone())
     }
 
     pub(crate) fn has_prepared_commit(&self) -> bool {
@@ -78,9 +100,43 @@ impl CompositionState {
             .as_ref()
             .map_or(ptr::null_mut(), |active| active.object.as_raw())
     }
+
+    pub(super) unsafe fn begin_cancel(&mut self) -> Option<Cancellation> {
+        let active = self.active.take()?;
+        let target = Cancellation {
+            context: ComPtr::retain(active.context.as_raw()),
+            object: ComPtr::retain(active.object.as_raw()),
+        };
+        self.cancelling.push(active);
+        Some(target)
+    }
+
+    fn take_cancel(&mut self, object: Raw) -> Option<ActiveComposition> {
+        let index = self
+            .cancelling
+            .iter()
+            .position(|active| active.object.as_raw() == object)?;
+        Some(self.cancelling.swap_remove(index))
+    }
+
+    fn writing_state(&mut self, object: Raw) -> Option<&mut CompositionText> {
+        self.active
+            .iter_mut()
+            .chain(self.cancelling.iter_mut())
+            .find(|active| active.object.as_raw() == object)
+            .map(|active| &mut active.text)
+    }
+
+    pub(super) fn discard_cancel(&mut self, object: Raw) {
+        self.take_cancel(object);
+    }
 }
 
 unsafe fn selection_range(context: Raw, cookie: u32) -> Result<ComPtr, HResult> {
+    get_selection(context, cookie).map(|(range, _)| range)
+}
+
+unsafe fn get_selection(context: Raw, cookie: u32) -> Result<(ComPtr, Selection), HResult> {
     let mut selection = Selection {
         range: ptr::null_mut(),
         active_end: 0,
@@ -101,7 +157,7 @@ unsafe fn selection_range(context: Raw, cookie: u32) -> Result<ComPtr, HResult> 
     if fetched != 1 {
         return Err(ffi::E_UNEXPECTED);
     }
-    ComPtr::from_out(hr, selection.range)
+    Ok((ComPtr::from_out(hr, selection.range)?, selection))
 }
 
 unsafe fn clone_range(range: Raw) -> Result<ComPtr, HResult> {
@@ -117,6 +173,14 @@ unsafe fn composition_range(composition: Raw) -> Result<ComPtr, HResult> {
 }
 
 unsafe fn read_range(range: Raw, cookie: u32, limit: usize) -> Result<Vec<u16>, HResult> {
+    read_range_within(range, cookie, limit)?.ok_or(ffi::E_FAIL)
+}
+
+unsafe fn read_range_within(
+    range: Raw,
+    cookie: u32,
+    limit: usize,
+) -> Result<Option<Vec<u16>>, HResult> {
     let copy = clone_range(range)?;
     let mut text = Vec::new();
     loop {
@@ -136,12 +200,15 @@ unsafe fn read_range(range: Raw, cookie: u32, limit: usize) -> Result<Vec<u16>, 
         if count == 0 {
             break;
         }
-        if count as usize > buffer.len() || text.len() + count as usize > limit {
+        if count as usize > buffer.len() {
             return Err(ffi::E_FAIL);
+        }
+        if text.len() + count as usize > limit {
+            return Ok(None);
         }
         text.extend_from_slice(&buffer[..count as usize]);
     }
-    Ok(text)
+    Ok(Some(text))
 }
 
 unsafe fn following_text(context: Raw, cookie: u32) -> Option<String> {
@@ -518,7 +585,11 @@ unsafe fn start(
     (*state).active = Some(ActiveComposition {
         object,
         context: ComPtr::retain(context),
-        original: original.into(),
+        text: CompositionText {
+            original: original.into(),
+            preedit: None,
+            writing: None,
+        },
         display_applied: false,
     });
     Ok(())
@@ -528,15 +599,102 @@ unsafe fn finish(state: *mut CompositionState, object: Raw, cookie: u32) {
     if (*state).object() == object {
         // 先取走組字狀態，避免 TSF 同步結束回呼再次還原原文。
         if let Some(active) = (*state).active.take() {
-            let hr = (ffi::vtable::<CompositionVtbl>(active.object.as_raw()).end)(
-                active.object.as_raw(),
-                cookie,
-            );
-            if hr < 0 {
-                diagnostics::result("edit", "end_composition", hr);
-            }
+            end_composition(active.object.as_raw(), cookie);
         }
     }
+}
+
+unsafe fn end_composition(object: Raw, cookie: u32) {
+    let hr = (ffi::vtable::<CompositionVtbl>(object).end)(object, cookie);
+    if hr < 0 {
+        diagnostics::result("edit", "end_composition", hr);
+    }
+}
+
+pub(super) unsafe fn cancel_external(
+    state: *mut CompositionState,
+    object: Raw,
+    cookie: u32,
+) -> Result<Option<Rect>, HResult> {
+    let Some(active) = (*state)
+        .cancelling
+        .iter()
+        .find(|active| active.object.as_raw() == object)
+    else {
+        return Ok(None);
+    };
+    if active.text.writing.is_some() {
+        // SetText 可以同步通知失焦。由持鎖的寫入方判定結果及收尾。
+        return Err(ffi::TF_E_LOCKED);
+    }
+    let context = active.context.as_raw();
+    let text = active.text.clone();
+    let owns = || {
+        (*state)
+            .cancelling
+            .iter()
+            .any(|active| active.object.as_raw() == object)
+    };
+    restore_cancelled(context, object, cookie, &text, owns)?;
+    finish_cancelled(state, object, cookie);
+    Ok(None)
+}
+
+unsafe fn finish_cancelled(state: *mut CompositionState, object: Raw, cookie: u32) {
+    if let Some(active) = (*state).take_cancel(object) {
+        clear_cancelled_attribute(&active, cookie);
+        end_composition(object, cookie);
+    }
+}
+
+unsafe fn clear_cancelled_attribute(active: &ActiveComposition, cookie: u32) {
+    if active.display_applied {
+        if let Ok(range) = composition_range(active.object.as_raw()) {
+            clear_display_attribute(active.context.as_raw(), cookie, range.as_raw());
+        }
+    }
+}
+
+unsafe fn restore_cancelled(
+    context: Raw,
+    object: Raw,
+    cookie: u32,
+    text: &CompositionText,
+    owns: impl Fn() -> bool,
+) -> Result<(), HResult> {
+    let previous = text.preedit.as_deref();
+    let pending = match text.writing.as_ref() {
+        Some(CompositionWrite::Preedit(text)) => Some(text.as_ref()),
+        Some(CompositionWrite::Finish) => return Ok(()),
+        None => None,
+    };
+    let Some(limit) = previous.iter().chain(&pending).map(|text| text.len()).max() else {
+        return Ok(());
+    };
+    let range = composition_range(object)?;
+    let selection = get_selection(context, cookie).ok();
+    // 宿主可以在等待寫鎖時修改原組字的範圍。只有內容仍屬於本次組字才還原。
+    let Some(current) = read_range_within(range.as_raw(), cookie, limit)? else {
+        return Ok(());
+    };
+    if current == text.original.as_ref()
+        || !(previous == Some(current.as_slice()) || pending == Some(current.as_slice()))
+        || !owns()
+    {
+        return Ok(());
+    }
+    let hr = set_range_text(range.as_raw(), cookie, &text.original);
+    if hr < 0 {
+        return Err(hr);
+    }
+    if let Some((_range, selection)) = selection.filter(|_| owns()) {
+        let hr =
+            (ffi::vtable::<ContextFullVtbl>(context).set_selection)(context, cookie, 1, &selection);
+        if hr < 0 {
+            diagnostics::result("edit", "restore_cancelled_selection", hr);
+        }
+    }
+    Ok(())
 }
 
 unsafe fn rewrite_and_finish(
@@ -544,7 +702,6 @@ unsafe fn rewrite_and_finish(
     context: Raw,
     cookie: u32,
     text: &[u16],
-    move_caret: bool,
     trace: Option<u32>,
     is_current: &impl Fn() -> bool,
 ) -> Result<Option<Rect>, HResult> {
@@ -554,20 +711,36 @@ unsafe fn rewrite_and_finish(
     if !is_current() || (*state).object() != object {
         return Err(ffi::E_FAIL);
     }
+    let _hold = ComPtr::retain(object);
+    if let Some(state) = (*state).writing_state(object) {
+        state.writing = Some(CompositionWrite::Finish);
+    }
     let hr = set_range_text(range.as_raw(), cookie, text);
     let detailed_trace = trace.filter(|_| diagnostics::detailed());
     if let Some(edit_id) = detailed_trace {
         trace_write("set_text", text, edit_id, hr);
     }
+    let uncertain = hr < 0
+        && trace.is_some()
+        && before.as_ref().is_none_or(|before| {
+            read_range(range.as_raw(), cookie, before.len())
+                .ok()
+                .as_ref()
+                != Some(before)
+        });
+    if let Some(state) = (*state).writing_state(object) {
+        state.writing = None;
+    }
+    if (*state).object() != object {
+        if hr >= 0 || uncertain {
+            // 已提交或寫入結果不確定時，取消不能再覆寫該次內容。
+            finish_cancelled(state, object, cookie);
+        } else if let Err(error) = cancel_external(state, object, cookie) {
+            diagnostics::result("edit", "cancel_rejected_write", error);
+        }
+    }
     if hr < 0 {
-        if trace.is_some()
-            && before.as_ref().is_none_or(|before| {
-                read_range(range.as_raw(), cookie, before.len())
-                    .ok()
-                    .as_ref()
-                    != Some(before)
-            })
-        {
+        if uncertain {
             if (*state).object() == object {
                 clear_display_attribute(context, cookie, range.as_raw());
                 finish(state, object, cookie);
@@ -584,17 +757,15 @@ unsafe fn rewrite_and_finish(
         .filter(|active| active.object.as_raw() == object)
         .map(|active| active.display_applied)
     {
-        if applied || move_caret || detailed_trace.is_some() {
-            if let Ok(updated) = composition_range(object) {
-                if let Some(edit_id) = detailed_trace {
-                    inspect_write(updated.as_raw(), cookie, text, edit_id);
-                }
-                if applied {
-                    clear_display_attribute(context, cookie, updated.as_raw());
-                }
-                if move_caret && is_current() && (*state).object() == object {
-                    anchor = caret_and_anchor(context, cookie, updated.as_raw());
-                }
+        if let Ok(updated) = composition_range(object) {
+            if let Some(edit_id) = detailed_trace {
+                inspect_write(updated.as_raw(), cookie, text, edit_id);
+            }
+            if applied {
+                clear_display_attribute(context, cookie, updated.as_raw());
+            }
+            if is_current() && (*state).object() == object {
+                anchor = caret_and_anchor(context, cookie, updated.as_raw());
             }
         }
         finish(state, object, cookie);
@@ -610,35 +781,53 @@ unsafe fn prepare_multiline(
 ) -> Result<Option<Rect>, HResult> {
     let object = (*state).object();
     let original = (*state).original().ok_or(ffi::E_UNEXPECTED)?;
-    let range = composition_range(object)?;
     if !is_current() || (*state).object() != object {
         return Err(ffi::E_FAIL);
     }
     // 先還原原選取文字，再離開組字。若後續插入遭拒或宿主已移動選取，
     // 文件已包含原文，毋須用另一個編輯工作階段補寫。
-    let hr = set_range_text(range.as_raw(), cookie, &original);
+    if (*state)
+        .active
+        .as_ref()
+        .is_some_and(|active| active.text.preedit.is_some())
+    {
+        let range = composition_range(object)?;
+        if !is_current() || (*state).object() != object {
+            return Err(ffi::E_FAIL);
+        }
+        let hr = set_range_text(range.as_raw(), cookie, &original);
+        if hr < 0 {
+            return Err(hr);
+        }
+        if !is_current() || (*state).object() != object {
+            return Err(ffi::E_FAIL);
+        }
+        if let Some(active) = (*state).active.as_mut() {
+            active.text.preedit = None;
+        }
+    }
+    let range = composition_range(object)?;
+    let active_end = if original.is_empty() { 0 } else { 2 }; // TF_AE_END
+    if !is_current() || (*state).object() != object {
+        return Err(ffi::E_FAIL);
+    }
+    // 尚未設定插入範圍時保留組字，讓同一候選可重新準備。
+    let hr = set_selection(context, cookie, range.as_raw(), active_end);
     if hr < 0 {
         return Err(hr);
     }
-    if (*state).object() != object {
-        return Ok(None);
+    if !is_current() || (*state).object() != object {
+        return Err(ffi::E_FAIL);
     }
-    if let Ok(range) = composition_range(object) {
-        clear_display_attribute(context, cookie, range.as_raw());
-        let active_end = if original.is_empty() { 0 } else { 2 }; // TF_AE_END
-        if is_current()
-            && (*state).object() == object
-            && set_selection(context, cookie, range.as_raw(), active_end) >= 0
-            && is_current()
-            && (*state).object() == object
-        {
-            (*state).multiline = Some(Rc::new(MultilineSelection {
-                context: ComPtr::retain(context),
-                range,
-                original,
-            }));
-        }
+    clear_display_attribute(context, cookie, range.as_raw());
+    if !is_current() || (*state).object() != object {
+        return Err(ffi::E_FAIL);
     }
+    (*state).multiline = Some(Rc::new(MultilineSelection {
+        context: ComPtr::retain(context),
+        range,
+        original,
+    }));
     finish(state, object, cookie);
     Ok(None)
 }
@@ -658,6 +847,20 @@ pub(crate) unsafe fn apply(
     }
     if (*state).is_active() && (*state).context() != context {
         return Err(ffi::E_UNEXPECTED);
+    }
+    if matches!(edit, Edit::Preedit(_) | Edit::Insert(_)) {
+        let cancelled = (*state)
+            .cancelling
+            .iter()
+            .find(|active| active.context.as_raw() == context)
+            .map(|active| active.object.as_raw());
+        if let Some(object) = cancelled {
+            let _hold = ComPtr::retain(object);
+            cancel_external(state, object, cookie)?;
+            if !is_current() {
+                return Err(ffi::E_FAIL);
+            }
+        }
     }
     match edit {
         Edit::None | Edit::CandidatesRefreshed => Ok(None),
@@ -748,14 +951,29 @@ pub(crate) unsafe fn apply(
                     return Err(hr);
                 }
             };
-            let encoded: Vec<u16> = text.encode_utf16().collect();
+            let encoded: Rc<[u16]> = text.encode_utf16().collect();
             if !is_current() || (*state).object() != object {
                 if fresh {
                     finish(state, object, cookie);
                 }
                 return Err(ffi::E_FAIL);
             }
+            let _hold = ComPtr::retain(object);
+            if let Some(state) = (*state).writing_state(object) {
+                state.writing = Some(CompositionWrite::Preedit(Rc::clone(&encoded)));
+            }
             let hr = set_range_text(range.as_raw(), cookie, &encoded);
+            if let Some(state) = (*state).writing_state(object) {
+                state.writing = None;
+                if hr >= 0 {
+                    state.preedit = Some(encoded);
+                }
+            }
+            if (*state).object() != object {
+                if let Err(error) = cancel_external(state, object, cookie) {
+                    diagnostics::result("edit", "cancel_after_preedit", error);
+                }
+            }
             if hr < 0 {
                 if fresh {
                     finish(state, object, cookie);
@@ -787,30 +1005,21 @@ pub(crate) unsafe fn apply(
                 context,
                 cookie,
                 &encoded,
-                true,
                 Some(trace_id),
                 &is_current,
             )
         }
         Edit::PrepareMultiline => prepare_multiline(state, context, cookie, &is_current),
-        Edit::Cancel | Edit::CancelExternal => {
+        Edit::Cancel => {
             drop((*state).multiline.take());
             let Some(original) = (*state)
                 .active
                 .as_ref()
-                .map(|active| active.original.clone())
+                .map(|active| active.text.original.clone())
             else {
                 return Ok(None);
             };
-            rewrite_and_finish(
-                state,
-                context,
-                cookie,
-                &original,
-                *edit == Edit::Cancel,
-                None,
-                &is_current,
-            )
+            rewrite_and_finish(state, context, cookie, &original, None, &is_current)
         }
     }
 }
@@ -822,13 +1031,30 @@ pub(crate) unsafe fn terminated(
     cookie: u32,
 ) -> bool {
     if composition.is_null() || (*state).object() != composition {
+        if let Some(active) = (*state).take_cancel(composition) {
+            let result = restore_cancelled(
+                active.context.as_raw(),
+                active.object.as_raw(),
+                cookie,
+                &active.text,
+                || true,
+            );
+            if let Err(hr) = result {
+                diagnostics::result("edit", "host_terminated_cancelled_composition", hr);
+            }
+            clear_cancelled_attribute(&active, cookie);
+        }
         return false;
     }
     let Some(active) = (*state).active.take() else {
         return false;
     };
     if let Ok(range) = composition_range(active.object.as_raw()) {
-        let hr = set_range_text(range.as_raw(), cookie, &active.original);
+        let hr = if matches!(active.text.writing, Some(CompositionWrite::Finish)) {
+            ffi::S_OK
+        } else {
+            set_range_text(range.as_raw(), cookie, &active.text.original)
+        };
         diagnostics::event(
             if hr < 0 {
                 Level::Warning
@@ -844,10 +1070,4 @@ pub(crate) unsafe fn terminated(
         }
     }
     true
-}
-
-/// 無法取得編輯鎖時放棄本服務的持有參考；TSF 仍可自行終止剩餘組字。
-pub(crate) unsafe fn abandon(state: *mut CompositionState) {
-    diagnostics::event(Level::Warning, "edit", "abandon_composition", &[]);
-    drop((*state).active.take());
 }

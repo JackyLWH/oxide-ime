@@ -35,7 +35,8 @@ use crate::engine::{Key, Session};
 use crate::project_files;
 use focus::FocusState;
 use input::{
-    cancel_pending, observe_key_down, perform_key, synchronize_modes, window_event, DeferredInput,
+    before_host_edit, cancel_pending, edits_host_text, host_edit_waits, observe_key_down,
+    perform_key, synchronize_modes, window_event, DeferredInput,
 };
 use keys::{modifiers, shift_key};
 use mouse::remove_mouse_hook;
@@ -407,9 +408,6 @@ unsafe extern "system" fn deactivate(this: Raw) -> HResult {
     (*service).window.reset();
     (*service).mode_toast.reset();
     (*service).language_bar.detach();
-    if (*service).composition.is_active() {
-        composition::abandon(ptr::addr_of_mut!((*service).composition));
-    }
     (*service).session = None;
     (*service).shift_pending = false;
     (*service).eaten_keys.fill(false);
@@ -451,13 +449,7 @@ unsafe fn lose_focus(service: *mut TextService) {
     (*service).focus_epoch = (*service).focus_epoch.wrapping_add(1);
     (*service).next_mode_check = None;
     layout::stop(service);
-    if !cancel_pending(service) {
-        // 宿主仍持有鎖時保留原本的組字物件，讓稍後取得的鎖只還原該範圍。
-        if let Some(session) = (*service).session.as_mut() {
-            session.reset_preedit();
-            session.close_menu();
-        }
-    }
+    cancel_pending(service);
     remove_mouse_hook(service);
     CandidateUi::end(ptr::addr_of_mut!((*service).candidate_ui));
     ToastUi::end(ptr::addr_of_mut!((*service).toast_ui));
@@ -480,7 +472,13 @@ unsafe extern "system" fn on_test_key_down(
     *eaten = 0;
     let service = key_owner(this);
     // 只預判按鍵。真正修改文件的工作由 OnKeyDown 執行。
-    *eaten = i32::from(observe_key_down(service, context, key).is_some());
+    let handled =
+        observe_key_down(service, context, key).is_some() || host_edit_waits(service, context, key);
+    if !handled && edits_host_text(key) {
+        // 失鎖期間可能只截住長按的第一個 keydown，解鎖後交還原生 keyup。
+        (*service).eaten_keys[key] = false;
+    }
+    *eaten = i32::from(handled);
     ffi::S_OK
 }
 
@@ -516,15 +514,14 @@ unsafe extern "system" fn on_key_down(
     *eaten = 0;
     let service = key_owner(this);
     // 有些 TSF 宿主直接呼叫 OnKeyDown／OnKeyUp，不會先試探按鍵。
-    let Some(action) = observe_key_down(service, context, key) else {
-        return ffi::S_OK;
+    let handled = match observe_key_down(service, context, key) {
+        Some(action) => perform_key(service, context, action).eaten(),
+        None => host_edit_waits(service, context, key) && before_host_edit(service, context),
     };
-    if perform_key(service, context, action).eaten() {
-        *eaten = 1;
-        if key < 256 {
-            (*service).eaten_keys[key] = true;
-        }
+    if key < 256 {
+        (*service).eaten_keys[key] = handled;
     }
+    *eaten = i32::from(handled);
     ffi::S_OK
 }
 

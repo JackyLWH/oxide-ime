@@ -387,6 +387,12 @@ impl CandidateWindow {
         self.anchor = Some(anchor);
     }
 
+    pub(crate) fn remember_anchor(&mut self, anchor: Option<Rect>) {
+        if self.anchor.is_none() {
+            self.anchor = anchor.filter(|rect| *rect != Rect::default());
+        }
+    }
+
     pub(crate) fn update(
         &mut self,
         candidates: &[CandidateView],
@@ -464,10 +470,7 @@ impl CandidateWindow {
         accessible: &str,
         anchor: Option<Rect>,
     ) {
-        if self.anchor.is_none() {
-            self.anchor =
-                anchor.filter(|r| r.left != 0 || r.top != 0 || r.right != 0 || r.bottom != 0);
-        }
+        self.remember_anchor(anchor);
         if items.is_empty() {
             self.hide();
             return;
