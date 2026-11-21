@@ -174,7 +174,7 @@ fn open_protected(path: &Path, deleting: bool) -> Result<File, String> {
     let protected = unsafe {
         GetSecurityDescriptorControl(descriptor.0, &mut control, &mut revision) != 0
             && control & SE_DACL_PROTECTED != 0
-            && GetSecurityDescriptorOwner(expected.0, &mut expected_owner, ptr::null_mut()) != 0
+            && GetSecurityDescriptorOwner(expected.0, &mut expected_owner, &mut defaulted) != 0
             && !owner.is_null()
             && EqualSid(owner, expected_owner) != 0
             && GetSecurityDescriptorDacl(
