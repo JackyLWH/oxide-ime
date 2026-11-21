@@ -10,29 +10,6 @@ fn preview_preserves_unicode_clusters() {
 }
 
 #[test]
-fn audit_cangjie_keeps_real_and_private_exact_codes_ending_in_z() {
-    let base = include_str!("../../assets/templates/cangjie3.dict.yaml");
-    let dict = Dictionary::parse([("base", base), ("custom", "...\n審查詞條\taz\n")]).unwrap();
-    let mut session = Session::new(Arc::new(dict));
-    session.ascii_mode = false;
-    session.limit_chars = false;
-    for (code, expected) in [("nnz", "𠄏"), ("az", "審查詞條")] {
-        for key in code.chars() {
-            session.handle(Key::Letter(key));
-        }
-        assert_eq!(session.ui_text(0).as_deref(), Some(expected), "{code}");
-        assert!(session.homophone_anchor().is_none());
-        session.handle(Key::Escape);
-    }
-    session.handle(Key::Letter('n'));
-    session.handle(Key::Letter('n'));
-    session.handle(Key::SearchHomophones);
-    assert_eq!(session.homophone_anchor().unwrap().source.as_ref(), "了");
-    session.handle(Key::Letter('x'));
-    assert_eq!(session.homophone_frames.last().unwrap().tone_index, 1);
-}
-
-#[test]
 fn audit_newline_marker_preserves_unc_and_unrelated_backslashes() {
     let input = r"\\server\share\folder\\another\n末行";
     assert_eq!(
@@ -383,10 +360,11 @@ fn punctuation_candidates_and_full_width_follow_switches() {
 
 #[test]
 fn homophone_sessions_keep_source_comments_and_check_exact_tones() {
-    let table = "---\n...\n日\ta\n";
+    let table = "---\n...\n日\ta\n𠄏\taz\n測試詞\tazx\n";
     let make_session = |code: &str| {
         let mut session = Session::new(Arc::new(Dictionary::parse([("test", table)]).unwrap()));
         session.ascii_mode = false;
+        session.limit_chars = false;
         for ch in code.chars() {
             session.handle(Key::Letter(ch));
         }
@@ -472,7 +450,7 @@ fn homophone_history_restores_remote_previews_after_reordering() {
         session.raw.push('a');
         session.matches = vec![remote("甲", 0), remote(displayed, 1)].into();
         session.selected = 1;
-        session.advance_homophone('b', false);
+        session.advance_homophone('b');
 
         session.homophone_frames.pop();
         session.matches = vec![remote("甲", 0), remote("乙", 1), remote(displayed, 2)].into();

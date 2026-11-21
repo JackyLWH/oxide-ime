@@ -26,7 +26,7 @@ impl Session {
         }
     }
 
-    pub(super) fn advance_homophone(&mut self, ch: char, explicit: bool) -> bool {
+    pub(super) fn advance_homophone(&mut self, ch: char) {
         while self.homophone_frames.len() < self.raw.len() {
             self.homophone_frames.push(HomophoneFrame::default());
         }
@@ -38,53 +38,26 @@ impl Session {
         if self.punctuation.is_none() {
             if let Some(previous) = previous {
                 let key = ch.to_ascii_lowercase();
-                let anchor = previous.anchor.as_deref();
-                let start = key == 'z'
-                    && self.matches.get(self.selected).is_some()
-                    && (explicit
-                        || anchor.is_some()
+                // 單獨輸入 xz 時照倉頡碼查字。尾 z 與同音搜尋重疊時優先查同音。
+                if key == 'z'
+                    && (previous.anchor.is_some()
                         || (!self.raw.eq_ignore_ascii_case("x")
                             && self
                                 .raw
                                 .bytes()
-                                .all(|byte| (b'a'..=b'y').contains(&byte.to_ascii_lowercase()))));
-                let next_tone = key == 'x' && anchor.is_some();
-                if (start || next_tone)
-                    && (explicit
-                        || anchor.is_some_and(|anchor| anchor.explicit)
-                        || !self.has_exact_code_after(key))
+                                .all(|byte| (b'a'..=b'y').contains(&byte.to_ascii_lowercase()))))
                 {
-                    if start {
-                        next.anchor = self.new_homophone_anchor(previous, explicit);
-                    } else {
-                        next.anchor = previous.anchor.clone();
-                        next.tone_index = previous.tone_index.saturating_add(1);
-                    }
+                    next.anchor = self.new_homophone_anchor(previous);
+                } else if key == 'x' && previous.anchor.is_some() {
+                    next.anchor = previous.anchor.clone();
+                    next.tone_index = previous.tone_index.saturating_add(1);
                 }
             }
         }
-        if explicit && next.anchor.is_none() {
-            return false;
-        }
         self.homophone_frames.push(next);
-        true
     }
 
-    fn has_exact_code_after(&self, ch: char) -> bool {
-        let mut code = self.raw.to_ascii_lowercase();
-        code.push(ch);
-        if let Some(dictionaries) = &self.dictionaries {
-            dictionaries.cangjie.has_exact_code(&code, self.limit_chars)
-        } else {
-            crate::broker::has_exact_code(&code, self.limit_chars)
-        }
-    }
-
-    fn new_homophone_anchor(
-        &self,
-        previous: &HomophoneFrame,
-        explicit: bool,
-    ) -> Option<Arc<HomophoneAnchor>> {
+    fn new_homophone_anchor(&self, previous: &HomophoneFrame) -> Option<Arc<HomophoneAnchor>> {
         let item = self.matches.get(self.selected)?;
         let source = match item {
             Match::Local(item) => {
@@ -120,7 +93,6 @@ impl Session {
             source,
             reverse: Arc::from(reverse),
             command_start: anchor.map_or(self.raw.len(), |anchor| anchor.command_start),
-            explicit: explicit || anchor.is_some_and(|anchor| anchor.explicit),
         }))
     }
 

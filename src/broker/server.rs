@@ -292,13 +292,6 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
     );
     let mut body = Vec::new();
     let count = match operation {
-        ExactCangjie if flags <= 1 && length > 0 && payload.iter().all(u8::is_ascii_lowercase) => {
-            let code = std::str::from_utf8(&payload).map_err(|_| "查字編碼無效")?;
-            body.push(u8::from(
-                state.dictionary()?.has_exact_code(code, flags != 0),
-            ));
-            0
-        }
         LegacyLookup | Lookup
             if flags & !3 == 0 && length > 0 && payload.iter().all(u8::is_ascii_lowercase) =>
         {

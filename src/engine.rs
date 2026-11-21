@@ -42,7 +42,6 @@ pub(crate) enum Key {
     ToggleMode,
     ToggleSimplification,
     ToggleOption(Switch),
-    SearchHomophones,
     Letter(char),
     Symbol(char),
     Backspace,
@@ -131,7 +130,6 @@ struct HomophoneAnchor {
     source: Arc<str>,
     reverse: Arc<str>,
     command_start: usize,
-    explicit: bool,
 }
 
 #[derive(Clone)]
@@ -263,10 +261,7 @@ impl Session {
         !self.is_sandboxed()
             && (self.reverse_exact.is_some()
                 || self.homophone_anchor().is_some()
-                || matches!(
-                    key,
-                    Key::ToggleJyutping | Key::SearchHomophones | Key::Letter('z' | 'Z')
-                ))
+                || matches!(key, Key::ToggleJyutping | Key::Letter('z' | 'Z')))
     }
 
     pub(crate) fn set_fuzzy(&mut self, fuzzy: Arc<crate::homophone::Fuzzy>) {
@@ -531,11 +526,7 @@ impl Session {
                 }
                 Outcome::handled(Edit::None)
             }
-            Key::Letter(ch) => self.append_key(ch, false),
-            Key::SearchHomophones if self.reverse_exact.is_none() && self.punctuation.is_none() => {
-                self.append_key('z', true)
-            }
-            Key::SearchHomophones => Outcome::handled(Edit::None),
+            Key::Letter(ch) => self.append_key(ch),
             Key::Backspace => {
                 if self.raw.is_empty() {
                     return self.cancel_composition();
@@ -605,15 +596,15 @@ impl Session {
         }
     }
 
-    fn append_key(&mut self, ch: char, explicit_homophone: bool) -> Outcome {
+    fn append_key(&mut self, ch: char) -> Outcome {
         if self.ascii_mode {
             return self.insert_symbol(ch);
         }
         if self.raw.len() >= crate::dictionary::MAX_CODE_LEN {
             return Outcome::handled(Edit::None);
         }
-        if self.reverse_exact.is_none() && !self.advance_homophone(ch, explicit_homophone) {
-            return Outcome::handled(Edit::None);
+        if self.reverse_exact.is_none() {
+            self.advance_homophone(ch);
         }
         self.raw.push(ch);
         self.refresh();

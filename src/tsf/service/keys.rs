@@ -105,9 +105,6 @@ pub(super) fn translate_key(
     if !ctrl && !shift && !alt && !win && key == 0x73 && !composing {
         return Some(Key::Menu);
     }
-    if ctrl && !shift && !alt && !win && key == 0x5a && composing {
-        return Some(Key::SearchHomophones);
-    }
     if composing || (reverse && !menu_open) {
         // Caps Lock 必須交給系統切換狀態；單獨 Shift 由 key sink 處理。
         if key == 0x14 || shift_key(key) {
@@ -264,18 +261,14 @@ mod tests {
             ),
             Some(Key::ToggleMode)
         );
-        assert_eq!(
-            translate_key(
-                0x56,
-                Modifiers {
-                    ctrl: true,
-                    ..Modifiers::default()
-                },
-                true,
-                false
-            ),
-            Some(Key::Block)
-        );
+        let control = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        for key in [0x56, 0x5a] {
+            assert_eq!(translate_key(key, control, false, false), None);
+            assert_eq!(translate_key(key, control, true, false), Some(Key::Block));
+        }
         assert_eq!(
             translate_key(0x1b, Modifiers::default(), true, false),
             Some(Key::Escape)

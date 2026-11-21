@@ -42,7 +42,6 @@ pub(super) enum Operation {
     Jyutping = 8,
     Homophones = 9,
     Modes = 10,
-    ExactCangjie = 13,
 }
 
 impl TryFrom<u8> for Operation {
@@ -60,7 +59,6 @@ impl TryFrom<u8> for Operation {
             8 => Self::Jyutping,
             9 => Self::Homophones,
             10 => Self::Modes,
-            13 => Self::ExactCangjie,
             _ => return Err("查字要求無效".into()),
         };
         Ok(operation)
