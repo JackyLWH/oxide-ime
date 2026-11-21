@@ -344,13 +344,6 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
     );
     let mut body = Vec::new();
     let count = match operation {
-        ExactCangjie if flags <= 1 && InputMode::Cangjie.accepts_code(&payload) => {
-            let code = std::str::from_utf8(&payload).map_err(|_| "查字編碼無效")?;
-            body.push(u8::from(
-                state.dictionary()?.has_exact_code(code, flags != 0),
-            ));
-            0
-        }
         LegacyLookup | Lookup => {
             let raw_stroke_keys = flags & RAW_STROKE_KEYS != 0;
             let mode = InputMode::from_id((flags & !RAW_STROKE_KEYS) >> LOOKUP_MODE_SHIFT)

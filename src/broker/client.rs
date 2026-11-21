@@ -283,19 +283,6 @@ pub(crate) fn resolve(snapshot: u64, index: u32) -> Result<String, String> {
     snapshot_text(Operation::Resolve, snapshot, index, 0)
 }
 
-pub(crate) fn has_exact_code(code: &str, limit: bool) -> bool {
-    client_pipe_name()
-        .and_then(|name| {
-            request(
-                name,
-                Operation::ExactCangjie,
-                u8::from(limit),
-                code.as_bytes(),
-            )
-        })
-        .is_ok_and(|(count, body)| count == 0 && body == [1])
-}
-
 pub(crate) fn resolve_original(snapshot: u64, index: u32) -> Result<String, String> {
     snapshot_text(Operation::Resolve, snapshot, index, 1)
 }

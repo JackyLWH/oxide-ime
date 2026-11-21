@@ -358,17 +358,6 @@ impl Dictionary {
         self.render_matches(ordered.into_iter().map(|(_, _, index)| index), converter)
     }
 
-    pub(crate) fn has_exact_code(&self, code: &str, limit_chars: bool) -> bool {
-        let start = self
-            .by_code
-            .partition_point(|&index| self.entries[index].code.as_str() < code);
-        self.by_code[start..]
-            .iter()
-            .map(|&index| &self.entries[index])
-            .take_while(|entry| entry.code == code)
-            .any(|entry| !limit_chars || entry.allowed_in_hong_kong)
-    }
-
     fn append_ordered(
         &self,
         ordered: &mut Vec<(bool, usize, usize)>,

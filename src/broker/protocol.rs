@@ -49,7 +49,6 @@ pub(super) enum Operation {
     Modes = 10,
     StrokePageLookup = 11,
     StrokePage = 12,
-    ExactCangjie = 13,
 }
 
 impl TryFrom<u8> for Operation {
@@ -69,7 +68,6 @@ impl TryFrom<u8> for Operation {
             10 => Self::Modes,
             11 => Self::StrokePageLookup,
             12 => Self::StrokePage,
-            13 => Self::ExactCangjie,
             _ => return Err("查字要求無效".into()),
         };
         Ok(operation)
