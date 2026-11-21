@@ -543,6 +543,55 @@ mod tests {
     }
 
     #[test]
+    fn oversized_pair_keeps_both_tables_and_the_previous_baseline() {
+        let (data, setting, _) = synthetic_data("oversized-update-pair");
+        let dictionaries = data.join("dictionaries");
+        fs::create_dir(dictionaries.join("t2s")).unwrap();
+        let characters = dictionaries.join(public_data::CHARACTERS);
+        let phrases = dictionaries.join(public_data::PHRASES);
+        let old_characters = public_data::INITIAL_CHARACTERS;
+        let old_phrases = public_data::INITIAL_PHRASES;
+        fs::write(&characters, old_characters).unwrap();
+        fs::write(&phrases, old_phrases).unwrap();
+        let baseline = fs::read(data.join(MARKER)).unwrap();
+
+        let new_characters = format!("{old_characters}\n# 更新字表\n");
+        let mut oversized_phrases = "#".repeat(MAX_BYTES as usize);
+        oversized_phrases.push('\n');
+        oversized_phrases.push_str(old_phrases);
+        crate::simplify::Converter::new(&new_characters, &oversized_phrases).unwrap();
+        let group = [
+            (public_data::CHARACTERS, new_characters.as_bytes()),
+            (public_data::PHRASES, oversized_phrases.as_bytes()),
+        ];
+        let result = replace(&data, &setting, &group, &[]);
+        assert_eq!(fs::read_to_string(characters).unwrap(), old_characters);
+        assert_eq!(
+            fs::metadata(&phrases).unwrap().len(),
+            old_phrases.len() as u64
+        );
+        assert_eq!(fs::read_to_string(phrases).unwrap(), old_phrases);
+        assert_eq!(fs::read(data.join(MARKER)).unwrap(), baseline);
+        assert!(!setting.join(PENDING).exists());
+        assert!(matches!(result, Err(Failure::Other(_))));
+        crate::tests::remove_fixture(&data);
+    }
+
+    #[test]
+    fn snapshot_rejects_invalid_text_without_replacing_either_file() {
+        let folder = crate::tests::fixture_dir("snapshot-invalid-text");
+        let dictionary = folder.join(CANGJIE);
+        let license = folder.join(LICENSE);
+        fs::write(&dictionary, b"original dictionary").unwrap();
+        fs::write(&license, b"original license").unwrap();
+        assert!(replace_snapshot(&folder, b"\xff", b"new license").is_err());
+        assert_eq!(fs::read(dictionary).unwrap(), b"original dictionary");
+        assert_eq!(fs::read(license).unwrap(), b"original license");
+        assert!(!folder.join(SNAPSHOT_PENDING).exists());
+        crate::tests::remove_fixture(&folder);
+    }
+
+    #[test]
     fn edited_or_missing_build_input_blocks_publication() {
         let data = crate::tests::fixture_dir("protected-build-inputs");
         let setting = data.join("setting");

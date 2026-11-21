@@ -15,6 +15,10 @@ impl Modifiers {
     pub(super) fn can_toggle_shift(self) -> bool {
         !self.ctrl && !self.alt && !self.win
     }
+
+    pub(super) fn plain(self) -> bool {
+        self.can_toggle_shift() && !self.shift
+    }
 }
 
 pub(super) fn modifiers() -> Modifiers {

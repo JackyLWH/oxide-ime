@@ -27,15 +27,25 @@ if (($custom -join "`n") -cne ($commands -join "`n")) {
     throw '公開自訂詞庫範本必須只含四個指令標記。'
 }
 & (Join-Path $PSScriptRoot 'build-release.ps1') -Version $release.Version -Offline:$Offline -PrivateDiscord:$PrivateDiscord
-New-Item -Path $work -ItemType Directory -Force | Out-Null
-$compilerArgs = @(
-    "/DRelease=$($release.Version)", "/DAppNumber=$($release.Number)",
-    "/DBinaries=$($release.Binaries)", "/DLicenses=$licenses", "/DBuildTemplates=$buildTemplates",
-    "/DOutputFolder=$work", "/DSetupFileName=$setupName",
-    (Join-Path $PSScriptRoot 'setup.iss')
-)
-& $compiler @compilerArgs
-if ($LASTEXITCODE -ne 0) { throw '安裝程式編譯失敗。' }
-New-Item -ItemType Directory -Path (Split-Path -Parent $release.Setup) -Force | Out-Null
-Move-Item -LiteralPath (Join-Path $work (Split-Path -Leaf $release.Setup)) -Destination $release.Setup -Force
+# 編譯器核對雜湊及讀取成員時，必須使用同一次完成的發佈。
+$target = Join-Path $release.Project $(if ($PrivateDiscord) { 'work\target-private-discord' } else { 'work\target-release' })
+$lock = [IO.File]::Open((Join-Path $target '.oxide-release.lock'), 'Open', 'Read', 'None')
+try {
+    if (Test-Path -LiteralPath (Join-Path $release.Binaries '.oxide-release\release.json')) {
+        throw '程式發佈曾中斷，請重新執行安裝包建置以復原。'
+    }
+    New-Item -Path $work -ItemType Directory -Force | Out-Null
+    $compilerArgs = @(
+        "/DRelease=$($release.Version)", "/DAppNumber=$($release.Number)",
+        "/DBinaries=$($release.Binaries)", "/DLicenses=$licenses", "/DBuildTemplates=$buildTemplates",
+        "/DOutputFolder=$work", "/DSetupFileName=$setupName",
+        (Join-Path $PSScriptRoot 'setup.iss')
+    )
+    & $compiler @compilerArgs
+    if ($LASTEXITCODE -ne 0) { throw '安裝程式編譯失敗。' }
+    New-Item -ItemType Directory -Path (Split-Path -Parent $release.Setup) -Force | Out-Null
+    Move-Item -LiteralPath (Join-Path $work (Split-Path -Leaf $release.Setup)) -Destination $release.Setup -Force
+} finally {
+    $lock.Dispose()
+}
 $release.Setup

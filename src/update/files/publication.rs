@@ -12,7 +12,7 @@ use crate::project_files::{
 };
 use crate::update::digest;
 
-use super::{message, read_table, write_atomic, Failure, MAX_BYTES};
+use super::{message, write_atomic, Failure, MAX_BYTES};
 
 const FORMAT: u32 = 2;
 const STAGE_PREFIX: &str = ".oxide-publish-";
@@ -131,6 +131,13 @@ impl<'a> Publication<'a> {
         marker: &'a Path,
         entries: Vec<(&str, &[u8], Option<String>)>,
     ) -> Result<Self, String> {
+        // 整組須符合讀取器的大小及編碼限制，通過後才建立暫存檔。
+        for &(name, contents, _) in &entries {
+            if contents.len() as u64 > MAX_BYTES {
+                return Err(format!("{name}：檔案大小超出上限（{MAX_BYTES} 位元組）"));
+            }
+            std::str::from_utf8(contents).map_err(|error| format!("{name}：{error}"))?;
+        }
         let mut pending = Self {
             directory,
             marker,
@@ -307,39 +314,20 @@ impl<'a> Publication<'a> {
             staged,
             ..
         } = paths;
-        let in_progress = staged.try_exists().map_err(message)?;
-        if !in_progress {
-            match read_table(&target) {
-                Ok(bytes) if digest(&bytes)? == change.after => (),
+        let published = if staged.try_exists().map_err(message)? {
+            match fs::symlink_metadata(&target) {
+                // 尚未發佈，或還原期間已有編輯器接手這個路徑。
                 Ok(_) => return Ok(()),
-                Err(error) if is_absent_or_non_file(&error) => return Ok(()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
                 Err(error) => return Err(message(error)),
             }
-        } else if fs::symlink_metadata(&target).is_ok() {
-            // 尚未發佈，或還原期間已有編輯器接手這個路徑。
-            return Ok(());
-        }
-        let original = match &change.before {
-            Some(before) => match open_for_move(&moved) {
-                Ok(file) if matches(&file, before)? => Some(file),
-                Ok(_) => return Err("復原檔案校驗失敗".into()),
-                Err(error)
-                    if error.kind() == io::ErrorKind::NotFound
-                        && (change.stage.is_some() || in_progress) =>
-                {
-                    // 尚未移走舊檔，或先前一次還原已將舊檔放回。
-                    return Ok(());
-                }
-                Err(error) => return Err(message(error)),
-            },
-            None => None,
-        };
-        if !in_progress {
+        } else {
             #[cfg(test)]
             super::tests::save_from_editor(&target);
             let current = match open_for_move(&target) {
                 Ok(file) => file,
-                Err(error) if is_absent_or_non_file(&error) => return Ok(()),
+                // 保留發佈後使用者刪除檔案的結果。
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
                 Err(error) => return Err(message(error)),
             };
             if let Some(expected) = change.stage.as_ref().and_then(|stage| stage.identity) {
@@ -347,9 +335,25 @@ impl<'a> Publication<'a> {
                     return Ok(());
                 }
             }
-            if !matches(&current, &change.after)? {
+            // 以同一句柄核對內容及還原。超出讀取上限時保留日誌與原檔。
+            let bytes = read_bounded_file(&current, MAX_BYTES).map_err(message)?;
+            if digest(&bytes)? != change.after {
                 return Ok(());
             }
+            Some(current)
+        };
+        let original = match &change.before {
+            Some(before) => match open_for_move(&moved) {
+                Ok(file) if matches(&file, before)? => Some(file),
+                Ok(_) => return Err("復原檔案校驗失敗".into()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    return Err("缺少復原原檔".into());
+                }
+                Err(error) => return Err(message(error)),
+            },
+            None => None,
+        };
+        if let Some(current) = published {
             // 暫存名稱再度出現，表示還原中斷後可以補回已移走的原檔。
             move_open_file(&current, &staged).map_err(message)?;
         }
@@ -461,6 +465,80 @@ mod tests {
         read(&root, &marker).recover(false).unwrap();
         assert_eq!(fs::read(root.join(NAME)).unwrap(), b"update");
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        crate::tests::remove_fixture(&root);
+    }
+
+    #[test]
+    fn rollback_keeps_pending_publication_when_original_is_unavailable() {
+        let root = crate::tests::fixture_dir("journal-missing-original");
+        let marker = root.join("pending");
+        let pending = prepare(&root, &marker);
+        let paths = pending.paths(0, &pending.journal.changes[0]);
+        pending.publish().unwrap_or_else(|_| panic!("發佈失敗"));
+        let unavailable = root.join("unavailable");
+        fs::rename(&paths.moved, &unavailable).unwrap();
+        let journal = fs::read(&marker).unwrap();
+        drop(pending);
+
+        assert!(read(&root, &marker).recover(false).is_err());
+        assert_eq!(fs::read(&marker).unwrap(), journal);
+        assert_eq!(fs::read(&paths.target).unwrap(), b"update");
+
+        fs::rename(unavailable, paths.moved).unwrap();
+        read(&root, &marker).recover(false).unwrap();
+        assert_eq!(fs::read(paths.target).unwrap(), b"original");
+        assert!(!marker.exists());
+        crate::tests::remove_fixture(&root);
+    }
+
+    #[test]
+    fn rollback_keeps_original_when_published_bytes_cannot_be_checked() {
+        let root = crate::tests::fixture_dir("journal-unchecked-target");
+        let marker = root.join("pending");
+        let pending = prepare(&root, &marker);
+        let paths = pending.paths(0, &pending.journal.changes[0]);
+        pending.publish().unwrap_or_else(|_| panic!("發佈失敗"));
+        OpenOptions::new()
+            .write(true)
+            .open(&paths.target)
+            .unwrap()
+            .set_len(MAX_BYTES + 1)
+            .unwrap();
+        let journal = fs::read(&marker).unwrap();
+        drop(pending);
+
+        assert!(read(&root, &marker).recover(false).is_err());
+        assert_eq!(fs::read(&marker).unwrap(), journal);
+        assert_eq!(fs::read(&paths.moved).unwrap(), b"original");
+        assert_eq!(fs::metadata(&paths.target).unwrap().len(), MAX_BYTES + 1);
+
+        fs::write(&paths.target, b"update").unwrap();
+        read(&root, &marker).recover(false).unwrap();
+        assert_eq!(fs::read(paths.target).unwrap(), b"original");
+        assert!(!marker.exists());
+        crate::tests::remove_fixture(&root);
+    }
+
+    #[test]
+    fn rollback_keeps_staged_bytes_when_the_original_cannot_fill_the_gap() {
+        let root = crate::tests::fixture_dir("journal-unfilled-gap");
+        let marker = root.join("pending");
+        let pending = prepare(&root, &marker);
+        let paths = pending.paths(0, &pending.journal.changes[0]);
+        let unavailable = root.join("unavailable");
+        fs::rename(&paths.target, &unavailable).unwrap();
+        let journal = fs::read(&marker).unwrap();
+        drop(pending);
+
+        assert!(read(&root, &marker).recover(false).is_err());
+        assert_eq!(fs::read(&marker).unwrap(), journal);
+        assert_eq!(fs::read(&paths.staged).unwrap(), b"update");
+        assert!(!paths.target.exists());
+
+        fs::rename(unavailable, paths.moved).unwrap();
+        read(&root, &marker).recover(false).unwrap();
+        assert_eq!(fs::read(paths.target).unwrap(), b"original");
+        assert!(!marker.exists());
         crate::tests::remove_fixture(&root);
     }
 

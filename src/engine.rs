@@ -69,7 +69,6 @@ pub(crate) enum Edit {
     ConfirmMultilineCaret,
     Insert(String),
     Cancel,
-    CancelExternal,
 }
 
 #[derive(Debug, PartialEq, Eq)]

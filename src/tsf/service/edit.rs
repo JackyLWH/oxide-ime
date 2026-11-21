@@ -1,6 +1,7 @@
 //! TSF 編輯工作階段、多行提交及 Notepad++ 長文上屏。
 use std::ffi::CString;
 use std::ptr;
+use std::rc::Rc;
 use std::sync::{
     atomic::{AtomicU32, Ordering},
     OnceLock,
@@ -8,14 +9,14 @@ use std::sync::{
 use std::time::Instant;
 
 use super::focus::FocusStamp;
-use super::input::{discard_pending_edit, finish_pending_edit, is_pending_edit};
+use super::input::{begin_pending_edit, discard_pending_edit, finish_pending_edit, DispatchGuard};
 use super::{processor_add_ref, processor_release, scintilla, TextService};
 use crate::diagnostics::{self, Level, WarningLimit};
 use crate::engine::Edit;
 use crate::tsf::OBJECTS;
 use crate::tsf::{
     composition,
-    ffi::{self, ContextVtbl, EditSessionVtbl, Guid, HResult, Raw, Rect, UnknownVtbl},
+    ffi::{self, ComPtr, ContextVtbl, EditSessionVtbl, Guid, HResult, Raw, Rect, UnknownVtbl},
 };
 
 #[repr(C)]
@@ -24,13 +25,35 @@ struct EditSession {
     refs: AtomicU32,
     context: Raw,
     service: *mut TextService,
-    edit: Edit,
+    action: Option<Action>,
     trace_id: u32,
-    focus: FocusStamp,
     composition_anchor: bool,
-    deferred: bool,
+    delivery: Delivery,
     may_run: bool,
     result: Option<Result<Option<Rect>, HResult>>,
+}
+
+enum Action {
+    Text(Edit, FocusStamp),
+    Pending(Rc<Edit>, FocusStamp),
+    Cancel(ComPtr),
+}
+
+impl Action {
+    fn text(&self) -> Option<(&Edit, FocusStamp)> {
+        match self {
+            Self::Text(edit, focus) => Some((edit, *focus)),
+            Self::Pending(edit, focus) => Some((edit, *focus)),
+            Self::Cancel(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Delivery {
+    Immediate,
+    Queue,
+    Resume,
 }
 
 pub(super) enum EditResult {
@@ -54,7 +77,7 @@ pub(super) enum CommitContinuation {
 
 struct Attempt {
     invoked: Option<Result<Option<Rect>, HResult>>,
-    retry: Option<Edit>,
+    retry: Option<Action>,
     queued: bool,
 }
 
@@ -202,10 +225,17 @@ unsafe fn request_session(
         return EditResult::Rejected;
     }
     let id = EDIT_ID.fetch_add(1, Ordering::Relaxed);
-    let attempt = submit(service, context, edit, id, focus, false, false);
+    let attempt = submit(
+        service,
+        context,
+        Action::Text(edit, focus),
+        id,
+        Delivery::Immediate,
+        false,
+    );
     match (attempt.invoked, attempt.retry) {
         (Some(result), _) => edit_result(result),
-        (None, Some(edit)) if retry => EditResult::Retry(DeferredEdit {
+        (None, Some(Action::Text(edit, _))) if retry => EditResult::Retry(DeferredEdit {
             id,
             edit,
             continuation: None,
@@ -228,45 +258,103 @@ pub(super) unsafe fn inspect_anchor(
     focus: FocusStamp,
 ) -> Option<Rect> {
     let id = EDIT_ID.fetch_add(1, Ordering::Relaxed);
-    submit(service, context, Edit::Inspect, id, focus, false, true)
-        .invoked?
-        .ok()
-        .flatten()
+    submit(
+        service,
+        context,
+        Action::Text(Edit::Inspect, focus),
+        id,
+        Delivery::Immediate,
+        true,
+    )
+    .invoked?
+    .ok()
+    .flatten()
 }
 
 pub(super) unsafe fn retry_edit(
     service: *mut TextService,
     context: Raw,
-    edit: Edit,
+    edit: Rc<Edit>,
     trace_id: u32,
     focus: FocusStamp,
 ) -> bool {
-    let attempt = submit(service, context, edit, trace_id, focus, true, false);
+    let attempt = submit(
+        service,
+        context,
+        Action::Pending(edit, focus),
+        trace_id,
+        Delivery::Queue,
+        false,
+    );
     attempt.queued || attempt.invoked.is_some()
+}
+
+pub(super) unsafe fn resume_edit(
+    service: *mut TextService,
+    context: Raw,
+    edit: Rc<Edit>,
+    trace_id: u32,
+    focus: FocusStamp,
+) -> bool {
+    submit(
+        service,
+        context,
+        Action::Pending(edit, focus),
+        trace_id,
+        Delivery::Resume,
+        false,
+    )
+    .invoked
+    .is_some()
+}
+
+pub(super) unsafe fn cancel_external(service: *mut TextService, target: composition::Cancellation) {
+    let context = target.context.as_raw();
+    if (*service).client_id == 0 {
+        return;
+    }
+    let id = EDIT_ID.fetch_add(1, Ordering::Relaxed);
+    let attempt = submit(
+        service,
+        context,
+        Action::Cancel(target.object),
+        id,
+        Delivery::Immediate,
+        false,
+    );
+    if let Some(action) = attempt.retry {
+        submit(service, context, action, id, Delivery::Queue, false);
+    }
 }
 
 unsafe fn submit(
     service: *mut TextService,
     context: Raw,
-    edit: Edit,
+    action: Action,
     trace_id: u32,
-    focus: FocusStamp,
-    deferred: bool,
+    delivery: Delivery,
     composition_anchor: bool,
 ) -> Attempt {
     static FAILED_EDIT: WarningLimit = WarningLimit::new();
-    let operation = match edit {
-        Edit::None | Edit::CandidatesRefreshed => "none",
-        Edit::Inspect => "inspect",
-        Edit::Preedit(_) => "preedit",
-        Edit::Insert(_) => "insert",
-        Edit::Commit(_) | Edit::CommitCandidate(_) => "commit",
-        Edit::PrepareMultiline => "prepare_multiline",
-        Edit::InsertMultiline(_) => "insert_multiline",
-        Edit::ConfirmMultilineCaret => "confirm_multiline_caret",
-        Edit::Cancel => "cancel",
-        Edit::CancelExternal => "cancel_external",
+    let text = action.text().map(|(edit, _)| edit);
+    let operation = match text {
+        Some(Edit::None | Edit::CandidatesRefreshed) => "none",
+        Some(Edit::Inspect) => "inspect",
+        Some(Edit::Preedit(_)) => "preedit",
+        Some(Edit::Insert(_)) => "insert",
+        Some(Edit::Commit(_) | Edit::CommitCandidate(_)) => "commit",
+        Some(Edit::PrepareMultiline) => "prepare_multiline",
+        Some(Edit::InsertMultiline(_)) => "insert_multiline",
+        Some(Edit::ConfirmMultilineCaret) => "confirm_multiline_caret",
+        Some(Edit::Cancel) => "cancel",
+        None => "cancel_external",
     };
+    let access = if text == Some(&Edit::Inspect) {
+        ffi::TF_ES_READ
+    } else {
+        ffi::TF_ES_READWRITE
+    };
+    let deferred = delivery == Delivery::Queue;
     let started = Instant::now();
     ffi::add_ref(context);
     processor_add_ref(service.cast());
@@ -276,11 +364,10 @@ unsafe fn submit(
         refs: AtomicU32::new(1),
         context,
         service,
-        edit,
+        action: Some(action),
         trace_id,
-        focus,
         composition_anchor,
-        deferred,
+        delivery,
         may_run: true,
         result: None,
     }));
@@ -293,18 +380,20 @@ unsafe fn submit(
             ffi::TF_ES_ASYNC
         } else {
             ffi::TF_ES_SYNC
-        }) | if (*session).edit == Edit::Inspect {
-            ffi::TF_ES_READ
-        } else {
-            ffi::TF_ES_READWRITE
-        },
+        }) | access,
         &mut session_hr,
     );
     let invoked = (*session).result;
+    if invoked.is_none() && (hr == ffi::TF_E_DISCONNECTED || session_hr == ffi::TF_E_DISCONNECTED) {
+        if let Some(Action::Cancel(object)) = (*session).action.as_ref() {
+            // 文件已離開 TSF 堆疊，沒有可用的編輯工作階段。
+            (*service).composition.discard_cancel(object.as_raw());
+        }
+    }
     let queued = deferred && hr >= 0 && session_hr == ffi::TF_S_ASYNC;
     // 宿主意外延後同步要求時，丟棄舊回呼，只接受明確排程的非同步重試。
     (*session).may_run = queued && invoked.is_none();
-    let retry = (!deferred
+    let retry = (delivery == Delivery::Immediate
         && invoked.is_none()
         && (matches!(
             hr,
@@ -313,7 +402,8 @@ unsafe fn submit(
             session_hr,
             ffi::TF_S_ASYNC | ffi::TF_E_SYNCHRONOUS | ffi::TF_E_LOCKED
         )))
-    .then(|| std::mem::replace(&mut (*session).edit, Edit::None));
+    .then(|| (*session).action.take())
+    .flatten();
     ffi::release(session.cast());
     let ok = hr >= 0 && (queued || invoked.is_some_and(|result| result.is_ok()));
     let elapsed = started.elapsed();
@@ -374,18 +464,22 @@ unsafe extern "system" fn edit_release(this: Raw) -> u32 {
     let refs = (*edit).refs.fetch_sub(1, Ordering::Release) - 1;
     if refs == 0 {
         std::sync::atomic::fence(Ordering::Acquire);
-        if (*edit).deferred && (*edit).result.is_none() {
+        if (*edit).delivery == Delivery::Queue && (*edit).result.is_none() {
             let service = (*edit).service;
             let id = (*edit).trace_id;
-            if discard_pending_edit(service, id) {
-                diagnostics::event(
-                    Level::Warning,
-                    "edit",
-                    "edit_retry_discarded",
-                    &[("edit_id", i64::from(id))],
-                );
+            match (*edit).action.as_ref() {
+                Some(Action::Pending(_, _)) if discard_pending_edit(service, id) => {
+                    diagnostics::event(
+                        Level::Warning,
+                        "edit",
+                        "edit_retry_discarded",
+                        &[("edit_id", i64::from(id))],
+                    );
+                }
+                _ => {}
             }
         }
+        drop((*edit).action.take());
         ffi::release((*edit).context);
         processor_release((*edit).service.cast());
         drop(Box::from_raw(edit));
@@ -397,39 +491,41 @@ unsafe extern "system" fn do_edit_session(this: Raw, cookie: u32) -> HResult {
     let edit = this as *mut EditSession;
     let service = (*edit).service;
     let id = (*edit).trace_id;
-    if !(*edit).may_run || ((*edit).deferred && !is_pending_edit(service, id)) {
+    if !(*edit).may_run {
         return ffi::S_OK;
     }
     (*edit).may_run = false;
-    if (*edit).edit != Edit::CancelExternal && !(*edit).focus.is_current(service, (*edit).context) {
-        if (*edit).deferred {
-            discard_pending_edit(service, id);
+    let state = ptr::addr_of_mut!((*service).composition);
+    let action = (*edit).action.as_ref().expect("有效的編輯工作階段");
+    let pending = matches!(action, Action::Pending(_, _));
+    let result = if let Action::Cancel(object) = action {
+        let _dispatch = DispatchGuard::enter(service);
+        composition::cancel_external(state, object.as_raw(), cookie)
+    } else {
+        let (operation, focus) = action.text().expect("文字編輯工作階段");
+        if !focus.is_current(service, (*edit).context) {
+            if pending {
+                discard_pending_edit(service, id);
+                return ffi::S_OK;
+            }
+            (*edit).result = Some(Err(ffi::E_FAIL));
+            return ffi::E_FAIL;
+        }
+        if pending && !begin_pending_edit(service, id) {
             return ffi::S_OK;
         }
-        (*edit).result = Some(Err(ffi::E_FAIL));
-        return ffi::E_FAIL;
-    }
-    let sink = ptr::addr_of_mut!((*service).composition_sink_vtbl).cast();
-    let state = ptr::addr_of_mut!((*service).composition);
-    let result = if (*edit).composition_anchor {
-        Ok(composition::inspect_anchor(state, (*edit).context, cookie))
-    } else {
-        composition::apply(
-            state,
-            (*edit).context,
-            cookie,
-            sink,
-            &(*edit).edit,
-            id,
-            || {
-                (*edit).edit == Edit::CancelExternal
-                    || (*edit).focus.is_current(service, (*edit).context)
-            },
-        )
+        if (*edit).composition_anchor {
+            Ok(composition::inspect_anchor(state, (*edit).context, cookie))
+        } else {
+            let sink = ptr::addr_of_mut!((*service).composition_sink_vtbl).cast();
+            composition::apply(state, (*edit).context, cookie, sink, operation, id, || {
+                focus.is_current(service, (*edit).context)
+            })
+        }
     };
     (*edit).result = Some(result);
     let hr = result.err().unwrap_or(ffi::S_OK);
-    if (*edit).deferred {
+    if pending {
         diagnostics::event(
             if hr >= 0 { Level::Info } else { Level::Warning },
             "edit",
