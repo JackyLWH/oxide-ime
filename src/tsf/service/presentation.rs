@@ -2,15 +2,16 @@
 use std::ptr;
 
 use super::super::{
-    ffi::{Raw, Rect},
+    ffi::{ComPtr, Raw, Rect},
     ui_element::{CandidateUi, ToastUi},
 };
 use super::{
-    focus::is_current_context,
+    edit,
+    focus::FocusStamp,
     input::{perform_key, perform_ui_selection},
     TextService,
 };
-use crate::engine::Key;
+use crate::engine::{Edit, Key};
 
 pub(super) unsafe fn render_window(service: *mut TextService, anchor: Option<Rect>) {
     let Some(session) = (*service).session.as_ref() else {
@@ -48,6 +49,7 @@ pub(super) unsafe fn update_window(service: *mut TextService, anchor: Option<Rec
         }
         return;
     };
+    (*service).window.remember_anchor(anchor);
     let show = CandidateUi::update(candidate_ui, snapshot, context);
     if show {
         render_window(service, anchor);
@@ -131,9 +133,25 @@ pub(super) unsafe fn ui_abort(owner: Raw) -> bool {
 pub(super) unsafe fn ui_show(owner: Raw, show: bool) {
     let service = owner as *mut TextService;
     let context = current_context(service);
-    if show && !context.is_null() && is_current_context(service, context) {
+    let focus = FocusStamp::capture(service);
+    if show && !context.is_null() && focus.is_current(service, context) {
+        let context = ComPtr::retain(context);
+        // 自繪期間可能已捲動。取不到版面時仍可沿用本次組字已知的位置。
+        let anchor = if (*service).composition.is_active() {
+            edit::inspect_anchor(service, context.as_raw(), focus)
+        } else {
+            edit::request_edit(service, context.as_raw(), Edit::Inspect).flatten()
+        };
+        if !focus.is_current(service, context.as_raw())
+            || !CandidateUi::show_allowed(ptr::addr_of!((*service).candidate_ui))
+        {
+            return;
+        }
+        if let Some(anchor) = anchor {
+            (*service).window.relocate(anchor);
+        }
         render_window(service, None);
-        super::layout::watch(service, context);
+        super::layout::watch(service, context.as_raw());
     } else {
         super::layout::stop(service);
         (*service).window.hide();

@@ -23,6 +23,7 @@ pub const TF_ES_READWRITE: u32 = 0x6;
 pub const TF_ES_ASYNC: u32 = 0x8;
 pub const TF_E_SYNCHRONOUS: HResult = 0x80040208u32 as i32;
 pub const TF_E_LOCKED: HResult = 0x80040500u32 as i32;
+pub const TF_E_DISCONNECTED: HResult = 0x80040504u32 as i32;
 pub const TF_S_ASYNC: HResult = 0x00040300;
 pub const TF_TMAE_UIELEMENTENABLEDONLY: u32 = 0x4;
 pub const TF_IAS_NO_DEFAULT_COMPOSITION: u32 = 0x80000000;

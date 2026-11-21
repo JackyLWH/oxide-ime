@@ -29,10 +29,35 @@ fn request_from(
     payload: &[u8],
     expected_pid: Option<u32>,
 ) -> Result<(usize, Vec<u8>), String> {
+    let timeout = match operation {
+        Operation::Modes if flags & !EXTENDED_MODES == 0 => Duration::from_millis(30),
+        Operation::Modes => Duration::from_millis(150),
+        Operation::ConvertClipboard => Duration::from_secs(5),
+        _ => TIMEOUT,
+    };
+    request_with_timeout(name, operation, flags, payload, expected_pid, timeout)
+}
+
+fn request_with_timeout(
+    name: &[u16],
+    operation: Operation,
+    flags: u8,
+    payload: &[u8],
+    expected_pid: Option<u32>,
+    timeout: Duration,
+) -> Result<(usize, Vec<u8>), String> {
     static FAILED: WarningLimit = WarningLimit::new();
     let started = Instant::now();
     let mut phase = 0;
-    let result = exchange(name, operation, flags, payload, expected_pid, &mut phase);
+    let result = exchange(
+        name,
+        operation,
+        flags,
+        payload,
+        expected_pid,
+        started + timeout,
+        &mut phase,
+    );
     if result.is_ok() || FAILED.ready() {
         let (count, bytes) = result
             .as_ref()
@@ -64,24 +89,13 @@ fn exchange(
     flags: u8,
     payload: &[u8],
     expected_pid: Option<u32>,
+    deadline: Instant,
     phase: &mut i64,
 ) -> Result<(usize, Vec<u8>), String> {
     let clipboard = operation == Operation::ConvertClipboard;
     if payload.len() > MAX_BODY || (payload.len() > u16::MAX as usize && !clipboard) {
         return Err("查字要求過長".into());
     }
-    let deadline = Instant::now()
-        + if operation == Operation::Modes {
-            if flags & !EXTENDED_MODES == 0 {
-                Duration::from_millis(30)
-            } else {
-                Duration::from_millis(150)
-            }
-        } else if clipboard {
-            Duration::from_secs(5)
-        } else {
-            TIMEOUT
-        };
     *phase = 1;
     let pipe = open_client(name, deadline)?;
     *phase = 5;
@@ -139,29 +153,62 @@ pub(crate) struct RemoteCandidates {
 pub(crate) struct RemoteStrokePages {
     pub snapshot: u64,
     pub count: usize,
-    page: Mutex<(usize, Vec<String>)>,
-    ui_previews: OnceLock<Option<Vec<String>>>,
+    page: Mutex<CachedStrokePage>,
+    ui_previews: OnceLock<Vec<String>>,
+    ui_request: Mutex<StrokePreviewRequest>,
+}
+
+#[derive(Default)]
+struct CachedStrokePage {
+    start: usize,
+    previews: Option<Vec<String>>,
+    request: StrokePreviewRequest,
+}
+
+const STROKE_PREVIEW_RETRY_DELAY: Duration = Duration::from_millis(100);
+const STROKE_PREVIEW_RETRY_TIMEOUT: Duration = Duration::from_millis(100);
+
+#[derive(Default)]
+enum StrokePreviewRequest {
+    #[default]
+    First,
+    RetryAt(Instant),
+    Finished,
+}
+
+impl StrokePreviewRequest {
+    fn load(
+        &mut self,
+        fetch: impl FnOnce(Duration) -> Result<Vec<String>, String>,
+    ) -> Option<Vec<String>> {
+        let (timeout, first) = match *self {
+            Self::First => (TIMEOUT, true),
+            Self::RetryAt(at) if Instant::now() >= at => (STROKE_PREVIEW_RETRY_TIMEOUT, false),
+            _ => return None,
+        };
+        let previews = fetch(timeout).ok();
+        *self = if first && previews.is_none() {
+            Self::RetryAt(Instant::now() + STROKE_PREVIEW_RETRY_DELAY)
+        } else {
+            Self::Finished
+        };
+        previews
+    }
 }
 
 impl RemoteStrokePages {
     /// 宿主繪製時一次取得同一快照的全部預覽，供 COM getter 直接讀取。
     pub(crate) fn prepare_ui(&self) {
-        self.ui_previews.get_or_init(|| {
-            let mut payload = [0u8; 12];
-            payload[..8].copy_from_slice(&self.snapshot.to_le_bytes());
-            let (count, body) =
-                request(client_pipe_name().ok()?, Operation::StrokePage, 1, &payload).ok()?;
-            if count != self.count {
-                return None;
-            }
-            Some(
-                decode_response(&body, count)
-                    .ok()?
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect(),
-            )
-        });
+        if self.ui_previews.get().is_some() {
+            return;
+        }
+        let Ok(mut request) = self.ui_request.try_lock() else {
+            return;
+        };
+        // 舊版服務可能直接關閉連線，與暫時斷線無法區分。每個快照只再短暫嘗試一次。
+        if let Some(previews) = request.load(|timeout| self.request_previews(0, true, timeout)) {
+            let _ = self.ui_previews.set(previews);
+        }
     }
 
     pub(crate) fn ui_preview(&self, index: usize) -> Option<String> {
@@ -179,27 +226,57 @@ impl RemoteStrokePages {
         if index >= self.count {
             return None;
         }
-        if let Some(Some(previews)) = self.ui_previews.get() {
+        if let Some(previews) = self.ui_previews.get() {
             return previews.get(index).cloned();
         }
         let start = index / STROKE_PAGE_SIZE * STROKE_PAGE_SIZE;
         let mut page = self.page.lock().unwrap_or_else(|error| error.into_inner());
-        if page.0 != start {
-            let mut payload = [0u8; 12];
-            payload[..8].copy_from_slice(&self.snapshot.to_le_bytes());
-            payload[8..].copy_from_slice(&(start as u32).to_le_bytes());
-            let data = client_pipe_name().and_then(|name| {
-                request(name, Operation::StrokePage, 0, &payload)
-                    .and_then(|(count, body)| decode_stroke_page(&body, count, self.count - start))
-            });
-            *page = (start, data.unwrap_or_default());
+        if page.start != start {
+            *page = CachedStrokePage {
+                start,
+                ..CachedStrokePage::default()
+            };
         }
-        page.1.get(index - start).cloned()
+        if page.previews.is_none() {
+            page.previews = page
+                .request
+                .load(|timeout| self.request_previews(start, false, timeout));
+        }
+        page.previews.as_ref()?.get(index - start).cloned()
+    }
+
+    fn request_previews(
+        &self,
+        start: usize,
+        all: bool,
+        timeout: Duration,
+    ) -> Result<Vec<String>, String> {
+        let mut payload = [0u8; 12];
+        payload[..8].copy_from_slice(&self.snapshot.to_le_bytes());
+        payload[8..].copy_from_slice(&(start as u32).to_le_bytes());
+        let (count, body) = request_with_timeout(
+            client_pipe_name()?,
+            Operation::StrokePage,
+            u8::from(all),
+            &payload,
+            None,
+            timeout,
+        )?;
+        let expected = if all {
+            self.count
+        } else {
+            (self.count - start).min(STROKE_PAGE_SIZE)
+        };
+        decode_stroke_previews(&body, count, expected)
     }
 }
 
-fn decode_stroke_page(body: &[u8], count: usize, remaining: usize) -> Result<Vec<String>, String> {
-    if count != remaining.min(STROKE_PAGE_SIZE) {
+fn decode_stroke_previews(
+    body: &[u8],
+    count: usize,
+    expected: usize,
+) -> Result<Vec<String>, String> {
+    if count != expected {
         return Err("筆劃候選頁資料不完整".into());
     }
     Ok(decode_response(body, count)?
@@ -228,12 +305,17 @@ pub(crate) fn lookup_stroke_pages(
     if total > MAX_COUNT || (snapshot == 0) != (total == 0) {
         return Err("候選快照無效".into());
     }
-    let page = decode_stroke_page(&body[12..], count, total)?;
+    let page = decode_stroke_previews(&body[12..], count, total.min(STROKE_PAGE_SIZE))?;
     Ok(RemoteStrokePages {
         snapshot,
         count: total,
-        page: Mutex::new((0, page)),
+        page: Mutex::new(CachedStrokePage {
+            start: 0,
+            previews: Some(page),
+            request: StrokePreviewRequest::Finished,
+        }),
         ui_previews: OnceLock::new(),
+        ui_request: Mutex::new(StrokePreviewRequest::First),
     })
 }
 

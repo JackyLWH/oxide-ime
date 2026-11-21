@@ -230,6 +230,20 @@ def worker(dll_path, ui_less=False, regression=None):
         while u.PeekMessageW(c.byref(message), None, 0, 0, 1):
             u.DispatchMessageW(c.byref(message))
 
+    def host_edit(start, end, text):
+        units = text.encode("utf-16-le")
+        count = len(units) // 2
+        data = (c.c_uint16 * count).from_buffer_copy(units)
+        change = t.Change()
+        store.replace(start, end, data, count, c.pointer(change))
+        t.checked("Host edits document", t.call(
+            store.sink, 3, [t.DWORD, c.POINTER(t.Change)], 0, c.byref(change)))
+        t.checked("Host changes selection", t.call(store.sink, 4, []))
+
+    def host_selection(start, end):
+        store.start, store.end = start, end
+        t.checked("Host changes selection", t.call(store.sink, 4, []))
+
     def candidate_behavior(ui_manager, element_id):
         element = t.PTR()
         t.checked("Candidate UI element", t.call(ui_manager, 6, [t.DWORD, t.PPTR],
@@ -322,21 +336,178 @@ def worker(dll_path, ui_less=False, regression=None):
         press(ord("1"))
         assert store.content() == "日"
     elif regression == "queue":
-        for expected, key in (("曰", 0x0D), ("曰曰", 0x08)):
-            store.defer_write_once = True
-            press(ord("A"))
-            press(ord("2"))
-            assert (event(4, key), event(6, key)) == (0, 0), "選字後的宿主按鍵被攔截"
-            store.grant_deferred_write()
-            pump_messages()
-            assert store.content() == expected
+        def host_key(key, release=True):
+            tested = event(4, key)
+            eaten = event(6, key) if tested else 0
+            if eaten and release:
+                event(7, key)
+            elif not eaten and key == 0x0D:
+                host_edit(store.start, store.end, "\n")
+            elif not eaten and key == 0x08 and store.start:
+                host_edit(store.start - 1, store.end, "")
+            elif not eaten and key == 0x2E and store.end < len(store.text):
+                host_edit(store.start, store.end + 1, "")
+            return eaten
+
+        observed = []
+        for defer in (False, True):
+            for key in (0x0D, 0x08, 0x2E):
+                host_edit(0, len(store.text), "前後" if key == 0x2E else "前")
+                host_selection(1, 1)
+                store.defer_write_once = defer
+                press(ord("A"))
+                press(ord("2"))
+                eaten = host_key(key)
+                if store.deferred_lock:
+                    store.grant_deferred_write()
+                pump_messages()
+                observed.append((defer, key, eaten, store.content(), store.start, store.end))
+        assert observed == [
+            (False, 0x0D, 0, "前曰\n", 3, 3), (False, 0x08, 0, "前", 1, 1),
+            (False, 0x2E, 0, "前曰", 2, 2),
+            (True, 0x0D, 0, "前曰\n", 3, 3), (True, 0x08, 0, "前", 1, 1),
+            (True, 0x2E, 0, "前曰", 2, 2),
+        ], observed
+
+        # 寫鎖仍未釋放時，避免宿主退格刪掉排隊選字之前的原有文字。
+        host_edit(0, len(store.text), "前")
+        press(ord("A"))
+        store.defer_write_once = store.refuse_sync_until_grant = True
+        press(ord("2"))
+        assert host_key(0x08, release=False) == 1 and store.content() == "前日"
+        assert event(5, 0x08) == 1
+        visible_toast("等待上屏，請再按一次")
+        store.grant_deferred_write()
+        pump_messages()
+        assert (store.content(), store.start, store.end) == ("前曰", 2, 2)
+        assert host_key(0x08) == 0
+        assert (event(5, 0x08), event(7, 0x08)) == (0, 0), "長按恢復後仍攔截宿主 KeyUp"
+        assert (store.content(), store.start, store.end) == ("前", 1, 1)
+
         store.defer_write_once = True
         press(ord("A"))
         assert (event(4, 0x10), event(5, 0x10), event(7, 0x10)) == (0, 1, 0)
         assert event(4, ord("A")) == 0, "佇列中的單獨 Shift 應讓英文字母交給宿主"
         store.grant_deferred_write()
         pump_messages()
-        assert store.content() == "曰曰a", "Shift 應提交原碼並切換英文"
+        assert store.content() == "前a", "Shift 應提交原碼並切換英文"
+    elif regression in ("click-cancel-lock", "focus-cancel-lock", "edit-before-cancel"):
+        original = "原本末" if regression == "click-cancel-lock" else "原末"
+        host_edit(0, 0, original)
+        host_selection(0, len(original) - 1)
+        press(ord("A"))
+        window = candidate_window()
+        assert store.content() == "日末"
+        store.defer_write_once = store.refuse_sync_until_grant = True
+        if regression == "focus-cancel-lock":
+            other = t.PTR()
+            t.checked("Second document", t.call(manager, 5, [t.PPTR], c.byref(other)))
+            other_store = t.MemoryTextStore()
+            other_store.window = hwnd
+            other_context, other_cookie = t.PTR(), t.DWORD()
+            t.checked("Second context", t.call(other, 3, [t.DWORD, t.DWORD, t.PTR, t.PPTR,
+                        c.POINTER(t.DWORD)], client.value, 0, other_store.ptr,
+                        c.byref(other_context), c.byref(other_cookie)))
+            t.checked("Push second context", t.call(other, 4, [t.PTR], other_context))
+            t.checked("Focus second document", t.call(manager, 8, [t.PTR], other))
+            if store.defer_write_once:
+                # 隔離桌面也覆蓋宿主送出焦點通知、舊 context 留在堆疊的路徑。
+                hr, focus_sink = t.query(processor, t.guid("aa80e80e-2021-11d2-93e0-0060b067b86e"))
+                t.checked("Query focus sink", hr)
+                t.checked("Notify new document focus", t.call(focus_sink, 5, [t.PTR, t.PTR], other, document))
+                t.release(focus_sink)
+            context, old_context = other_context, context
+            press(ord("A"))
+            assert other_store.content() == "日"
+            assert store.deferred_lock
+            store.grant_deferred_write()
+            assert (store.content(), other_store.content()) == ("原末", "日"), (
+                store.content(), other_store.content())
+            press(ord("2"))
+            pump_messages()
+            assert (store.content(), other_store.content()) == ("原末", "曰")
+            context = old_context
+            t.checked("Focus original document", t.call(manager, 8, [t.PTR], document))
+            t.checked("Pop second document", t.call(other, 5, [t.DWORD], 1))
+            t.release(other_context)
+            t.release(other)
+        else:
+            click(hwnd, 10, 10)
+            assert store.deferred_lock
+            host_selection(2, 2)
+            checked_hidden = not u.IsWindowVisible(window)
+            if regression == "edit-before-cancel":
+                host_edit(0, 1, "新")
+                host_selection(2, 2)
+            store.grant_deferred_write()
+            pump_messages()
+            expected = "新末" if regression == "edit-before-cancel" else original
+            assert checked_hidden and (store.content(), store.start, store.end) == (
+                expected, len(expected), len(expected)), (
+                checked_hidden, store.content(), store.start, store.end)
+            assert event(4, ord("2")) == 0, "點擊別處後仍由舊候選攔截數字"
+    elif regression in ("cancel-lock-refused", "cancel-during-write", "commit-during-cancel"):
+        host_edit(0, 0, "原末")
+        host_selection(0, 1)
+        committed = regression == "commit-during-cancel"
+        if regression != "cancel-lock-refused":
+            def lose_focus():
+                t.checked("Focus leaves the document during SetText", t.call(manager, 8, [t.PTR], None))
+                t.checked("Notify focus loss during SetText", t.call(sink, 3, [t.LONG], 0))
+
+            if committed:
+                press(ord("A"))
+            store.after_set_text = lose_focus
+            press(ord("1") if committed else ord("A"))
+            assert store.after_set_text is None
+            t.checked("Restore document focus", t.call(manager, 8, [t.PTR], document))
+            t.checked("Notify focus return", t.call(sink, 3, [t.LONG], 1))
+        else:
+            press(ord("A"))
+            store.fail_lock_once = True
+            click(hwnd, 10, 10)
+            assert not store.fail_lock_once
+        # 下一次同一 context 的寫入可獲得有效鎖，這時原組字才可安全還原。
+        press(ord("A"))
+        press(0x1B)
+        assert store.content() == ("日末" if committed else "原末"), store.content()
+    elif regression == "long-anchor-rejected":
+        host_edit(0, 0, "原末")
+        host_selection(0, 1)
+        for key in "ZZZ":
+            press(ord(key))
+        store.reject_selection_once = True
+        press(ord("1"))
+        assert store.content() == "原末" and not store.reject_selection_once
+        candidate_window()
+        press(ord("1"))
+        expected = "長" * 30 + "\n第二行"
+        assert (store.content(), store.start, store.end) == (expected + "末", len(expected), len(expected)), (
+            store.content(), store.start, store.end)
+    elif regression in ("layout-show", "layout-show-menu"):
+        hr, ui_manager = t.query(manager, t.guid("ea1ea135-19df-11d7-a6d2-00065b84435c"))
+        t.checked("Query UI manager", hr)
+        store.layout_origin = (400, 260)
+        press(0x73 if regression == "layout-show-menu" else ord("A"))
+        behavior = candidate_behavior(ui_manager, ui_sink.opened[-1])
+        t.checked("Host returns rendering", t.call(behavior, 5, [t.LONG], 1))
+        window = candidate_window()
+        first, updated = Rect(), Rect()
+        assert u.GetWindowRect(window, c.byref(first))
+        t.checked("Host resumes rendering", t.call(behavior, 5, [t.LONG], 0))
+        store.layout_origin = (400, 300)
+        t.checked("Host returns rendering after scrolling", t.call(behavior, 5, [t.LONG], 1))
+        assert u.GetWindowRect(window, c.byref(updated))
+        assert (updated.left, updated.top) == (first.left, first.top + 40)
+        hr, layout_owner = t.query(context, t.guid("b23eb630-3e1c-11d3-a745-0050040ab407"))
+        t.checked("Query context owner services", hr)
+        t.checked("Report unchanged layout", t.call(layout_owner, 3, []))
+        pump_messages()
+        assert u.GetWindowRect(window, c.byref(updated))
+        assert (updated.left, updated.top) == (first.left, first.top + 40)
+        t.release(layout_owner)
+        t.release(behavior)
+        t.release(ui_manager)
     elif regression in ("pages", "retry-ui", "stale-ui"):
         hr, ui_manager = t.query(manager, t.guid("ea1ea135-19df-11d7-a6d2-00065b84435c"))
         t.checked("Query UI manager", hr)
@@ -784,7 +955,9 @@ def run_cases(dll, regression):
         except BaseException as exc:
             failures.append(exc)
 
-    modes = (False, True) if not regression else (regression in ("pages", "retry-ui", "stale-ui"),)
+    modes = (False, True) if not regression else (
+        regression in ("pages", "retry-ui", "stale-ui", "layout-show", "layout-show-menu"),
+    )
     for ui_less in modes:
         thread = threading.Thread(target=run, args=(ui_less,))
         thread.start()

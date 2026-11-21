@@ -1,6 +1,7 @@
 //! 由按鍵決定組字狀態、編輯鎖重試及共用模式。
 use std::collections::VecDeque;
 use std::ptr;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use super::super::{
@@ -34,8 +35,14 @@ pub(super) struct DeferredInput {
     id: u32,
     context: ComPtr,
     focus: FocusStamp,
-    waiting: Option<Transition>,
+    waiting: Option<WaitingTransition>,
     ready: VecDeque<Transition>,
+}
+
+struct WaitingTransition {
+    transition: Transition,
+    edit: Rc<Edit>,
+    started: bool,
 }
 
 impl DeferredInput {
@@ -112,13 +119,13 @@ impl KeyResult {
     }
 }
 
-struct DispatchGuard {
+pub(super) struct DispatchGuard {
     service: *mut TextService,
     previous: bool,
 }
 
 impl DispatchGuard {
-    unsafe fn enter(service: *mut TextService) -> Self {
+    pub(super) unsafe fn enter(service: *mut TextService) -> Self {
         let previous = std::mem::replace(&mut (*service).dispatching, true);
         Self { service, previous }
     }
@@ -130,27 +137,26 @@ impl Drop for DispatchGuard {
     }
 }
 
-pub(super) unsafe fn cancel_pending(service: *mut TextService) -> bool {
+pub(super) unsafe fn cancel_pending(service: *mut TextService) {
+    let _dispatch = DispatchGuard::enter(service);
     let had_deferred = (*service).deferred.take().is_some();
     let had_prepared = (*service).composition.has_prepared_commit();
-    let context = (*service).composition.context();
-    if (*service).composition.is_active()
-        && request_edit(service, context, Edit::CancelExternal).is_none()
-    {
-        return false;
-    }
+    let target = (*service).composition.begin_cancel();
     (*service).composition.finish_multiline();
     let had_menu = (*service).session.as_mut().is_some_and(|session| {
         session.reset_preedit();
         session.close_menu()
     });
-    if !context.is_null() || had_menu || had_deferred || had_prepared {
+    let had_candidates = !CandidateUi::context(ptr::addr_of!((*service).candidate_ui)).is_null();
+    if target.is_some() || had_menu || had_deferred || had_prepared || had_candidates {
         super::layout::stop(service);
         remove_mouse_hook(service);
         CandidateUi::end(ptr::addr_of_mut!((*service).candidate_ui));
         (*service).window.reset();
     }
-    true
+    if let Some(target) = target {
+        edit::cancel_external(service, target);
+    }
 }
 
 pub(super) unsafe fn cancel_from_click(service: *mut TextService) {
@@ -161,10 +167,9 @@ pub(super) unsafe fn cancel_from_click(service: *mut TextService) {
             .as_ref()
             .is_some_and(|session| session.reverse_exact().is_some());
     let context = jyutping.then(|| ComPtr::retain(context));
-    if cancel_pending(service) {
-        if let Some(context) = context {
-            perform_key(service, context.as_raw(), Key::Escape);
-        }
+    cancel_pending(service);
+    if let Some(context) = context {
+        perform_key(service, context.as_raw(), Key::Escape);
     }
 }
 
@@ -198,8 +203,8 @@ pub(super) unsafe fn perform_key(service: *mut TextService, context: Raw, key: K
                     .as_ref()
                     .is_none_or(|session| !session.is_composing()));
         let stale_ui = !ui_context.is_null() && !same_object(ui_context, context);
-        if !context.is_null() && (stale_composition || stale_ui) && !cancel_pending(service) {
-            return KeyResult::Pass;
+        if !context.is_null() && (stale_composition || stale_ui) {
+            cancel_pending(service);
         }
         if key == Key::ToggleMode {
             synchronize_modes(service);
@@ -339,9 +344,14 @@ unsafe fn run_transition_with_retry(
         let commits_candidate = transition.commits_candidate;
         pending.id = work.id;
         transition.work = work.continuation.map(Work::Commit);
-        pending.waiting = Some(transition);
+        let operation = Rc::new(work.edit);
+        pending.waiting = Some(WaitingTransition {
+            transition,
+            edit: Rc::clone(&operation),
+            started: false,
+        });
         (*service).deferred = Some(pending);
-        let accepted = edit::retry_edit(service, context, work.edit, work.id, focus);
+        let accepted = edit::retry_edit(service, context, operation, work.id, focus);
         update_mouse_watch(service);
         return if accepted {
             KeyResult::Queued
@@ -607,15 +617,30 @@ unsafe fn process_ready(service: *mut TextService) {
     }
 }
 
-pub(super) unsafe fn is_pending_edit(service: *const TextService, id: u32) -> bool {
+unsafe fn is_pending_edit(service: *const TextService, id: u32) -> bool {
     (*service)
         .deferred
         .as_ref()
         .is_some_and(|pending| id == pending.id && pending.waiting.is_some())
 }
 
+pub(super) unsafe fn begin_pending_edit(service: *mut TextService, id: u32) -> bool {
+    (*service)
+        .deferred
+        .as_mut()
+        .filter(|pending| id == pending.id)
+        .and_then(|pending| pending.waiting.as_mut())
+        .is_some_and(|waiting| !std::mem::replace(&mut waiting.started, true))
+}
+
 pub(super) unsafe fn discard_pending_edit(service: *mut TextService, id: u32) -> bool {
-    if !is_pending_edit(service, id) {
+    if !(*service).deferred.as_ref().is_some_and(|pending| {
+        id == pending.id
+            && pending
+                .waiting
+                .as_ref()
+                .is_some_and(|waiting| !waiting.started)
+    }) {
         return false;
     }
     let pending = (*service).deferred.take().expect("已檢查等候中的編輯");
@@ -633,7 +658,7 @@ pub(super) unsafe fn finish_pending_edit(service: *mut TextService, id: u32, res
         update_mouse_watch(service);
         return;
     }
-    let transition = pending.waiting.take().expect("等候中的編輯");
+    let transition = pending.waiting.take().expect("等候中的編輯").transition;
     if transition.work.is_some() && matches!(result, EditResult::Applied(_)) {
         pending.ready.push_front(transition);
         (*service).deferred = Some(pending);
@@ -642,6 +667,57 @@ pub(super) unsafe fn finish_pending_edit(service: *mut TextService, id: u32, res
     }
     if (*service).deferred.is_some() && (*service).window.ensure_window() {
         (*service).window.post_event(REPLAY_KEYS, id as isize);
+    }
+}
+
+pub(super) fn edits_host_text(key: usize) -> bool {
+    matches!(key, 0x08 | 0x0d | 0x2e)
+}
+
+pub(super) unsafe fn host_edit_waits(
+    service: *const TextService,
+    context: Raw,
+    key: usize,
+) -> bool {
+    // 只處理會直接改寫文字的單鍵，保留宿主及系統快捷鍵。
+    edits_host_text(key)
+        && !(*service).dispatching
+        && !context.is_null()
+        && modifiers().plain()
+        && (*service).deferred.as_ref().is_some_and(|pending| {
+            same_object(pending.context.as_raw(), context) && pending.has_focus(service)
+        })
+}
+
+pub(super) unsafe fn before_host_edit(service: *mut TextService, context: Raw) -> bool {
+    let _dispatch = DispatchGuard::enter(service);
+    let focus = FocusStamp::capture(service);
+    loop {
+        process_ready(service);
+        let Some(pending) = (*service).deferred.as_ref() else {
+            // 前一筆上屏遭拒時，避免宿主直接修改仍在文件中的組字。
+            return !focus.is_current(service, context) || (*service).composition.is_active();
+        };
+        let Some(waiting) = pending.waiting.as_ref() else {
+            return true;
+        };
+        // 若宿主已可給出同步鎖，先完成上一鍵。同步和非同步回呼共用同一編輯編號。
+        let id = pending.id;
+        let resumed = !waiting.started
+            && edit::resume_edit(
+                service,
+                pending.context.as_raw(),
+                Rc::clone(&waiting.edit),
+                id,
+                pending.focus,
+            );
+        // 請求同步鎖時，宿主也可能先送達原非同步回呼。
+        if !resumed && is_pending_edit(service, id) {
+            if focus.is_current(service, context) {
+                show_mode_toast(service, "等待上屏，請再按一次", None, context);
+            }
+            return true;
+        }
     }
 }
 
@@ -722,6 +798,6 @@ fn projected_session(pending: &DeferredInput) -> Option<&Session> {
     pending
         .ready
         .back()
-        .or(pending.waiting.as_ref())
+        .or(pending.waiting.as_ref().map(|waiting| &waiting.transition))
         .map(|transition| &transition.next)
 }

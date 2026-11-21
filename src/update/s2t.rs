@@ -81,6 +81,9 @@ impl Rules {
             if !TAI_EXCEPTIONS.iter().any(|part| value.contains(part)) {
                 value = value.replace('檯', "枱").replace('臺', "台");
             }
+            if value.is_empty() || value.contains('\0') {
+                return Err(format!("OpenCC 簡轉繁有無效轉換值（{key}）"));
+            }
             #[cfg(not(any(test, feature = "private-discord")))]
             let _ = alternative;
             #[cfg(any(test, feature = "private-discord"))]
@@ -125,6 +128,14 @@ pub(super) fn build(source: &str, rules: [&str; 3]) -> Result<Build, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_rules_that_leave_an_invalid_phrase_value() {
+        for replacements in [r#"[["文",""]]"#, r#"[["文","\u0000"]]"#] {
+            let rules = Rules::parse(["{}", replacements, "[]"]).unwrap();
+            assert!(rules.apply("文\t文\n").is_err());
+        }
+    }
 
     #[test]
     fn uses_ordered_replacements_and_keeps_protection_words() {

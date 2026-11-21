@@ -168,10 +168,14 @@ impl Dictionary {
         let mut entries = Vec::new();
         for (table, (name, source)) in tables.into_iter().enumerate() {
             let mut in_body = false;
+            let mut escape_leading_hash = false;
             for (line_number, line) in source.lines().enumerate() {
                 if !in_body {
-                    if line.trim_start_matches('\u{feff}') == "..." {
+                    let line = line.trim_start_matches('\u{feff}');
+                    if line == "..." {
                         in_body = true;
+                    } else if table > 0 && line == "escape_leading_hash: true" {
+                        escape_leading_hash = true;
                     }
                     continue;
                 }
@@ -182,6 +186,12 @@ impl Dictionary {
                     invalid_row(table, line_number + 1, 1);
                     return Err(format!("{name} 第 {} 行缺少編碼欄位", line_number + 1));
                 };
+                let text = text
+                    .strip_prefix('\\')
+                    .filter(|rest| {
+                        escape_leading_hash && rest.trim_start_matches('\\').starts_with('#')
+                    })
+                    .unwrap_or(text);
                 if text.is_empty() || !mode.accepts_code(code.as_bytes()) || code.contains('*') {
                     invalid_row(table, line_number + 1, 2);
                     return Err(format!("{name} 第 {} 行的詞條或編碼無效", line_number + 1));
@@ -566,4 +576,53 @@ pub(crate) fn decode_dictionary_text(text: Cow<'_, str>) -> Cow<'_, str> {
     }
     result.push_str(rest);
     Cow::Owned(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{Edit, Key, Session};
+
+    fn select_shortcut(dictionary: Arc<Dictionary>, code: &str) -> String {
+        let mut session = Session::new(dictionary);
+        session.handle(Key::ToggleMode);
+        for key in code.chars() {
+            assert!(session.handle(Key::Letter(key)).handled);
+        }
+        match session.handle(Key::Space).edit {
+            Edit::Commit(text) | Edit::CommitCandidate(text) => text,
+            edit => panic!("私人詞條未上屏：{edit:?}"),
+        }
+    }
+
+    #[test]
+    fn private_dictionary_can_commit_a_literal_leading_hash() {
+        let base = "...\n日\ta\n";
+        let custom = concat!(
+            "---\r\n",
+            "escape_leading_hash: true\r\n",
+            "...\r\n",
+            "# 舊註解\theading\r\n",
+            "\\# 審查筆記\\n第二行\theading\r\n",
+            "\\\\#archive\tpath\r\n",
+            "\\\\server\\share\tunc\r\n",
+        );
+        let dictionary = Arc::new(Dictionary::parse([("base", base), ("custom", custom)]).unwrap());
+
+        assert_eq!(
+            select_shortcut(dictionary.clone(), "heading"),
+            "# 審查筆記\n第二行"
+        );
+        assert_eq!(select_shortcut(dictionary.clone(), "path"), r"\#archive");
+        assert_eq!(select_shortcut(dictionary, "unc"), r"\\server\share");
+    }
+
+    #[test]
+    fn legacy_dictionaries_preserve_hash_comments_and_literal_backslashes() {
+        let base = "...\n日\ta\n";
+        let custom = "...\n# 舊註解\tpath\n\\#archive\tpath\n";
+        let dictionary = Arc::new(Dictionary::parse([("base", base), ("custom", custom)]).unwrap());
+
+        assert_eq!(select_shortcut(dictionary, "path"), r"\#archive");
+    }
 }
