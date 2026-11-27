@@ -43,8 +43,7 @@ use crate::win32::{
 };
 use crate::{broker, project_files};
 
-const SERVER_KEY: &str =
-    r"SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\InprocServer32";
+use crate::tsf::registration::SERVER_KEY;
 const RUN_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
 const RUN_NAME: &str = "OxideIme";
 const VIEW_64: u32 = 0x0100;
@@ -313,6 +312,18 @@ fn stop_binary(bin: &Path, binary: Binary) -> Result<(), String> {
                 .unwrap_or(&[]),
         );
         if entry.th32ProcessID != std::process::id() && binary.matches(Path::new(&name)) {
+            let mut owned_image = |handle| {
+                let mut length = image.len() as u32;
+                let result = unsafe {
+                    QueryFullProcessImageNameW(handle, 0, image.as_mut_ptr(), &mut length)
+                };
+                result != 0
+                    && owned(
+                        bin,
+                        Path::new(&OsString::from_wide(&image[..length as usize])),
+                        binary,
+                    )
+            };
             let raw = unsafe {
                 OpenProcess(
                     PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE,
@@ -320,18 +331,21 @@ fn stop_binary(bin: &Path, binary: Binary) -> Result<(), String> {
                     entry.th32ProcessID,
                 )
             };
-            if !raw.is_null() {
+            if raw.is_null() {
+                let error = io::Error::last_os_error();
+                let query = unsafe {
+                    OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, entry.th32ProcessID)
+                };
+                if !query.is_null() {
+                    let process = unsafe { OwnedHandle::from_raw_handle(query) };
+                    if owned_image(process.as_raw_handle()) {
+                        return Err(format!("未能停止 Oxide IME 程序（{error}）"));
+                    }
+                }
+            } else {
                 let process = unsafe { OwnedHandle::from_raw_handle(raw) };
                 let handle = process.as_raw_handle();
-                let mut length = image.len() as u32;
-                if unsafe { QueryFullProcessImageNameW(handle, 0, image.as_mut_ptr(), &mut length) }
-                    != 0
-                    && owned(
-                        bin,
-                        Path::new(&OsString::from_wide(&image[..length as usize])),
-                        binary,
-                    )
-                {
+                if owned_image(handle) {
                     stop_process(handle)?;
                 }
             }
@@ -370,28 +384,20 @@ fn run_path(value: &str) -> Option<&Path> {
     ))
 }
 
-pub(super) fn successor(root: &Path) -> Result<Option<PathBuf>, String> {
-    if !windows::same_path(root, &project_files::install_root()?) {
-        return Ok(None);
+pub(super) fn prepare_install() -> Result<(), String> {
+    if !cfg!(target_arch = "x86_64") || !broker::is_elevated()? {
+        return Err("安裝準備需要 x64 管理員維護程式".into());
     }
-    let Some(value) = read(VIEW_64, RUN_KEY, Some(RUN_NAME))? else {
-        return Ok(None);
-    };
-    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-    let bin = project_files::binaries(root);
-    let Some(path) = value.to_str().and_then(run_path) else {
-        return Err("登入啟動項目的命令無效".into());
-    };
-    if !owned(&bin, path, Binary::Maintenance) {
-        return Err("同名登入啟動項目由其他目錄持有。".into());
+    if !project_files::installation_in_progress()? {
+        return Err("找不到正在執行的 Oxide IME 安裝程式".into());
     }
-    if windows::same_path(path, &exe) {
-        return Ok(None);
+    let root = project_files::install_root()?;
+    let bin = root.join("bin");
+    if setup::plain(&root, true)? && setup::plain(&bin, true)? {
+        Existing::read(&bin, true)?;
+        stop_owned(&bin)?;
     }
-    ordinary(root, true)?;
-    ordinary(&bin, true)?;
-    ordinary(path, false)?;
-    Ok(Some(path.to_path_buf()))
+    setup::prepare_folders(&root)
 }
 
 struct Existing {
@@ -400,11 +406,10 @@ struct Existing {
     run: Option<OsString>,
     icon: Option<OsString>,
     resource: Option<PathBuf>,
-    detailed: bool,
 }
 
 impl Existing {
-    fn read(bin: &Path, installed: bool, prepare_only: bool) -> Result<Self, String> {
+    fn read(bin: &Path, installed: bool) -> Result<Self, String> {
         let server = |view, binary| -> Result<_, String> {
             let value = read(view, SERVER_KEY, None)?.map(PathBuf::from);
             if value.as_ref().is_some_and(|path| !owned(bin, path, binary)) {
@@ -429,28 +434,26 @@ impl Existing {
             }
         }
 
-        let mut current = Self {
+        let resource = events::resource_path()
+            .map_err(|error| format!("無法讀取 Oxide IME 事件供應者（{error}）"))?;
+        if resource
+            .as_ref()
+            .is_some_and(|path| !owned(bin, path, Binary::Maintenance))
+        {
+            return Err("Oxide IME 事件通道由另一個安裝登記。".into());
+        }
+        let icon = if dll64.is_some() {
+            read(VIEW_64, PROFILE_KEY, Some("IconFile"))?
+        } else {
+            None
+        };
+        Ok(Self {
             dll64,
             dll32,
             run,
-            icon: None,
-            resource: None,
-            detailed: false,
-        };
-        if !prepare_only {
-            current.resource = events::resource_path()
-                .map_err(|error| format!("無法讀取 Oxide IME 事件供應者（{error}）"))?;
-            if let Some(resource) = &current.resource {
-                if !owned(bin, resource, Binary::Maintenance) {
-                    return Err("Oxide IME 事件通道由另一個安裝登記。".into());
-                }
-                current.detailed = events::detailed_enabled().unwrap_or(false);
-            }
-            if current.dll64.is_some() {
-                current.icon = read(VIEW_64, PROFILE_KEY, Some("IconFile"))?;
-            }
-        }
-        Ok(current)
+            icon,
+            resource,
+        })
     }
 }
 
@@ -479,7 +482,6 @@ impl Changes {
         if self.events {
             if let Some(resource) = &old.resource {
                 attempt(events::install_manifest(manifest, resource));
-                attempt(events::set_detailed(old.detailed).map_err(|error| error.to_string()));
             } else {
                 attempt(events::remove_manifest(manifest));
             }
@@ -539,11 +541,11 @@ fn register(
         }
         changes.events = true;
         events::install_manifest(manifest, exe)?;
-        if old.detailed && !events::detailed_enabled().unwrap_or(false) {
-            events::set_detailed(true)
-                .map_err(|error| format!("無法還原詳細日誌設定（{error}）"))?;
-        }
         if installed {
+            if !events::detailed_enabled().unwrap_or(false) {
+                events::set_detailed(true)
+                    .map_err(|error| format!("無法開啟 Oxide IME 詳細事件通道（{error}）"))?;
+            }
             let mut command = OsString::from("\"");
             command.push(exe);
             command.push("\" --session");
@@ -585,20 +587,15 @@ pub(super) fn manage(
         return Err("維護程式不在本安裝的程式目錄。".into());
     }
 
-    let prepare_only = action == "--prepare-upgrade";
-    let old = Existing::read(&bin, installed, prepare_only)?;
-    if prepare_only {
-        // 舊版安裝程式會先要求檢查；在新版本提交前保留現有工作階段。
-        return Ok(());
-    }
+    let old = Existing::read(&bin, installed)?;
     if action == "--register" {
         let manifest = windows::ManifestFile::create()?;
         let commit = || register(&bin, &exe, installed, manifest.path(), &old);
-        if let Some((source, hashes)) = sources {
+        if let Some((source, hash)) = sources {
             if !installed {
                 return Err("只有正式安裝可發佈共用重建來源".into());
             }
-            setup::with_templates(source, hashes, commit)?;
+            setup::with_templates(root, source, hash, commit)?;
         } else {
             commit()?;
         }
@@ -611,11 +608,11 @@ pub(super) fn manage(
         }
         Ok(())
     } else {
-        unregister(&bin, installed, &old)
+        unregister(root, &bin, installed, &old)
     }
 }
 
-fn unregister(bin: &Path, installed: bool, old: &Existing) -> Result<(), String> {
+fn unregister(root: &Path, bin: &Path, installed: bool, old: &Existing) -> Result<(), String> {
     let mut errors = Vec::new();
     let mut attempt = |result| {
         if let Err(error) = result {
@@ -639,7 +636,7 @@ fn unregister(bin: &Path, installed: bool, old: &Existing) -> Result<(), String>
         );
     }
     if installed {
-        attempt(setup::unregister_templates());
+        attempt(setup::unregister_templates(root));
     }
     if errors.is_empty() {
         Ok(())

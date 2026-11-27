@@ -94,7 +94,7 @@ def release(obj):
     return 0
 
 
-def verify_mode_menu(button):
+def verify_mode_menu(button, reworked):
     entries = []
 
     @WIN(HR, PTR, DWORD, DWORD, PTR, PTR, PTR, ULONG, PPTR)
@@ -113,17 +113,24 @@ def verify_mode_menu(button):
         "重新啟動輸入法", "指定程式重啟設定…", "",
         "詳細日誌", "匯出日誌…", "清空 Oxide IME 日誌…", "", "關於 Oxide IME",
     ]
+    if reworked:
+        expected = [
+            "開啟資料目錄", "開啟程式目錄", "", "更新詞庫", "定期更新設定…", "完整重置字庫…", "",
+            "重新啟動輸入法", "指定程式重啟設定…", "", "匯出日誌…", "清空 Oxide IME 日誌…", "",
+            "使用說明", "檢查更新", "關於 Oxide IME",
+        ]
     if "--private-discord" in sys.argv:
-        expected.insert(5, "輸入 Discord Webhook 網址…")
+        expected.insert(6 if reworked else 5, "輸入 Discord Webhook 網址…")
     assert labels == expected
     assert [i for i, (_, flags, _) in enumerate(entries) if flags == 4] == [
         i for i, label in enumerate(expected) if not label
     ]
-    channel = subprocess.run(["wevtutil.exe", "gl", "OxideIme/Diagnostic", "/f:xml"], capture_output=True)
-    enabled = channel.returncode == 0 and ET.fromstring(channel.stdout).get("enabled") == "true"
-    assert entries[labels.index("詳細日誌")][1] == int(enabled)
+    if not reworked:
+        channel = subprocess.run(["wevtutil.exe", "gl", "OxideIme/Diagnostic", "/f:xml"], capture_output=True)
+        enabled = channel.returncode == 0 and ET.fromstring(channel.stdout).get("enabled") == "true"
+        assert entries[labels.index("詳細日誌")][1] == int(enabled)
     assert call(button, 9, [DWORD], entries[2][0]) == c.c_long(0x80070057).value
-    print("PASS: TSF 右鍵選單的項目、分隔及詳細日誌勾號。", flush=True)
+    print("PASS: TSF 右鍵選單的項目與分隔。", flush=True)
 
 
 IUNKNOWN = guid("00000000-0000-0000-c000-000000000046")
@@ -590,12 +597,14 @@ def run_with_fixture(dll_path):
             raise RuntimeError("測試副本不在 work 目錄內")
         (fixture / "data" / "dictionaries").mkdir(parents=True)
         (fixture / "outputs").mkdir()
-        shutil.copy2(data_dir / "cangjie3.dict.yaml", fixture / "data" / "dictionaries")
+        dictionaries = fixture / "data" / "dictionaries"
         if re.fullmatch(r"oxide_ime_v\d+\.\d+(?:\.\d+)?(?:_x86)?\.dll", dll_path.name.lower()):
             templates = Path(__file__).resolve().parent.parent / "assets" / "templates"
-            dictionaries = fixture / "data" / "dictionaries"
+            shutil.copy2(templates / "cangjie3.dict.yaml", dictionaries)
             shutil.copy2(templates / "jyut6ping3.chars.dict.csv.json", dictionaries)
             shutil.copytree(templates / "t2s", dictionaries / "t2s")
+        else:
+            shutil.copy2(data_dir / "cangjie3.dict.yaml", dictionaries)
         copied_custom = fixture / "data" / "dictionaries" / "custom.dict.yaml"
         long_text = ("測" * 140 + "。\\n") * 6 + "😀" + "試" * 32 + "。"
         code = "z" * 20
@@ -633,7 +642,9 @@ def main():
     dll_path = Path(sys.argv[1] if len(sys.argv) > 1 else release_dll()).resolve()
     version = re.fullmatch(r"(?:rust|oxide)_ime_stage(\d+)(?:_x86)?\.dll", dll_path.name.lower())
     formal = re.fullmatch(r"oxide_ime_v(\d+)\.\d+(?:\.\d+)?(?:_x86)?\.dll", dll_path.name.lower())
-    ranked = formal and int(formal.group(1)) >= 2
+    release_name = release_dll().stem
+    reworked = dll_path.stem.lower() in (release_name, release_name + "_x86")
+    ranked = reworked or (formal and int(formal.group(1)) >= 2)
     completion = "時" if ranked else "昌"
     moon_completion = "同" if ranked else "㸓"
     # 正式版涵蓋各開發階段已交付的功能。保留舊版作回歸對照。
@@ -709,7 +720,7 @@ def main():
         if mode_text() != "英":
             raise RuntimeError("輸入模式初始圖示不正確")
         if ranked:
-            verify_mode_menu(mode_button)
+            verify_mode_menu(mode_button, reworked)
     def key_event(slot, key):
         eaten = LONG()
         hr = call(sink, slot, [PTR, c.c_size_t, c.c_ssize_t, c.POINTER(LONG)], context, key, 0, c.byref(eaten))
@@ -740,6 +751,8 @@ def main():
         press(0x42)
         store.grant_deferred_write()
         press(0x20)
+        if reworked:
+            press(0x31)
         if store.content() != "明":
             raise RuntimeError(f"非同步組字的按鍵順序不正確：{store.content()!r}")
         store.text.clear()
@@ -898,13 +911,16 @@ def main():
     long_text, long_code = next((text, code) for text, code in custom if "\\n" in text and len(text) > 20)
     rows = [(text, code, position) for position, (text, code) in enumerate(base + custom)
             if code.startswith(long_code) and all(ord(ch) <= 0xFFFF or 0x1F000 <= ord(ch) <= 0x1FFFF for ch in text)]
-    rows.sort(key=lambda row: (len(row[1]), row[1], row[2]))
-    candidates, seen = [], set()
-    for text, code, _ in rows:
-        if text not in seen:
-            candidates.append(text)
-            seen.add(text)
-    index = candidates.index(long_text)
+    if reworked:
+        index = 0  # 這個隔離字庫只有一筆符合組字碼的私人長文。
+    else:
+        rows.sort(key=lambda row: (len(row[1]), row[1], row[2]))
+        candidates, seen = [], set()
+        for text, code, _ in rows:
+            if text not in seen:
+                candidates.append(text)
+                seen.add(text)
+        index = candidates.index(long_text)
     before = store.content()
     for letter in long_code:
         press(ord(letter.upper()))
@@ -1058,9 +1074,16 @@ def main():
         raise RuntimeError("失去輸入焦點時的未完成組字處理不正確")
 
     if mode_button:
+        if reworked:
+            options = "34216"
+        elif stage >= 28:
+            options = "45123"
+        else:
+            options = "56234"
+        shape_key, punctuation_key, charset_key, simplified_key, startup_key = map(ord, options)
         prefix = store.content()
         press(0x73)  # F4
-        press(0x35 if stage >= 28 else 0x36)  # 中式標點
+        press(punctuation_key)  # 中式標點
         press(0x73)
         press(0xbe)  # .
         if store.content() != prefix + "。":
@@ -1072,7 +1095,7 @@ def main():
         if store.content() != prefix + "。【":
             raise RuntimeError("中式標點選字不正確")
         press(0x73)
-        press(0x34 if stage >= 28 else 0x35)  # 全角
+        press(shape_key)  # 全形
         press(0x73)
         press(0x31)
         if not store.content().endswith("。【１"):
@@ -1087,9 +1110,9 @@ def main():
         if mode_text() != "中":
             raise RuntimeError("切回中文時模式圖示未更新")
         press(0x73)
-        press(0x34 if stage >= 28 else 0x35)  # 半角
-        press(0x31 if stage >= 28 else 0x32)  # 全字
-        press(0x32 if stage >= 28 else 0x33)  # 簡體輸出
+        press(shape_key)  # 半形
+        press(charset_key)  # 全字
+        press(simplified_key)  # 簡體輸出
         if stage < 28:
             press(0x31)  # 舊版的同音選項
         press(0x73)
@@ -1104,7 +1127,7 @@ def main():
         if not store.content().endswith("𠀀发"):
             raise RuntimeError("簡體模式未將繁體候選轉為簡體")
         press(0x73)
-        press(0x32 if stage >= 28 else 0x33)  # 繁體：原文直出
+        press(simplified_key)  # 繁體
         press(0x73)
         for letter in "shike":
             press(ord(letter.upper()))
@@ -1112,10 +1135,10 @@ def main():
         if not store.content().endswith("𠀀发髮"):
             raise RuntimeError("繁體模式未保留原文")
         press(0x73)
-        press(0x33 if stage >= 28 else 0x34)
+        press(startup_key)
         if mode_text() != ("中" if stage >= 35 else "英"):
             raise RuntimeError("F4 設定預設輸入模式後，現行模式不符合版本行為")
-        press(0x33 if stage >= 28 else 0x34)
+        press(startup_key)
         if mode_text() != "中":
             raise RuntimeError("F4 選擇中文時，輸入模式圖示未同步")
         press(0x73)
@@ -1171,16 +1194,21 @@ def main():
         user32.GetKeyboardState.argtypes = [c.POINTER(c.c_ubyte)]
         user32.SetKeyboardState.argtypes = [c.POINTER(c.c_ubyte)]
 
-        def ctrl_key(key):
+        def ctrl_key(key, *, shift=False, handled=True):
             saved = keyboard_type()
             if not user32.GetKeyboardState(saved):
                 raise c.WinError(c.get_last_error())
             modified = keyboard_type(*saved)
             modified[0x11] |= 0x80
+            if shift:
+                modified[0x10] |= 0x80
             if not user32.SetKeyboardState(modified):
                 raise c.WinError(c.get_last_error())
             try:
-                press(key)
+                if handled:
+                    press(key)
+                elif key_event(4, key) != 0 or key_event(6, key) != 0:
+                    raise RuntimeError(f"組合鍵 {key:#x} 未交給宿主")
             finally:
                 if not user32.SetKeyboardState(saved):
                     raise c.WinError(c.get_last_error())
@@ -1189,6 +1217,11 @@ def main():
         for letter in "shike":
             press(ord(letter.upper()))
         preedit = store.content()
+        if reworked:
+            for key in (0x32, 0x33, 0x34):
+                ctrl_key(key, shift=True, handled=False)
+            if store.content() != preedit:
+                raise RuntimeError("放行 Ctrl+Shift+2/3/4 時組字發生變更")
         ctrl_key(0xBF)  # 組字中繁 → 簡，不應提交或取消字碼。
         if store.content() != preedit:
             raise RuntimeError("組字中 Ctrl+/ 不應提交或取消字碼")
@@ -1201,9 +1234,53 @@ def main():
         press(0x20)
         if store.content() != before + "发髮":
             raise RuntimeError("無組字時 Ctrl+/ 沒有切換至原文直出")
+        if reworked:
+            for key in (0x32, 0x33, 0x34):
+                ctrl_key(key, shift=True, handled=False)
         print("PASS: 真正 TSF 的 Ctrl+/ 可在組字中及無組字時切換繁簡。", flush=True)
 
-    if stage >= 30:
+    if reworked:
+        fuzzy_path = data_dir / "homophone.fuzzy.yaml"
+
+        def choose_in_menu(key, times=1):
+            press(0x73)
+            for _ in range(times):
+                press(key)
+            press(0x73)
+
+        def type_jyutping(code):
+            for letter in code:
+                press(ord(letter.upper()))
+
+        choose_in_menu(0x37, 3)
+        before = store.content()
+        type_jyutping("ngoxx")
+        if store.content() != before + "ngoxx":
+            raise RuntimeError("粵拼預編輯未顯示帶調字母碼")
+        ctrl_key(0xC0, handled=False)
+        press(0x31)
+        if store.content() != before + "我":
+            raise RuntimeError("第五聲粵拼首選應為「我」")
+        type_jyutping("a")
+        if store.content() != before + "我a":
+            raise RuntimeError("粵拼上屏後方案未保留")
+        press(0x1B)
+
+        fuzzy_path.write_text("rules: ['derive/^ngo/xyz/']\n", encoding="utf-8")
+        choose_in_menu(0x35)
+        before = store.content()
+        type_jyutping("xyzxx")
+        press(0x20)
+        if store.content() != before:
+            raise RuntimeError("關閉模糊音時選取了模糊拼法")
+        choose_in_menu(0x35)
+        type_jyutping("xyzxx")
+        press(0x31)
+        if store.content() != before + "我":
+            raise RuntimeError("粵拼沒有採用已儲存的模糊音規則")
+        choose_in_menu(0x37)
+        print("PASS: 真正 TSF 的粵拼聲調、方案保留、F4 模糊音及規則重載。", flush=True)
+    elif stage >= 30:
         fuzzy_path = dll_path.parent.parent / "data" / "dictionaries" / "homophone.fuzzy.yaml"
 
         def reverse_code(code):
@@ -1247,7 +1324,7 @@ def main():
         for letter in "azx":
             press(ord(letter.upper()))
         press(0x32)
-        if store.content() != before + ("㳑" if formal else "逸"):
+        if store.content() != before + ("㳑" if formal and not reworked else "逸"):
             raise RuntimeError("TSF 同音完整音的第二候選未正確上屏")
         before = store.content()
         for letter in "zdate":

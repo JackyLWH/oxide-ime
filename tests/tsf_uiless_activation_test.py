@@ -85,12 +85,17 @@ def verify(dll_path, shared=False):
         key(7, 0x10)
 
     if shared:
-        for value in (*map(ord, "NGO"), 0x20):
+        for value in (*map(ord, "OXX"), 0x20):
             if key(4, value) != 1 or key(6, value) != 1:
-                raise RuntimeError("桌面宿主未繼承由沙盒切換的粵拼模式。")
+                raise RuntimeError("桌面宿主未繼承由沙盒切換的粵拼方案。")
+        if store.content():
+            raise RuntimeError("桌面宿主未繼承由沙盒關閉的模糊音設定。")
+        for value in (*map(ord, "NGOXX"), 0x20):
+            if key(4, value) != 1 or key(6, value) != 1:
+                raise RuntimeError("桌面宿主未處理帶調粵拼。")
         if store.content() != "我":
-            raise RuntimeError("桌面宿主未用繼承的粵拼狀態完成選字。")
-        for value in (ord("S"), 0x20):
+            raise RuntimeError("桌面宿主未用繼承的粵拼方案完成選字。")
+        for value in (0x73, ord("7"), 0x73, ord("S"), 0x20):
             if key(4, value) != 1 or key(6, value) != 1:
                 raise RuntimeError("桌面宿主未繼承由沙盒切換的中文模式。")
         if store.content() != "我发":
@@ -114,7 +119,7 @@ def verify(dll_path, shared=False):
     ole.CoRevokeClassObject(registration.value)
     t.release(factory)
     ole.CoUninitialize()
-    print("PASS: 共用粵拼、倉頡、中英及繁簡模式。" if shared else "PASS: 真正 TSF 的 UIElement 專用執行緒可以啟用中文組字。")
+    print("PASS: 共用粵拼、倉頡、模糊音、中英及繁簡模式。" if shared else "PASS: 真正 TSF 的 UIElement 專用執行緒可以啟用中文組字。")
 
 
 def main():

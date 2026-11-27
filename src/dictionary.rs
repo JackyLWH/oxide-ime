@@ -33,6 +33,13 @@ enum LookupKind {
     Shortcut,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum CandidatePriority {
+    ExactCommand,
+    Private,
+    Ordinary,
+}
+
 impl Entry {
     fn quick(&self) -> [u8; 2] {
         let code = self.code.as_bytes();
@@ -92,6 +99,7 @@ impl Ranking {
 pub(crate) struct DictionaryMatch {
     entry: usize,
     form: usize,
+    exact: bool,
 }
 
 #[derive(Debug)]
@@ -260,7 +268,6 @@ impl Dictionary {
             return Vec::new();
         }
         let mut ordered = Vec::new();
-        let mut ordered_by_table = false;
         match mode {
             InputMode::Cangjie => {
                 self.append_ordered(
@@ -295,7 +302,6 @@ impl Dictionary {
                     .map(|key| stroke_key(key).map(|(code, _)| code))
                     .collect();
                 if let Some(strokes) = strokes {
-                    ordered_by_table = strokes.starts_with('*');
                     self.append_ordered(
                         &mut ordered,
                         LookupKind::Stroke,
@@ -305,7 +311,6 @@ impl Dictionary {
                     );
                 }
                 if prefix.bytes().all(|byte| byte.is_ascii_lowercase()) {
-                    let shortcuts_start = ordered.len();
                     self.append_ordered(
                         &mut ordered,
                         LookupKind::Shortcut,
@@ -313,64 +318,22 @@ impl Dictionary {
                         limit_chars,
                         ranking,
                     );
-                    if ordered_by_table {
-                        ordered[shortcuts_start..].sort_unstable_by_key(|&(_, _, index)| index);
-                    }
                 }
             }
+            InputMode::Jyutping => return Vec::new(),
         }
-        if ordered_by_table {
-            // 未排名的字已按原碼表排列。只排序有排名的字，再按匹配類別合併。
-            let mut ranked = Vec::new();
-            let mut unranked_exact = Vec::new();
-            ordered.retain(|&item| {
-                let (prediction, rank, index) = item;
-                if rank != usize::MAX {
-                    ranked.push(item);
-                    false
-                } else if prediction {
-                    true
-                } else {
-                    unranked_exact.push(index);
-                    false
-                }
-            });
-            ranked.sort_unstable();
-            let (ranked_exact, ranked_predictions) =
-                ranked.split_at(ranked.partition_point(|&(prediction, _, _)| !prediction));
-            let index = |&(_, _, index): &(bool, usize, usize)| index;
-            return self.render_matches(
-                ranked_exact
-                    .iter()
-                    .map(index)
-                    .chain(unranked_exact)
-                    .chain(ranked_predictions.iter().map(index))
-                    .chain(ordered.iter().map(index)),
-                converter,
-            );
-        }
-        if mode == InputMode::Quick
-            && Command::MARKERS
-                .iter()
-                .any(|(_, command)| command.code() == prefix)
-        {
-            ordered.sort_unstable_by_key(|&(prediction, rank, index)| {
-                let entry = &self.entries[index];
-                let exact_command = !prediction
-                    && entry.code == prefix
-                    && Command::from_marker(&entry.text)
-                        .is_some_and(|command| command.code() == prefix);
-                (!exact_command, prediction, rank, index)
-            });
-        } else {
-            ordered.sort_unstable();
-        }
-        self.render_matches(ordered.into_iter().map(|(_, _, index)| index), converter)
+        ordered.sort_unstable();
+        self.render_matches(
+            ordered
+                .into_iter()
+                .map(|(_, prediction, _, index)| (index, !prediction)),
+            converter,
+        )
     }
 
     fn append_ordered(
         &self,
-        ordered: &mut Vec<(bool, usize, usize)>,
+        ordered: &mut Vec<(CandidatePriority, bool, usize, usize)>,
         kind: LookupKind,
         prefix: &str,
         limit_chars: bool,
@@ -432,12 +395,22 @@ impl Dictionary {
                 return;
             }
             let prediction = code_len != prefix.len();
-            let rank = if prediction || kind != LookupKind::Cangjie {
+            let command = Command::from_marker(&entry.text);
+            let exact_command =
+                !prediction && command.is_some_and(|command| command.code() == prefix);
+            let priority = if exact_command {
+                CandidatePriority::ExactCommand
+            } else if entry.custom || command.is_some() {
+                CandidatePriority::Private
+            } else {
+                CandidatePriority::Ordinary
+            };
+            let rank = if priority == CandidatePriority::Ordinary {
                 ranking.rank(&entry.text)
             } else {
                 0
             };
-            ordered.push((prediction, rank, index));
+            ordered.push((priority, prediction, rank, index));
         };
         if by_table {
             (0..self.entries.len()).for_each(append);
@@ -448,24 +421,29 @@ impl Dictionary {
 
     fn render_matches(
         &self,
-        ordered: impl IntoIterator<Item = usize>,
+        ordered: impl IntoIterator<Item = (usize, bool)>,
         converter: Option<&Converter>,
     ) -> Vec<DictionaryMatch> {
         // 排序後去重，確保完整匹配優先。
         let mut seen = HashSet::new();
         let mut result = Vec::new();
-        for index in ordered {
+        for (index, exact) in ordered {
             let entry = &self.entries[index];
             if let Some(converter) = converter {
                 for (form, text) in converter.candidate_forms(&entry.text).enumerate() {
-                    if seen.insert(text) {
-                        result.push(DictionaryMatch { entry: index, form });
+                    if seen.insert(decode_dictionary_text(text)) {
+                        result.push(DictionaryMatch {
+                            entry: index,
+                            form,
+                            exact,
+                        });
                     }
                 }
-            } else if seen.insert(Cow::Borrowed(entry.text.as_ref())) {
+            } else if seen.insert(decode_dictionary_text(Cow::Borrowed(entry.text.as_ref()))) {
                 result.push(DictionaryMatch {
                     entry: index,
                     form: 0,
+                    exact,
                 });
             }
         }
@@ -503,6 +481,10 @@ impl Dictionary {
 
     pub(crate) fn is_custom(&self, item: DictionaryMatch) -> bool {
         self.entries[item.entry].custom
+    }
+
+    pub(crate) fn is_ordinary_complete(&self, item: DictionaryMatch) -> bool {
+        item.exact && !self.is_custom(item) && self.command(item).is_none()
     }
 
     pub(crate) fn reverse(&self, text: &str) -> String {

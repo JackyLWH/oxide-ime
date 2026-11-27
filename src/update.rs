@@ -4,6 +4,7 @@ pub(crate) mod discord;
 mod files;
 mod jyutping;
 mod ranking;
+pub(crate) mod release;
 mod s2t;
 pub(crate) mod settings;
 
@@ -20,12 +21,13 @@ use crate::public_data;
 use crate::simplify::Converter;
 use crate::win32::hidden_command;
 use files::Failure;
-pub(crate) use files::{digest, publication_reader, register_initial_sources, write_atomic};
+pub(crate) use files::{digest, initial_baseline_bytes, publication_reader, write_atomic};
 
 const OPENCC: &str = "BYVoid/OpenCC";
 const RIME: &str = "rime/rime-cantonese";
 const CANCLID: &str = "CanCLID/rime-cantonese-upstream";
 const CANGJIE: &str = "Arthurmcarthur/Cangjie3-Plus";
+const STROKE: &str = "rime/rime-stroke";
 
 fn message(error: impl std::fmt::Display) -> String {
     error.to_string()
@@ -36,15 +38,19 @@ struct Download {
     curl: PathBuf,
 }
 
+fn system_curl() -> Result<PathBuf, String> {
+    std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .map(|windows| windows.join("System32/curl.exe"))
+        .ok_or("找不到 Windows 目錄".into())
+}
+
 impl Download {
     fn new(folder: &Path) -> Result<Self, String> {
-        let windows = std::env::var_os("SystemRoot")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .ok_or("找不到 Windows 目錄")?;
         Ok(Self {
             folder: folder.to_owned(),
-            curl: windows.join("System32/curl.exe"),
+            curl: system_curl()?,
         })
     }
 
@@ -99,7 +105,9 @@ impl Download {
             if fs::metadata(&path).map_err(message)?.len() > public_data::MAX_BYTES {
                 return Err(format!("{url} 超過公用資料大小上限"));
             }
-            fs::read_to_string(&path).map_err(message)
+            fs::read_to_string(&path)
+                .map(|text| text.replace("\r\n", "\n"))
+                .map_err(message)
         })();
         let _ = fs::remove_file(path);
         result
@@ -145,6 +153,14 @@ fn exclusive(folder: &Path) -> Result<File, String> {
         .share_mode(0)
         .open(folder.join(".update-lock"))
         .map_err(|error| format!("無法取得公用資料更新鎖：{error}"))
+}
+
+pub(crate) fn with_dictionary_reset<T>(
+    data: &Path,
+    operation: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let _lock = exclusive(&data.join("setting"))?;
+    files::with_dictionary_writer(data, operation)
 }
 
 struct Update<'a> {
@@ -277,6 +293,39 @@ fn cangjie(update: &Update<'_>) -> Result<String, Failure> {
     Ok(status(changed, &source.sha))
 }
 
+fn validate_stroke(contents: &str) -> Result<(), String> {
+    let mut entries = contents
+        .lines()
+        .skip_while(|line| line.trim() != "...")
+        .skip(1)
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'));
+    let count = entries.try_fold(0usize, |count, line| {
+        let (text, code) = line.split_once('\t').ok_or("筆劃碼表缺少字碼")?;
+        if text.is_empty()
+            || text.chars().any(char::is_control)
+            || code.is_empty()
+            || !code.bytes().all(|key| b"hspnz".contains(&key))
+        {
+            return Err("筆劃碼表有無效詞條");
+        }
+        Ok(count + 1)
+    })?;
+    if count < 70_000 {
+        return Err("筆劃碼表不完整".into());
+    }
+    let base = Dictionary::parse([(public_data::CANGJIE, "...\n日\ta\n")])?;
+    Dictionary::parse_stroke(contents, &base)?;
+    Ok(())
+}
+
+fn stroke(update: &Update<'_>) -> Result<String, Failure> {
+    let source = update.source.latest(STROKE, "master")?;
+    let contents = source.file("stroke.dict.yaml")?;
+    validate_stroke(&contents)?;
+    let changed = update.publish(&[(public_data::STROKE, contents.as_bytes())])?;
+    Ok(status(changed, &source.sha))
+}
+
 pub(super) fn stage_cangjie(folder: &Path) -> Result<(), String> {
     let _lock = exclusive(folder)?;
     files::recover_snapshot(folder)?;
@@ -299,14 +348,70 @@ fn status(changed: bool, revision: &str) -> String {
     format!("{verb}（{revision}）")
 }
 
-pub(crate) struct Report {
-    pub(crate) summary: String,
-    pub(crate) failed: bool,
+pub(crate) enum GroupStatus {
+    Success(String),
+    Disabled,
+    Changed(Vec<String>),
+    Failed(String),
+    RecoveryIncomplete(String),
+    NotRun(String),
 }
 
+impl GroupStatus {
+    pub(crate) fn failed(&self) -> bool {
+        !matches!(self, Self::Success(_) | Self::Disabled)
+    }
+
+    pub(crate) fn text(&self) -> String {
+        match self {
+            Self::Success(status) => status.clone(),
+            Self::Disabled => "已停用更新".into(),
+            Self::Changed(names) => format!(
+                "已取消此組更新，檔案已更改或刪除（{}）。可在定期更新設定中停用此組更新。",
+                names.join("、")
+            ),
+            Self::Failed(reason) => format!("更新失敗，已保留上一版（{reason}）"),
+            Self::RecoveryIncomplete(reason) => {
+                format!("未能完成復原，已停止後續更新並保留復原紀錄（{reason}）")
+            }
+            Self::NotRun(reason) => format!("未執行更新（{reason}）"),
+        }
+    }
+}
+
+pub(crate) struct GroupReport {
+    pub(crate) label: &'static str,
+    pub(crate) status: GroupStatus,
+}
+
+pub(crate) struct Report(pub(crate) Vec<GroupReport>);
+
 impl Report {
-    pub(crate) fn status(self) -> Result<(), String> {
-        if self.failed {
+    pub(crate) fn not_run(reason: String) -> Self {
+        Self(
+            settings::LABELS
+                .into_iter()
+                .map(|label| GroupReport {
+                    label,
+                    status: GroupStatus::NotRun(reason.clone()),
+                })
+                .collect(),
+        )
+    }
+
+    pub(crate) fn failed(&self) -> bool {
+        self.0.iter().any(|group| group.status.failed())
+    }
+
+    pub(crate) fn summary(&self) -> String {
+        self.0
+            .iter()
+            .map(|group| format!("{}　{}\n", group.label, group.status.text()))
+            .collect()
+    }
+
+    pub(crate) fn status(&self) -> Result<(), String> {
+        if self.failed() {
             Err("部分公用資料更新失敗，詳見 last-update.txt".into())
         } else {
             Ok(())
@@ -314,9 +419,16 @@ impl Report {
     }
 }
 
-pub(super) fn run(root: &Path, notify: impl FnOnce(&str)) -> Result<Report, String> {
-    let result = update_enabled_groups(root, notify);
-    let success = result.as_ref().is_ok_and(|report| !report.failed);
+#[derive(Clone, Copy)]
+pub(crate) struct Progress {
+    pub(crate) index: usize,
+    pub(crate) label: &'static str,
+    pub(crate) enabled: bool,
+}
+
+pub(super) fn run(root: &Path, progress: impl FnMut(Progress)) -> Result<Report, String> {
+    let result = update_enabled_groups(root, progress);
+    let success = result.as_ref().is_ok_and(|report| !report.failed());
     diagnostics::event(
         if success {
             diagnostics::Level::Info
@@ -330,14 +442,29 @@ pub(super) fn run(root: &Path, notify: impl FnOnce(&str)) -> Result<Report, Stri
     result
 }
 
-fn update_enabled_groups(root: &Path, notify: impl FnOnce(&str)) -> Result<Report, String> {
+fn update_enabled_groups(
+    root: &Path,
+    mut progress: impl FnMut(Progress),
+) -> Result<Report, String> {
     type Refresh = fn(&Update<'_>) -> Result<String, Failure>;
-    let groups: [(&str, Refresh); settings::GROUPS.len()] = [
-        ("繁轉簡", opencc),
-        ("簡轉繁詞組", s2t),
-        ("粵拼", jyutping),
-        ("常用字及字頻", ranking::update),
-        ("倉頡", cangjie),
+    let groups: &[(&[&str], Refresh); settings::GROUPS.len()] = &[
+        (&[public_data::CANGJIE], cangjie),
+        (&[public_data::STROKE], stroke),
+        (&[public_data::JYUTPING], jyutping),
+        (&[public_data::CHARACTERS, public_data::PHRASES], opencc),
+        (
+            &[
+                public_data::S2T_PHRASES,
+                public_data::S2T_RULES[0],
+                public_data::S2T_RULES[1],
+                public_data::S2T_RULES[2],
+            ],
+            s2t,
+        ),
+        (
+            &[public_data::RANKING, public_data::CUHK_RANK],
+            ranking::update,
+        ),
     ];
     let data = crate::project_files::user_data(root)?;
     let setting = data.join("setting");
@@ -369,67 +496,52 @@ fn update_enabled_groups(root: &Path, notify: impl FnOnce(&str)) -> Result<Repor
         .duration_since(UNIX_EPOCH)
         .map_err(message)?
         .as_secs();
-    let mut summary = String::new();
-    let mut failed = false;
-    let mut changed_files = Vec::new();
-    for ((key, (label, update)), enabled) in settings::GROUPS
+    let mut report = Report(Vec::with_capacity(groups.len()));
+    let mut recovery_blocked = false;
+    for (index, ((key, &(names, refresh)), enabled)) in settings::GROUPS
         .into_iter()
         .zip(groups)
         .zip(policy.selected)
+        .enumerate()
     {
+        let label = settings::LABELS[index];
+        progress(Progress {
+            index,
+            label,
+            enabled,
+        });
         let started = Instant::now();
-        let mut applied = true;
-        let mut recovery_blocked = false;
-        let result = if enabled {
-            match update(&context) {
-                Ok(result) => result,
-                Err(Failure::Other(error)) => {
-                    failed = true;
-                    applied = false;
-                    format!("沿用上一版（{error}）")
-                }
-                Err(Failure::Recovery(error)) => {
-                    failed = true;
-                    applied = false;
-                    recovery_blocked = true;
-                    format!("未能完成復原，已停止後續更新並保留復原紀錄（{error}）")
-                }
-                Err(Failure::Changed(files)) => {
-                    failed = true;
-                    applied = false;
-                    let summary = format!("{label}：{}", files.join("、"));
-                    changed_files.push(summary);
-                    format!("已取消此組更新，檔案已更改或刪除：{}", files.join("、"))
-                }
-            }
+        let status = if !enabled {
+            GroupStatus::Disabled
+        } else if recovery_blocked {
+            GroupStatus::NotRun("上一組字庫尚未完成復原".into())
         } else {
-            "已停用更新".into()
+            match files::check_sources(&data, names).and_then(|()| refresh(&context)) {
+                Ok(result) => GroupStatus::Success(result),
+                Err(Failure::Other(error)) => GroupStatus::Failed(error),
+                Err(Failure::Recovery(error)) => {
+                    recovery_blocked = true;
+                    GroupStatus::RecoveryIncomplete(error)
+                }
+                Err(Failure::Changed(files)) => GroupStatus::Changed(files),
+            }
         };
+        let ok = !status.failed();
         diagnostics::event(
-            if applied { Level::Info } else { Level::Error },
+            if ok { Level::Info } else { Level::Error },
             "update",
             key,
             &[
                 ("enabled", i64::from(enabled)),
-                ("ok", i64::from(applied)),
+                ("ok", i64::from(ok)),
                 ("elapsed_ms", diagnostics::millis(started.elapsed())),
             ],
         );
-        summary.push_str(&format!("{label}　{result}\n"));
-        if recovery_blocked {
-            break;
-        }
+        report.0.push(GroupReport { label, status });
     }
-    let log = format!("UTC Unix 時間 {timestamp}\n{summary}");
+    let log = format!("UTC Unix 時間 {timestamp}\n{}", report.summary());
     write_atomic(&setting.join("last-update.txt"), log.as_bytes())?;
-    drop(_lock);
-    if !changed_files.is_empty() {
-        notify(&format!(
-            "已保留你更改或刪除嘅詞庫，並取消以下組別嘅更新：\n{}",
-            changed_files.join("\n")
-        ));
-    }
-    Ok(Report { summary, failed })
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -446,13 +558,42 @@ mod tests {
         fs::write(data.join(".initialized"), r#"{"format":1,"sha256":{}}"#).unwrap();
         fs::write(setting.join("update-policy.txt"), "\u{feff}ranking\r\n").unwrap();
         fs::write(setting.join("update-interval.txt"), "\u{feff}0\r\n").unwrap();
-        let mut notice = None;
-        let report = run(&root, |value| notice = Some(value.to_owned())).unwrap();
-        assert!(report.failed);
-        assert!(notice.unwrap().contains(public_data::CUHK_RANK));
-        assert!(report.summary.contains("常用字及字頻　已取消此組更新"));
-        assert!(report.summary.contains("繁轉簡　已停用更新"));
+        let report = run(&root, |_| {}).unwrap();
+        assert!(report.failed());
+        assert!(report.summary().contains(public_data::CUHK_RANK));
+        assert!(report.summary().contains("常用字及字頻　已取消此組更新"));
+        assert!(report.summary().contains("繁轉簡　已停用更新"));
         crate::tests::remove_fixture(&root);
+    }
+
+    #[test]
+    fn modified_stroke_table_is_reported_without_downloading() {
+        let root = crate::tests::fixture_dir("stroke-update-modified");
+        let data = root.join("data");
+        let setting = data.join("setting");
+        let dictionaries = data.join("dictionaries");
+        fs::create_dir_all(&setting).unwrap();
+        fs::create_dir_all(&dictionaries).unwrap();
+        fs::write(data.join(".initialized"), r#"{"format":1,"sha256":{}}"#).unwrap();
+        let stroke = dictionaries.join(public_data::STROKE);
+        fs::write(&stroke, b"edited").unwrap();
+        fs::write(setting.join("update-policy.txt"), "stroke\n").unwrap();
+        let mut seen = Vec::new();
+        let report = run(&root, |progress| seen.push(progress.label)).unwrap();
+        assert!(report.failed());
+        assert_eq!(seen, settings::LABELS);
+        assert!(report.summary().contains(public_data::STROKE));
+        assert!(report.summary().contains("筆劃　已取消此組更新"));
+        assert_eq!(fs::read(stroke).unwrap(), b"edited");
+        crate::tests::remove_fixture(&root);
+    }
+
+    #[test]
+    fn stroke_update_validates_the_packaged_table_and_rejects_truncation() {
+        let stroke = include_str!("../assets/templates/stroke.dict.yaml");
+        validate_stroke(stroke).unwrap();
+        let small = stroke.lines().take(100).collect::<Vec<_>>().join("\n");
+        assert!(validate_stroke(&small).is_err());
     }
 
     #[test]

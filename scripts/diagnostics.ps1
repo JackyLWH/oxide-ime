@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Read', 'Enable', 'Disable', 'Clear')]
+    [ValidateSet('Read', 'Clear')]
     [string]$Action = 'Read',
     [ValidateRange(1, 720)][int]$Hours = 24,
     [ValidateRange(1, 10000)][int]$Limit = 250

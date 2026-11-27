@@ -2,7 +2,7 @@
 use super::{
     preview, Command, HomophoneAnchor, HomophoneFrame, HomophoneSelection, Match, Session,
 };
-use crate::dictionary::{allowed_text, decode_dictionary_text, InputMode};
+use crate::dictionary::{allowed_text, decode_dictionary_text, stroke_key, InputMode};
 use std::{borrow::Cow, collections::HashSet, sync::Arc};
 
 impl Session {
@@ -39,14 +39,14 @@ impl Session {
             if let Some(previous) = previous {
                 let key = ch.to_ascii_lowercase();
                 // 單獨輸入 xz 時照倉頡碼查字。尾 z 與同音搜尋重疊時優先查同音。
-                if key == 'z'
-                    && (previous.anchor.is_some()
-                        || (!self.raw.eq_ignore_ascii_case("x")
-                            && self
-                                .raw
-                                .bytes()
-                                .all(|byte| (b'a'..=b'y').contains(&byte.to_ascii_lowercase()))))
-                {
+                let ordinary_stroke = self.input_mode == InputMode::Stroke
+                    && self.raw.chars().all(|key| stroke_key(key).is_some());
+                let ordinary_code = !self.raw.eq_ignore_ascii_case("x")
+                    && self
+                        .raw
+                        .bytes()
+                        .all(|byte| (b'a'..=b'y').contains(&byte.to_ascii_lowercase()));
+                if key == 'z' && (previous.anchor.is_some() || ordinary_stroke || ordinary_code) {
                     next.anchor = self.new_homophone_anchor(previous);
                 } else if key == 'x' && previous.anchor.is_some() {
                     next.anchor = previous.anchor.clone();
@@ -58,20 +58,28 @@ impl Session {
     }
 
     fn new_homophone_anchor(&self, previous: &HomophoneFrame) -> Option<Arc<HomophoneAnchor>> {
-        let item = self.matches.get(self.selected)?;
-        let source = match item {
-            Match::Local(item) => {
-                let dictionary = self.local_dictionary();
-                match dictionary.original(*item) {
-                    Cow::Borrowed(_) => dictionary.source(*item).clone(),
-                    Cow::Owned(text) => Arc::from(text),
+        let from_snapshot = |snapshot, index| {
+            let source = Arc::from(crate::broker::resolve_original(snapshot, index).ok()?);
+            Some((source, Some((snapshot, index))))
+        };
+        let (source, snapshot) = if let Some(strokes) = &self.remote_strokes {
+            from_snapshot(strokes.snapshot, self.selected as u32)?
+        } else {
+            match self.matches.get(self.selected)? {
+                Match::Local(item) => {
+                    let dictionary = self.local_dictionary();
+                    let source = match dictionary.original(*item) {
+                        Cow::Borrowed(_) => dictionary.source(*item).clone(),
+                        Cow::Owned(text) => Arc::from(text),
+                    };
+                    (source, None)
                 }
-            }
-            Match::Remote {
-                snapshot, index, ..
-            } => Arc::from(crate::broker::resolve_original(*snapshot, *index).ok()?),
-            Match::Homophone { original, .. } | Match::Generated { text: original, .. } => {
-                original.clone()
+                Match::Remote {
+                    snapshot, index, ..
+                } => from_snapshot(*snapshot, *index)?,
+                Match::Homophone { original, .. } | Match::Generated { text: original, .. } => {
+                    (original.clone(), None)
+                }
             }
         };
         if source.is_empty() || matches!(source.as_ref(), "「輸入錯誤」" | "「输入错误」")
@@ -80,13 +88,10 @@ impl Session {
         }
         let reverse = if let Some(dictionaries) = &self.dictionaries {
             dictionaries.cangjie.reverse(&source)
+        } else if let Some((snapshot, index)) = snapshot {
+            crate::broker::reverse_match(snapshot, index).unwrap_or_default()
         } else {
-            match item {
-                Match::Remote {
-                    snapshot, index, ..
-                } => crate::broker::reverse_match(*snapshot, *index).unwrap_or_default(),
-                _ => crate::broker::reverse(&source).unwrap_or_default(),
-            }
+            crate::broker::reverse(&source).unwrap_or_default()
         };
         let anchor = previous.anchor.as_deref();
         Some(Arc::new(HomophoneAnchor {
@@ -101,6 +106,10 @@ impl Session {
             return;
         };
         let selected = frame.selected;
+        if let Some(strokes) = &self.remote_strokes {
+            self.selected = selected.min(strokes.count.saturating_sub(1));
+            return;
+        }
         let Some(selection) = &frame.selection else {
             self.selected = selected.min(self.matches.len().saturating_sub(1));
             return;
@@ -127,9 +136,9 @@ impl Session {
                 if let Some(converter) = self.converter() {
                     converter
                         .candidate_forms(source)
-                        .any(|form| preview(&form, InputMode::Cangjie) == value.as_ref())
+                        .any(|form| preview(&form, self.input_mode) == value.as_ref())
                 } else {
-                    preview(source, InputMode::Cangjie) == value.as_ref()
+                    preview(source, self.input_mode) == value.as_ref()
                 }
             }
             _ => false,
@@ -142,14 +151,21 @@ impl Session {
     }
 
     fn homophone_matches(&self, anchor: &HomophoneAnchor, tone_index: usize) -> Vec<Match> {
-        let entries = if self.is_sandboxed() {
-            crate::broker::homophones(&anchor.source, tone_index).unwrap_or_default()
-        } else {
+        let entries = if let Some(dictionaries) = &self.dictionaries {
             let fuzzy = self
                 .fuzzy
                 .clone()
                 .unwrap_or_else(crate::homophone::Fuzzy::standard);
-            crate::homophone::lookup(&fuzzy, &anchor.source, tone_index)
+            crate::homophone::lookup(
+                &fuzzy,
+                &anchor.source,
+                tone_index,
+                self.fuzzy_enabled,
+                &dictionaries.ranking,
+            )
+        } else {
+            crate::broker::homophones(&anchor.source, tone_index, self.fuzzy_enabled)
+                .unwrap_or_default()
         };
         self.phonetic_matches(entries)
     }
@@ -199,12 +215,7 @@ impl Session {
         if let Match::Remote { preview, .. } = item {
             return preview.to_string();
         }
-        let mode = if self.reverse_exact.is_some() {
-            InputMode::Cangjie
-        } else {
-            self.input_mode
-        };
-        let mut text = preview(&self.match_text(item), mode);
+        let mut text = preview(&self.match_text(item), self.input_mode);
         let comment = match item {
             Match::Homophone { comment, .. } => comment.as_ref(),
             Match::Generated { comment, .. } => comment,
@@ -224,23 +235,23 @@ impl Session {
         }
         self.lookup_failed = false;
         self.remote_strokes = None;
-        self.matches = (if let Some(exact) = self.reverse_exact {
+        self.matches = (if self.input_mode == InputMode::Jyutping {
             let entries = if raw.is_empty() {
                 Vec::new()
-            } else if self.is_sandboxed() {
-                match crate::broker::jyutping(&raw, exact) {
+            } else if let Some(dictionaries) = &self.dictionaries {
+                let fuzzy = self
+                    .fuzzy
+                    .clone()
+                    .unwrap_or_else(crate::homophone::Fuzzy::standard);
+                crate::homophone::reverse(&fuzzy, &raw, self.fuzzy_enabled, &dictionaries.ranking)
+            } else {
+                match crate::broker::jyutping(&raw, self.fuzzy_enabled) {
                     Ok(entries) => entries,
                     Err(_) => {
                         self.lookup_failed = true;
                         Vec::new()
                     }
                 }
-            } else {
-                let fuzzy = self
-                    .fuzzy
-                    .clone()
-                    .unwrap_or_else(crate::homophone::Fuzzy::standard);
-                crate::homophone::reverse(&fuzzy, &raw, exact)
             };
             self.phonetic_matches(entries)
         } else if let Some((anchor, tone)) = self.homophone_frames.last().and_then(|frame| {
@@ -303,16 +314,19 @@ impl Session {
             return Vec::new();
         };
         entries
-            .previews
+            .entries
             .into_iter()
             .enumerate()
-            .filter_map(|(index, preview)| match Command::from_marker(&preview) {
-                Some(command) => self.generated_command(command, raw),
-                None => Some(Match::Remote {
-                    preview,
-                    snapshot: entries.snapshot,
-                    index: index as u32,
-                }),
+            .filter_map(|(index, (preview, ordinary_complete))| {
+                match Command::from_marker(&preview) {
+                    Some(command) => self.generated_command(command, raw),
+                    None => Some(Match::Remote {
+                        preview,
+                        snapshot: entries.snapshot,
+                        index: index as u32,
+                        ordinary_complete,
+                    }),
+                }
             })
             .collect()
     }

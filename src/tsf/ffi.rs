@@ -228,18 +228,20 @@ pub struct ContextFullVtbl {
     pub get_selection:
         unsafe extern "system" fn(Raw, u32, u32, u32, *mut Selection, *mut u32) -> HResult,
     pub set_selection: unsafe extern "system" fn(Raw, u32, u32, *const Selection) -> HResult,
-    pub get_start: usize,
+    pub get_start: unsafe extern "system" fn(Raw, u32, *mut Raw) -> HResult,
     pub get_end: usize,
     pub get_active_view: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
     pub before_property: [usize; 2],
     pub get_property: unsafe extern "system" fn(Raw, *const Guid, *mut Raw) -> HResult,
-    pub before_document_mgr: [usize; 3],
+    pub get_app_property: unsafe extern "system" fn(Raw, *const Guid, *mut Raw) -> HResult,
+    pub before_document_mgr: [usize; 2],
     pub get_document_mgr: unsafe extern "system" fn(Raw, *mut Raw) -> HResult,
 }
 
 #[repr(C)]
 pub union VariantData {
     pub long: i32,
+    pub unknown: Raw,
     pub storage: [usize; 2],
 }
 
@@ -342,9 +344,7 @@ pub struct RangeVtbl {
     pub base: UnknownVtbl,
     pub get_text: unsafe extern "system" fn(Raw, u32, u32, *mut u16, u32, *mut u32) -> HResult,
     pub set_text: unsafe extern "system" fn(Raw, u32, u32, *const u16, i32) -> HResult,
-    pub before_shift_end: [usize; 4],
-    pub shift_end: unsafe extern "system" fn(Raw, u32, i32, *mut i32, Raw) -> HResult,
-    pub before_is_empty: [usize; 4],
+    pub before_is_empty: [usize; 9],
     pub is_empty: unsafe extern "system" fn(Raw, u32, *mut i32) -> HResult,
     pub collapse: unsafe extern "system" fn(Raw, u32, i32) -> HResult,
     pub before_compare_start: [usize; 2],

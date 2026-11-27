@@ -1,72 +1,56 @@
 //! 使用者從語言列開啟的原生維護操作。
+mod help;
+pub(super) mod native;
 mod picker;
 mod settings;
+mod updates;
 
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
-use std::ptr;
+use std::path::Path;
 
-use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+use windows_sys::Win32::UI::Controls::{
+    TDCBF_CLOSE_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION, TDF_ENABLE_HYPERLINKS, TDN_HYPERLINK_CLICKED,
+};
 
-use super::{events, require_normal_user, spawn_self, windows};
-use crate::win32::{wide, wide_os, LocalTime};
+use super::{data, events, require_normal_user, spawn_self, windows, RELEASE};
+use crate::win32::LocalTime;
 use crate::{broker, project_files, update};
 
-pub(super) fn choose_data(root: &Path, initial: &Path) -> Result<Option<PathBuf>, String> {
-    let Some(path) = picker::directory(initial)? else {
-        return Ok(None);
-    };
-    let root = root.canonicalize().map_err(|error| error.to_string())?;
-    let target = path.canonicalize().map_err(|error| error.to_string())?;
-    if target
-        .ancestors()
-        .any(|path| windows::same_path(path, &root))
-    {
-        return Err("請將使用者資料放在程式安裝目錄以外。".into());
-    }
-    Ok(Some(path))
-}
-
-fn open_folder(folder: &Path) -> Result<(), String> {
-    let result = unsafe {
-        ShellExecuteW(
-            ptr::null_mut(),
-            wide("open").as_ptr(),
-            wide_os(folder.as_os_str()).as_ptr(),
-            ptr::null(),
-            ptr::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    if result as isize <= 32 {
-        Err(format!(
-            "無法開啟資料夾（Windows 錯誤 {}）",
-            result as isize
-        ))
-    } else {
-        Ok(())
-    }
-}
-
-fn check_updates(root: &Path, setting: &Path, installed: bool) -> Result<(), String> {
+pub(super) fn scheduled_update(root: &Path) -> Result<(), String> {
     require_normal_user()?;
-    if !settings::selected_updates(setting, installed)?
-        .into_iter()
-        .any(|active| active)
-    {
-        windows::info_dialog("請先在定期更新設定選擇要檢查的公用資料。");
-        return Ok(());
+    let setting = project_files::user_data(root)?.join("setting");
+    let report = update::run(root, |_| {}).unwrap_or_else(update::Report::not_run);
+    if report.failed() {
+        updates::notify_scheduled(&report, &setting, project_files::installed(root))?;
     }
-    let report = update::run(root, |_| {})?;
-    let text = report.summary.trim_end().replace('\n', "\r\n");
-    if report.failed {
-        windows::error_dialog(&text);
-    } else {
-        windows::info_dialog(&text);
+    report.status()
+}
+
+fn about(root: &Path, directory: &Path) -> Result<(), String> {
+    const PROJECT: &str = "https://github.com/JackyLWH/oxide-ime/";
+    let body = format!(
+        "Windows TSF 倉頡三代、速成、筆劃及粵拼輸入法\n\n資料目錄　{}\n程式目錄　{}\n項目地址　<a href=\"project\">{PROJECT}</a>",
+        native::escape(&directory.to_string_lossy()),
+        native::escape(&root.to_string_lossy()),
+    );
+    native::Task {
+        heading: &format!("Oxide IME {RELEASE}"),
+        body: &body,
+        buttons: TDCBF_CLOSE_BUTTON,
+        flags: TDF_ENABLE_HYPERLINKS | TDF_ALLOW_DIALOG_CANCELLATION,
+        ..Default::default()
     }
-    Ok(())
+    .show(|window, event, _, _| {
+        if event == TDN_HYPERLINK_CLICKED {
+            if let Err(error) = native::open(OsStr::new(PROJECT)) {
+                windows::show_message(window, &error, 0x10);
+            }
+        }
+        0
+    })
+    .map(|_| ())
 }
 
 fn export(data_dir: &Path) -> Result<(), String> {
@@ -89,7 +73,7 @@ fn export(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn run(root: &Path, action: &str, release: &OsStr, arch: &OsStr) -> Result<(), String> {
+pub(super) fn run(root: &Path, action: &str) -> Result<(), String> {
     let directory = project_files::user_data(root)?;
     let setting = directory.join("setting");
     let installed = project_files::installed(root);
@@ -99,9 +83,9 @@ pub(super) fn run(root: &Path, action: &str, release: &OsStr, arch: &OsStr) -> R
                 require_normal_user()?;
                 fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
             }
-            open_folder(&directory)
+            native::open(directory.as_os_str())
         }
-        "OpenProgram" => open_folder(root),
+        "OpenProgram" => native::open(root.as_os_str()),
         "UpdateSettings" => {
             require_normal_user()?;
             settings::updates(&setting, installed)
@@ -116,19 +100,25 @@ pub(super) fn run(root: &Path, action: &str, release: &OsStr, arch: &OsStr) -> R
             }
             Ok(())
         }
-        "CheckUpdates" => check_updates(root, &setting, installed),
-        "ExportLogs" => export(&directory),
-        "Diagnostics" => {
-            let enable = !events::detailed_enabled()
-                .map_err(|error| format!("無法讀取 Oxide IME 詳細日誌通道（{error}）"))?;
-            events::change_detailed(enable, broker::is_elevated()?)?;
-            windows::info_dialog(if enable {
-                "已開啟詳細日誌。"
-            } else {
-                "已關閉詳細日誌。"
-            });
+        "UpdateDictionaries" => {
+            require_normal_user()?;
+            updates::dictionaries(root, &setting, installed)
+        }
+        "CheckProgram" => {
+            require_normal_user()?;
+            updates::program(RELEASE)
+        }
+        "ResetDictionaries" => {
+            require_normal_user()?;
+            if windows::confirm_dialog(
+                "確定將所有字庫還原為安裝版範本？自訂詞庫及字庫修改將一併清除。圖片、設定及日誌會保留。",
+            ) {
+                data::reset(root)?;
+                windows::info_dialog("已完整重置及重新載入字庫。");
+            }
             Ok(())
         }
+        "ExportLogs" => export(&directory),
         "ClearLogs" => {
             if windows::confirm_dialog(
                 "確定清空事件檢視器的 Oxide IME 操作及詳細日誌？清空後無法復原。",
@@ -138,16 +128,8 @@ pub(super) fn run(root: &Path, action: &str, release: &OsStr, arch: &OsStr) -> R
             }
             Ok(())
         }
-        "About" => {
-            windows::info_dialog(&format!(
-                "{} {} ({})\r\nWindows TSF 倉頡三代、速成、筆劃及粵拼輸入法\r\n資料目錄　{}",
-                crate::PRODUCT_NAME,
-                release.to_string_lossy(),
-                arch.to_string_lossy(),
-                directory.display()
-            ));
-            Ok(())
-        }
+        "Help" => help::show(&directory.join("assets")),
+        "About" => about(root, &directory),
         #[cfg(feature = "private-discord")]
         "DiscordSettings" => {
             require_normal_user()?;
@@ -172,19 +154,11 @@ pub(super) fn event_command(args: &[std::ffi::OsString]) -> Result<(), String> {
                 .map(|_| ())
                 .map_err(|error| format!("無法讀取 Oxide IME 日誌（{error}）"))
         }
-        [action]
-            if ["enable", "disable", "clear"]
-                .iter()
-                .any(|name| action == name) =>
-        {
+        [action] if action == "clear" => {
             if !broker::is_elevated()? {
                 return Err("這項操作需要管理員權限".into());
             }
-            if action == "clear" {
-                events::clear(true)
-            } else {
-                events::change_detailed(action == "enable", true)
-            }
+            events::clear(true)
         }
         _ => Err("無效的日誌操作".into()),
     }

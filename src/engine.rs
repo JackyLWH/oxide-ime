@@ -2,8 +2,8 @@
 mod lookup;
 mod options;
 
-use options::SWITCHES;
-pub(crate) use options::{Switch, SwitchView};
+pub(crate) use options::SwitchView;
+use options::{Switch, SWITCHES};
 
 use crate::commands::{self, Command, CommandProvider};
 use crate::dictionary::{stroke_key, Dictionaries, Dictionary, DictionaryMatch, InputMode};
@@ -20,7 +20,7 @@ const RADICALS: [char; 26] = [
 /// 候選框只取得縮略文字；實際提交仍使用未截斷的字串。
 pub(crate) fn preview(text: &str, mode: InputMode) -> String {
     let (limit, suffix) = match mode {
-        InputMode::Cangjie => (PREVIEW_LIMIT, "…"),
+        InputMode::Cangjie | InputMode::Jyutping => (PREVIEW_LIMIT, "…"),
         InputMode::Quick | InputMode::Stroke => (4, "..."),
     };
     let mut graphemes = text.graphemes(true);
@@ -40,11 +40,8 @@ pub(crate) fn preview(text: &str, mode: InputMode) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Key {
     Menu,
-    ToggleJyutping,
-    ToggleReverseExact,
     ToggleMode,
     ToggleSimplification,
-    ToggleOption(Switch),
     Letter(char),
     Numpad(char),
     Symbol(char),
@@ -109,12 +106,19 @@ struct PunctuationState {
     selected: usize,
 }
 
+#[derive(Clone)]
+struct Confirmation {
+    choices: Arc<[String; 2]>,
+    selection: Option<usize>,
+}
+
 enum Match {
     Local(DictionaryMatch),
     Remote {
         preview: Arc<str>,
         snapshot: u64,
         index: u32,
+        ordinary_complete: bool,
     },
     Homophone {
         original: Arc<str>,
@@ -163,9 +167,10 @@ pub(crate) struct Session {
     pub menu_open: bool,
     menu_selected: usize,
     pub startup_ascii: bool,
-    reverse_exact: Option<bool>,
+    pub fuzzy_enabled: bool,
     fuzzy: Option<Arc<crate::homophone::Fuzzy>>,
     punctuation: Option<PunctuationState>,
+    confirmation: Option<Confirmation>,
     single_quote_close: bool,
     double_quote_close: bool,
     raw: String,
@@ -173,6 +178,7 @@ pub(crate) struct Session {
     remote_strokes: Option<Arc<crate::broker::RemoteStrokePages>>,
     lookup_failed: bool,
     selected: usize,
+    used_arrow: bool,
     homophone_frames: Vec<HomophoneFrame>,
     command_provider: Arc<dyn CommandProvider>,
     clipboard_snapshot: Option<Option<Arc<commands::ClipboardSnapshot>>>,
@@ -210,9 +216,10 @@ impl Session {
             menu_open: false,
             menu_selected: 0,
             startup_ascii: true,
-            reverse_exact: None,
+            fuzzy_enabled: true,
             fuzzy: None,
             punctuation: None,
+            confirmation: None,
             single_quote_close: false,
             double_quote_close: false,
             raw: String::new(),
@@ -220,6 +227,7 @@ impl Session {
             remote_strokes: None,
             lookup_failed: false,
             selected: 0,
+            used_arrow: false,
             homophone_frames: Vec::new(),
             command_provider: Arc::new(commands::WindowsCommands { sandboxed }),
             clipboard_snapshot: None,
@@ -240,7 +248,7 @@ impl Session {
         };
         let changed = !same_table || !Arc::ptr_eq(&current.ranking, &dictionaries.ranking);
         *current = dictionaries;
-        if changed && !self.raw.is_empty() {
+        if changed && !self.raw.is_empty() && !self.is_pending_confirmation() {
             self.refresh();
         }
     }
@@ -265,20 +273,17 @@ impl Session {
             .expect("本機候選需要本機字庫")
     }
 
-    pub(crate) fn reverse_exact(&self) -> Option<bool> {
-        self.reverse_exact
-    }
-
     pub(crate) fn stroke_input(&self) -> bool {
-        !self.ascii_mode && self.reverse_exact.is_none() && self.input_mode == InputMode::Stroke
+        !self.ascii_mode && self.input_mode == InputMode::Stroke
     }
 
     pub(crate) fn needs_local_phonetics(&self, key: Key) -> bool {
         !self.is_sandboxed()
-            && (self.reverse_exact.is_some()
-                || self.homophone_anchor().is_some()
-                || matches!(key, Key::ToggleJyutping)
-                || (self.input_mode == InputMode::Cangjie && matches!(key, Key::Letter('z' | 'Z'))))
+            && !self.ascii_mode
+            && (self.homophone_anchor().is_some()
+                || (!self.raw.is_empty() && matches!(key, Key::Letter('z' | 'Z')))
+                || (self.input_mode == InputMode::Jyutping
+                    && (!self.raw.is_empty() || matches!(key, Key::Letter(_)))))
     }
 
     pub(crate) fn set_fuzzy(&mut self, fuzzy: Arc<crate::homophone::Fuzzy>) {
@@ -290,19 +295,28 @@ impl Session {
         self.startup_ascii = modes.startup_ascii;
         if !self.is_composing() {
             self.input_mode = modes.input_mode;
-            self.reverse_exact = modes.reverse_exact;
         }
-        if self.simplification != modes.simplified {
-            self.simplification = modes.simplified;
-            if self.is_composing() {
-                self.refresh();
-            }
+        let changed =
+            self.simplification != modes.simplified || self.fuzzy_enabled != modes.fuzzy_enabled;
+        self.simplification = modes.simplified;
+        self.fuzzy_enabled = modes.fuzzy_enabled;
+        if changed && self.is_composing() && !self.is_pending_confirmation() {
+            self.refresh();
         }
     }
 
     pub(crate) fn is_composing(&self) -> bool {
         !self.raw.is_empty() || self.punctuation.is_some()
     }
+
+    pub(crate) fn is_pending_confirmation(&self) -> bool {
+        self.confirmation.is_some()
+    }
+
+    pub(crate) fn confirmation_selection(&self) -> Option<usize> {
+        self.confirmation.as_ref()?.selection
+    }
+
     pub(crate) fn raw_text(&self) -> String {
         let mut text = self
             .punctuation
@@ -320,8 +334,7 @@ impl Session {
     }
 
     pub(crate) fn page_size(&self) -> usize {
-        if self.reverse_exact.is_none()
-            && self.input_mode != InputMode::Cangjie
+        if matches!(self.input_mode, InputMode::Quick | InputMode::Stroke)
             && self.punctuation_candidates().is_none()
         {
             9
@@ -343,7 +356,7 @@ impl Session {
     pub(crate) fn ui_selection(&self) -> Option<usize> {
         if self.menu_open {
             Some(self.menu_selected)
-        } else if self.current_count() > 0 {
+        } else if !self.is_pending_confirmation() && self.current_count() > 0 {
             Some(self.current_selection())
         } else {
             None
@@ -381,6 +394,16 @@ impl Session {
                 .iter()
                 .all(|&switch| self.switch_labels(switch) == other.switch_labels(switch));
         }
+        if self.is_pending_confirmation() || other.is_pending_confirmation() {
+            return self
+                .confirmation
+                .as_ref()
+                .map(|state| state.choices.as_ref())
+                == other
+                    .confirmation
+                    .as_ref()
+                    .map(|state| state.choices.as_ref());
+        }
         let message = |session: &Self| {
             session
                 .shows_lookup_message()
@@ -413,6 +436,10 @@ impl Session {
         if index >= self.current_count() {
             return None;
         }
+        if let Some(confirmation) = &mut self.confirmation {
+            confirmation.selection = Some(index);
+            return Some(Edit::None);
+        }
         self.set_current_selection(index);
         Some(self.selection_changed().edit)
     }
@@ -429,12 +456,12 @@ impl Session {
         }
         let size = self.page_size();
         let first = self.page() * size;
-        let selected = self.current_selection();
+        let selected = (!self.is_pending_confirmation()).then(|| self.current_selection());
         (first..(first + size).min(self.current_count()))
             .filter_map(|index| {
                 self.candidate_text(index).map(|text| CandidateView {
                     text,
-                    selected: index == selected,
+                    selected: Some(index) == selected,
                 })
             })
             .collect()
@@ -449,7 +476,12 @@ impl Session {
     }
 
     fn candidate_text(&self, index: usize) -> Option<String> {
-        if let Some(punctuation) = self.punctuation_candidates() {
+        if let Some(confirmation) = &self.confirmation {
+            confirmation
+                .choices
+                .get(index)
+                .map(|text| preview(text, self.input_mode))
+        } else if let Some(punctuation) = self.punctuation_candidates() {
             punctuation
                 .choices
                 .get(index)
@@ -469,8 +501,7 @@ impl Session {
             && (self.lookup_failed
                 || self.raw.len() <= 6
                 || self.homophone_anchor().is_some()
-                || self.reverse_exact.is_some()
-                || self.input_mode == InputMode::Stroke)
+                || matches!(self.input_mode, InputMode::Stroke | InputMode::Jyutping))
     }
 
     fn current_selection(&self) -> usize {
@@ -479,7 +510,9 @@ impl Session {
     }
 
     fn current_count(&self) -> usize {
-        if let Some(punctuation) = self.punctuation_candidates() {
+        if let Some(confirmation) = &self.confirmation {
+            confirmation.choices.len()
+        } else if let Some(punctuation) = self.punctuation_candidates() {
             punctuation.choices.len()
         } else {
             self.remote_strokes
@@ -502,23 +535,14 @@ impl Session {
     }
 
     pub(crate) fn accepts(&self, key: Key) -> bool {
-        if matches!(
-            key,
-            Key::ToggleMode | Key::ToggleSimplification | Key::ToggleOption(_) | Key::Menu
-        ) || self.menu_open
+        if self.is_pending_confirmation() {
+            return matches!(key, Key::Select(0 | 1) | Key::SelectCandidate(0 | 1));
+        }
+        if matches!(key, Key::ToggleMode | Key::ToggleSimplification | Key::Menu) || self.menu_open
         {
             return true;
         }
-        if key == Key::ToggleJyutping {
-            return !self.ascii_mode
-                || self.is_composing()
-                || punctuation::mapping('`', self.ascii_mode, self.full_shape, self.ascii_punct)
-                    .is_some();
-        }
-        if key == Key::ToggleReverseExact {
-            return self.reverse_exact.is_some() || self.is_composing();
-        }
-        if self.is_composing() || self.reverse_exact.is_some() {
+        if self.is_composing() {
             return true;
         }
         match key {
@@ -540,6 +564,11 @@ impl Session {
         if !self.accepts(key) {
             return Outcome::pass();
         }
+        if self.is_pending_confirmation() {
+            if let Key::Select(index) | Key::SelectCandidate(index) = key {
+                return Outcome::handled(self.finish_confirmation(index).expect("候選等待確認"));
+            }
+        }
         if key == Key::Menu {
             self.menu_open = !self.menu_open;
             return Outcome::handled(Edit::None);
@@ -547,37 +576,13 @@ impl Session {
         if key == Key::ToggleSimplification {
             return self.toggle_option(Switch::Simplification);
         }
-        if let Key::ToggleOption(index) = key {
-            return self.toggle_option(index);
-        }
         if self.menu_open {
             return self.handle_menu(key);
         }
         match key {
             Key::ToggleMode => self.toggle_ascii(),
             Key::ToggleSimplification => unreachable!(),
-            Key::ToggleOption(_) => unreachable!(),
             Key::Menu => unreachable!(),
-            Key::ToggleJyutping => {
-                if self.reverse_exact.is_some() {
-                    return self.cancel_composition();
-                }
-                if self.is_composing() {
-                    return Outcome::handled(Edit::None);
-                }
-                if self.ascii_mode {
-                    return self.insert_symbol('`');
-                }
-                self.reverse_exact = Some(false);
-                Outcome::handled(Edit::None)
-            }
-            Key::ToggleReverseExact => {
-                if let Some(exact) = self.reverse_exact {
-                    self.reverse_exact = Some(!exact);
-                    self.refresh();
-                }
-                Outcome::handled(Edit::None)
-            }
             Key::Numpad(ch) if !self.stroke_input() || stroke_key(ch).is_none() => {
                 Outcome::handled(Edit::None)
             }
@@ -599,7 +604,7 @@ impl Session {
             Key::Escape => self.cancel_composition(),
             Key::Enter => {
                 let raw = self.raw_text();
-                self.reset_composition();
+                self.reset_preedit();
                 Outcome::handled(if raw.is_empty() {
                     Edit::None
                 } else {
@@ -608,14 +613,12 @@ impl Session {
             }
             Key::Space => {
                 if !self.is_composing() {
-                    if self.reverse_exact.take().is_some() {
-                        Outcome::handled(Edit::None)
-                    } else {
-                        self.insert_symbol(' ')
-                    }
+                    self.insert_symbol(' ')
                 } else if self.current_count() == 0 {
-                    self.reset_composition();
+                    self.reset_preedit();
                     Outcome::handled(Edit::Cancel)
+                } else if let Some(outcome) = self.begin_confirmation() {
+                    outcome
                 } else {
                     self.commit_index(self.current_selection())
                 }
@@ -632,17 +635,19 @@ impl Session {
             Key::SelectCandidate(index) if index < self.current_count() => self.commit_index(index),
             Key::SelectCandidate(_) => Outcome::handled(Edit::None),
             Key::Previous => {
+                self.used_arrow = true;
                 self.set_current_selection(self.current_selection().saturating_sub(1));
                 self.selection_changed()
             }
             Key::Next => {
+                self.used_arrow = true;
                 self.set_current_selection(
                     (self.current_selection() + 1).min(self.current_count().saturating_sub(1)),
                 );
                 self.selection_changed()
             }
             Key::Symbol(ch) => {
-                if self.is_composing() || self.reverse_exact.is_some() {
+                if self.is_composing() {
                     Outcome::handled(Edit::None)
                 } else {
                     self.insert_symbol(ch)
@@ -659,7 +664,7 @@ impl Session {
         if self.raw.len() >= crate::dictionary::MAX_CODE_LEN {
             return Outcome::handled(Edit::None);
         }
-        if self.reverse_exact.is_none() && self.input_mode == InputMode::Cangjie {
+        if self.input_mode != InputMode::Jyutping {
             self.advance_homophone(ch);
         }
         self.raw.push(ch);
@@ -671,10 +676,9 @@ impl Session {
         self.ascii_mode = !self.ascii_mode;
         if self.ascii_mode && self.is_composing() {
             let raw = self.raw_text();
-            self.reset_composition();
+            self.reset_preedit();
             Outcome::handled(Edit::Commit(raw))
         } else {
-            self.reverse_exact = None;
             Outcome::handled(Edit::None)
         }
     }
@@ -751,12 +755,60 @@ impl Session {
                 },
             }
         }
-        self.reset_composition();
+        self.reset_preedit();
         Outcome::handled(if batch_candidate {
             Edit::CommitCandidate(text)
         } else {
             Edit::Commit(text)
         })
+    }
+
+    fn begin_confirmation(&mut self) -> Option<Outcome> {
+        if self.input_mode != InputMode::Cangjie
+            || self.used_arrow
+            || self.selected != 0
+            || self.punctuation.is_some()
+        {
+            return None;
+        }
+        let ordinary_complete = |item: &Match| match item {
+            Match::Local(item) => self.local_dictionary().is_ordinary_complete(*item),
+            Match::Remote {
+                ordinary_complete, ..
+            } => *ordinary_complete,
+            Match::Generated { .. } | Match::Homophone { .. } => false,
+        };
+        let first = self
+            .matches
+            .first()
+            .filter(|item| ordinary_complete(item))?;
+        let second = self
+            .matches
+            .iter()
+            .skip(1)
+            .find(|item| ordinary_complete(item))?;
+        let text = |item: &Match| match item {
+            Match::Remote {
+                snapshot, index, ..
+            } => crate::broker::resolve(*snapshot, *index),
+            _ => Ok(self.match_text(item).into_owned()),
+        };
+        let (Ok(first), Ok(second)) = (text(first), text(second)) else {
+            return Some(self.refresh_remote_selection());
+        };
+        let preedit = first.clone();
+        self.confirmation = Some(Confirmation {
+            choices: Arc::new([first, second]),
+            selection: None,
+        });
+        Some(Outcome::handled(Edit::Preedit(preedit)))
+    }
+
+    fn finish_confirmation(&mut self, index: usize) -> Option<Edit> {
+        let confirmation = self.confirmation.take()?;
+        let text = confirmation.choices[index].clone();
+        self.reset_preedit();
+        Some(Edit::Commit(text))
     }
 
     fn refresh_remote_selection(&mut self) -> Outcome {
@@ -779,33 +831,39 @@ impl Session {
         } else {
             Edit::None
         };
-        self.reset_composition();
-        Outcome::handled(edit)
-    }
-
-    fn reset_composition(&mut self) {
-        self.reverse_exact = None;
         self.reset_preedit();
+        Outcome::handled(edit)
     }
 
     pub(crate) fn reset_preedit(&mut self) {
         self.raw.clear();
         self.punctuation = None;
+        self.confirmation = None;
         self.matches = Arc::default();
         self.remote_strokes = None;
         self.lookup_failed = false;
         self.selected = 0;
+        self.used_arrow = false;
         self.homophone_frames.clear();
         self.clipboard_snapshot = None;
     }
 
     fn preedit(&self) -> String {
+        if let Some(confirmation) = &self.confirmation {
+            return confirmation.choices[0].clone();
+        }
         let prefix = self.selected_punctuation();
-        if self.reverse_exact.is_some() {
-            return self.raw.to_ascii_lowercase();
+        if self.input_mode == InputMode::Jyutping {
+            return format!("{prefix}{}", self.raw.to_ascii_lowercase());
         }
         if self.raw.is_empty() {
             return prefix.to_owned();
+        }
+        if let Some(anchor) = self.homophone_anchor() {
+            if !self.matches.is_empty() || self.raw.len() > 6 {
+                let suffix = self.raw[anchor.command_start..].to_ascii_lowercase();
+                return format!("{prefix}{}{suffix}", radicals(&anchor.reverse));
+            }
         }
         if self.input_mode == InputMode::Stroke {
             let strokes: Option<String> = self
@@ -814,12 +872,6 @@ impl Session {
                 .map(|key| stroke_key(key).map(|(_, display)| display))
                 .collect();
             return format!("{prefix}{}", strokes.as_deref().unwrap_or(&self.raw));
-        }
-        if let Some(anchor) = self.homophone_anchor() {
-            if !self.matches.is_empty() || self.raw.len() > 6 {
-                let suffix = self.raw[anchor.command_start..].to_ascii_lowercase();
-                return format!("{prefix}{}{suffix}", radicals(&anchor.reverse));
-            }
         }
         if self.matches.is_empty() && self.raw.len() > 6 {
             return format!("{prefix}{}", self.raw);

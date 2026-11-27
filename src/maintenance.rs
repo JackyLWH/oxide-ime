@@ -1,6 +1,5 @@
 //! 維護程式的命令入口。登入工作與互動視窗各自在獨立程序執行。
-pub(crate) mod caret;
-mod data;
+pub(crate) mod data;
 mod dialogs;
 pub(crate) mod events;
 mod registration;
@@ -22,17 +21,13 @@ pub(super) fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let root = project_files::executable_root()?;
     match args.as_slice() {
-        [command] if command == "--session" => session::run(&root, false),
-        [command] if command == "--session-after-upgrade" => session::run(&root, true),
-        [command] if command == "--correct-caret" => caret::run(),
+        [command] if command == "--session" => session::run(&root),
+        [command] if command == "--prepare-install" => registration::prepare_install(),
         [command] if command == "--update-public" => {
             require_normal_user()?;
             update::run(&root, |_| {})?.status()
         }
-        [command] if command == "--update-scheduled" => {
-            require_normal_user()?;
-            update::run(&root, windows::warning_dialog)?.status()
-        }
+        [command] if command == "--update-scheduled" => dialogs::scheduled_update(&root),
         [command, args @ ..] if command == "--events" => dialogs::event_command(args),
         [command, csv, words, output] if command == "--rebuild-jyutping" => {
             require_normal_user()?;
@@ -45,35 +40,30 @@ pub(super) fn run() -> Result<(), String> {
         [command, updates, rest @ ..] if command == "--initialize" => {
             require_normal_user()?;
             let updates = updates.to_str().ok_or("無效的公用資料選項")?;
-            let choose = match rest {
-                [] => false,
-                [option] if option == "--select-data" => true,
+            let chosen = match rest {
+                [] => None,
+                [option, path] if option == "--data-directory" => Some(Path::new(path)),
                 _ => return Err("無效的初始化參數".into()),
             };
-            let sources = setup::templates()?.ok_or("找不到已發布的共用重建來源")?;
-            initialise(&root, updates, choose, Some(&sources.path), true)?;
-            spawn_self("--session").map(|_| ())
+            initialise(&root, updates, chosen, true)
         }
         [command] if command == "--release-profile" => change_input_profile(false),
         [command] if command == "--activate-profile" => change_input_profile(true),
         [command]
-            if ["--register", "--prepare-upgrade", "--unregister"]
+            if ["--register", "--unregister"]
                 .iter()
                 .any(|arg| command == arg) =>
         {
             registration::manage(&root, command, None)
         }
         [command, sources, hashes] if command == "--register" => {
-            let hashes = hashes.to_str().ok_or("無效的重建來源雜湊")?;
+            let hashes = hashes.to_str().ok_or("無效的範本清單雜湊")?;
             registration::manage(&root, command, Some((Path::new(sources), hashes)))
         }
-        [command, action, release, architecture] if command == "--action" => {
-            if !matches!(architecture.to_str(), Some("x64" | "x86")) {
-                return Err("無效的輸入法架構".into());
-            }
+        [command, action] if command == "--action" => {
             let result = match action.to_str() {
                 Some("Restart") => session::restart(&root, || true).map(|_| ()),
-                Some(action) => dialogs::run(&root, action, release, architecture),
+                Some(action) => dialogs::run(&root, action),
                 None => Err("無效的維護選項".into()),
             };
             if let Err(error) = &result {
@@ -102,28 +92,18 @@ fn require_normal_user() -> Result<(), String> {
 fn initialise(
     root: &Path,
     updates: &str,
-    choose: bool,
-    templates: Option<&Path>,
+    chosen: Option<&Path>,
     interactive: bool,
 ) -> Result<(), String> {
     if !project_files::installed(root) {
         return Err("初始化需要正式安裝版".into());
     }
     let default_directory = project_files::user_data(root)?;
-    let chosen = if choose {
-        dialogs::choose_data(root, &default_directory)?
-    } else {
-        None
-    };
-    let directory = chosen.as_deref().unwrap_or(&default_directory);
-    if !directory.is_absolute() {
-        return Err("請選擇完整的資料目錄路徑".into());
+    if let Some(directory) = chosen {
+        data::validate_directory(root, directory)?;
     }
-    let docs = project_files::user_root()?.join("docs");
-    let notices = data::initialise(directory, &docs, templates, updates)?;
-    if interactive {
-        data::refresh_guide(&docs)?;
-    }
+    let directory = chosen.unwrap_or(&default_directory);
+    let notices = data::initialise(directory, root, updates)?;
     if interactive && !notices.is_empty() {
         windows::warning_dialog(&format!(
             "已保留資料目錄中修改過嘅檔案：\n{}",

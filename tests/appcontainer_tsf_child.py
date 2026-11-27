@@ -236,6 +236,12 @@ def main():
         if event(5, value):
             event(7, value)
 
+    def cycle_input_scheme(steps=1):
+        press(0x73)
+        for _ in range(steps):
+            press(ord("7"))
+        press(0x73)
+
     event(4, 0x10)
     if event(5, 0x10) != 1 or event(7, 0x10) != 0:
         raise RuntimeError("Shift 未能切換中文")
@@ -264,26 +270,30 @@ def main():
     check("first candidate", t.call(candidates, 11, [t.DWORD, t.PPTR], 0, c.byref(value)))
     first = c.wstring_at(value, oleauto.SysStringLen(value))
     oleauto.SysFreeString(value)
-    t.release(candidates)
     if first != "日":
         raise RuntimeError("沙盒宿主收到的首個候選不正確")
+    press(0x20)
+    check("pending candidate count", t.call(candidates, 9, [c.POINTER(t.DWORD)], c.byref(count)))
+    selected = t.DWORD()
+    selection_status = t.call(candidates, 10, [c.POINTER(t.DWORD)], c.byref(selected))
+    if count.value != 2 or selection_status != 1 or store.content() != "日":
+        raise RuntimeError("沙盒延遲確認應只顯示兩個完整碼候選，且不選取候選")
+    t.release(candidates)
     press(ord("2"))
     if store.content() != "曰":
         raise RuntimeError(f"第二候選未能上屏，測試文字：{store.content()!r}")
     if candidate_id not in ui_sink.closed:
         raise RuntimeError("選字後沙盒宿主未收到候選結束通知")
 
-    press(0xC0)
+    cycle_input_scheme(3)
     for letter in "NGOXX":
         press(ord(letter))
     if not store.content().endswith("ngoxx"):
-        raise RuntimeError("粵拼反查組字應顯示原始拼音")
+        raise RuntimeError("粵拼組字應顯示原始拼音")
     press(ord("1"))
     if not store.content().endswith("我"):
-        raise RuntimeError("粵拼反查未能選出第五聲的「我」")
-    # 以下既有測試使用固定的文字前綴。
-    press(0xC0)
-    press(0x1B)
+        raise RuntimeError("粵拼未能選出第五聲的「我」")
+    cycle_input_scheme()
     before_homophone = store.content()
     for letter in "AZX":
         press(ord(letter))
@@ -311,7 +321,7 @@ def main():
     press(0x73)
     if len(ui_sink.opened) != previous_opened + 1 or ui_sink.opened[-1] not in ui_sink.updated[previous_updates:]:
         raise RuntimeError("沙盒宿主沒有收到首次 F4 選單顯示和內容更新")
-    press(ord("3"))  # 設定下次登入預設中文，當前組字行為維持。
+    press(ord("6"))  # 設定下次登入預設中文。
     press(0x73)
     keyboard = (c.c_byte * 256)()
     if not user32.GetKeyboardState(c.byref(keyboard)):
@@ -328,7 +338,11 @@ def main():
     press(ord("1"))
     if not store.content().endswith("发"):
         raise RuntimeError("沙盒內繁轉簡失敗")
-    press(0xC0)  # 粵拼尚未輸入，另一個程序應可繼承。
+    press(0x73)
+    press(ord("5"))  # 關閉模糊音。
+    for _ in range(3):
+        press(ord("7"))  # 桌面宿主應繼承粵拼方案並採用精確拼法。
+    press(0x73)
     print("READY_SHARED", flush=True)
     if sys.stdin.readline().strip() != "shared":
         raise RuntimeError("測試未收到桌面宿主切換中英模式的訊號。")
@@ -348,7 +362,7 @@ def main():
     event(4, 0x10)
     event(7, 0x10)
     press(0x73)
-    press(ord("1"))  # 香港字 → 全字
+    press(ord("2"))  # 香港字 → 全字
     press(0x73)
     press(ord("S"))
     press(ord("X"))
@@ -392,16 +406,17 @@ def main():
         check("F4 menu list", hr)
         count = t.DWORD()
         check("F4 option count", t.call(candidates, 9, [c.POINTER(t.DWORD)], c.byref(count)))
-        if count.value != 6:
-            raise RuntimeError("沙盒 F4 應與一般宿主顯示同樣六項設定")
-        value = t.PTR()
-        check("F4 startup state", t.call(candidates, 11, [t.DWORD, t.PPTR], 2, c.byref(value)))
-        actual = c.wstring_at(value, oleauto.SysStringLen(value))
-        oleauto.SysFreeString(value)
+        if count.value != 7:
+            raise RuntimeError("沙盒 F4 應與一般宿主顯示同樣七項設定")
+        for index, expected in [(4, "模糊音　關"), (5, "預設模式　中"), (6, "輸入方案　倉頡")]:
+            value = t.PTR()
+            check("F4 saved state", t.call(candidates, 11, [t.DWORD, t.PPTR], index, c.byref(value)))
+            actual = c.wstring_at(value, oleauto.SysStringLen(value))
+            oleauto.SysFreeString(value)
+            if actual != expected:
+                raise RuntimeError(f"字庫服務重啟後遺失 F4 設定，預期 {expected}，收到 {actual}")
         t.release(candidates)
         t.release(element)
-        if actual != "預設輸入模式　中文":
-            raise RuntimeError("字庫服務重啟後遺失 F4 保存的預設輸入模式")
         press(0x1B)
 
     check_menu()
@@ -422,7 +437,7 @@ def main():
     convert("简体" * 12000, True)
     check_menu()
     press(0x73)
-    press(ord("2"))  # 簡 → 繁
+    press(ord("1"))  # 簡 → 繁
     press(0x73)
     press(ord("Z"))
     press(ord("1"))
@@ -437,9 +452,7 @@ def main():
         raise RuntimeError("有剪貼簿權限時，沙盒簡轉繁候選未完整上屏")
 
     before = store.content()
-    press(0x73)
-    press(ord("6"))  # 倉頡 → 速成
-    press(0x73)
+    cycle_input_scheme()  # 倉頡 → 速成
     press(ord("O"))
     press(ord("F"))
     press(ord("1"))
@@ -457,8 +470,8 @@ def main():
     check_shared_shortcut()
     before = store.content()
     press(0x73)
-    press(ord("6"))  # 速成 → 筆劃
-    press(ord("1"))  # 全字 → 香港字
+    press(ord("7"))  # 速成 → 筆劃
+    press(ord("2"))  # 全字 → 香港字
     press(0x73)
     started = time.perf_counter()
     press(0x67)  # 小鍵盤 7，橫
@@ -507,7 +520,7 @@ def main():
     print("READY_STROKE_RESTORE", flush=True)
     assert sys.stdin.readline().strip() == "stroke restored"
     press(0x73)
-    press(ord("1"))  # 香港字 → 全字
+    press(ord("2"))  # 香港字 → 全字
     press(0x73)
     press(ord("L"))
     element = t.PTR()

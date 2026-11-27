@@ -117,7 +117,7 @@ use std::path::Path;
 
 fn dictionary() -> Arc<Dictionary> {
     let base = "---\n...\n日\ta\n曰\ta\n昌\taa\n昍\taa\n明\tab\n𠀀\tac\n";
-    let custom = "---\n...\n第一行\\n第二行\taz\n第二個詞\taz\n";
+    let custom = "---\n...\n第一行\\n第二行\tzz\n第二個詞\tzz\n";
     Arc::new(Dictionary::parse([("base", base), ("custom", custom)]).unwrap())
 }
 
@@ -167,7 +167,7 @@ fn original_order_completion_filter_and_paging() {
 }
 
 #[test]
-fn cangjie_keeps_exact_table_order_and_ranks_predictions_before_deduplication() {
+fn cangjie_ranks_complete_and_prefix_matches_before_deduplication() {
     let dictionary = Dictionary::parse([(
         "test",
         "...\n冉\tabc\n苒\taz\n會\ta\n我\ta\n人\tac\n好\tad\n我\tab\n",
@@ -179,7 +179,64 @@ fn cangjie_keeps_exact_table_order_and_ranks_predictions_before_deduplication() 
         .iter()
         .map(|&item| dictionary.text(item, None))
         .collect();
-    assert_eq!(result, ["會", "我", "好", "人", "冉", "苒"]);
+    assert_eq!(result, ["我", "會", "好", "人", "冉", "苒"]);
+}
+
+#[test]
+fn cangjie_space_shows_two_complete_choices_without_a_highlight() {
+    let mut session = chinese();
+    session.handle(Key::Letter('a'));
+    assert_eq!(session.handle(Key::Space).edit, Edit::Preedit("日".into()));
+    assert_eq!(session.ui_selection(), None);
+    assert_eq!(session.ui_count(), 2);
+    assert_eq!(session.ui_text(0).as_deref(), Some("日"));
+    assert_eq!(session.ui_text(1).as_deref(), Some("曰"));
+    assert!(session
+        .candidates()
+        .iter()
+        .all(|candidate| !candidate.selected));
+    assert_eq!(
+        session.handle(Key::Select(1)).edit,
+        Edit::Commit("曰".into())
+    );
+    assert!(!session.is_composing());
+}
+
+#[test]
+fn cangjie_space_commits_when_conversion_merges_exact_candidates() {
+    let table = "...\n髮\ta\n发\ta\n會\tab\n";
+    let mut session = Session::new(Arc::new(Dictionary::parse([("test", table)]).unwrap()));
+    session.ascii_mode = false;
+    session.simplification = true;
+    session.handle(Key::Letter('a'));
+    assert_eq!(session.ui_count(), 2);
+    assert_eq!(session.handle(Key::Space).edit, Edit::Commit("发".into()));
+}
+
+#[test]
+fn cangjie_origin_arrow_prevents_pending_even_after_another_letter() {
+    let mut session = chinese();
+    session.handle(Key::Letter('a'));
+    session.handle(Key::Previous);
+    session.handle(Key::Letter('a'));
+    assert_eq!(session.handle(Key::Space).edit, Edit::Commit("昌".into()));
+}
+
+#[test]
+fn cangjie_private_match_keeps_priority_and_commits_without_confirmation() {
+    let dictionary = Dictionary::parse([
+        ("base", "...\n日\ta\n曰\ta\n昌\taa\n"),
+        ("custom", "...\n私人詞條\ta\n"),
+    ])
+    .unwrap();
+    let mut session = Session::new(Arc::new(dictionary));
+    session.ascii_mode = false;
+    session.handle(Key::Letter('a'));
+    assert_eq!(session.ui_text(0).as_deref(), Some("私人詞條"));
+    assert_eq!(
+        session.handle(Key::Space).edit,
+        Edit::CommitCandidate("私人詞條".into())
+    );
 }
 
 #[test]
@@ -195,30 +252,63 @@ fn quick_uses_both_tables_and_commits_page_two_in_full() {
     });
     session.handle(Key::ToggleMode);
     session.handle(Key::Menu);
-    session.handle(Key::Select(5));
-    assert_eq!(session.switch_items()[5].state, "速成");
+    session.handle(Key::Select(6));
+    assert_eq!(session.switch_items()[6].state, "速成");
     session.handle(Key::Menu);
 
     session.handle(Key::Letter('o'));
-    assert_eq!(session.ui_text(0).as_deref(), Some("吧"));
+    assert_eq!(session.ui_text(0).as_deref(), Some("自訂長文..."));
     assert_eq!(session.ui_text(1).as_deref(), Some("你"));
+    assert_eq!(session.ui_text(2).as_deref(), Some("吧"));
     session.handle(Key::Letter('f'));
     assert_eq!(session.candidates().len(), 9);
-    assert_eq!(session.ui_text(2).as_deref(), Some("任"));
+    assert_eq!(session.ui_text(3).as_deref(), Some("任"));
     assert!(!session.candidates().last().unwrap().selected);
     for _ in 0..9 {
         session.handle(Key::Next);
     }
     assert_eq!(session.page(), 1);
-    assert_eq!(session.candidates()[0].text, "自訂長文...");
+    assert_eq!(session.candidates()[0].text, "件");
     assert_eq!(
         session.handle(Key::Select(0)).edit,
+        Edit::Commit("件".into())
+    );
+    session.handle(Key::Letter('o'));
+    session.handle(Key::Letter('f'));
+    assert_eq!(
+        session.handle(Key::Select(1)).edit,
         Edit::CommitCandidate("自訂長文超過四字\n下一行".into())
     );
-    session.handle(Key::ToggleJyutping);
-    assert_eq!(session.page_size(), 2);
-    session.handle(Key::ToggleJyutping);
     assert_eq!(session.input_mode, InputMode::Quick);
+}
+
+#[test]
+fn jyutping_is_a_persistent_scheme_with_phonetic_preedit() {
+    let dictionary = dictionary();
+    let mut session = Session::local(Dictionaries {
+        cangjie: dictionary,
+        stroke: None,
+        ranking: Arc::new(Ranking::parse("我\n").unwrap()),
+    });
+    session.handle(Key::ToggleMode);
+    session.handle(Key::Menu);
+    for expected in ["速成", "筆劃", "粵拼"] {
+        session.handle(Key::Select(6));
+        assert_eq!(session.switch_items()[6].state, expected);
+    }
+    session.handle(Key::Menu);
+    for letter in "NGOXX".chars() {
+        session.handle(Key::Letter(letter));
+    }
+    assert_eq!(session.preedit(), "ngoxx");
+    assert_eq!(session.page_size(), 2);
+    assert_eq!(session.handle(Key::Space).edit, Edit::Commit("我".into()));
+    session.handle(Key::ToggleMode);
+    session.handle(Key::ToggleMode);
+    assert_eq!(session.input_mode, InputMode::Jyutping);
+    session.handle(Key::Letter('n'));
+    assert_eq!(session.preedit(), "n");
+    assert_ne!(session.ui_text(0).as_deref(), Some("「輸入錯誤」"));
 }
 
 #[test]
@@ -239,9 +329,9 @@ fn stroke_wildcard_matches_exactly_one_stroke_and_ranks_exact_then_predictions()
     });
     session.handle(Key::ToggleMode);
     session.handle(Key::Menu);
-    session.handle(Key::Select(5));
-    session.handle(Key::Select(5));
-    assert_eq!(session.switch_items()[5].state, "筆劃");
+    session.handle(Key::Select(6));
+    session.handle(Key::Select(6));
+    assert_eq!(session.switch_items()[6].state, "筆劃");
     session.handle(Key::Menu);
     assert_eq!(
         session.handle(Key::Letter('u')).edit,
@@ -294,9 +384,8 @@ fn shared_shortcuts_keep_their_full_codes_in_every_scheme() {
         for key in "mynote".chars() {
             assert!(session.handle(Key::Letter(key)).handled);
         }
-        let index = if mode == InputMode::Cangjie { 1 } else { 0 };
         assert_eq!(
-            session.handle(Key::Select(index)).edit,
+            session.handle(Key::Select(0)).edit,
             Edit::CommitCandidate("自訂長文\n第二行".into())
         );
     }
@@ -309,7 +398,7 @@ fn shared_shortcuts_keep_their_full_codes_in_every_scheme() {
             .collect::<Vec<_>>()
     };
     assert_eq!(texts(InputMode::Quick, "of"), ["你"]);
-    assert_eq!(texts(InputMode::Stroke, "ui"), ["十", "共用筆劃", "工"]);
+    assert_eq!(texts(InputMode::Stroke, "ui"), ["共用筆劃", "十", "工"]);
     assert_eq!(texts(InputMode::Stroke, "78"), ["十", "工"]);
     assert!(texts(InputMode::Stroke, "l").contains(&"個人通配".to_owned()));
     assert!(!texts(InputMode::Stroke, "6").contains(&"個人通配".to_owned()));
@@ -357,7 +446,7 @@ fn multiline_is_not_truncated_when_selected() {
 }
 
 #[test]
-fn real_dictionary_keeps_exact_order_and_ranks_completions() {
+fn real_dictionary_ranks_matches_within_the_same_completeness() {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/templates");
     let base = std::fs::read_to_string(directory.join(DICTIONARY_FILES[0])).unwrap();
     let dictionary = Dictionary::parse([(DICTIONARY_FILES[0], base.as_str())]).unwrap();
@@ -377,6 +466,25 @@ fn real_dictionary_keeps_exact_order_and_ranks_completions() {
             .collect::<Vec<_>>();
         assert_eq!(found, texts);
     }
+    let mut session = Session::local(Dictionaries {
+        cangjie: Arc::new(dictionary),
+        stroke: None,
+        ranking: Arc::new(ranking),
+    });
+    session.handle(Key::ToggleMode);
+    for key in "kb".chars() {
+        session.handle(Key::Letter(key));
+    }
+    assert_eq!(session.handle(Key::Space).edit, Edit::Preedit("有".into()));
+    assert_eq!(session.ui_text(1).as_deref(), Some("冇"));
+    assert_eq!(
+        session.handle(Key::SelectCandidate(1)).edit,
+        Edit::Commit("冇".into())
+    );
+    for key in "onf".chars() {
+        session.handle(Key::Letter(key));
+    }
+    assert_eq!(session.handle(Key::Space).edit, Edit::Commit("你".into()));
 }
 
 #[test]
@@ -399,8 +507,8 @@ fn lookup_keeps_order_when_duplicates_come_from_different_codes_and_tables() {
             .map(|index| dictionary.text(index, simplified))
             .collect::<Vec<_>>()
     };
-    assert_eq!(results(false), ["甲", "乙", "髮", "发"]);
-    assert_eq!(results(true), ["甲", "乙", "发"]);
+    assert_eq!(results(false), ["乙", "甲", "髮", "发"]);
+    assert_eq!(results(true), ["乙", "甲", "发"]);
 }
 
 #[test]
@@ -450,17 +558,32 @@ fn f4_switches_filter_and_only_converts_in_simplified_mode() {
             .iter()
             .map(|item| item.name)
             .collect::<Vec<_>>(),
-        ["字集", "繁簡", "預設輸入模式", "字形", "標點", "輸入方案"]
+        [
+            "繁簡",
+            "字集",
+            "字形",
+            "標點",
+            "模糊音",
+            "預設模式",
+            "輸入方案"
+        ]
     );
-    assert_eq!(session.ui_count(), 6);
-    assert!(session.ui_set_selection(6).is_none());
-    session.handle(Key::Select(2));
+    assert_eq!(session.ui_count(), 7);
+    assert!(session.ui_set_selection(7).is_none());
+    assert_eq!(session.switch_items()[2].state, "半形");
+    assert_eq!(session.switch_items()[3].state, ".,");
+    assert_eq!(session.switch_items()[4].state, "開");
+    assert_eq!(session.switch_items()[5].state, "英");
+    session.handle(Key::Select(4));
+    assert_eq!(session.switch_items()[4].state, "關");
+    session.handle(Key::Select(5));
+    assert_eq!(session.switch_items()[5].state, "中");
     assert!(!session.startup_ascii);
     assert!(!session.ascii_mode);
-    session.handle(Key::Select(1)); // 繁 → 簡；重複的「发」合併。
+    session.handle(Key::Select(0)); // 繁轉簡後，重複的「发」合併。
     assert_eq!(session.candidates()[0].text, "发");
     assert_eq!(session.current_count(), 1);
-    session.handle(Key::Select(0)); // 香港字 → 全字。
+    session.handle(Key::Select(1)); // 香港字切換到全字。
     assert_eq!(
         session
             .candidates()
@@ -469,7 +592,7 @@ fn f4_switches_filter_and_only_converts_in_simplified_mode() {
             .collect::<Vec<_>>(),
         ["发", "𠀀"]
     );
-    session.handle(Key::Select(1)); // 回到繁體時原文直出，無簡轉繁。
+    session.handle(Key::Select(0)); // 回到繁體時使用原文。
     assert_eq!(
         session
             .candidates()
@@ -513,7 +636,7 @@ fn simplification_shortcut_preserves_composition_and_homophone_source() {
 fn punctuation_candidates_and_full_width_follow_switches() {
     let mut session = chinese();
     assert!(!session.handle(Key::Symbol('.')).handled);
-    session.handle(Key::ToggleOption(Switch::AsciiPunct));
+    session.toggle_option(Switch::AsciiPunct);
     assert_eq!(
         session.handle(Key::Symbol('.')).edit,
         Edit::Insert("。".into())
@@ -548,7 +671,7 @@ fn punctuation_candidates_and_full_width_follow_switches() {
         Edit::Preedit("【".into())
     );
     assert_eq!(session.handle(Key::Space).edit, Edit::Commit("【".into()));
-    session.handle(Key::ToggleOption(Switch::FullShape));
+    session.toggle_option(Switch::FullShape);
     assert_eq!(
         session.handle(Key::Symbol('1')).edit,
         Edit::Insert("１".into())
@@ -588,6 +711,38 @@ fn homophone_sessions_keep_source_comments_and_check_exact_tones() {
         .iter()
         .any(|item| matches!(item, Match::Homophone { text, .. } if &**text == "一")));
     assert_eq!(make_session("azxxxx").candidates()[0].text, "「輸入錯誤」");
+}
+
+#[test]
+fn quick_and_numeric_stroke_keys_allow_homophone_suffixes() {
+    let cangjie = Arc::new(Dictionary::parse([("test", "...\n日\ta\n")]).unwrap());
+    let stroke = Arc::new(Dictionary::parse_stroke("...\n日\th\n", &cangjie).unwrap());
+    let tables = Dictionaries {
+        cangjie,
+        stroke: Some(stroke),
+        ranking: Arc::default(),
+    };
+    for (mode, initial_key) in [
+        (InputMode::Quick, Key::Letter('a')),
+        (InputMode::Stroke, Key::Numpad('7')),
+    ] {
+        let mut session = Session::local(tables.clone());
+        session.input_mode = mode;
+        session.ascii_mode = false;
+        session.handle(initial_key);
+        session.handle(Key::Letter('z'));
+        assert_eq!(
+            session.ui_text(0).as_deref(),
+            Some("日 \"jat6, jat2, mik6\" 嘅同音字")
+        );
+        session.handle(Key::Letter('x'));
+        assert_eq!(
+            session.ui_text(0).as_deref(),
+            Some("日 \"jat6\" 嘅完全同音字")
+        );
+        assert_eq!(session.handle(Key::Space).edit, Edit::Commit("日".into()));
+        assert_eq!(session.input_mode, mode);
+    }
 }
 
 #[test]
@@ -649,6 +804,7 @@ fn homophone_history_restores_remote_previews_after_reordering() {
         preview: Arc::from(preview),
         snapshot: 0,
         index,
+        ordinary_complete: false,
     };
     let truncated = "字".repeat(PREVIEW_LIMIT) + "…";
     for displayed in ["短候選", &truncated] {
@@ -716,17 +872,17 @@ fn dynamic_commands_keep_snapshot_order_and_full_clipboard_text() {
     session.command_provider = provider.clone();
     session.handle(Key::Letter('z'));
     assert_eq!(provider.0.load(Ordering::SeqCst), 1);
-    assert_eq!(session.ui_text(0).unwrap(), "其他");
-    assert!(session.ui_text(1).unwrap().starts_with("合成简体"));
-    assert_eq!(session.ui_text(3).unwrap(), "04:05:06 時間");
-    assert_eq!(session.ui_text(4).unwrap(), "07/08/2026 日期");
-    assert!(session.ui_text(1).unwrap().ends_with('…'));
+    assert!(session.ui_text(0).unwrap().starts_with("合成简体"));
+    assert_eq!(session.ui_text(2).unwrap(), "04:05:06 時間");
+    assert_eq!(session.ui_text(3).unwrap(), "07/08/2026 日期");
+    assert_eq!(session.ui_text(4).unwrap(), "其他");
+    assert!(session.ui_text(0).unwrap().ends_with('…'));
     session.handle(Key::Letter('v'));
     session.handle(Key::Backspace);
     session.handle(Key::Letter('v'));
     assert_eq!(provider.0.load(Ordering::SeqCst), 1);
     assert!(session.ui_text(1).unwrap().starts_with("合成繁體"));
-    session.handle(Key::ToggleOption(Switch::Simplification));
+    session.handle(Key::ToggleSimplification);
     assert!(session.ui_text(0).unwrap().starts_with("合成简体"));
     assert!(session.ui_text(1).unwrap().starts_with("合成繁體"));
     let Match::Generated {
@@ -742,7 +898,7 @@ fn dynamic_commands_keep_snapshot_order_and_full_clipboard_text() {
         panic!("缺少剪貼簿候選")
     };
     assert!(Arc::ptr_eq(text, &simplified));
-    session.handle(Key::ToggleOption(Switch::Simplification));
+    session.handle(Key::ToggleSimplification);
     let expected = format!("合成简体\\n字面反斜線\n第二行🙂{}第1次", "長".repeat(40));
     assert_eq!(
         session.handle(Key::Space).edit,

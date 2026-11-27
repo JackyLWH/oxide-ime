@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
@@ -12,13 +13,14 @@ use std::{
     fs,
     io::{self, Read, Write},
 };
-use windows_sys::Win32::Foundation::GENERIC_READ;
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, GENERIC_READ};
 use windows_sys::Win32::Storage::FileSystem::{
     FileIdInfo, FileRenameInfo, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
     MoveFileExW, SetFileInformationByHandle, DELETE, FILE_ATTRIBUTE_READONLY,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_RENAME_INFO,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, MOVEFILE_WRITE_THROUGH,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, MOVEFILE_WRITE_THROUGH, SYNCHRONIZE,
 };
+use windows_sys::Win32::System::Threading::OpenMutexW;
 
 use crate::tsf::ffi::{self, Guid, HResult, Raw};
 use crate::tsf::MODULE;
@@ -91,7 +93,38 @@ pub(crate) fn binaries(root: &Path) -> PathBuf {
 
 pub(crate) fn maintenance(root: &Path) -> PathBuf {
     let release = crate::diagnostics::RELEASE.trim();
-    binaries(root).join(format!("oxide_ime_maintenance_{release}.exe"))
+    let bin = binaries(root);
+    if installed(root) {
+        // 應用程式仍可能載入上一版 DLL。維護操作一律使用已登錄的正式版。
+        let key = unsafe {
+            registry::Key::open(registry::HKLM, crate::tsf::registration::SERVER_KEY, 0x0101)
+        };
+        if let Ok(Some(server)) = key.and_then(|key| key.string(None)) {
+            if let Some(active) = registered_release(Path::new(&server), &bin) {
+                let executable = bin.join(format!("oxide_ime_maintenance_{active}.exe"));
+                if executable.is_file() {
+                    return executable;
+                }
+            }
+        }
+    }
+    bin.join(format!("oxide_ime_maintenance_{release}.exe"))
+}
+
+fn registered_release<'a>(dll: &'a Path, bin: &Path) -> Option<&'a str> {
+    if !dll
+        .parent()?
+        .as_os_str()
+        .eq_ignore_ascii_case(bin.as_os_str())
+    {
+        return None;
+    }
+    let version = dll
+        .file_name()?
+        .to_str()?
+        .strip_prefix("oxide_ime_")?
+        .strip_suffix(".dll")?;
+    valid_release(version).then_some(version)
 }
 
 const DATA_KEY: &str = r"Software\OxideIME";
@@ -107,13 +140,6 @@ const PROGRAM_FILES_X64: Guid = Guid::new(
     0x444b,
     [0x89, 0x57, 0xa3, 0x77, 0x3f, 0x02, 0x20, 0x0e],
 );
-const PROGRAM_DATA: Guid = Guid::new(
-    0x62ab5d82,
-    0xfdc1,
-    0x4dc3,
-    [0xa9, 0xdd, 0x07, 0x0d, 0x1d, 0x49, 0x5d, 0x97],
-);
-
 #[link(name = "shell32")]
 extern "system" {
     fn SHGetKnownFolderPath(
@@ -137,8 +163,21 @@ pub(crate) fn install_root() -> Result<PathBuf, String> {
     known_folder(&PROGRAM_FILES_X64).map(|folder| folder.join("OxideIME"))
 }
 
-pub(crate) fn program_data() -> Result<PathBuf, String> {
-    known_folder(&PROGRAM_DATA)
+pub(crate) fn installation_in_progress() -> Result<bool, String> {
+    // 安裝和解除安裝持有同一個跨工作階段的 Windows 物件。
+    let name = wide(r"Global\OxideIme.Installing");
+    let raw = unsafe { OpenMutexW(SYNCHRONIZE, 0, name.as_ptr()) };
+    if !raw.is_null() {
+        let _handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error().map(|code| code as u32) {
+        Some(ERROR_FILE_NOT_FOUND) => Ok(false),
+        // 以其他管理員帳戶安裝時，標準使用者可能無權開啟這個物件。
+        Some(ERROR_ACCESS_DENIED) => Ok(true),
+        _ => Err(format!("無法確認安裝狀態（{error}）")),
+    }
 }
 
 fn known_folder(folder: &Guid) -> Result<PathBuf, String> {
@@ -162,7 +201,7 @@ pub(crate) fn user_data(root: &Path) -> Result<PathBuf, String> {
     if let Some(directory) = configured_data_directory() {
         return Ok(directory);
     }
-    Ok(user_root()?.join("data"))
+    user_root()
 }
 
 fn configured_data_directory() -> Option<PathBuf> {
@@ -370,6 +409,23 @@ pub(crate) fn rename_stable_identity(file: &fs::File) -> Option<(u64, [u8; 16])>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registered_release_only_selects_the_protected_runtime() {
+        let bin = Path::new(r"C:\Program Files\OxideIME\bin");
+        assert_eq!(
+            registered_release(&bin.join("oxide_ime_v1.1.dll"), bin),
+            Some("v1.1")
+        );
+        assert_eq!(
+            registered_release(&bin.join("oxide_ime_v1.1_x86.dll"), bin),
+            None
+        );
+        assert_eq!(
+            registered_release(Path::new(r"C:\Temp\oxide_ime_v1.1.dll"), bin),
+            None
+        );
+    }
 
     #[test]
     fn staged_writes_do_not_share_temp_files_or_leave_failed_payloads() {

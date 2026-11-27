@@ -14,8 +14,8 @@ use super::pipe::{
     project_id, read_all, request_stop, stopped, write_all, Raw,
 };
 use super::protocol::{
-    add_text, read_u32, Operation, Status, EXTENDED_MODES, LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY,
-    MAX_COUNT, MAX_PREFIX, RAW_STROKE_KEYS, STROKE_PAGE_SIZE,
+    add_text, read_u32, Operation, Status, EXTENDED_MODES, HOMOPHONE_NO_FUZZY, LOOKUP_MODE_SHIFT,
+    MAGIC, MAX_BODY, MAX_COUNT, MAX_PREFIX, MODERN_MODES, RAW_STROKE_KEYS, STROKE_PAGE_SIZE,
 };
 use crate::diagnostics::{self, Level, WarningLimit};
 use crate::dictionary::{Dictionary, DictionaryMatch, DictionaryStore, InputMode};
@@ -154,8 +154,8 @@ impl BrokerState {
             converter.as_deref(),
             &dictionaries.ranking,
         );
-        if operation != Operation::Lookup {
-            // RI01 的舊操作只回傳詞條；新版客戶端在宿主內產生命令結果。
+        if !matches!(operation, Operation::Lookup | Operation::ClassifiedLookup) {
+            // 舊操作只回傳詞條。宿主需要命令標記才能在自己的程序內產生結果。
             matches.retain(|item| dictionary.command(*item).is_none());
         }
         let count = matches.len();
@@ -175,6 +175,14 @@ impl BrokerState {
         body.extend_from_slice(&0u64.to_le_bytes());
         if paged {
             body.extend_from_slice(&(count as u32).to_le_bytes());
+        }
+        if operation == Operation::ClassifiedLookup {
+            body.extend(
+                snapshot
+                    .matches
+                    .iter()
+                    .map(|&item| u8::from(snapshot.dictionary.is_ordinary_complete(item))),
+            );
         }
         let page_end = if paged {
             count.min(STROKE_PAGE_SIZE)
@@ -344,16 +352,16 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
     );
     let mut body = Vec::new();
     let count = match operation {
-        LegacyLookup | Lookup => {
+        LegacyLookup | Lookup | ClassifiedLookup => {
             let raw_stroke_keys = flags & RAW_STROKE_KEYS != 0;
             let mode = InputMode::from_id((flags & !RAW_STROKE_KEYS) >> LOOKUP_MODE_SHIFT)
                 .filter(|mode| {
                     if raw_stroke_keys {
-                        operation == Lookup
+                        operation != LegacyLookup
                             && *mode == InputMode::Stroke
                             && mode.accepts_lookup(&payload)
                     } else {
-                        (operation == Lookup || *mode == InputMode::Cangjie)
+                        (operation != LegacyLookup || *mode == InputMode::Cangjie)
                             && mode.accepts_code(&payload)
                     }
                 })
@@ -458,34 +466,46 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
             1
         }
         Modes if length == 0 => {
-            let extended = flags & EXTENDED_MODES != 0;
             let value = state
                 .modes
                 .lock()
                 .unwrap_or_else(|err| err.into_inner())
-                .apply(ModeAction::try_from(flags & !EXTENDED_MODES)?)?;
-            // 舊版 DLL 仍在宿主中時，只向它回傳原有的五個位元。
-            body.push((value.bits() as u8) & if extended { 0x7f } else { 0x1f });
+                .apply(ModeAction::try_from(
+                    flags & !(EXTENDED_MODES | MODERN_MODES),
+                )?)?;
+            body.push(if flags & MODERN_MODES != 0 {
+                value.bits() as u8
+            } else {
+                value.legacy_bits(flags & EXTENDED_MODES != 0)
+            });
             0
         }
         Jyutping | Homophones if length > 0 => {
             let input = std::str::from_utf8(&payload).map_err(|_| "字音查詢編碼無效")?;
-            let exact_lookup = operation == Jyutping;
-            if exact_lookup && (flags > 1 || !input.bytes().all(|ch| ch.is_ascii_lowercase())) {
+            let jyutping = operation == Jyutping;
+            if jyutping && (flags > 1 || !input.bytes().all(|ch| ch.is_ascii_lowercase())) {
                 return Err("拼音查詢無效".into());
             }
-            if !exact_lookup && input.chars().count() > 20 {
+            if !jyutping && input.chars().count() > 20 {
                 0
             } else {
-                let fuzzy = state
-                    .dictionary
-                    .lock()
-                    .unwrap_or_else(|err| err.into_inner())
-                    .fuzzy();
-                let entries = if exact_lookup {
-                    crate::homophone::reverse(&fuzzy, input, flags != 0)
+                let (fuzzy, ranking) = {
+                    let mut dictionary = state
+                        .dictionary
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner());
+                    (dictionary.fuzzy(), dictionary.ranking())
+                };
+                let entries = if jyutping {
+                    crate::homophone::reverse(&fuzzy, input, flags == 0, &ranking)
                 } else {
-                    crate::homophone::lookup(&fuzzy, input, flags as usize)
+                    crate::homophone::lookup(
+                        &fuzzy,
+                        input,
+                        (flags & !HOMOPHONE_NO_FUZZY) as usize,
+                        flags & HOMOPHONE_NO_FUZZY == 0,
+                        &ranking,
+                    )
                 };
                 let count = entries.len() * 2;
                 for (text, comment) in entries {
@@ -527,6 +547,9 @@ pub(crate) fn set_test_permission(sid: &str, enabled: bool) -> Result<(), String
 
 pub(crate) fn serve(replace: bool) -> Result<(), String> {
     let root = project_files::executable_root()?;
+    if project_files::installed(&root) && project_files::installation_in_progress()? {
+        return Err("Oxide IME 安裝期間暫停字庫服務".into());
+    }
     super::identity::allow_process_query()?;
     let name = pipe_name(&root)?;
     let security = make_security()?;

@@ -11,7 +11,6 @@ use super::ffi::{
 };
 use crate::diagnostics::{self, Level};
 use crate::engine::Edit;
-use crate::maintenance::caret::Correction;
 
 const MAX_ORIGINAL_UTF16: usize = 8 * 1024 * 1024;
 const MAX_DIAGNOSTIC_UTF16: usize = 32 * 1024;
@@ -22,6 +21,7 @@ struct ActiveComposition {
     context: ComPtr,
     text: CompositionText,
     display_applied: bool,
+    keep_preedit: bool,
 }
 
 #[derive(Clone)]
@@ -53,7 +53,6 @@ pub(crate) struct CompositionState {
     cancelling: Vec<ActiveComposition>,
     multiline: Option<Rc<MultilineSelection>>,
     inserted: Option<ComPtr>,
-    correction: Option<Correction>,
     display_atom: u32,
 }
 
@@ -64,7 +63,6 @@ impl CompositionState {
             cancelling: Vec::new(),
             multiline: None,
             inserted: None,
-            correction: None,
             display_atom: 0,
         }
     }
@@ -89,10 +87,9 @@ impl CompositionState {
         self.multiline.is_some()
     }
 
-    pub(crate) fn finish_multiline(&mut self) -> Option<Correction> {
+    pub(crate) fn finish_multiline(&mut self) {
         self.multiline.take();
         self.inserted.take();
-        self.correction.take()
     }
 
     fn object(&self) -> Raw {
@@ -101,8 +98,9 @@ impl CompositionState {
             .map_or(ptr::null_mut(), |active| active.object.as_raw())
     }
 
-    pub(super) unsafe fn begin_cancel(&mut self) -> Option<Cancellation> {
-        let active = self.active.take()?;
+    pub(super) unsafe fn begin_cancel(&mut self, keep_preedit: bool) -> Option<Cancellation> {
+        let mut active = self.active.take()?;
+        active.keep_preedit = keep_preedit;
         let target = Cancellation {
             context: ComPtr::retain(active.context.as_raw()),
             object: ComPtr::retain(active.object.as_raw()),
@@ -209,44 +207,6 @@ unsafe fn read_range_within(
         text.extend_from_slice(&buffer[..count as usize]);
     }
     Ok(Some(text))
-}
-
-unsafe fn following_text(context: Raw, cookie: u32) -> Option<String> {
-    let selection = selection_range(context, cookie).ok()?;
-    let tail = caret_at_end(selection.as_raw(), cookie)?;
-    let raw = tail.as_raw();
-    let vtbl = ffi::vtable::<RangeVtbl>(raw);
-    let mut movement = 0;
-    if (vtbl.shift_end)(raw, cookie, 16, &mut movement, ptr::null_mut()) < 0 {
-        return None;
-    }
-    let mut buffer = [0; 16];
-    let mut count = 0;
-    let hr = (vtbl.get_text)(
-        raw,
-        cookie,
-        0,
-        buffer.as_mut_ptr(),
-        buffer.len() as u32,
-        &mut count,
-    );
-    if hr < 0 || count > buffer.len() as u32 {
-        return None;
-    }
-    let mut text = &buffer[..count as usize];
-    if text
-        .last()
-        .is_some_and(|unit| (0xD800..=0xDBFF).contains(unit))
-    {
-        text = &text[..text.len() - 1];
-    }
-    Some(
-        String::from_utf16(text)
-            .ok()?
-            .split(['\r', '\n'])
-            .next()?
-            .to_owned(),
-    )
 }
 
 fn write_details(text: &[u16]) -> [(&'static str, i64); 5] {
@@ -591,6 +551,7 @@ unsafe fn start(
             writing: None,
         },
         display_applied: false,
+        keep_preedit: false,
     });
     Ok(())
 }
@@ -629,6 +590,10 @@ pub(super) unsafe fn cancel_external(
     }
     let context = active.context.as_raw();
     let text = active.text.clone();
+    if active.keep_preedit {
+        finish_cancelled(state, object, cookie);
+        return Ok(None);
+    }
     let owns = || {
         (*state)
             .cancelling
@@ -888,14 +853,6 @@ pub(crate) unsafe fn apply(
             } else {
                 0
             };
-            let correction = if flags == ffi::TF_IAS_NO_DEFAULT_COMPOSITION {
-                Correction::prepare(text).and_then(|mut correction| {
-                    correction.following(following_text(context, cookie)?);
-                    Some(correction)
-                })
-            } else {
-                None
-            };
             let result = insert_at_selection(
                 context,
                 cookie,
@@ -921,7 +878,6 @@ pub(crate) unsafe fn apply(
             if flags == ffi::TF_IAS_NO_DEFAULT_COMPOSITION && !(*state).is_active() && is_current()
             {
                 (*state).inserted = inserted;
-                (*state).correction = correction;
             }
             Ok(None)
         }
@@ -1029,18 +985,21 @@ pub(crate) unsafe fn terminated(
     state: *mut CompositionState,
     composition: Raw,
     cookie: u32,
+    keep_preedit: bool,
 ) -> bool {
     if composition.is_null() || (*state).object() != composition {
         if let Some(active) = (*state).take_cancel(composition) {
-            let result = restore_cancelled(
-                active.context.as_raw(),
-                active.object.as_raw(),
-                cookie,
-                &active.text,
-                || true,
-            );
-            if let Err(hr) = result {
-                diagnostics::result("edit", "host_terminated_cancelled_composition", hr);
+            if !active.keep_preedit {
+                let result = restore_cancelled(
+                    active.context.as_raw(),
+                    active.object.as_raw(),
+                    cookie,
+                    &active.text,
+                    || true,
+                );
+                if let Err(hr) = result {
+                    diagnostics::result("edit", "host_terminated_cancelled_composition", hr);
+                }
             }
             clear_cancelled_attribute(&active, cookie);
         }
@@ -1050,7 +1009,7 @@ pub(crate) unsafe fn terminated(
         return false;
     };
     if let Ok(range) = composition_range(active.object.as_raw()) {
-        let hr = if matches!(active.text.writing, Some(CompositionWrite::Finish)) {
+        let hr = if keep_preedit || matches!(active.text.writing, Some(CompositionWrite::Finish)) {
             ffi::S_OK
         } else {
             set_range_text(range.as_raw(), cookie, &active.text.original)

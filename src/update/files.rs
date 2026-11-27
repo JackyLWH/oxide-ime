@@ -1,7 +1,6 @@
 //! 防止更新覆蓋使用者的詞庫。每組驗證、發佈、提交基準或還原。
 mod publication;
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -12,9 +11,10 @@ use std::ptr;
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
 
-use crate::public_data::{
-    BUILD_TEMPLATES, CANGJIE, CUSTOM_TEMPLATE, MAX_BYTES, STROKE_TEMPLATE, TEMPLATES,
-};
+use crate::maintenance::data as dictionary_reset;
+#[cfg(test)]
+use crate::public_data::TEMPLATES;
+use crate::public_data::{BUILD_TEMPLATES, CANGJIE, MAX_BYTES, TEMPLATE_NAMES};
 use crate::tsf::ffi::Raw;
 use crate::win32::wide;
 
@@ -97,12 +97,40 @@ impl Baseline {
     }
 
     fn write(&self, data: &Path) -> Result<(), String> {
+        write_atomic(&data.join(MARKER), &self.bytes()?)
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
         let mut bytes = serde_json::to_vec_pretty(self).map_err(message)?;
         bytes.push(b'\n');
-        write_atomic(&data.join(MARKER), &bytes)
+        Ok(bytes)
     }
 }
 
+pub(crate) fn initial_baseline_bytes(dictionaries: &Path) -> Result<Vec<u8>, String> {
+    let mut baseline = Baseline {
+        format: 1,
+        sha256: BTreeMap::new(),
+    };
+    for name in TEMPLATE_NAMES.iter().copied().chain(BUILD_TEMPLATES) {
+        let bytes = read_table(&dictionaries.join(name))
+            .map_err(|error| format!("無法讀取字庫範本 {name}（{error}）"))?;
+        baseline.sha256.insert(name.to_owned(), digest(&bytes)?);
+    }
+    baseline.bytes()
+}
+
+pub(super) fn with_dictionary_writer<T>(
+    data: &Path,
+    operation: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let setting = data.join("setting");
+    let _writer = writer(&setting).map_err(message)?;
+    recover_locked(data, &setting)?;
+    operation()
+}
+
+#[cfg(test)]
 fn initial_baseline() -> Result<Baseline, String> {
     Ok(Baseline {
         format: 1,
@@ -111,76 +139,6 @@ fn initial_baseline() -> Result<Baseline, String> {
             .map(|(name, bytes)| Ok(((*name).to_owned(), digest(bytes)?)))
             .collect::<Result<_, String>>()?,
     })
-}
-
-pub(crate) fn register_initial_sources(
-    data: &Path,
-    templates: Option<&Path>,
-    fresh: bool,
-    seed: impl Fn(&Path, &[u8]) -> Result<(), String>,
-) -> Result<Vec<String>, String> {
-    let mut baseline = if fresh {
-        initial_baseline()?
-    } else {
-        Baseline::read(data)?
-    };
-    let added = [CUSTOM_TEMPLATE, STROKE_TEMPLATE];
-    if !fresh
-        && added
-            .iter()
-            .all(|(name, _)| baseline.sha256.contains_key(*name))
-        && (templates.is_none()
-            || BUILD_TEMPLATES
-                .iter()
-                .all(|name| baseline.sha256.contains_key(*name)))
-    {
-        // 即使所有來源已登記，登入也要處理上次更新中斷的紀錄。
-        if recover(data, &data.join("setting")).is_err() {
-            crate::diagnostics::event(
-                crate::diagnostics::Level::Warning,
-                "update",
-                "startup_recovery_failed",
-                &[],
-            );
-        }
-        return Ok(Vec::new());
-    }
-    let _writer = if fresh {
-        None
-    } else {
-        let setting = data.join("setting");
-        fs::create_dir_all(&setting).map_err(message)?;
-        let guard = writer(&setting).map_err(message)?;
-        recover_locked(data, &setting)?;
-        // 取得寫入鎖後重新讀取，保留其他程序剛提交的雜湊。
-        baseline = Baseline::read(data)?;
-        Some(guard)
-    };
-    let mut sources: Vec<_> = added
-        .into_iter()
-        .filter(|(name, _)| !baseline.sha256.contains_key(*name))
-        .map(|(name, bytes)| (name, Cow::Borrowed(bytes)))
-        .collect();
-    if let Some(templates) = templates {
-        for name in BUILD_TEMPLATES {
-            if !baseline.sha256.contains_key(name) {
-                let bytes = read_table(&templates.join(name))
-                    .map_err(|error| format!("無法讀取重建範本 {name}：{error}"))?;
-                sources.push((name, Cow::Owned(bytes)));
-            }
-        }
-    }
-    let mut notices = Vec::new();
-    for (name, bytes) in sources {
-        let target = data.join("dictionaries").join(name);
-        seed(&target, &bytes)?;
-        if !read_table(&target).is_ok_and(|existing| existing == bytes.as_ref()) {
-            notices.push(name.to_owned());
-        }
-        baseline.sha256.insert(name.to_owned(), digest(&bytes)?);
-    }
-    baseline.write(data)?;
-    Ok(notices)
 }
 
 fn read_table(path: &Path) -> io::Result<Vec<u8>> {
@@ -193,16 +151,16 @@ pub(crate) fn write_atomic(destination: &Path, contents: &[u8]) -> Result<(), St
 }
 
 pub(crate) fn publication_reader(dictionaries: &Path) -> Result<Option<File>, String> {
-    let setting = dictionaries
-        .parent()
-        .ok_or("無法定位設定目錄")?
-        .join("setting");
+    let data = dictionaries.parent().ok_or("無法定位資料目錄")?;
+    let setting = data.join("setting");
     let guard = match File::open(setting.join(TRANSACTION_LOCK)) {
         Ok(guard) => Some(guard),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(message(error)),
     };
-    if setting.join(PENDING).try_exists().map_err(message)? {
+    if setting.join(PENDING).try_exists().map_err(message)?
+        || dictionary_reset::reset_pending(data)?
+    {
         return Err("字庫更新尚未完成".into());
     }
     Ok(guard)
@@ -219,7 +177,9 @@ fn writer(setting: &Path) -> io::Result<File> {
 }
 
 pub(super) fn recover(data: &Path, setting: &Path) -> Result<bool, String> {
-    if !setting.join(PENDING).try_exists().map_err(message)? {
+    if !setting.join(PENDING).try_exists().map_err(message)?
+        && !dictionary_reset::reset_pending(data)?
+    {
         return Ok(true);
     }
     let _writer = match writer(setting) {
@@ -234,10 +194,11 @@ pub(super) fn recover(data: &Path, setting: &Path) -> Result<bool, String> {
 }
 
 fn recover_locked(data: &Path, setting: &Path) -> Result<(), String> {
+    dictionary_reset::recover_reset_locked(data)?;
     let dictionaries = data.join("dictionaries");
     let marker = setting.join(PENDING);
     let Some(pending) = Publication::read(&dictionaries, &marker, |name| {
-        TEMPLATES.iter().any(|(allowed, _)| *allowed == name)
+        TEMPLATE_NAMES.contains(&name)
     })?
     else {
         return Ok(());
@@ -289,6 +250,32 @@ pub(super) fn read_build_inputs<const N: usize>(
     }
     if rejected.is_empty() {
         Ok(inputs)
+    } else {
+        Err(Failure::Changed(rejected))
+    }
+}
+
+pub(super) fn check_sources(data: &Path, names: &[&str]) -> Result<(), Failure> {
+    let baseline = Baseline::read(data)?;
+    let dictionaries = data.join("dictionaries");
+    let mut rejected = Vec::new();
+    for &name in names {
+        match read_table(&dictionaries.join(name)) {
+            Ok(bytes) if baseline.sha256.get(name) == Some(&digest(&bytes)?) => (),
+            Ok(_) => rejected.push(name.to_owned()),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+                ) =>
+            {
+                rejected.push(name.to_owned());
+            }
+            Err(error) => return Err(format!("無法核對 {name}（{error}）").into()),
+        }
+    }
+    if rejected.is_empty() {
+        Ok(())
     } else {
         Err(Failure::Changed(rejected))
     }
@@ -499,7 +486,7 @@ mod tests {
         fs::write(setting.join("update-interval.txt"), "0\r\n").unwrap();
         interrupt_legacy_update(&setting, &path);
         assert!(publication_reader(path.parent().unwrap()).is_err());
-        register_initial_sources(&data, None, false, |_, _| panic!("已完成初始化")).unwrap();
+        crate::update::recover_pending(&data, &setting).unwrap();
         assert!(publication_reader(path.parent().unwrap()).is_ok());
         assert_eq!(fs::read(path).unwrap(), b"original");
         crate::tests::remove_fixture(&data);
@@ -511,7 +498,7 @@ mod tests {
         let lock = writer(&setting).unwrap();
         interrupt_legacy_update(&setting, &path);
         assert!(!recover(&data, &setting).unwrap());
-        register_initial_sources(&data, None, false, |_, _| panic!("已完成初始化")).unwrap();
+        crate::update::recover_pending(&data, &setting).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"update");
         drop(lock);
         assert!(recover(&data, &setting).unwrap());

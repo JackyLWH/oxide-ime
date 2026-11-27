@@ -8,7 +8,9 @@ pub(super) const MAX_COUNT: usize = 250_000;
 pub(super) const STROKE_PAGE_SIZE: usize = 9;
 pub(super) const LOOKUP_MODE_SHIFT: u8 = 2;
 pub(super) const RAW_STROKE_KEYS: u8 = 0x10;
+pub(super) const MODERN_MODES: u8 = 0x40;
 pub(super) const EXTENDED_MODES: u8 = 0x80;
+pub(super) const HOMOPHONE_NO_FUZZY: u8 = 0x80;
 pub(super) const TIMEOUT: Duration = Duration::from_millis(750);
 pub(super) const MAGIC: &[u8; 4] = b"RI01";
 
@@ -49,6 +51,7 @@ pub(super) enum Operation {
     Modes = 10,
     StrokePageLookup = 11,
     StrokePage = 12,
+    ClassifiedLookup = 13,
 }
 
 impl TryFrom<u8> for Operation {
@@ -68,6 +71,7 @@ impl TryFrom<u8> for Operation {
             10 => Self::Modes,
             11 => Self::StrokePageLookup,
             12 => Self::StrokePage,
+            13 => Self::ClassifiedLookup,
             _ => return Err("查字要求無效".into()),
         };
         Ok(operation)

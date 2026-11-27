@@ -1,6 +1,6 @@
 //! 模糊音設定、規則展開與反查索引。
 use std::borrow::Cow;
-use std::collections::{hash_map::Entry, HashMap, HashSet};
+use std::collections::{hash_map::Entry, BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use fancy_regex::{Regex, RegexBuilder};
@@ -16,7 +16,7 @@ struct Rule {
 pub(crate) struct Fuzzy {
     rules: Vec<Rule>,
     syllables: HashMap<Arc<str>, Vec<String>>,
-    pub(super) aliases: HashMap<String, Vec<Arc<Reading>>>,
+    pub(super) aliases: BTreeMap<String, Vec<Arc<Reading>>>,
     pub(super) data: Arc<Data>,
 }
 
@@ -48,7 +48,7 @@ impl Fuzzy {
     }
 
     pub(crate) fn standard_for(data: Arc<Data>) -> Arc<Self> {
-        Arc::new(Self::from_rules(data, true, &DEFAULT_RULES).expect("內建模糊音規則無效"))
+        Arc::new(Self::from_rules(data, &DEFAULT_RULES).expect("內建模糊音規則無效"))
     }
 
     pub(crate) fn uses(&self, data: &Arc<Data>) -> bool {
@@ -64,9 +64,6 @@ impl Fuzzy {
         let [doc] = docs.as_slice() else {
             return Err("需要一份模糊音設定".into());
         };
-        let enabled = doc["enabled"]
-            .as_bool()
-            .ok_or("enabled 需要 true 或 false")?;
         let definitions = doc["rules"].as_vec().ok_or("rules 需要規則清單")?;
         if definitions.len() > MAX_RULES {
             return Err("模糊音規則太多".into());
@@ -75,10 +72,10 @@ impl Fuzzy {
             .iter()
             .map(|definition| definition.as_str().ok_or("模糊音規則需要字串"))
             .collect::<Result<Vec<_>, _>>()?;
-        Self::from_rules(data, enabled, &rules)
+        Self::from_rules(data, &rules)
     }
 
-    fn from_rules(data: Arc<Data>, enabled: bool, definitions: &[&str]) -> Result<Self, String> {
+    fn from_rules(data: Arc<Data>, definitions: &[&str]) -> Result<Self, String> {
         let mut rules = Vec::with_capacity(definitions.len());
         for value in definitions {
             let mut fields = value.split('/');
@@ -103,11 +100,8 @@ impl Fuzzy {
                 _ => return Err(format!("無效模糊音規則：{value}")),
             }
         }
-        if !enabled {
-            rules.clear();
-        }
         let mut syllables = HashMap::new();
-        let mut aliases: HashMap<_, Vec<_>> = HashMap::new();
+        let mut aliases = BTreeMap::<_, Vec<_>>::new();
         // 反查與同音搜尋共用每個標準讀音的展開結果。
         for entry in &data.canonical {
             let reading = &entry.reading;

@@ -2,12 +2,13 @@
 use super::{Edit, Key, Outcome, Session};
 use crate::dictionary::InputMode;
 
-pub(super) const SWITCHES: [Switch; 6] = [
-    Switch::LimitChars,
+pub(super) const SWITCHES: [Switch; 7] = [
     Switch::Simplification,
-    Switch::StartupMode,
+    Switch::LimitChars,
     Switch::FullShape,
     Switch::AsciiPunct,
+    Switch::Fuzzy,
+    Switch::StartupMode,
     Switch::InputMode,
 ];
 
@@ -18,6 +19,7 @@ pub(crate) enum Switch {
     StartupMode,
     FullShape,
     AsciiPunct,
+    Fuzzy,
     InputMode,
 }
 
@@ -27,6 +29,7 @@ impl InputMode {
             Self::Cangjie => "倉頡",
             Self::Quick => "速成",
             Self::Stroke => "筆劃",
+            Self::Jyutping => "粵拼",
         }
     }
 
@@ -35,6 +38,7 @@ impl InputMode {
             Self::Cangjie => "倉頡模式",
             Self::Quick => "速成模式",
             Self::Stroke => "筆劃模式",
+            Self::Jyutping => "粵拼模式",
         }
     }
 }
@@ -73,16 +77,10 @@ impl Session {
                 },
             ),
             Switch::Simplification => ("繁簡", if self.simplification { "簡" } else { "繁" }),
-            Switch::StartupMode => (
-                "預設輸入模式",
-                if self.startup_ascii {
-                    "英文"
-                } else {
-                    "中文"
-                },
-            ),
-            Switch::FullShape => ("字形", if self.full_shape { "全角" } else { "半角" }),
-            Switch::AsciiPunct => ("標點", if self.ascii_punct { "．，" } else { "。，" }),
+            Switch::StartupMode => ("預設模式", if self.startup_ascii { "英" } else { "中" }),
+            Switch::FullShape => ("字形", if self.full_shape { "全形" } else { "半形" }),
+            Switch::AsciiPunct => ("標點", if self.ascii_punct { ".," } else { "。，" }),
+            Switch::Fuzzy => ("模糊音", if self.fuzzy_enabled { "開" } else { "關" }),
             Switch::InputMode => ("輸入方案", self.input_mode.label()),
         }
     }
@@ -118,16 +116,23 @@ impl Session {
             Switch::StartupMode => self.startup_ascii = !self.startup_ascii,
             Switch::FullShape => self.full_shape = !self.full_shape,
             Switch::AsciiPunct => self.ascii_punct = !self.ascii_punct,
+            Switch::Fuzzy => self.fuzzy_enabled = !self.fuzzy_enabled,
             Switch::InputMode => {
                 self.input_mode = match self.input_mode {
                     InputMode::Cangjie => InputMode::Quick,
                     InputMode::Quick => InputMode::Stroke,
-                    InputMode::Stroke => InputMode::Cangjie,
+                    InputMode::Stroke => InputMode::Jyutping,
+                    InputMode::Jyutping => InputMode::Cangjie,
                 };
                 return self.cancel_composition();
             }
         }
-        if self.is_composing() && matches!(option, Switch::LimitChars | Switch::Simplification) {
+        if self.is_composing()
+            && matches!(
+                option,
+                Switch::LimitChars | Switch::Simplification | Switch::Fuzzy
+            )
+        {
             self.refresh();
             Outcome::handled(Edit::Preedit(self.preedit()))
         } else {

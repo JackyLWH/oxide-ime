@@ -5,9 +5,11 @@ use std::path::Path;
 
 pub(crate) const POLICY: &str = "update-policy.txt";
 pub(crate) const INTERVAL: &str = "update-interval.txt";
-pub(crate) const GROUPS: [&str; 5] = ["opencc", "s2t", "jyutping", "ranking", "cangjie"];
+pub(crate) const GROUPS: [&str; 6] = ["cangjie", "stroke", "jyutping", "opencc", "s2t", "ranking"];
+pub(crate) const LABELS: [&str; GROUPS.len()] =
+    ["倉頡", "筆劃", "粵拼", "繁轉簡", "簡轉繁", "常用字及字頻"];
 pub(crate) const PERIODS: [u64; 5] = [7, 1, 14, 30, 0];
-pub(crate) const DEFAULT_PERIOD: u64 = PERIODS[0];
+pub(crate) const DEFAULT_PERIOD: u64 = 30;
 
 pub(crate) struct Policy {
     pub(crate) selected: [bool; GROUPS.len()],
@@ -17,7 +19,7 @@ pub(crate) struct Policy {
 impl Policy {
     pub(crate) fn default_for(installed: bool) -> Self {
         Self {
-            selected: [true, true, true, true, installed],
+            selected: [installed, true, true, true, true, true],
             valid: true,
         }
     }

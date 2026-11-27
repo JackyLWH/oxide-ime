@@ -18,10 +18,10 @@ pub(crate) struct Dictionaries {
 
 impl Dictionaries {
     pub(crate) fn table(&self, mode: InputMode) -> Option<&Arc<Dictionary>> {
-        if mode == InputMode::Stroke {
-            self.stroke.as_ref()
-        } else {
-            Some(&self.cangjie)
+        match mode {
+            InputMode::Cangjie | InputMode::Quick => Some(&self.cangjie),
+            InputMode::Stroke => self.stroke.as_ref(),
+            InputMode::Jyutping => None,
         }
     }
 }
@@ -92,20 +92,22 @@ impl DictionaryStore {
         } else {
             None
         };
-        let ranking = self
-            .ranking
+        Ok(Dictionaries {
+            cangjie,
+            stroke,
+            ranking: self.ranking(),
+        })
+    }
+
+    pub(crate) fn ranking(&mut self) -> Arc<Ranking> {
+        self.ranking
             .get(
                 &self.directory,
                 [public_data::RANKING],
                 "ranking",
                 |[source]| Ranking::parse(source),
             )
-            .unwrap_or_else(Ranking::standard);
-        Ok(Dictionaries {
-            cangjie,
-            stroke,
-            ranking,
-        })
+            .unwrap_or_else(Ranking::standard)
     }
 
     fn stamps(base: &Path, custom: &Path) -> Result<Tables, String> {
@@ -290,7 +292,7 @@ mod tests {
         let mut session = Session::new(second.clone());
         session.handle(Key::ToggleMode);
         session.handle(Key::Letter('a'));
-        assert_eq!(session.candidates()[1].text, "第二版");
+        assert_eq!(session.candidates()[0].text, "第二版");
         std::fs::write(&custom, "---\n...\n格式無效\n").unwrap();
         assert!(Arc::ptr_eq(&second, &store.refresh().unwrap()));
         std::fs::write(&custom, "---\n...\n已修復的詞條\ta\n").unwrap();

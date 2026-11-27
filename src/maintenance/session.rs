@@ -9,10 +9,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::{
     broker, broker_command, data, initialise, log_session, profile as registration, project_files,
-    require_normal_user, setup, spawn_self, windows,
+    require_normal_user, spawn_self, windows,
 };
 use crate::update::{self, settings};
-use crate::win32::hidden_command;
 
 const SETTINGS_POLL: Duration = Duration::from_secs(2);
 const UPDATE_POLL: Duration = Duration::from_secs(60);
@@ -24,16 +23,14 @@ struct BrokerWatch {
     child: Option<(Child, Instant)>,
     retry_at: Instant,
     delay: Duration,
-    replace: bool,
 }
 
 impl BrokerWatch {
-    fn new(now: Instant, replace: bool) -> Self {
+    fn new(now: Instant) -> Self {
         Self {
             child: None,
             retry_at: now,
             delay: SETTINGS_POLL,
-            replace,
         }
     }
 
@@ -58,7 +55,7 @@ impl BrokerWatch {
             );
             self.child = None;
         }
-        if !self.replace && broker::check(None).is_ok() {
+        if broker::check(None).is_ok() {
             // 手動重啟可能已交由另一個 Broker 接手。
             self.retry_at = now;
             self.delay = SETTINGS_POLL;
@@ -70,18 +67,13 @@ impl BrokerWatch {
         let Ok(Some(_lock)) = windows::Lock::acquire("Restart") else {
             return;
         };
-        if !self.replace && broker::check(None).is_ok() {
+        if broker::check(None).is_ok() {
             return;
         }
         self.retry_at = now + self.delay;
         self.delay = (self.delay * 2).min(BROKER_MAX_DELAY);
-        let mut command = broker_command(root);
-        if self.replace {
-            command.arg("--restart-broker");
-        }
-        match command.spawn() {
+        match broker_command(root).spawn() {
             Ok(child) => {
-                self.replace = false;
                 self.child = Some((child, now));
                 log_session("broker_start_requested", true);
             }
@@ -90,31 +82,27 @@ impl BrokerWatch {
     }
 }
 
-pub(super) fn run(root: &Path, after_upgrade: bool) -> Result<(), String> {
+pub(super) fn run(root: &Path) -> Result<(), String> {
     require_normal_user()?;
-    let timeout = if after_upgrade { 10_000 } else { 0 };
-    let Some(_lock) = windows::Lock::acquire_for("Session", timeout)? else {
+    if project_files::installation_in_progress()? {
+        return Ok(());
+    }
+    let Some(_lock) = windows::Lock::acquire("Session")? else {
         return Ok(());
     };
-    let initialise_sources = || {
-        let sources = setup::templates()?;
-        initialise(
-            root,
-            data::DEFAULT_POLICY,
-            false,
-            sources.as_ref().map(|source| source.path.as_path()),
-            false,
-        )
-    };
-    let mut retry_sources = initialise_sources().is_err();
-    if retry_sources {
-        log_session("setup_sources_deferred", false);
-        initialise(root, data::DEFAULT_POLICY, false, None, false)?;
+    let user_data = project_files::user_data(root)?;
+    let initialise_sources = || initialise(root, data::DEFAULT_POLICY, None, false);
+    let mut retry_sources = false;
+    if let Err(error) = initialise_sources() {
+        log_session("setup_data_deferred", false);
+        if !user_data.join(".initialized").is_file() {
+            return Err(error);
+        }
+        retry_sources = true;
     }
     let mut next_initialise = Instant::now() + UPDATE_POLL;
-    let user_data = project_files::user_data(root)?;
     let directory = user_data.join("setting");
-    let mut broker_watch = BrokerWatch::new(Instant::now(), after_upgrade);
+    let mut broker_watch = BrokerWatch::new(Instant::now());
     log_session("session_started", true);
     let mut programs = programs::Watch::new();
     let mut next_settings = Instant::now();
@@ -123,16 +111,11 @@ pub(super) fn run(root: &Path, after_upgrade: bool) -> Result<(), String> {
     let mut updater: Option<Child> = None;
     loop {
         let now = Instant::now();
+        if project_files::installation_in_progress()? {
+            thread::sleep(SETTINGS_POLL);
+            continue;
+        }
         if now >= next_settings {
-            if let Ok(Some(successor)) = super::registration::successor(root) {
-                let started = hidden_command(successor)
-                    .arg("--session-after-upgrade")
-                    .spawn();
-                log_session("session_upgrade_requested", started.is_ok());
-                if started.is_ok() {
-                    return Ok(());
-                }
-            }
             if retry_sources && now >= next_initialise {
                 retry_sources = initialise_sources().is_err();
                 log_session("setup_sources_retried", !retry_sources);
@@ -220,33 +203,16 @@ fn update_due(directory: &Path, now: SystemTime) -> bool {
 
 pub(super) fn restart(root: &Path, still_requested: impl Fn() -> bool) -> Result<bool, String> {
     require_normal_user()?;
+    if project_files::installed(root) && project_files::installation_in_progress()? {
+        return Ok(false);
+    }
     let Some(_lock) = windows::Lock::acquire("Restart")? else {
         return Ok(false);
     };
     if !still_requested() {
         return Ok(false);
     }
-    let mut child = broker_command(root)
-        .arg("--restart-broker")
-        .spawn()
-        .map_err(|error| format!("字庫服務未能重新啟動（{error}）"))?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let ready = loop {
-        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
-            return Err(format!("字庫服務未能重新啟動（{status}）"));
-        }
-        if broker::check(Some(child.id())).is_ok() {
-            break true;
-        }
-        if Instant::now() >= deadline {
-            break false;
-        }
-        thread::sleep(Duration::from_millis(120));
-    };
-    log_session("broker_restarted", ready);
-    if !ready {
-        return Err("字庫服務未能重新啟動".into());
-    }
+    restart_broker(root)?;
     if !still_requested() {
         return Ok(false);
     }
@@ -266,6 +232,36 @@ pub(super) fn restart(root: &Path, still_requested: impl Fn() -> bool) -> Result
         return Err("Oxide IME 已啟用。Windows 未能釋放先前的輸入服務。".into());
     }
     Ok(true)
+}
+
+pub(super) fn reload_broker(root: &Path) -> Result<(), String> {
+    require_normal_user()?;
+    let Some(_lock) = windows::Lock::acquire_for("Restart", 10_000)? else {
+        return Err("另一個操作正在重新啟動字庫服務".into());
+    };
+    restart_broker(root)
+}
+
+fn restart_broker(root: &Path) -> Result<(), String> {
+    let mut child = broker_command(root)
+        .arg("--restart-broker")
+        .spawn()
+        .map_err(|error| format!("字庫服務未能重新啟動（{error}）"))?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let outcome = loop {
+        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+            break Err(format!("字庫服務未能重新啟動（{status}）"));
+        }
+        if broker::check(Some(child.id())).is_ok() {
+            break Ok(());
+        }
+        if Instant::now() >= deadline {
+            break Err("字庫服務未能重新啟動".into());
+        }
+        thread::sleep(Duration::from_millis(120));
+    };
+    log_session("broker_restarted", outcome.is_ok());
+    outcome
 }
 
 #[cfg(test)]

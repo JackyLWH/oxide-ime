@@ -9,6 +9,7 @@ use serde::de::{self, MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::dictionary::Ranking;
 use crate::public_data::{self, Cache};
 
 pub(crate) use fuzzy::Fuzzy;
@@ -87,8 +88,14 @@ impl<T: Serialize> Serialize for Ordered<T> {
 struct Reading {
     text: Arc<str>,
     reading: Arc<str>,
-    tier: u8,
+    status: Status,
     order: usize,
+}
+
+impl Reading {
+    fn stem(&self) -> &str {
+        &self.reading[..self.reading.len() - 1]
+    }
 }
 
 pub(crate) struct Data {
@@ -163,7 +170,7 @@ impl Data {
                 let entry = Arc::new(Reading {
                     text: text.clone(),
                     reading: Arc::from(reading),
-                    tier: status.tier(),
+                    status,
                     order,
                 });
                 order += 1;
@@ -174,7 +181,7 @@ impl Data {
                     data.canonical.push(entry);
                 }
             }
-            entries.sort_by_key(|entry| entry.tier);
+            entries.sort_by_key(|entry| entry.status);
             data.readings.insert(text, entries);
         }
         if data.readings.is_empty() {
@@ -187,24 +194,29 @@ impl Data {
         &'a self,
         fuzzy: &'a Fuzzy,
         reading: &str,
-        exact: bool,
+        use_fuzzy: bool,
+        same_tone: bool,
         out: &mut Vec<&'a Reading>,
     ) {
         if reading.contains(' ') {
+            let stem = strip_tone(reading);
             let parts: Vec<_> = reading.split(' ').map(|part| fuzzy.codes(part)).collect();
             out.extend(self.multisyllable.iter().map(Arc::as_ref).filter(|entry| {
-                if exact {
-                    &*entry.reading == reading
-                } else {
+                if same_tone {
+                    entry.reading.as_ref() == reading
+                } else if use_fuzzy {
                     multisyllable_matches(fuzzy, &parts, &entry.reading)
+                } else {
+                    strip_tone(&entry.reading) == stem
                 }
             }));
             return;
         }
-        let codes = if exact {
-            Cow::Owned(vec![strip_tone(reading)])
-        } else {
+        let stem = &reading[..reading.len() - 1];
+        let codes = if use_fuzzy {
             fuzzy.codes(reading)
+        } else {
+            Cow::Owned(vec![stem.to_owned()])
         };
         out.extend(
             codes
@@ -212,7 +224,13 @@ impl Data {
                 .filter_map(|code| fuzzy.aliases.get(code))
                 .flatten()
                 .map(Arc::as_ref)
-                .filter(|entry| !exact || &*entry.reading == reading),
+                .filter(|entry| {
+                    if same_tone {
+                        entry.reading.as_ref() == reading
+                    } else {
+                        use_fuzzy || entry.stem() == stem
+                    }
+                }),
         );
     }
 }
@@ -234,17 +252,14 @@ fn multisyllable_matches(fuzzy: &Fuzzy, left: &[Cow<'_, [String]>], right: &str)
     }) && right.next().is_none()
 }
 
-fn ranked<'a>(entries: &'a mut [&Reading]) -> impl Iterator<Item = (String, String)> + 'a {
-    entries.sort_unstable_by_key(|entry| (entry.tier, entry.order));
-    let mut seen = HashSet::new();
-    entries
-        .iter()
-        .filter(move |entry| seen.insert(&entry.text))
-        .map(|entry| (entry.text.to_string(), String::new()))
-}
-
-/// 音序為零時查所有同音；其餘按來源字的讀音次序查完整音。
-pub(crate) fn lookup(fuzzy: &Fuzzy, source: &str, tone_index: usize) -> Vec<(String, String)> {
+/// 音序為零時按來源音組查詢；其餘按來源字的讀音次序查同音同調。
+pub(crate) fn lookup(
+    fuzzy: &Fuzzy,
+    source: &str,
+    tone_index: usize,
+    use_fuzzy: bool,
+    ranking: &Ranking,
+) -> Vec<(String, String)> {
     let data = &fuzzy.data;
     let readings = data.readings.get(source).map(Vec::as_slice).unwrap_or(&[]);
     if readings.is_empty() && tone_index == 0 {
@@ -253,28 +268,56 @@ pub(crate) fn lookup(fuzzy: &Fuzzy, source: &str, tone_index: usize) -> Vec<(Str
     if tone_index > readings.len() {
         return vec![("「輸入錯誤」".to_owned(), String::new())];
     }
-    let selected = if tone_index == 0 {
-        readings
-    } else {
+    let same_tone = tone_index != 0;
+    let selected = if same_tone {
         &readings[tone_index - 1..tone_index]
+    } else {
+        readings
     };
-    let exact = tone_index != 0;
     let label = selected
         .iter()
         .map(|entry| &*entry.reading)
         .collect::<Vec<_>>()
         .join(", ");
-    let comment = format!("\"{label}\"嘅{}同音字", if exact { "完全" } else { "" });
-    let mut entries = Vec::new();
-    for entry in selected {
-        data.group(fuzzy, &entry.reading, exact, &mut entries);
+    let exact_label = if same_tone { "完全" } else { "" };
+    let mut result = vec![(
+        source.to_owned(),
+        format!("\"{label}\" 嘅{exact_label}同音字"),
+    )];
+    let mut seen = HashSet::from([source]);
+    let mut seen_stems = HashSet::new();
+    for group in selected.chunk_by(|left, right| left.status.tier() == right.status.tier()) {
+        let mut entries = Vec::new();
+        for entry in group {
+            if seen_stems.insert(strip_tone(&entry.reading)) {
+                data.group(
+                    fuzzy,
+                    &entry.reading,
+                    use_fuzzy && !same_tone,
+                    same_tone,
+                    &mut entries,
+                );
+            }
+        }
+        entries.sort_unstable_by_key(|entry| {
+            (entry.status.tier(), ranking.rank(&entry.text), entry.order)
+        });
+        result.extend(
+            entries
+                .into_iter()
+                .filter(|entry| seen.insert(entry.text.as_ref()))
+                .map(|entry| (entry.text.to_string(), String::new())),
+        );
     }
-    std::iter::once((source.to_owned(), comment))
-        .chain(ranked(&mut entries).filter(|(text, _)| text != source))
-        .collect()
+    result
 }
 
-pub(crate) fn reverse(fuzzy: &Fuzzy, code: &str, exact: bool) -> Vec<(String, String)> {
+pub(crate) fn reverse(
+    fuzzy: &Fuzzy,
+    code: &str,
+    use_fuzzy: bool,
+    ranking: &Ranking,
+) -> Vec<(String, String)> {
     let (stem, tone) = [
         ("vv", b'4'),
         ("xx", b'5'),
@@ -286,18 +329,35 @@ pub(crate) fn reverse(fuzzy: &Fuzzy, code: &str, exact: bool) -> Vec<(String, St
     .into_iter()
     .find_map(|(suffix, tone)| code.strip_suffix(suffix).map(|stem| (stem, Some(tone))))
     .unwrap_or((code, None));
+    if stem.is_empty() || !stem.bytes().all(|byte| byte.is_ascii_lowercase()) {
+        return Vec::new();
+    }
     let mut entries: Vec<_> = fuzzy
         .aliases
-        .get(stem)
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| {
-            let (last, spelling) = entry.reading.as_bytes().split_last()?;
-            ((!exact || spelling == stem.as_bytes()) && tone.is_none_or(|tone| tone == *last))
-                .then_some(entry.as_ref())
+        .range(stem.to_owned()..)
+        .take_while(|(spelling, _)| spelling.starts_with(stem))
+        .flat_map(|(spelling, entries)| {
+            entries.iter().filter_map(move |entry| {
+                let last = entry.reading.as_bytes()[entry.reading.len() - 1];
+                ((use_fuzzy || entry.stem() == spelling) && tone.is_none_or(|tone| tone == last))
+                    .then(|| {
+                        (
+                            spelling != stem,
+                            ranking.rank(&entry.text),
+                            entry.order,
+                            entry,
+                        )
+                    })
+            })
         })
         .collect();
-    ranked(&mut entries).collect()
+    entries.sort_unstable_by_key(|&(prediction, rank, order, _)| (prediction, rank, order));
+    let mut seen = HashSet::new();
+    entries
+        .into_iter()
+        .filter(|(_, _, _, entry)| seen.insert(entry.text.as_ref()))
+        .map(|(_, _, _, entry)| (entry.text.to_string(), String::new()))
+        .collect()
 }
 
 #[cfg(test)]
@@ -305,7 +365,7 @@ mod tests {
     use super::*;
 
     fn lookup(source: &str, tone: usize) -> Vec<(String, String)> {
-        super::lookup(&Fuzzy::standard(), source, tone)
+        super::lookup(&Fuzzy::standard(), source, tone, true, &Ranking::default())
     }
 
     #[test]
@@ -322,20 +382,20 @@ mod tests {
     #[test]
     fn shared_replacement_and_exact_reverse() {
         let ordinary = Fuzzy::standard();
-        let reverse_contains = |fuzzy: &Fuzzy, code, exact, text| {
-            reverse(fuzzy, code, exact)
+        let reverse_contains = |fuzzy: &Fuzzy, code, enabled, text| {
+            reverse(fuzzy, code, enabled, &Ranking::default())
                 .iter()
                 .any(|(value, _)| value == text)
         };
-        assert!(reverse_contains(&ordinary, "ngo", false, "我"));
-        assert!(reverse_contains(&ordinary, "ngoxx", true, "我"));
-        assert!(!reverse_contains(&ordinary, "ngov", true, "我"));
-        let custom = Fuzzy::from_config("enabled: true\nrules: ['derive/^ngo/xyz/']\n").unwrap();
-        assert!(reverse_contains(&custom, "xyzxx", false, "我"));
-        assert!(!reverse_contains(&custom, "xyzxx", true, "我"));
-        assert!(super::lookup(&custom, "我", 0).len() > 1);
-        let plain = Fuzzy::from_config("enabled: false\nrules: []\n").unwrap();
-        assert!(!reverse_contains(&plain, "oxx", false, "我"));
+        assert!(reverse_contains(&ordinary, "ngo", true, "我"));
+        assert!(reverse_contains(&ordinary, "ngoxx", false, "我"));
+        assert!(!reverse_contains(&ordinary, "ngov", false, "我"));
+        let custom = Fuzzy::from_config("rules: ['derive/^ngo/xyz/']\n").unwrap();
+        assert!(reverse_contains(&custom, "xyzxx", true, "我"));
+        assert!(!reverse_contains(&custom, "xyzxx", false, "我"));
+        assert!(super::lookup(&custom, "我", 0, true, &Ranking::default()).len() > 1);
+        let plain = Fuzzy::from_config("rules: []\n").unwrap();
+        assert!(!reverse_contains(&plain, "oxx", true, "我"));
     }
 
     #[test]
@@ -343,18 +403,107 @@ mod tests {
         let normal = lookup("日", 0);
         assert_eq!(
             normal[0],
-            ("日".into(), "\"jat6, jat2, mik6\"嘅同音字".into())
+            ("日".into(), "\"jat6, jat2, mik6\" 嘅同音字".into())
         );
         assert!(normal.iter().any(|candidate| candidate.0 == "一"));
         let exact = lookup("日", 1);
-        assert_eq!(exact[0], ("日".into(), "\"jat6\"嘅完全同音字".into()));
+        assert_eq!(exact[0], ("日".into(), "\"jat6\" 嘅完全同音字".into()));
         assert!(!exact.iter().any(|candidate| candidate.0 == "一"));
         assert_eq!(lookup("日", 4)[0].0, "「輸入錯誤」");
         assert_eq!(lookup("測試無讀音", 0)[0].1, "無拼音數據");
     }
 
     #[test]
-    fn matches_across_tones_and_fuzzy_aliases_use_tier_then_json_order() {
+    fn homophones_follow_source_groups_and_skip_repeated_toneless_readings() {
+        let data = Data::from_json(
+            r#"{
+            "叮":{"mei1":"常用","mit2":"棄用","myu3":"罕見","mei4":"預設"},
+            "末":{"mit2":"常用"},
+            "米":{"mei5":"棄用"},
+            "彌":{"mib5":"常用"},
+            "喵":{"myu3":"預設"},
+            "美":{"mei4":"常用","myu3":"預設"},
+            "未":{"mei1":"常用"}
+        }"#,
+        )
+        .unwrap();
+        let fuzzy = Fuzzy::for_data("rules: ['derive/^mei1$/mib1/']\n", Arc::new(data)).unwrap();
+        let ranking = Ranking::parse("未\n美\n米\n末\n").unwrap();
+        let results = super::lookup(&fuzzy, "叮", 0, true, &ranking);
+        assert_eq!(
+            results[0],
+            ("叮".into(), "\"mei4, mei1, myu3, mit2\" 嘅同音字".into())
+        );
+        assert_eq!(
+            results
+                .iter()
+                .map(|(text, _)| text.as_str())
+                .collect::<Vec<_>>(),
+            ["叮", "未", "美", "米", "喵", "末"]
+        );
+        assert_eq!(
+            super::lookup(&fuzzy, "叮", 1, true, &ranking)[0].1,
+            "\"mei4\" 嘅完全同音字"
+        );
+        assert_eq!(
+            super::lookup(&fuzzy, "叮", 2, true, &ranking)[0].1,
+            "\"mei1\" 嘅完全同音字"
+        );
+    }
+
+    #[test]
+    fn jyutping_prefix_predictions_follow_complete_spellings() {
+        let data = Data::from_json(
+            r#"{"安":{"aa1":"常用"},"愛":{"aai3":"預設"},"押":{"aap3":"預設"},"呀":{"ngaa1":"棄用"}}"#,
+        )
+        .unwrap();
+        let fuzzy = Fuzzy::standard_for(Arc::new(data));
+        let ranking = Ranking::parse("押\n呀\n").unwrap();
+        let results = reverse(&fuzzy, "aa", true, &ranking);
+        assert_eq!(
+            results
+                .iter()
+                .map(|(text, _)| text.as_str())
+                .collect::<Vec<_>>(),
+            ["呀", "安", "押", "愛"]
+        );
+        let results = reverse(&fuzzy, "aa", false, &ranking);
+        assert_eq!(
+            results
+                .iter()
+                .map(|(text, _)| text.as_str())
+                .collect::<Vec<_>>(),
+            ["安", "押", "愛"]
+        );
+    }
+
+    #[test]
+    fn jyutping_tone_suffixes_select_one_of_six_tones() {
+        let data = Data::from_json(
+            r#"{
+            "一":{"baa1":"預設"},"二":{"baa2":"預設"},"三":{"baa3":"預設"},
+            "四":{"baa4":"預設"},"五":{"baa5":"預設"},"六":{"baa6":"預設"}
+        }"#,
+        )
+        .unwrap();
+        let fuzzy = Fuzzy::standard_for(Arc::new(data));
+        for (code, text) in [
+            ("baav", "一"),
+            ("baax", "二"),
+            ("baaq", "三"),
+            ("baavv", "四"),
+            ("baaxx", "五"),
+            ("baaqq", "六"),
+        ] {
+            assert_eq!(
+                reverse(&fuzzy, code, true, &Ranking::default()),
+                [(text.into(), String::new())]
+            );
+        }
+    }
+
+    #[test]
+    fn reverse_uses_json_order_and_homophones_use_tier_then_json_order() {
         let data = Data::from_json(
             r#"{
             "罕":{"ngo5":"罕見"},
@@ -368,6 +517,7 @@ mod tests {
         )
         .unwrap();
         let fuzzy = Fuzzy::standard_for(Arc::new(data));
+        let ranking = Ranking::default();
         let texts = |results: Vec<(String, String)>| {
             results
                 .into_iter()
@@ -375,18 +525,21 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            texts(reverse(&fuzzy, "ngoxx", false)),
-            ["先", "次", "字", "罕", "末"]
+            texts(reverse(&fuzzy, "ngoxx", true, &ranking)),
+            ["罕", "先", "次", "字", "末"]
         );
         assert_eq!(
-            texts(reverse(&fuzzy, "ngoxx", true)),
-            ["次", "罕", "字", "末"]
+            texts(reverse(&fuzzy, "ngoxx", false, &ranking)),
+            ["罕", "次", "字", "末"]
         );
         assert_eq!(
-            texts(super::lookup(&fuzzy, "次", 0)),
+            texts(super::lookup(&fuzzy, "次", 0, true, &ranking)),
             ["次", "先", "字", "罕", "末"]
         );
-        assert_eq!(texts(super::lookup(&fuzzy, "多", 0)), ["多", "音"]);
+        assert_eq!(
+            texts(super::lookup(&fuzzy, "多", 0, true, &ranking)),
+            ["多", "音"]
+        );
         assert!(Data::from_json(r#"{"甲":{"gaap3":"常用","gaap3":"棄用"}}"#).is_err());
     }
 }

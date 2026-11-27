@@ -15,7 +15,7 @@
             </logging>
           </channel>
           <channel name="OxideIme/Diagnostic" chid="Diagnostic" symbol="OxideImeDiagnostic"
-              value="17" type="Operational" enabled="false">
+              value="17" type="Operational" enabled="true">
             <logging>
               <retention>false</retention>
               <maxSize>4194304</maxSize>

@@ -114,11 +114,6 @@ pub(crate) fn detailed() -> bool {
     with_provider(|handle| unsafe { EventEnabled(handle, &Level::Detail.descriptor()) != 0 })
 }
 
-// 選單以事件檢視器的通道設定為準，獨立的 ETW 追蹤也能啟用 EventEnabled。
-pub(crate) fn detail_channel_enabled() -> bool {
-    crate::maintenance::events::detailed_enabled().unwrap_or(false)
-}
-
 fn host() -> &'static [u16] {
     static HOST: OnceLock<Vec<u16>> = OnceLock::new();
     HOST.get_or_init(|| {

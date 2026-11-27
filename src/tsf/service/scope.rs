@@ -1,0 +1,155 @@
+//! 只使用宿主明示的 TSF 密碼範圍及原生控制項密碼標記。
+use std::{mem::size_of, ptr};
+
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetClassNameW, GetWindowLongW, GetWindowThreadProcessId, SendMessageW, ES_PASSWORD, GWL_STYLE,
+};
+
+use super::super::ffi::{
+    self, ComPtr, ContextFullVtbl, Guid, HResult, PropertyVtbl, Raw, UnknownVtbl, Variant,
+    VariantData,
+};
+use super::focus::{is_current_context, same_object, FocusStamp};
+use super::{edit, input::DispatchGuard, TextService};
+use crate::win32::{GetCurrentThreadId, GetFocus};
+
+pub(super) const INPUT_SCOPE_PROPERTY: Guid = Guid::new(
+    0x1713dd5a,
+    0x68e7,
+    0x4a5b,
+    [0x9a, 0xf6, 0x59, 0x2a, 0x59, 0x5c, 0x77, 0x8d],
+);
+const IID_INPUT_SCOPE: Guid = Guid::new(
+    0xfde1eaee,
+    0x6924,
+    0x4cdf,
+    [0x91, 0xe7, 0xda, 0x38, 0xcf, 0xf5, 0x55, 0x9d],
+);
+const VT_UNKNOWN: u16 = 13;
+const EM_GETPASSWORDCHAR: u32 = 0x00d2;
+
+#[repr(C)]
+struct InputScopeVtbl {
+    base: UnknownVtbl,
+    get_input_scopes: unsafe extern "system" fn(Raw, *mut *mut i32, *mut u32) -> HResult,
+}
+
+#[link(name = "oleaut32")]
+extern "system" {
+    fn VariantClear(value: *mut Variant) -> HResult;
+}
+
+#[link(name = "ole32")]
+extern "system" {
+    fn CoTaskMemFree(memory: Raw);
+}
+
+pub(super) unsafe fn read_property(context: Raw, cookie: u32, property: Raw) -> Option<bool> {
+    // InputScope 屬於整個 TSF context。以文件起點取得屬性，無需讀取文字。
+    let mut range = ptr::null_mut();
+    let hr = (ffi::vtable::<ContextFullVtbl>(context).get_start)(context, cookie, &mut range);
+    let range = ComPtr::from_out(hr, range).ok()?;
+    let mut variant = Variant {
+        kind: 0,
+        reserved: [0; 3],
+        data: VariantData { storage: [0; 2] },
+    };
+    let hr = (ffi::vtable::<PropertyVtbl>(property).get_value)(
+        property,
+        cookie,
+        range.as_raw(),
+        &mut variant,
+    );
+    let scope = if hr == ffi::S_OK && variant.kind == VT_UNKNOWN && !variant.data.unknown.is_null()
+    {
+        ComPtr::query(variant.data.unknown, &IID_INPUT_SCOPE).ok()
+    } else {
+        None
+    };
+    VariantClear(&mut variant);
+    if hr < 0 {
+        return None;
+    }
+    let Some(scope) = scope else {
+        return Some(false);
+    };
+    let mut values = ptr::null_mut();
+    let mut count = 0;
+    let hr = (ffi::vtable::<InputScopeVtbl>(scope.as_raw()).get_input_scopes)(
+        scope.as_raw(),
+        &mut values,
+        &mut count,
+    );
+    let password = if hr < 0 {
+        None
+    } else if values.is_null() || count as usize > isize::MAX as usize / size_of::<i32>() {
+        Some(false)
+    } else {
+        let values = std::slice::from_raw_parts(values, count as usize);
+        // Password、NumericPassword、NumericPin、AlphanumericPin、AlphanumericPinSet。
+        Some(values.iter().any(|scope| matches!(scope, 31 | 63..=66)))
+    };
+    CoTaskMemFree(values.cast());
+    password
+}
+
+unsafe fn native_password() -> bool {
+    let window = GetFocus();
+    if window.is_null() || GetWindowThreadProcessId(window, ptr::null_mut()) != GetCurrentThreadId()
+    {
+        return false;
+    }
+    let mut class = [0u16; 32];
+    let len = GetClassNameW(window, class.as_mut_ptr(), class.len() as i32);
+    if len <= 0 {
+        return false;
+    }
+    let class = String::from_utf16_lossy(&class[..len as usize]);
+    let native_edit = [
+        "Edit",
+        "RichEdit20A",
+        "RichEdit20W",
+        "RichEdit50W",
+        "RichEditD2DPT",
+    ]
+    .iter()
+    .any(|name| class.eq_ignore_ascii_case(name));
+    native_edit
+        && ((GetWindowLongW(window, GWL_STYLE) as u32 & ES_PASSWORD as u32) != 0
+            || SendMessageW(window, EM_GETPASSWORDCHAR, 0, 0) != 0)
+}
+
+pub(super) unsafe fn bypass(service: *mut TextService, context: Raw) -> bool {
+    if (*service).dispatching || (*service).client_id == 0 {
+        return true;
+    }
+    if !context.is_null() && !is_current_context(service, context) {
+        return true;
+    }
+    let focus = FocusStamp::capture(service);
+    let _dispatch = DispatchGuard::enter(service);
+    let previously_marked = (*service)
+        .password_context
+        .as_ref()
+        .is_some_and(|old| same_object(old.as_raw(), context));
+    let native = native_password();
+    let password = native
+        || (!context.is_null()
+            && super::focus::has_manager(service)
+            && edit::read_scope(service, context).unwrap_or(previously_marked));
+    if !focus.matches_windows(service) {
+        return true;
+    }
+    let keep = password && !context.is_null() && !native;
+    if keep != previously_marked {
+        (*service).password_context = keep.then(|| ComPtr::retain(context));
+    }
+    if password {
+        super::cancel_pending(service);
+        super::ToastUi::end(ptr::addr_of_mut!((*service).toast_ui));
+        (*service).mode_toast.reset();
+        (*service).shift_pending = false;
+        (*service).eaten_keys.fill(false);
+    }
+    password
+}

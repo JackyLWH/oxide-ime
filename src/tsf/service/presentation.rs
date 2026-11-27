@@ -8,7 +8,7 @@ use super::super::{
 use super::{
     edit,
     focus::FocusStamp,
-    input::{perform_key, perform_ui_selection},
+    input::{has_confirmation, perform_key, perform_ui_selection},
     TextService,
 };
 use crate::engine::{Edit, Key};
@@ -30,6 +30,20 @@ pub(super) unsafe fn render_window(service: *mut TextService, anchor: Option<Rec
     (*service)
         .mode_toast
         .reposition_toast((*service).window.visible_rect());
+}
+
+pub(super) unsafe fn begin_candidates(
+    service: *mut TextService,
+    context: Raw,
+    snapshot: &crate::engine::Session,
+) {
+    let ui = ptr::addr_of_mut!((*service).candidate_ui);
+    if !context.is_null()
+        && (*service).composition.context() == context
+        && CandidateUi::context(ui).is_null()
+    {
+        CandidateUi::update(ui, snapshot.clone(), context);
+    }
 }
 
 pub(super) unsafe fn update_window(service: *mut TextService, anchor: Option<Rect>, context: Raw) {
@@ -80,7 +94,16 @@ pub(super) unsafe fn show_mode_toast(
 
 pub(super) unsafe fn mode_icon_clicked(owner: Raw) {
     let service = owner as *mut TextService;
-    let context = current_context(service);
+    let context = super::focus::current_context(service);
+    let context = context.as_ref().map_or(ptr::null_mut(), ComPtr::as_raw);
+    if super::scope::bypass(service, context) {
+        return;
+    }
+    if has_confirmation(service)
+        && !perform_key(service, context, Key::SelectCandidate(0)).ui_accepted()
+    {
+        return;
+    }
     let _ = perform_key(service, context, Key::ToggleMode);
 }
 
@@ -88,7 +111,9 @@ pub(super) unsafe fn candidate_clicked(owner: Raw, index: usize) {
     let service = owner as *mut TextService;
     if (*service).deferred.is_none() && (*service).window.visible_rect().is_some() {
         let context = current_context(service);
-        let _ = perform_key(service, context, Key::Select(index));
+        if !super::scope::bypass(service, context) {
+            let _ = perform_key(service, context, Key::Select(index));
+        }
     }
 }
 
@@ -103,7 +128,8 @@ unsafe fn current_context(service: *mut TextService) -> Raw {
 
 pub(super) unsafe fn ui_set_selection(owner: Raw, index: usize) -> bool {
     let service = owner as *mut TextService;
-    perform_ui_selection(service, current_context(service), index)
+    let context = current_context(service);
+    !super::scope::bypass(service, context) && perform_ui_selection(service, context, index)
 }
 
 pub(super) unsafe fn ui_finalize(owner: Raw) -> bool {
@@ -114,11 +140,18 @@ pub(super) unsafe fn ui_finalize(owner: Raw) -> bool {
     let Some(session) = (*service).session.as_ref() else {
         return false;
     };
-    let Some(index) = session.ui_selection() else {
+    let index = session.ui_selection().or_else(|| {
+        session
+            .is_pending_confirmation()
+            .then(|| session.confirmation_selection().unwrap_or(0))
+    });
+    let Some(index) = index else {
         return false;
     };
     let context = current_context(service);
-    !context.is_null() && perform_key(service, context, Key::SelectCandidate(index)).ui_accepted()
+    !context.is_null()
+        && !super::scope::bypass(service, context)
+        && perform_key(service, context, Key::SelectCandidate(index)).ui_accepted()
 }
 
 pub(super) unsafe fn ui_abort(owner: Raw) -> bool {
@@ -127,7 +160,14 @@ pub(super) unsafe fn ui_abort(owner: Raw) -> bool {
         return false;
     }
     let context = current_context(service);
-    !context.is_null() && perform_key(service, context, Key::Escape).ui_accepted()
+    let key = if has_confirmation(service) {
+        Key::SelectCandidate(0)
+    } else {
+        Key::Escape
+    };
+    !context.is_null()
+        && !super::scope::bypass(service, context)
+        && perform_key(service, context, key).ui_accepted()
 }
 
 pub(super) unsafe fn ui_show(owner: Raw, show: bool) {
@@ -175,4 +215,45 @@ pub(super) unsafe fn toast_show(owner: Raw, show: bool) {
 pub(super) unsafe fn toast_expired(owner: Raw) {
     let service = owner as *mut TextService;
     ToastUi::end(ptr::addr_of_mut!((*service).toast_ui));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dictionary::Dictionary;
+    use crate::tsf::ffi;
+    use std::sync::Arc;
+
+    #[test]
+    fn first_candidates_stay_closed_when_the_host_has_ended_the_composition() {
+        let dictionary = Dictionary::parse([("fixture", "---\n...\n日\ta\n")]).unwrap();
+        let mut snapshot = crate::engine::Session::new(Arc::new(dictionary));
+        snapshot.handle(crate::engine::Key::ToggleMode);
+        snapshot.handle(crate::engine::Key::Letter('a'));
+        assert!(snapshot.is_composing() && snapshot.ui_count() != 0);
+
+        unsafe {
+            let mut raw = ptr::null_mut();
+            let hr = super::super::create(&ffi::IID_IUnknown, &mut raw);
+            let owner = super::super::ComPtr::from_out(hr, raw).unwrap();
+            let service = raw.cast::<TextService>();
+            (*service).candidate_ui.attach(
+                raw,
+                super::super::UiCallbacks {
+                    owner: raw,
+                    set_selection: ui_set_selection,
+                    finalize: ui_finalize,
+                    abort: ui_abort,
+                    show: ui_show,
+                },
+                false,
+            );
+            // 宿主可在原編輯回呼返回前同步結束組字。
+            begin_candidates(service, owner.as_raw(), &snapshot);
+            let ui = ptr::addr_of_mut!((*service).candidate_ui);
+            let announced = !CandidateUi::context(ui).is_null();
+            CandidateUi::end(ui);
+            assert!(!announced);
+        }
+    }
 }

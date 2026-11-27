@@ -1,4 +1,5 @@
 //! TSF 編輯工作階段、多行提交及 Notepad++ 長文上屏。
+use std::cell::Cell;
 use std::ffi::CString;
 use std::ptr;
 use std::rc::Rc;
@@ -12,11 +13,14 @@ use super::focus::FocusStamp;
 use super::input::{begin_pending_edit, discard_pending_edit, finish_pending_edit, DispatchGuard};
 use super::{processor_add_ref, processor_release, scintilla, TextService};
 use crate::diagnostics::{self, Level, WarningLimit};
-use crate::engine::Edit;
+use crate::engine::{Edit, Session};
 use crate::tsf::OBJECTS;
 use crate::tsf::{
     composition,
-    ffi::{self, ComPtr, ContextVtbl, EditSessionVtbl, Guid, HResult, Raw, Rect, UnknownVtbl},
+    ffi::{
+        self, ComPtr, ContextFullVtbl, ContextVtbl, EditSessionVtbl, Guid, HResult, Raw, Rect,
+        UnknownVtbl,
+    },
 };
 
 #[repr(C)]
@@ -34,17 +38,32 @@ struct EditSession {
 }
 
 enum Action {
-    Text(Edit, FocusStamp),
-    Pending(Rc<Edit>, FocusStamp),
+    Text(InputEdit, FocusStamp),
+    Pending(Rc<InputEdit>, FocusStamp),
     Cancel(ComPtr),
+    ReadScope(ComPtr, Rc<Cell<Option<bool>>>),
 }
 
 impl Action {
-    fn text(&self) -> Option<(&Edit, FocusStamp)> {
+    fn text(&self) -> Option<(&InputEdit, FocusStamp)> {
         match self {
             Self::Text(edit, focus) => Some((edit, *focus)),
             Self::Pending(edit, focus) => Some((edit, *focus)),
-            Self::Cancel(_) => None,
+            Self::Cancel(_) | Self::ReadScope(..) => None,
+        }
+    }
+}
+
+pub(super) struct InputEdit {
+    edit: Edit,
+    first_candidates: Option<Box<Session>>,
+}
+
+impl From<Edit> for InputEdit {
+    fn from(edit: Edit) -> Self {
+        Self {
+            edit,
+            first_candidates: None,
         }
     }
 }
@@ -65,7 +84,7 @@ pub(super) enum EditResult {
 
 pub(super) struct DeferredEdit {
     pub id: u32,
-    pub edit: Edit,
+    pub edit: InputEdit,
     pub continuation: Option<CommitContinuation>,
 }
 
@@ -108,11 +127,23 @@ pub(super) unsafe fn request_action(
     context: Raw,
     edit: Edit,
     focus: FocusStamp,
+    first_candidates: Option<Box<Session>>,
 ) -> EditResult {
     let batch = matches!(edit, Edit::CommitCandidate(_));
     let text = match edit {
         Edit::Commit(text) | Edit::CommitCandidate(text) => text,
-        edit => return request_session(service, context, edit, focus, true),
+        edit => {
+            return request_session(
+                service,
+                context,
+                InputEdit {
+                    edit,
+                    first_candidates,
+                },
+                focus,
+                true,
+            )
+        }
     };
     if (*service).composition.has_prepared_commit() {
         return continue_commit(service, context, focus, CommitContinuation::Multiline(text));
@@ -194,12 +225,7 @@ unsafe fn confirm_multiline(
     focus: FocusStamp,
 ) -> EditResult {
     let _ = request_session(service, context, Edit::ConfirmMultilineCaret, focus, false);
-    let correction = (*service).composition.finish_multiline();
-    if focus.is_current(service, context) {
-        if let (Some(correction), Ok(root)) = (correction, crate::project_files::dll_root()) {
-            correction.apply(&root);
-        }
-    }
+    (*service).composition.finish_multiline();
     EditResult::Applied(None)
 }
 
@@ -217,7 +243,7 @@ fn is_notepad_plus_plus() -> bool {
 unsafe fn request_session(
     service: *mut TextService,
     context: Raw,
-    edit: Edit,
+    edit: impl Into<InputEdit>,
     focus: FocusStamp,
     retry: bool,
 ) -> EditResult {
@@ -228,7 +254,7 @@ unsafe fn request_session(
     let attempt = submit(
         service,
         context,
-        Action::Text(edit, focus),
+        Action::Text(edit.into(), focus),
         id,
         Delivery::Immediate,
         false,
@@ -261,7 +287,7 @@ pub(super) unsafe fn inspect_anchor(
     submit(
         service,
         context,
-        Action::Text(Edit::Inspect, focus),
+        Action::Text(Edit::Inspect.into(), focus),
         id,
         Delivery::Immediate,
         true,
@@ -271,10 +297,30 @@ pub(super) unsafe fn inspect_anchor(
     .flatten()
 }
 
+pub(super) unsafe fn read_scope(service: *mut TextService, context: Raw) -> Option<bool> {
+    let mut property = ptr::null_mut();
+    let hr = (ffi::vtable::<ContextFullVtbl>(context).get_app_property)(
+        context,
+        &super::scope::INPUT_SCOPE_PROPERTY,
+        &mut property,
+    );
+    let property = ComPtr::from_out(hr, property).ok()?;
+    let password = Rc::new(Cell::new(None));
+    submit(
+        service,
+        context,
+        Action::ReadScope(property, Rc::clone(&password)),
+        0,
+        Delivery::Immediate,
+        false,
+    );
+    password.get()
+}
+
 pub(super) unsafe fn retry_edit(
     service: *mut TextService,
     context: Raw,
-    edit: Rc<Edit>,
+    edit: Rc<InputEdit>,
     trace_id: u32,
     focus: FocusStamp,
 ) -> bool {
@@ -292,7 +338,7 @@ pub(super) unsafe fn retry_edit(
 pub(super) unsafe fn resume_edit(
     service: *mut TextService,
     context: Raw,
-    edit: Rc<Edit>,
+    edit: Rc<InputEdit>,
     trace_id: u32,
     focus: FocusStamp,
 ) -> bool {
@@ -336,7 +382,8 @@ unsafe fn submit(
     composition_anchor: bool,
 ) -> Attempt {
     static FAILED_EDIT: WarningLimit = WarningLimit::new();
-    let text = action.text().map(|(edit, _)| edit);
+    let reading_scope = matches!(action, Action::ReadScope(..));
+    let text = action.text().map(|(input, _)| &input.edit);
     let operation = match text {
         Some(Edit::None | Edit::CandidatesRefreshed) => "none",
         Some(Edit::Inspect) => "inspect",
@@ -349,7 +396,7 @@ unsafe fn submit(
         Some(Edit::Cancel) => "cancel",
         None => "cancel_external",
     };
-    let access = if text == Some(&Edit::Inspect) {
+    let access = if reading_scope || text == Some(&Edit::Inspect) {
         ffi::TF_ES_READ
     } else {
         ffi::TF_ES_READWRITE
@@ -408,7 +455,7 @@ unsafe fn submit(
     let ok = hr >= 0 && (queued || invoked.is_some_and(|result| result.is_ok()));
     let elapsed = started.elapsed();
     let slow = elapsed.as_millis() >= 250;
-    if ok || FAILED_EDIT.ready() {
+    if !reading_scope && (ok || FAILED_EDIT.ready()) {
         diagnostics::event(
             if ok && !slow {
                 Level::Detail
@@ -497,12 +544,21 @@ unsafe extern "system" fn do_edit_session(this: Raw, cookie: u32) -> HResult {
     (*edit).may_run = false;
     let state = ptr::addr_of_mut!((*service).composition);
     let action = (*edit).action.as_ref().expect("有效的編輯工作階段");
+    if let Action::ReadScope(property, password) = action {
+        password.set(super::scope::read_property(
+            (*edit).context,
+            cookie,
+            property.as_raw(),
+        ));
+        (*edit).result = Some(Ok(None));
+        return ffi::S_OK;
+    }
     let pending = matches!(action, Action::Pending(_, _));
     let result = if let Action::Cancel(object) = action {
         let _dispatch = DispatchGuard::enter(service);
         composition::cancel_external(state, object.as_raw(), cookie)
     } else {
-        let (operation, focus) = action.text().expect("文字編輯工作階段");
+        let (input, focus) = action.text().expect("文字編輯工作階段");
         if !focus.is_current(service, (*edit).context) {
             if pending {
                 discard_pending_edit(service, id);
@@ -518,9 +574,22 @@ unsafe extern "system" fn do_edit_session(this: Raw, cookie: u32) -> HResult {
             Ok(composition::inspect_anchor(state, (*edit).context, cookie))
         } else {
             let sink = ptr::addr_of_mut!((*service).composition_sink_vtbl).cast();
-            composition::apply(state, (*edit).context, cookie, sink, operation, id, || {
-                focus.is_current(service, (*edit).context)
-            })
+            let result = composition::apply(
+                state,
+                (*edit).context,
+                cookie,
+                sink,
+                &input.edit,
+                id,
+                || focus.is_current(service, (*edit).context),
+            );
+            if result.is_ok() && focus.is_current(service, (*edit).context) {
+                if let Some(snapshot) = input.first_candidates.as_deref() {
+                    // 文字已寫入但 TSF 尚未釋放鎖。讓宿主在處理 OnEndEdit 前知道候選是否開啟。
+                    super::presentation::begin_candidates(service, (*edit).context, snapshot);
+                }
+            }
+            result
         }
     };
     (*edit).result = Some(result);

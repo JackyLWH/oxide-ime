@@ -21,24 +21,24 @@ const ITEMS: &[Option<Item>] = &[
     item("開啟資料目錄", "OpenData"),
     item("開啟程式目錄", "OpenProgram"),
     None,
-    item("檢查詞庫更新", "CheckUpdates"),
+    item("更新詞庫", "UpdateDictionaries"),
     item("定期更新設定…", "UpdateSettings"),
+    item("完整重置字庫…", "ResetDictionaries"),
     #[cfg(feature = "private-discord")]
     item("輸入 Discord Webhook 網址…", "DiscordSettings"),
     None,
     item("重新啟動輸入法", "Restart"),
     item("指定程式重啟設定…", "RestartSettings"),
     None,
-    item("詳細日誌", "Diagnostics"),
     item("匯出日誌…", "ExportLogs"),
     item("清空 Oxide IME 日誌…", "ClearLogs"),
     None,
+    item("使用說明", "Help"),
+    item("檢查更新", "CheckProgram"),
     item("關於 Oxide IME", "About"),
 ];
 
-const TF_LBMENUF_CHECKED: u32 = 0x0001;
 const TF_LBMENUF_SEPARATOR: u32 = 0x0004;
-const MF_CHECKED: u32 = 0x0008;
 const MF_SEPARATOR: u32 = 0x0800;
 
 #[repr(C)]
@@ -62,17 +62,9 @@ pub(super) unsafe fn initialize(menu: Raw) -> HResult {
         return ffi::E_POINTER;
     }
     let add = ffi::vtable::<MenuVtbl>(menu).add_menu_item;
-    let detailed = diagnostics::detail_channel_enabled();
     for (index, item) in ITEMS.iter().enumerate() {
         let (label, flags) = match item {
-            Some(item) => (
-                item.label,
-                if detailed && item.action == "Diagnostics" {
-                    TF_LBMENUF_CHECKED
-                } else {
-                    0
-                },
-            ),
+            Some(item) => (item.label, 0),
             None => ("", TF_LBMENUF_SEPARATOR),
         };
         let label = wide(label);
@@ -135,17 +127,9 @@ pub(super) unsafe fn popup(point: i64, thread_manager: Raw) -> HResult {
     if menu.is_null() {
         return ffi::E_FAIL;
     }
-    let detailed = diagnostics::detail_channel_enabled();
     for (index, item) in ITEMS.iter().enumerate() {
         let added = match item {
-            Some(item) => {
-                let flags = if detailed && item.action == "Diagnostics" {
-                    MF_CHECKED
-                } else {
-                    0
-                };
-                AppendMenuW(menu, flags, index + 1, wide(item.label).as_ptr())
-            }
+            Some(item) => AppendMenuW(menu, 0, index + 1, wide(item.label).as_ptr()),
             None => AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null()),
         };
         if added == 0 {
@@ -198,19 +182,9 @@ pub(super) fn select(id: u32) -> HResult {
 
 fn launch(item: &Item) -> std::io::Result<()> {
     let root = project_files::dll_root().map_err(std::io::Error::other)?;
-    let release = diagnostics::RELEASE.trim();
     let executable = project_files::maintenance(&root);
     let child = hidden_command(executable)
-        .args([
-            "--action",
-            item.action,
-            release,
-            if cfg!(target_arch = "x86") {
-                "x86"
-            } else {
-                "x64"
-            },
-        ])
+        .args(["--action", item.action])
         .spawn()?;
     // 使用者剛從輸入法選單啟動維護工具，交予該程序前景啟用權限。
     allow_foreground(child.id());

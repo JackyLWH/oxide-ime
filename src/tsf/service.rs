@@ -7,6 +7,7 @@ mod layout;
 mod mouse;
 mod presentation;
 mod scintilla;
+mod scope;
 
 use std::mem::offset_of;
 #[cfg(test)]
@@ -20,8 +21,8 @@ use super::candidate_window::CandidateWindow;
 use super::composition::{self, CompositionState};
 use super::display_attribute;
 use super::ffi::{
-    self, CompositionSinkVtbl, DisplayAttributeProviderVtbl, Guid, HResult, KeyEventSinkVtbl,
-    KeyStrokeMgrVtbl, Raw, Rect, TextInputProcessorExVtbl, TextLayoutSinkVtbl,
+    self, ComPtr, CompositionSinkVtbl, DisplayAttributeProviderVtbl, Guid, HResult,
+    KeyEventSinkVtbl, KeyStrokeMgrVtbl, Raw, Rect, TextInputProcessorExVtbl, TextLayoutSinkVtbl,
     ThreadManagerSinkVtbl, UnknownVtbl,
 };
 use super::language_bar::LanguageBar;
@@ -35,8 +36,8 @@ use crate::engine::{Key, Session};
 use crate::project_files;
 use focus::FocusState;
 use input::{
-    before_host_edit, cancel_pending, edits_host_text, host_edit_waits, observe_key_down,
-    perform_key, synchronize_modes, window_event, DeferredInput,
+    cancel_pending, deliver_key_down, edits_host_text, finish_on_focus_loss, has_confirmation,
+    host_edit_waits, observe_key_down, perform_key, synchronize_modes, window_event, DeferredInput,
 };
 use keys::{modifiers, shift_key};
 use mouse::remove_mouse_hook;
@@ -99,6 +100,7 @@ struct TextService {
     client_id: u32,
     focus_epoch: u32,
     focus: FocusState,
+    password_context: Option<ComPtr>,
     layout: Option<layout::LayoutWatch>,
     next_mode_check: Option<Instant>,
     session: Option<Session>,
@@ -172,6 +174,7 @@ pub unsafe fn create(iid: *const Guid, out: *mut Raw) -> HResult {
         client_id: 0,
         focus_epoch: 0,
         focus: FocusState::default(),
+        password_context: None,
         layout: None,
         next_mode_check: None,
         session: None,
@@ -401,7 +404,8 @@ unsafe extern "system" fn deactivate(this: Raw) -> HResult {
     let service = this as *mut TextService;
     layout::stop(service);
     focus::detach(service);
-    cancel_pending(service);
+    (*service).password_context = None;
+    finish_on_focus_loss(service);
     remove_mouse_hook(service);
     CandidateUi::detach(ptr::addr_of_mut!((*service).candidate_ui));
     ToastUi::detach(ptr::addr_of_mut!((*service).toast_ui));
@@ -448,8 +452,9 @@ unsafe extern "system" fn on_set_focus(this: Raw, foreground: i32) -> HResult {
 unsafe fn lose_focus(service: *mut TextService) {
     (*service).focus_epoch = (*service).focus_epoch.wrapping_add(1);
     (*service).next_mode_check = None;
+    (*service).password_context = None;
     layout::stop(service);
-    cancel_pending(service);
+    finish_on_focus_loss(service);
     remove_mouse_hook(service);
     CandidateUi::end(ptr::addr_of_mut!((*service).candidate_ui));
     ToastUi::end(ptr::addr_of_mut!((*service).toast_ui));
@@ -471,6 +476,9 @@ unsafe extern "system" fn on_test_key_down(
     }
     *eaten = 0;
     let service = key_owner(this);
+    if scope::bypass(service, context) {
+        return ffi::S_OK;
+    }
     // 只預判按鍵。真正修改文件的工作由 OnKeyDown 執行。
     let handled =
         observe_key_down(service, context, key).is_some() || host_edit_waits(service, context, key);
@@ -484,7 +492,7 @@ unsafe extern "system" fn on_test_key_down(
 
 unsafe extern "system" fn on_test_key_up(
     this: Raw,
-    _context: Raw,
+    context: Raw,
     key: usize,
     _flags: isize,
     eaten: *mut i32,
@@ -493,6 +501,10 @@ unsafe extern "system" fn on_test_key_up(
         return ffi::E_POINTER;
     }
     let service = key_owner(this);
+    *eaten = 0;
+    if scope::bypass(service, context) {
+        return ffi::S_OK;
+    }
     *eaten = if shift_key(key) {
         ((*service).shift_pending && modifiers().can_toggle_shift()) as i32
     } else {
@@ -513,11 +525,11 @@ unsafe extern "system" fn on_key_down(
     }
     *eaten = 0;
     let service = key_owner(this);
+    if scope::bypass(service, context) {
+        return ffi::S_OK;
+    }
     // 有些 TSF 宿主直接呼叫 OnKeyDown／OnKeyUp，不會先試探按鍵。
-    let handled = match observe_key_down(service, context, key) {
-        Some(action) => perform_key(service, context, action).eaten(),
-        None => host_edit_waits(service, context, key) && before_host_edit(service, context),
-    };
+    let handled = deliver_key_down(service, context, key);
     if key < 256 {
         (*service).eaten_keys[key] = handled;
     }
@@ -537,6 +549,9 @@ unsafe extern "system" fn on_key_up(
     }
     let service = key_owner(this);
     *eaten = 0;
+    if scope::bypass(service, context) {
+        return ffi::S_OK;
+    }
     if shift_key(key) {
         let pending = std::mem::replace(&mut (*service).shift_pending, false);
         if pending {
@@ -573,6 +588,7 @@ unsafe extern "system" fn on_composition_terminated(
         ptr::addr_of_mut!((*service).composition),
         composition_ptr,
         cookie,
+        has_confirmation(service),
     ) {
         (*service).deferred.take();
         if let Some(session) = (*service).session.as_mut() {

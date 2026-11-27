@@ -97,6 +97,16 @@ pub(super) unsafe fn is_current_context(service: *const TextService, context: Ra
     )
 }
 
+pub(super) unsafe fn has_manager(service: *const TextService) -> bool {
+    (*service).focus.manager.is_some()
+}
+
+pub(super) unsafe fn current_context(service: *const TextService) -> Option<ComPtr> {
+    let manager = (*service).focus.manager.as_ref()?;
+    let manager = ComPtr::retain(manager.as_raw());
+    focused_document(manager.as_raw()).and_then(|document| top_context(document.as_raw()))
+}
+
 unsafe fn focused_document(manager: Raw) -> Option<ComPtr> {
     let mut doc = ptr::null_mut();
     let hr = (ffi::vtable::<ThreadManagerVtbl>(manager).get_focus)(manager, &mut doc);

@@ -9,7 +9,7 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::{
     Shell::{
         SHCreateItemFromParsingName, FOS_DONTADDTORECENT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
-        FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+        FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH,
     },
     WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, ShowWindow, SW_SHOWNORMAL, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
@@ -148,13 +148,8 @@ fn check(hr: HResult) -> Result<(), String> {
 }
 
 enum Selection<'a> {
-    Directory(&'a Path),
     Executable,
     Log { folder: &'a Path, filename: &'a str },
-}
-
-pub(super) fn directory(initial: &Path) -> Result<Option<PathBuf>, String> {
-    choose(ptr::null_mut(), Selection::Directory(initial))
 }
 
 pub(super) fn executable(owner: HWND) -> Result<Option<PathBuf>, String> {
@@ -171,13 +166,6 @@ fn choose(owner: HWND, selection: Selection<'_>) -> Result<Option<PathBuf>, Stri
     let owner = generated_owner.as_ref().map_or(owner, |window| window.0);
 
     let (class, flags, title, folder, filter) = match &selection {
-        Selection::Directory(path) => (
-            &OPEN_DIALOG,
-            FOS_PICKFOLDERS | FOS_PATHMUSTEXIST,
-            "選擇直接存放 Oxide IME 詞庫和設定的資料夾",
-            Some(*path),
-            None,
-        ),
         Selection::Executable => (
             &OPEN_DIALOG,
             FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST,

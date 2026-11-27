@@ -10,6 +10,8 @@ use super::{CLSID, LANGUAGE, PROFILE};
 use crate::project_files;
 
 const CLASS_KEY: &str = r"SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}";
+pub(crate) const SERVER_KEY: &str =
+    r"SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\InprocServer32";
 pub(crate) const PROFILE_KEY: &str = concat!(
     r"SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}",
     r"\LanguageProfile\0x00000404\{21A75529-20A1-4CF2-B7D8-1BB94267E1C9}"

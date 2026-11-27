@@ -1,0 +1,182 @@
+//! 維護程式共用的 Windows 對話框、圖標及連結。
+use std::ptr;
+use std::{ffi::OsStr, io};
+
+use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::{Controls::*, Shell::ShellExecuteW, WindowsAndMessaging::*};
+
+use crate::win32::{wide, wide_os};
+
+#[derive(Default)]
+pub(super) struct Task<'a> {
+    pub owner: HWND,
+    pub heading: &'a str,
+    pub body: &'a str,
+    pub footer: &'a str,
+    pub buttons: i32,
+    pub flags: i32,
+    pub width: u32,
+    pub default_button: i32,
+}
+
+impl Task<'_> {
+    pub(super) fn show<F>(&self, action: F) -> Result<i32, String>
+    where
+        F: Fn(HWND, i32, WPARAM, LPARAM) -> i32,
+    {
+        unsafe extern "system" fn callback<F>(
+            window: HWND,
+            event: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+            state: isize,
+        ) -> i32
+        where
+            F: Fn(HWND, i32, WPARAM, LPARAM) -> i32,
+        {
+            (*(state as *const F))(window, event as i32, wparam, lparam)
+        }
+
+        let title = wide(crate::PRODUCT_NAME);
+        let heading = wide(self.heading);
+        let body = wide(self.body);
+        let footer = wide(self.footer);
+        let config = TASKDIALOGCONFIG {
+            cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+            hwndParent: self.owner,
+            hInstance: module(),
+            dwFlags: self.flags,
+            dwCommonButtons: self.buttons,
+            pszWindowTitle: title.as_ptr(),
+            Anonymous1: TASKDIALOGCONFIG_0 {
+                pszMainIcon: resource(1),
+            },
+            pszMainInstruction: heading.as_ptr(),
+            pszContent: body.as_ptr(),
+            pszFooter: if self.footer.is_empty() {
+                ptr::null()
+            } else {
+                footer.as_ptr()
+            },
+            pfCallback: Some(callback::<F>),
+            lpCallbackData: ptr::from_ref(&action) as isize,
+            cxWidth: self.width,
+            nDefaultButton: self.default_button,
+            ..Default::default()
+        };
+        let mut button = 0;
+        let result =
+            unsafe { TaskDialogIndirect(&config, &mut button, ptr::null_mut(), ptr::null_mut()) };
+        if result < 0 {
+            Err(format!(
+                "無法開啟 Oxide IME 視窗（0x{:08X}）",
+                result as u32
+            ))
+        } else {
+            Ok(button)
+        }
+    }
+}
+
+pub(super) fn module() -> windows_sys::Win32::Foundation::HMODULE {
+    unsafe { GetModuleHandleW(ptr::null()) }
+}
+
+pub(super) fn resource(id: u16) -> *const u16 {
+    id as usize as *const u16
+}
+
+pub(super) fn set_icon(window: HWND) {
+    let icon = unsafe { LoadIconW(module(), resource(1)) };
+    if !icon.is_null() {
+        unsafe {
+            SendMessageW(window, WM_SETICON, ICON_SMALL as usize, icon as isize);
+            SendMessageW(window, WM_SETICON, ICON_BIG as usize, icon as isize);
+        }
+    }
+}
+
+/// 視窗存續期間處理原生對話框訊息。額外鍵盤操作由視窗本身決定。
+pub(super) unsafe fn message_loop(
+    window: HWND,
+    handle: impl Fn(&MSG) -> bool,
+) -> Result<(), String> {
+    let mut message = MSG::default();
+    while IsWindow(window) != 0 {
+        match GetMessageW(&mut message, ptr::null_mut(), 0, 0) {
+            -1 => {
+                let error = io::Error::last_os_error();
+                DestroyWindow(window);
+                return Err(error.to_string());
+            }
+            0 => {
+                DestroyWindow(window);
+                PostQuitMessage(message.wParam as i32);
+                break;
+            }
+            _ if !handle(&message) && IsDialogMessageW(window, &message) == 0 => {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+            _ => (),
+        }
+    }
+    Ok(())
+}
+
+pub(in crate::maintenance) fn message(window: HWND, text: &str, flags: u32) -> i32 {
+    let confirm = flags & 0xf == MB_YESNO;
+    let (buttons, default_button) = if confirm {
+        (TDCBF_YES_BUTTON | TDCBF_NO_BUTTON, IDNO)
+    } else {
+        (TDCBF_OK_BUTTON, IDOK)
+    };
+    let heading = match flags & 0xf0 {
+        MB_ICONERROR => "操作未完成",
+        MB_ICONWARNING if confirm => "確認操作",
+        MB_ICONWARNING => "請留意",
+        _ => crate::PRODUCT_NAME,
+    };
+    let task = Task {
+        owner: window,
+        heading,
+        body: text,
+        buttons,
+        flags: TDF_ALLOW_DIALOG_CANCELLATION,
+        default_button,
+        ..Default::default()
+    };
+    task.show(|_, _, _, _| 0).unwrap_or_else(|_| unsafe {
+        MessageBoxW(
+            window,
+            wide(text).as_ptr(),
+            wide(crate::PRODUCT_NAME).as_ptr(),
+            flags,
+        )
+    })
+}
+
+pub(super) fn open(target: &OsStr) -> Result<(), String> {
+    let result = unsafe {
+        ShellExecuteW(
+            ptr::null_mut(),
+            wide("open").as_ptr(),
+            wide_os(target).as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+    if result <= 32 {
+        Err(format!("無法開啟目標（Windows 錯誤 {result}）"))
+    } else {
+        Ok(())
+    }
+}
+
+pub(super) fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}

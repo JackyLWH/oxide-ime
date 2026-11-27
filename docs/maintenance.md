@@ -7,10 +7,10 @@
 | `src/tsf/` | DLL 的 COM 匯出、Windows 輸入服務及原生介面。 |
 | `src/maintenance/` | 登入及重啟協調、使用者資料初始化、原生維護視窗、事件日誌及 TSF 安裝管理。 |
 | `scripts/` | 開發建置、註冊及診斷腳本。`setup.iss` 管理安裝、升級及解除安裝。 |
-| `assets/` | 編譯用圖示、COM 匯出定義、維護視窗資源、事件資訊清單和初始字庫範本。重建來源位於 `assets/templates/build/`。 |
-| `data/` | 開發用資料，初始結構等同 `%LOCALAPPDATA%\OxideIME\data\`。 |
+| `assets/` | 編譯用圖示、COM 匯出定義、維護視窗資源、事件資訊清單和初始字庫範本。四張說明原圖存於 assets/help/。重建來源位於 `assets/templates/build/`。 |
+| `data/` | 開發用資料，初始結構等同 `%LOCALAPPDATA%\OxideIME\`。 |
 | `tests/` | Windows、AppContainer 及 RIME 的隔離測試和樣本。 |
-| `licenses/` | 安裝程式原樣加入 `C:\Program Files\OxideIME\licenses\` 的授權與來源說明。 |
+| `licenses/` | 安裝程式加入 `C:\Program Files\OxideIME\licenses\` 的授權與來源說明。 |
 | `outputs/` | 正式發佈的 DLL、字庫服務、開發用維護程式及安裝包。 |
 | `work/` | 編譯快取、上游快照、回歸樣本及驗證原始輸出。診斷原始檔集中在 `work/diagnostics/`。 |
 
@@ -23,7 +23,7 @@ pwsh -NoProfile -File .\scripts\build-release.ps1 -Offline
 pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline
 ~~~
 
-第二個命令將四個發行元件、授權及 `assets/templates/build/` 的四個重建來源檔封裝成 `OxideIme-Setup-v<版本>.exe`。安裝程式核對 SHA-256 後，將這四份來源發布至 `%ProgramData%\OxideIME-Sources-<識別碼>\`。系統及管理員可寫入，已驗證的使用者可讀取。各 Windows 帳戶初始化時會將所需來源複製到自己的 `data/dictionaries/build/`。Maintenance 更新字庫時，讀取使用者目錄的副本並比對 `.initialized`。其餘公用字庫初始範本仍由 Maintenance 內嵌。
+安裝包包含四個發行元件、授權、assets/templates/ 的完整字庫範本及五張圖片資源。安裝程式核對範本清單後發佈到受保護的 C:\Program Files\OxideIME\templates。一般權限的 Maintenance 在首次初始化時將範本複製到使用者資料的 dictionaries/，並將原始 PNG 寫入 assets/。覆蓋安裝會更新圖片和安裝範本，使用者詞庫和設定會保留。
 
 公開安裝包使用預設建置。自用版可另存帶有 Discord 通知的安裝包。
 
@@ -36,10 +36,11 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline -PrivateDiscord
 ## 重建字庫範本
 
 - 倉頡沿用 Maintenance 的 `--stage-cangjie <work/快照目錄>`，從 Cangjie3-Plus 的同一 Git 提交取得字庫及 MIT 授權。將核對過的字典放入 `assets/templates/cangjie3.dict.yaml`。
+- 筆劃取自 Rime Stroke 的 stroke.dict.yaml。更新前驗證詞條及五類筆劃碼，保留整份碼表及原表次序。
 - 粵拼用 Maintenance 的 `--rebuild-jyutping <char.csv> <jyut6ping3.words.dict.yaml> <新輸出檔案>`。用同一批來源執行 `Documents/tools` 中的 CSV 轉換及補音工具，核對兩份輸出，再替換範本。使用者更新會下載 CanCLID 原始字音與 Rime Cantonese 詞庫，再執行同一套重建流程。
 - 同文堂的詞組表使用 `Documents/tongwentang/tools/dictionary.py build --output <work/新輸出檔案>`，從 OpenCC 詞組來源重建。可用該工具的 `check --dictionary <範本路徑>` 驗證。手改過的單字表與自訂 JSON 使用同文堂原檔。定期更新會以 OpenCC 官方 `STPhrases.txt` 和 `data/dictionaries/build/s2t-rules/` 的同文堂規則重建詞組。同文堂的指定選詞優先。其餘詞組如有兩個候選，採用 OpenCC 第一個候選，再套用同文堂的字形規則。三個或更多候選仍需在 `STPhrasesMultiOverrideHK.json` 指定選詞。這組更新僅發佈詞組 JSON。
 - 繁轉簡兩份 OpenCC TXT 及常用字排名可各按原有公用資料更新管道另行更新。常用字更新讀取 `data/dictionaries/build/cuhk-rank.txt`。發佈前確認範本是公用版本，並同步核對 `licenses/`。
-- 正式安裝在使用者資料目錄的 `.initialized` 保存 SHA-256。更新只替換符合基準的檔案。安裝程式以一般權限執行 `--initialize <更新選項> [--select-data]`。安裝結束碼 `10` 表示機器登錄失敗，`11` 表示機器登錄完成、帳戶資料須在登入時重試。
+- 正式安裝在使用者資料目錄的 `.initialized` 保存 SHA-256。更新只替換符合基準的檔案。安裝程式以一般權限執行 `--initialize <更新選項> [--data-directory <目錄>]`。安裝結束碼 `10` 表示機器登錄失敗，`11` 表示機器登錄完成、帳戶資料須在登入時重試。
 
 ## PowerShell 腳本
 
@@ -57,6 +58,8 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline -PrivateDiscord
 | `scripts/diagnostics/` 中的兩個 LoL 追蹤腳本及 `build-entry-probe.ps1` | LoL 入口及系統事件診斷，留作開發排查。 |
 
 原本的獨立 LoL 復原執行檔、安裝管理腳本和公用更新排程腳本已由 Maintenance 接管。Inno Setup 執行受保護的 Maintenance 做 x64／x86 註冊及清理。使用者資料初始化和背景更新由登入者以一般權限執行。自訂資料路徑用 `HKCU\Software\OxideIME\DataDirectory` 定位。從開發目錄執行時，讀取的詞庫、更新設定和套用的公用更新都位於專案的 `data/`。
+
+使用者資料包含 assets/、dictionaries/、setting/ 及 .initialized。事件記錄位於 Windows 事件檢視器，匯出時預設寫入 logs/。完整重置字庫時使用受保護範本替換 dictionaries/，重建 SHA-256 基準，並重新啟動字庫服務。
 
 正式安裝和維護使用 Rust 與 Windows API。正式程式以系統的 `regsvr32.exe` 載入兩種位元架構的 TSF DLL，並以 `wevtutil.exe` 註冊事件資訊清單，或從一般權限視窗提升權限管理事件通道。PowerShell 腳本保留在開發目錄。
 
@@ -92,4 +95,4 @@ cargo build --release --offline --features integration-fixtures --target-dir wor
 python -B .\tests\appcontainer_test.py .\work\fixture-target\release\oxide_ime.dll .\work\fixture-target\release\oxide-ime-broker.exe
 ~~~
 
-另可加 `--registered-dll` 核對目前 Windows 登記的相同版本。32 位元 LPAC 可用 x86 DLL、x64 Broker 及對應的 x86 Python 進行。開發主機以外的完整安裝、重裝及解除安裝可按 [安裝說明](installation.md) 驗證。
+另可加 `--registered-dll` 核對目前 Windows 登記的相同版本。32 位元 LPAC 可用 x86 DLL、x64 Broker 及對應的 x86 Python 進行。正式安裝回歸涵蓋預設與自訂資料根目錄、Broker 執行中的覆蓋安裝、既有使用者資料及解除安裝。

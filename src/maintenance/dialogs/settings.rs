@@ -11,7 +11,7 @@ use windows_sys::Win32::UI::{
     Controls::*, Input::KeyboardAndMouse::EnableWindow, WindowsAndMessaging::*,
 };
 
-use super::{picker, windows};
+use super::{native, picker, windows};
 use crate::maintenance::session::programs::{
     self, Rule, DEFAULT_DELAY_MS, MAX_DELAY_MS, MAX_RULES, RULES_FILE,
 };
@@ -21,7 +21,7 @@ use crate::win32::{wide, wide_os};
 const UPDATES: u16 = 101;
 const RESTART: u16 = 102;
 const FIRST_GROUP: i32 = 110;
-const INTERVAL: i32 = 115;
+const INTERVAL: i32 = 116;
 const PROGRAMS: i32 = 120;
 const ADD: i32 = 121;
 const REMOVE: i32 = 122;
@@ -31,7 +31,7 @@ const SPIN: i32 = 124;
 const PERIOD_LABELS: [&str; PERIODS.len()] =
     ["每 7 天", "每天", "每 14 天", "每 30 天", "只手動檢查"];
 
-pub(super) fn selected_updates(setting: &Path, installed: bool) -> Result<[bool; 5], String> {
+fn selected_updates(setting: &Path, installed: bool) -> Result<[bool; GROUPS.len()], String> {
     match settings::read_policy(setting) {
         Ok(policy) => Ok(policy.selected),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -70,14 +70,21 @@ fn save_updates(setting: &Path, selected: &[&str], period: u64) -> Result<(), St
 }
 
 pub(super) fn updates(setting: &Path, installed: bool) -> Result<(), String> {
+    updates_for(ptr::null_mut(), setting, installed)
+}
+
+pub(super) fn updates_for(owner: HWND, setting: &Path, installed: bool) -> Result<(), String> {
     let Some(_lock) = windows::Lock::acquire("UpdateSettings")? else {
         return Ok(());
     };
     let selected = selected_updates(setting, installed)?;
     let stored =
         settings::read_interval(setting).map_err(|error| format!("無法讀取更新週期（{error}）"))?;
-    let period = PERIODS.iter().position(|days| *days == stored).unwrap_or(0);
-    show(UPDATES, |window, message, wparam, _| {
+    let period = PERIODS
+        .iter()
+        .position(|days| *days == stored)
+        .unwrap_or_default();
+    show_for(owner, UPDATES, |window, message, wparam, _| {
         match (message, command(wparam)) {
             (WM_INITDIALOG, _) => {
                 for (index, enabled) in selected.into_iter().enumerate() {
@@ -527,6 +534,13 @@ fn show<F>(id: u16, handle: F) -> Result<bool, String>
 where
     F: Fn(HWND, u32, WPARAM, LPARAM) -> Reply,
 {
+    show_for(ptr::null_mut(), id, handle)
+}
+
+fn show_for<F>(owner: HWND, id: u16, handle: F) -> Result<bool, String>
+where
+    F: Fn(HWND, u32, WPARAM, LPARAM) -> Reply,
+{
     struct Dialog<F> {
         handle: F,
         init_error: RefCell<Option<String>>,
@@ -544,6 +558,7 @@ where
         const USER: i32 = (2 * std::mem::size_of::<isize>()) as i32; // DWLP_USER
         if message == WM_INITDIALOG {
             SetWindowLongPtrW(window, USER, lparam as _);
+            native::set_icon(window);
         }
         let state = GetWindowLongPtrW(window, USER) as *const Dialog<F>;
         let Some(state) = state.as_ref() else {
@@ -575,7 +590,7 @@ where
         DialogBoxParamW(
             GetModuleHandleW(ptr::null()),
             id as usize as *const u16,
-            ptr::null_mut(),
+            owner,
             Some(callback::<F>),
             ptr::from_ref(&state) as LPARAM,
         )
@@ -636,7 +651,7 @@ mod tests {
         save_updates(&setting, &["s2t"], 0).unwrap();
         assert_eq!(
             selected_updates(&setting, true).unwrap(),
-            [false, true, false, false, false]
+            [false, false, false, false, true, false]
         );
         assert_eq!(
             fs::read_to_string(setting.join(INTERVAL_FILE)).unwrap(),

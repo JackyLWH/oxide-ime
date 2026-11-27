@@ -41,7 +41,7 @@ pub(super) struct DeferredInput {
 
 struct WaitingTransition {
     transition: Transition,
-    edit: Rc<Edit>,
+    edit: Rc<edit::InputEdit>,
     started: bool,
 }
 
@@ -82,7 +82,7 @@ struct KeyState {
     startup: bool,
     input_mode: InputMode,
     menu: bool,
-    reverse: Option<bool>,
+    fuzzy: bool,
     composing: bool,
 }
 
@@ -94,7 +94,7 @@ impl KeyState {
             startup: session.startup_ascii,
             input_mode: session.input_mode,
             menu: session.menu_open,
-            reverse: session.reverse_exact(),
+            fuzzy: session.fuzzy_enabled,
             composing: session.is_composing(),
         }
     }
@@ -138,10 +138,25 @@ impl Drop for DispatchGuard {
 }
 
 pub(super) unsafe fn cancel_pending(service: *mut TextService) {
+    clear_input(service, false);
+}
+
+pub(super) unsafe fn finish_on_focus_loss(service: *mut TextService) {
+    clear_input(service, has_confirmation(service));
+}
+
+pub(super) unsafe fn has_confirmation(service: *const TextService) -> bool {
+    (*service)
+        .session
+        .as_ref()
+        .is_some_and(Session::is_pending_confirmation)
+}
+
+unsafe fn clear_input(service: *mut TextService, keep_preedit: bool) {
     let _dispatch = DispatchGuard::enter(service);
     let had_deferred = (*service).deferred.take().is_some();
     let had_prepared = (*service).composition.has_prepared_commit();
-    let target = (*service).composition.begin_cancel();
+    let target = (*service).composition.begin_cancel(keep_preedit);
     (*service).composition.finish_multiline();
     let had_menu = (*service).session.as_mut().is_some_and(|session| {
         session.reset_preedit();
@@ -160,17 +175,8 @@ pub(super) unsafe fn cancel_pending(service: *mut TextService) {
 }
 
 pub(super) unsafe fn cancel_from_click(service: *mut TextService) {
-    let context = (*service).composition.context();
-    let jyutping = !context.is_null()
-        && (*service)
-            .session
-            .as_ref()
-            .is_some_and(|session| session.reverse_exact().is_some());
-    let context = jyutping.then(|| ComPtr::retain(context));
-    cancel_pending(service);
-    if let Some(context) = context {
-        perform_key(service, context.as_raw(), Key::Escape);
-    }
+    // 點擊仍由宿主處理。原組字範圍已含預覽文字時，直接結束該組字。
+    finish_on_focus_loss(service);
 }
 
 pub(super) unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> KeyResult {
@@ -322,7 +328,14 @@ unsafe fn run_transition_with_retry(
             EditResult::Applied(request_edit(service, context, Edit::Inspect).flatten())
         }
         Work::Edit(Edit::None | Edit::CandidatesRefreshed) => EditResult::Applied(None),
-        Work::Edit(edit) => edit::request_action(service, context, edit, pending.focus),
+        Work::Edit(edit) => {
+            let first_candidates = (matches!(edit, Edit::Preedit(_))
+                && CandidateUi::context(ptr::addr_of!((*service).candidate_ui)).is_null()
+                && (*service).candidate_ui.has_manager()
+                && transition.next.ui_count() != 0)
+                .then(|| Box::new(transition.next.clone()));
+            edit::request_action(service, context, edit, pending.focus, first_candidates)
+        }
         Work::Commit(continuation) => {
             edit::continue_commit(service, context, pending.focus, continuation)
         }
@@ -481,8 +494,8 @@ unsafe fn complete_key(
         Some(ModeAction::ToggleStartup)
     } else if previous.input_mode != next.input_mode {
         Some(ModeAction::for_input_mode(next.input_mode))
-    } else if previous.reverse != next.reverse_exact() {
-        Some(ModeAction::for_reverse_mode(next.reverse_exact()))
+    } else if previous.fuzzy != next.fuzzy_enabled {
+        Some(ModeAction::ToggleFuzzy)
     } else {
         None
     };
@@ -503,18 +516,17 @@ unsafe fn complete_key(
                 ("ascii_mode", i64::from(next.ascii_mode)),
                 ("simplified", i64::from(next.simplification)),
                 ("startup_ascii", i64::from(next.startup_ascii)),
-                ("jyutping", i64::from(next.reverse_exact().is_some())),
+                ("fuzzy", i64::from(next.fuzzy_enabled)),
                 ("input_mode", next.input_mode as i64),
                 ("shared", i64::from(shared)),
             ],
         );
     }
-    let reverse = next.reverse_exact();
-    let changed_input_mode = previous.input_mode != next.input_mode
-        || (previous.reverse.is_some() && reverse.is_none() && !next.ascii_mode);
+    let changed_input_mode = previous.input_mode != next.input_mode;
     let input_mode = next.input_mode;
     let new_ascii = next.ascii_mode;
     let new_simplification = next.simplification;
+    let new_fuzzy = next.fuzzy_enabled;
     (*service).session = Some(next);
     if previous.ascii != new_ascii {
         (*service).language_bar.set_ascii(new_ascii);
@@ -528,15 +540,13 @@ unsafe fn complete_key(
         Some(mode_label(new_ascii))
     } else if previous.simplified != new_simplification && key == Key::ToggleSimplification {
         Some(if new_simplification { "簡" } else { "繁" })
-    } else if key == Key::ToggleJyutping && previous.reverse.is_none() && reverse.is_some() {
-        Some("粵拼模式")
     } else if changed_input_mode {
         Some(input_mode.toast())
-    } else if key == Key::ToggleReverseExact && previous.reverse != reverse {
-        Some(if reverse == Some(true) {
-            "精確拼音"
-        } else {
+    } else if previous.fuzzy != new_fuzzy {
+        Some(if new_fuzzy {
             "模糊拼音"
+        } else {
+            "精確拼音"
         })
     } else {
         None
@@ -742,20 +752,31 @@ pub(super) unsafe fn synchronize_modes(service: *mut TextService) -> bool {
     ascii
 }
 
+pub(super) enum KeyInput {
+    Execute(Key),
+    ConfirmThenDeliver,
+}
+
 pub(super) unsafe fn observe_key_down(
     service: *mut TextService,
     context: Raw,
     key: usize,
-) -> Option<Key> {
+) -> Option<KeyInput> {
+    if (*service).dispatching || context.is_null() || !is_current_context(service, context) {
+        return None;
+    }
     let mods = modifiers();
+    if effective_session(service, context).is_some_and(Session::is_pending_confirmation) {
+        return Some(match key {
+            0x31..=0x32 if mods.plain() => KeyInput::Execute(Key::Select(key - 0x31)),
+            _ => KeyInput::ConfirmThenDeliver,
+        });
+    }
     if shift_key(key) {
         (*service).shift_pending = mods.can_toggle_shift();
         return None;
     }
     (*service).shift_pending = false;
-    if (*service).dispatching || context.is_null() || !is_current_context(service, context) {
-        return None;
-    }
     // 多數宿主先試探再執行同一按鍵，兩個回呼共用剛取得的模式。
     if (*service)
         .next_mode_check
@@ -763,35 +784,56 @@ pub(super) unsafe fn observe_key_down(
     {
         synchronize_modes(service);
     }
-    let valid_pending = (*service)
-        .deferred
-        .as_ref()
-        .map(|pending| (pending.focus, pending.context.as_raw()))
-        .is_some_and(|(focus, pending)| {
-            focus.matches_windows(service) && same_object(pending, context)
-        });
-    let session = valid_pending
-        .then_some((*service).deferred.as_ref())
-        .flatten()
-        .and_then(projected_session)
-        .or((*service).session.as_ref())?;
+    let session = effective_session(service, context)?;
     let action = translate_key(
         key,
         mods,
         session.is_composing(),
         session.menu_open,
         session.stroke_input(),
-        session.reverse_exact().is_some(),
     )?;
     if let Key::Select(row) = action {
         if let Some(choice) =
             CandidateUi::index_for_host_row(ptr::addr_of!((*service).candidate_ui), session, row)
         {
             let action = choice.map_or(Key::Block, Key::SelectCandidate);
-            return session.accepts(action).then_some(action);
+            return session.accepts(action).then_some(KeyInput::Execute(action));
         }
     }
-    session.accepts(action).then_some(action)
+    session.accepts(action).then_some(KeyInput::Execute(action))
+}
+
+unsafe fn effective_session<'a>(service: *const TextService, context: Raw) -> Option<&'a Session> {
+    (*service)
+        .deferred
+        .as_ref()
+        .filter(|pending| {
+            pending.focus.matches_windows(service) && same_object(pending.context.as_raw(), context)
+        })
+        .and_then(projected_session)
+        .or((*service).session.as_ref())
+}
+
+pub(super) unsafe fn deliver_key_down(service: *mut TextService, context: Raw, key: usize) -> bool {
+    let mut confirmation_queued = false;
+    let mut input = observe_key_down(service, context, key);
+    if matches!(input, Some(KeyInput::ConfirmThenDeliver)) {
+        match perform_key(service, context, Key::SelectCandidate(0)) {
+            KeyResult::Applied => {}
+            KeyResult::Queued => confirmation_queued = true,
+            KeyResult::Pass if !has_confirmation(service) => {}
+            _ => return true,
+        }
+        input = observe_key_down(service, context, key);
+    }
+    match input {
+        Some(KeyInput::Execute(action)) => perform_key(service, context, action).eaten(),
+        Some(KeyInput::ConfirmThenDeliver) => true,
+        None => {
+            (confirmation_queued || host_edit_waits(service, context, key))
+                && before_host_edit(service, context)
+        }
+    }
 }
 
 fn projected_session(pending: &DeferredInput) -> Option<&Session> {

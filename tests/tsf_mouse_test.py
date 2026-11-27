@@ -180,6 +180,12 @@ def worker(dll_path, ui_less=False, regression=None):
         if event(5, key):
             event(7, key)
 
+    def cycle_scheme(steps=1):
+        press(0x73)
+        for _ in range(steps):
+            press(ord("7"))
+        press(0x73)
+
     def ctrl_slash():
         keyboard_type = c.c_ubyte * 256
         saved = keyboard_type()
@@ -595,7 +601,7 @@ def worker(dll_path, ui_less=False, regression=None):
         assert u.GetWindowRect(window, c.byref(scrolled))
         assert (scrolled.left, scrolled.top) == (anchored.left, anchored.top + 40)
     elif regression == "f4":
-        press(0xC0)
+        cycle_scheme(3)
         press(0x73)
         assert candidate_window()
         press(0x73)
@@ -721,20 +727,22 @@ def worker(dll_path, ui_less=False, regression=None):
         hr, behavior = t.query(element, t.guid("85fad185-58ce-497a-9460-355366b64b9a"))
         t.checked("Query settings behavior", hr)
         t.checked("Get setting count", t.call(behavior, 9, [c.POINTER(t.DWORD)], c.byref(count)))
-        if count.value != 6:
-            raise RuntimeError("宿主未收到六項 F4 設定")
+        if count.value != 7:
+            raise RuntimeError("宿主未收到七項 F4 設定")
         oleauto = c.WinDLL("oleaut32")
         oleauto.SysStringLen.argtypes = [t.PTR]
         oleauto.SysStringLen.restype = t.ULONG
         oleauto.SysFreeString.argtypes = [t.PTR]
-        for index, name in enumerate(("字集", "繁簡", "預設輸入模式", "字形", "標點", "輸入方案")):
+        expected_settings = ("繁簡　繁", "字集　香港字", "字形　半形", "標點　.,",
+                             "模糊音　開", "預設模式　英", "輸入方案　倉頡")
+        for index, expected in enumerate(expected_settings):
             value = t.PTR()
             t.checked("Get setting", t.call(behavior, 11, [t.DWORD, t.PPTR], index, c.byref(value)))
             text = c.wstring_at(value, oleauto.SysStringLen(value))
             oleauto.SysFreeString(value)
-            if not text.startswith(name + "　"):
-                raise RuntimeError("F4 設定項目或次序不正確")
-        t.checked("Select setting", t.call(behavior, 15, [t.DWORD], 1))
+            if text != expected:
+                raise RuntimeError(f"F4 設定列預期 {expected}，實際 {text}")
+        t.checked("Select setting", t.call(behavior, 15, [t.DWORD], 0))
         t.checked("Toggle setting", t.call(behavior, 16, []))
         document_from_element = t.PTR()
         t.checked("Settings document after toggle", t.call(behavior, 8, [t.PPTR], c.byref(document_from_element)))
@@ -756,24 +764,27 @@ def worker(dll_path, ui_less=False, regression=None):
                 raise OSError(c.get_last_error(), "無法取得繁簡提示位置")
             if (actual.left, actual.top, actual.right, actual.bottom) != (reference.left, reference.top, reference.right, reference.bottom):
                 raise RuntimeError("繁簡提示位置或大小與中英提示不一致")
-        press(0xC0)
+        if event(4, 0xC0) != 0 or event(6, 0xC0) != 0:
+            raise RuntimeError("半形英式標點的反引號應交給宿主")
+        cycle_scheme(3)
         visible_toast("粵拼模式")
-        press(0xC0)
+        cycle_scheme()
         visible_toast("倉頡模式")
         if store.content():
-            raise RuntimeError("取消空白粵拼模式不應上屏")
-        press(0xC0)
+            raise RuntimeError("切換空白粵拼方案時不應上屏")
+        cycle_scheme(3)
         visible_toast("粵拼模式")
         for key in "NGO":
             press(ord(key))
         if store.content() != "ngo":
             raise RuntimeError("粵拼碼未顯示在組字中")
         candidate_window()
-        press(0xC0)
-        visible_toast("倉頡模式")
+        press(0x1B)
         if store.content():
-            raise RuntimeError("切回倉頡時應清除未完成的粵拼")
-        print("PASS: 反引號可取消空白或正在組字的粵拼模式，切換時顯示正確提示。", flush=True)
+            raise RuntimeError("Escape 應清除未完成的粵拼")
+        cycle_scheme()
+        visible_toast("倉頡模式")
+        print("PASS: F4 切換粵拼及倉頡時顯示方案提示，Escape 清除未完成的字碼。", flush=True)
         press(0x41)
         press(0xC0)
         if store.content() != "日":
@@ -790,6 +801,7 @@ def worker(dll_path, ui_less=False, regression=None):
                 toast_rect.right <= candidate_rect.left or toast_rect.left >= candidate_rect.right
                 or toast_rect.bottom <= candidate_rect.top or toast_rect.top >= candidate_rect.bottom
             ), "狀態提示與候選窗重疊"
+        press(0x20)
         before = store.write_count
         click(candidate_window(), 16, 16)
         if store.content() != "日" or store.write_count - before != 1:
@@ -817,7 +829,7 @@ def worker(dll_path, ui_less=False, regression=None):
         u.GetWindowTextW(menu, label, len(label))
         if not u.IsWindowVisible(menu) or label.value == original_label:
             raise RuntimeError("點擊 F4 選單內的選項應切換設定並保留選單")
-        click(menu, 16, 16)  # 還原字集選項
+        click(menu, 16, 16)  # 還原繁簡選項。
         click(hwnd, 5, 5)
         if u.IsWindowVisible(menu) or store.write_count != before:
             raise RuntimeError("點擊 F4 選單外應關閉選單且不寫入文字")
@@ -829,32 +841,37 @@ def worker(dll_path, ui_less=False, regression=None):
         t.checked("Return to the test control", t.call(sink, 3, [t.LONG], 1))
         print("PASS: F4 點擊內部切換，點擊外部或失去焦點即關閉。", flush=True)
 
+        cycle_scheme(3)
+        visible_toast("粵拼模式")
+
         def enter_jyutping():
-            press(0xC0)
-            visible_toast("粵拼模式")
+            before = store.content()
             for key in "NGO":
                 press(ord(key))
+            if store.content() != before + "ngo":
+                raise RuntimeError("完成或取消組字後應繼續使用粵拼方案")
 
         for key, suffix in ((0x20, "我"), (0x31, "我"), (0x0D, "ngo"), (0x1B, "")):
             before = store.content()
             enter_jyutping()
             press(key)
-            visible_toast("倉頡模式")
             if store.content() != before + suffix:
-                raise RuntimeError(f"粵拼返回倉頡的文字結果不正確：{key:#x}")
+                raise RuntimeError(f"粵拼提交或取消的文字結果不正確 {key:#x}")
         before = store.content()
         enter_jyutping()
         click(candidate_window(), 16, 16)
-        visible_toast("倉頡模式")
         if store.content() != before + "我":
             raise RuntimeError("滑鼠選取粵拼候選後未正確上屏")
         before = store.content()
         enter_jyutping()
         click(hwnd, 5, 5)
-        visible_toast("倉頡模式")
         if store.content() != before:
             raise RuntimeError("點擊候選框外時未取消粵拼")
-        print("PASS: 粵拼用鍵盤或滑鼠選字、提交原碼或取消時，返回倉頡會顯示提示。", flush=True)
+        enter_jyutping()
+        press(0x1B)
+        cycle_scheme()
+        visible_toast("倉頡模式")
+        print("PASS: 粵拼用鍵盤或滑鼠選字、提交原碼或取消後均保留方案。", flush=True)
 
         before = store.content()
         store.defer_write_once = True
@@ -908,36 +925,43 @@ def worker(dll_path, ui_less=False, regression=None):
 def verify_input_modes(store, press, ui_less, manager, ui_sink, candidate_window):
     before = store.content()
     press(0x73)
-    press(0x36)  # 倉頡 → 速成
+    press(0x37)  # 倉頡 → 速成
     press(0x73)
     press(ord("O"))
     press(ord("F"))
     if ui_less:
         hr, ui_manager = t.query(manager, t.guid("ea1ea135-19df-11d7-a6d2-00065b84435c"))
         t.checked("Query UI manager", hr)
-        element = t.PTR()
-        t.checked("Get Quick candidates", t.call(ui_manager, 6, [t.DWORD, t.PPTR], ui_sink.opened[-1], c.byref(element)))
-        hr, behavior = t.query(element, t.guid("85fad185-58ce-497a-9460-355366b64b9a"))
-        t.checked("Query Quick candidate behavior", hr)
-        pages = (t.DWORD * 2)()
-        count = t.DWORD()
-        t.checked("Quick pages", t.call(behavior, 12, [c.POINTER(t.DWORD), t.DWORD, c.POINTER(t.DWORD)], pages, 2, c.byref(count)))
-        assert (list(pages), count.value) == ([0, 9], 2)
-        t.checked("Select second Quick page", t.call(behavior, 15, [t.DWORD], 9))
-        t.checked("Finalize Quick candidate", t.call(behavior, 16, []))
-        t.release(behavior)
-        t.release(element)
+        def finalize_quick(index):
+            element = t.PTR()
+            t.checked("Get Quick candidates", t.call(ui_manager, 6, [t.DWORD, t.PPTR], ui_sink.opened[-1], c.byref(element)))
+            hr, behavior = t.query(element, t.guid("85fad185-58ce-497a-9460-355366b64b9a"))
+            t.checked("Query Quick candidate behavior", hr)
+            pages = (t.DWORD * 2)()
+            count = t.DWORD()
+            t.checked("Quick pages", t.call(behavior, 12, [c.POINTER(t.DWORD), t.DWORD, c.POINTER(t.DWORD)], pages, 2, c.byref(count)))
+            assert (list(pages), count.value) == ([0, 9], 2)
+            t.checked("Select Quick candidate", t.call(behavior, 15, [t.DWORD], index))
+            t.checked("Finalize Quick candidate", t.call(behavior, 16, []))
+            t.release(behavior)
+            t.release(element)
+
+        finalize_quick(9)
+        assert store.content() == before + "件", store.content()[len(before):]
+        press(ord("O"))
+        press(ord("F"))
+        finalize_quick(1)
         t.release(ui_manager)
-        assert store.content() == before + "第十个自订候选\n第二行", store.content()[len(before):]
+        assert store.content() == before + "件第十个自订候选\n第二行", store.content()[len(before):]
     else:
         label = c.create_unicode_buffer(512)
         u.GetWindowTextW(candidate_window(), label, len(label))
-        assert "9. 加長候選..." in label.value
-        press(ord("9"))
+        assert "1. 加長候選..." in label.value
+        press(ord("1"))
         assert store.content() == before + "加長候選文字"
     before = store.content()
     press(0x73)
-    press(0x36)  # 速成 → 筆劃
+    press(0x37)  # 速成 → 筆劃
     press(0x73)
     for key in (0x69, ord("I"), ord("O"), 0x66, 0x65, 0x69, 0x64):
         press(key)

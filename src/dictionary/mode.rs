@@ -7,6 +7,7 @@ pub(crate) enum InputMode {
     Cangjie,
     Quick,
     Stroke,
+    Jyutping,
 }
 
 impl InputMode {
@@ -15,6 +16,7 @@ impl InputMode {
             0 => Some(Self::Cangjie),
             1 => Some(Self::Quick),
             2 => Some(Self::Stroke),
+            3 => Some(Self::Jyutping),
             _ => None,
         }
     }
@@ -23,12 +25,14 @@ impl InputMode {
         !code.is_empty()
             && match self {
                 Self::Stroke => code.iter().all(|key| b"hspnz*".contains(key)),
-                _ => code.iter().all(u8::is_ascii_lowercase),
+                Self::Cangjie | Self::Quick => code.iter().all(u8::is_ascii_lowercase),
+                Self::Jyutping => false,
             }
     }
 
     pub(crate) fn accepts_lookup(self, keys: &[u8]) -> bool {
-        !keys.is_empty()
+        self != Self::Jyutping
+            && !keys.is_empty()
             && keys.iter().all(|key| {
                 key.is_ascii_lowercase() || (self == Self::Stroke && (b'4'..=b'9').contains(key))
             })

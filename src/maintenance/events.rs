@@ -87,31 +87,25 @@ pub(super) fn set_detailed(enabled: bool) -> io::Result<()> {
     check(unsafe { EvtSaveChannelConfig(config.0, 0) })
 }
 
-pub(super) fn change_detailed(enable: bool, elevated: bool) -> Result<(), String> {
-    if elevated {
-        set_detailed(enable).map_err(|error| format!("無法更改詳細日誌設定（{error}）"))
-    } else {
-        // 從開發版開啟維護功能時亦只提升 Windows 系統程式的權限。
-        let state = if enable { "true" } else { "false" };
-        windows::run_elevated(
-            &windows::system_directory()?.join("wevtutil.exe"),
-            &format!("sl {DIAGNOSTIC} /e:{state}"),
-        )
-    }
-}
-
 pub(super) fn clear(elevated: bool) -> Result<(), String> {
-    let utility = windows::system_directory()?.join("wevtutil.exe");
-    for channel in [OPERATIONAL, DIAGNOSTIC] {
-        if elevated {
-            check(unsafe { EvtClearLog(0, wide(channel).as_ptr(), ptr::null(), 0) })
-                .map_err(|error| format!("無法清空 {channel}（{error}）"))?;
-        } else {
-            windows::run_elevated(&utility, &format!("cl {channel}"))
-                .map_err(|error| format!("無法清空 {channel}（{error}）"))?;
-        }
+    if !elevated {
+        let maintenance =
+            std::env::current_exe().map_err(|error| format!("無法定位維護程式（{error}）"))?;
+        return windows::run_elevated(&maintenance, "--events clear");
     }
-    Ok(())
+    let failures: Vec<_> = [OPERATIONAL, DIAGNOSTIC]
+        .into_iter()
+        .filter_map(|channel| {
+            check(unsafe { EvtClearLog(0, wide(channel).as_ptr(), ptr::null(), 0) })
+                .err()
+                .map(|error| format!("無法清空 {channel}（{error}）"))
+        })
+        .collect();
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
 }
 
 pub(super) fn resource_path() -> io::Result<Option<PathBuf>> {

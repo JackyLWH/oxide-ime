@@ -22,6 +22,9 @@ pub(crate) const S2T_RULES: [&str; 3] = [
     "build/s2t-rules/exclusions.json",
 ];
 pub(crate) const BUILD_TEMPLATES: [&str; 4] = [CUHK_RANK, S2T_RULES[0], S2T_RULES[1], S2T_RULES[2]];
+pub(crate) const TEMPLATE_NAMES: &[&str] = &[
+    S2T[0], S2T[1], S2T[2], CHARACTERS, PHRASES, CANGJIE, CUSTOM, STROKE, JYUTPING, FUZZY, RANKING,
+];
 pub(crate) const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 pub(crate) const INITIAL_CHARACTERS: &str =
@@ -30,13 +33,17 @@ pub(crate) const INITIAL_PHRASES: &str = include_str!("../assets/templates/t2s/T
 pub(crate) const INITIAL_JYUTPING: &str =
     include_str!("../assets/templates/jyut6ping3.chars.dict.csv.json");
 pub(crate) const INITIAL_RANKING: &str = include_str!("../assets/templates/common-rank.txt");
-pub(crate) const CUSTOM_TEMPLATE: (&str, &[u8]) = (
+#[cfg(test)]
+const CUSTOM_TEMPLATE: (&str, &[u8]) = (
     CUSTOM,
     include_bytes!("../assets/templates/custom.dict.yaml"),
 );
+#[cfg(test)]
 static STROKE_BYTES: [u8; include_bytes!("../assets/templates/stroke.dict.yaml").len()] =
     *include_bytes!("../assets/templates/stroke.dict.yaml");
-pub(crate) const STROKE_TEMPLATE: (&str, &[u8]) = (STROKE, &STROKE_BYTES);
+#[cfg(test)]
+const STROKE_TEMPLATE: (&str, &[u8]) = (STROKE, &STROKE_BYTES);
+#[cfg(test)]
 pub(crate) const TEMPLATES: &[(&str, &[u8])] = &[
     (
         S2T[0],

@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 use super::identity;
 use super::pipe::{client_pipe_name, open_client, pipe_name, read_all, write_all};
 use super::protocol::{
-    decode_response, decode_single, read_u32, Operation, Status, EXTENDED_MODES, LOOKUP_MODE_SHIFT,
-    MAGIC, MAX_BODY, MAX_COUNT, MAX_PREFIX, RAW_STROKE_KEYS, STROKE_PAGE_SIZE, TIMEOUT,
+    decode_response, decode_single, read_u32, Operation, Status, EXTENDED_MODES,
+    HOMOPHONE_NO_FUZZY, LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY, MAX_COUNT, MAX_PREFIX, MODERN_MODES,
+    RAW_STROKE_KEYS, STROKE_PAGE_SIZE, TIMEOUT,
 };
 use super::{ModeAction, Modes};
 use crate::diagnostics::{self, Level, WarningLimit};
@@ -30,7 +31,9 @@ fn request_from(
     expected_pid: Option<u32>,
 ) -> Result<(usize, Vec<u8>), String> {
     let timeout = match operation {
-        Operation::Modes if flags & !EXTENDED_MODES == 0 => Duration::from_millis(30),
+        Operation::Modes if flags & !(EXTENDED_MODES | MODERN_MODES) == 0 => {
+            Duration::from_millis(30)
+        }
         Operation::Modes => Duration::from_millis(150),
         Operation::ConvertClipboard => Duration::from_secs(5),
         _ => TIMEOUT,
@@ -147,7 +150,7 @@ fn exchange(
 
 pub(crate) struct RemoteCandidates {
     pub snapshot: u64,
-    pub previews: Vec<Arc<str>>,
+    pub entries: Vec<(Arc<str>, bool)>,
 }
 
 pub(crate) struct RemoteStrokePages {
@@ -328,7 +331,7 @@ pub(crate) fn lookup(
     if prefix.len() > MAX_PREFIX {
         return Ok(RemoteCandidates {
             snapshot: 0,
-            previews: Vec::new(),
+            entries: Vec::new(),
         });
     }
     if !mode.accepts_lookup(prefix.as_bytes()) {
@@ -341,24 +344,29 @@ pub(crate) fn lookup(
     }
     let (count, body) = request(
         client_pipe_name()?,
-        Operation::Lookup,
+        Operation::ClassifiedLookup,
         flags,
         prefix.as_bytes(),
     )?;
-    let snapshot = u64::from_le_bytes(
-        body.get(..8)
-            .ok_or("候選資料不完整")?
-            .try_into()
-            .expect("八位元組"),
-    );
+    decode_classified_candidates(&body, count)
+}
+
+fn decode_classified_candidates(body: &[u8], count: usize) -> Result<RemoteCandidates, String> {
+    let (token, body) = body.split_at_checked(8).ok_or("候選資料不完整")?;
+    let snapshot = u64::from_le_bytes(token.try_into().expect("八位元組"));
     if (snapshot == 0) != (count == 0) {
         return Err("候選快照無效".into());
     }
-    let previews = decode_response(&body[8..], count)?
+    let (classes, text) = body.split_at_checked(count).ok_or("候選分類不完整")?;
+    if classes.iter().any(|&class| class > 1) {
+        return Err("候選分類無效".into());
+    }
+    let entries = decode_response(text, count)?
         .into_iter()
-        .map(Arc::from)
+        .zip(classes)
+        .map(|(text, &class)| (Arc::from(text), class == 1))
         .collect();
-    Ok(RemoteCandidates { snapshot, previews })
+    Ok(RemoteCandidates { snapshot, entries })
 }
 
 pub(crate) fn resolve(snapshot: u64, index: u32) -> Result<String, String> {
@@ -399,12 +407,12 @@ fn mode_request(
     let (count, body) = request_from(
         name,
         Operation::Modes,
-        (action as u8) | EXTENDED_MODES,
+        (action as u8) | MODERN_MODES,
         &[],
         expected_pid,
     )?;
     match body.as_slice() {
-        [bits @ 0..=95] if count == 0 => Ok(Modes::from_bits(u32::from(*bits))),
+        [bits] if count == 0 && bits & 0x18 == 0 => Ok(Modes::from_bits(u32::from(*bits))),
         _ => Err("輸入模式狀態無效".into()),
     }
 }
@@ -429,16 +437,18 @@ fn phonetic_request(
         .collect())
 }
 
-pub(crate) fn jyutping(code: &str, exact: bool) -> Result<Vec<(String, String)>, String> {
-    phonetic_request(Operation::Jyutping, u8::from(exact), code)
+pub(crate) fn jyutping(code: &str, use_fuzzy: bool) -> Result<Vec<(String, String)>, String> {
+    phonetic_request(Operation::Jyutping, u8::from(!use_fuzzy), code)
 }
 
-pub(crate) fn homophones(text: &str, tone: usize) -> Result<Vec<(String, String)>, String> {
-    phonetic_request(
-        Operation::Homophones,
-        tone.min(u8::MAX as usize) as u8,
-        text,
-    )
+pub(crate) fn homophones(
+    text: &str,
+    tone: usize,
+    use_fuzzy: bool,
+) -> Result<Vec<(String, String)>, String> {
+    let tone = tone.min((HOMOPHONE_NO_FUZZY - 1) as usize) as u8;
+    let flags = tone | (u8::from(!use_fuzzy) * HOMOPHONE_NO_FUZZY);
+    phonetic_request(Operation::Homophones, flags, text)
 }
 
 pub(crate) fn convert_clipboard(text: &str) -> Result<String, String> {

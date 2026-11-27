@@ -1,6 +1,6 @@
 # Oxide IME 事件記錄及問題排查
 
-Windows 安裝程式及開發註冊腳本會登錄兩個 ETW 事件記錄通道。每個通道可循環保留最多 4 MiB。輸入法透過 Windows API 發送本機事件，適用於不同程序內載入的 x64／x86 DLL、字庫服務與排程更新程序。可在事件檢視器的「應用程式及服務記錄」開啟，也可用下方指令讀取。
+Windows 安裝程式及開發註冊腳本會登錄兩個 ETW 事件記錄通道。操作及詳細通道預設啟用，各循環保留最多 4 MiB。輸入法透過 Windows API 發送本機事件，適用於不同程序內載入的 x64／x86 DLL、字庫服務與排程更新程序。可在事件檢視器的「應用程式及服務記錄」開啟，也可用下方指令讀取。
 
 | 通道 | 預設 | 記錄範圍 |
 | --- | --- | --- |
@@ -21,11 +21,7 @@ stage49 起使用以上通道。已儲存的舊版事件仍可在事件檢視器
     Where-Object { $_.component -eq 'edit' } | Format-List
 ```
 
-如需詳細資訊，在系統管理員 PowerShell 依次執行。
-
-1. 執行 `.\scripts\diagnostics.ps1 -Action Enable`。
-2. 在出問題的程式只重現一次，記下大約時間及所用程式。
-3. 執行 `.\scripts\diagnostics.ps1 -Action Disable` 停止收集，然後用讀取指令查看已儲存的詳細事件。
+詳細通道會在平常輸入時收集診斷資料。在有明確密碼標記的欄位，輸入法將按鍵交給應用程式，且不記錄該次按鍵。清空兩個通道由同一個提升權限的維護程序處理。
 
 工作列的 **中／英 → 清空 Oxide IME 日誌…** 可清空兩個通道。請先匯出需要保留的事件。也可在系統管理員 PowerShell 執行 `.\scripts\diagnostics.ps1 -Action Clear`。
 
@@ -117,7 +113,7 @@ stage53 檔案的入口位於可執行、可讀的 `.text`，入口所在的 4 K
 
 六格與候選的六個換行吻合。Chromium 用提交字串的 UTF-16 長度計算插入點，富文字段落在該位置映射可能佔用額外的分隔位置。將 LF 換成 CRLF 的對照測試會讓 ProseMirror 的游標回到末端，但同時令普通文字欄多走六格。 [Chromium 插入點計算](https://chromium.googlesource.com/chromium/src/+/cad6126a9d04a7cab94a776d74721933f36cf01e/third_party/blink/renderer/core/editing/ime/input_method_controller.cc#897)
 
-v1.0 保留整段 TSF 寫入和宿主接受的 TSF 插入點核對。Chromium 忽略部分輸入法在組字完結後的純選取變更，因此另由 Maintenance 用 Windows UI Automation 比對游標附近的候選末段和原有後文。仍屬同一個焦點且位置吻合時才移動插入點。詳細日誌的 `edit/chromium_caret_checked` 只記錄數值。`result` 由 0 至 4 依次表示無法建立介面、未找到焦點、未找到文字介面、未找到單一插入點、文字位置未吻合。5 表示焦點或選取已改動，6 表示宿主拒絕，7 表示宿主接受選取更新。 [Chromium TSF 文字儲存](https://chromium.googlesource.com/chromium/src/+/HEAD/ui/base/ime/win/tsf_text_store.cc) [Windows UI Automation 文字模型](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-understandingtheuiautomationtextobjectmodel)
+v1.0 以標準 TSF 完成多行寫入與插入點定位。部分含段落節點的 ProseMirror 編輯區仍可能將游標停在預期末端前方。這是已知相容性限制。[Chromium TSF 文字儲存](https://chromium.googlesource.com/chromium/src/+/HEAD/ui/base/ime/win/tsf_text_store.cc)
 
 重用 stage38 的 Chromium 測試頁，以同一個 `zs` 詞條比對文件模型及 DOM。v1.0 的 Maintenance 將 ProseMirror 的插入點由 872 移到預期的 878，直接插入和替換選取範圍都通過。普通文字框及原生富文字欄的位置維持正確。另以 x64 和 x86 Windows TSF 接駁隔離 XAML 宿主，驗證原文、句號、換行、後文及插入點。
 

@@ -3,14 +3,14 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::windows::ffi::OsStringExt;
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, WAIT_OBJECT_0};
 use windows_sys::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
-use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, FILE_ATTRIBUTE_REPARSE_POINT};
 use windows_sys::Win32::System::{
     Environment::ExpandEnvironmentStringsW, Threading::GetExitCodeProcess,
 };
@@ -32,11 +32,6 @@ extern "system" {
     fn WaitForSingleObject(handle: Raw, milliseconds: u32) -> u32;
     fn ReleaseMutex(handle: Raw) -> i32;
     fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
-}
-
-#[link(name = "user32")]
-extern "system" {
-    fn MessageBoxW(owner: Raw, text: *const u16, caption: *const u16, flags: u32) -> i32;
 }
 
 pub(super) fn system_directory() -> Result<PathBuf, String> {
@@ -65,15 +60,7 @@ pub(super) fn confirm_dialog(message: &str) -> bool {
 }
 
 pub(super) fn show_message(owner: Raw, message: &str, flags: u32) -> i32 {
-    const MB_TOPMOST: u32 = 0x40000;
-    unsafe {
-        MessageBoxW(
-            owner,
-            wide(message).as_ptr(),
-            wide(crate::PRODUCT_NAME).as_ptr(),
-            flags | MB_TOPMOST,
-        )
-    }
+    super::dialogs::native::message(owner, message, flags)
 }
 
 fn message_dialog(message: &str, icon: u32) {
@@ -277,37 +264,26 @@ fn clean_binary_group(
     current: &str,
     mut defer: impl FnMut(&Path) -> io::Result<()>,
 ) -> Result<bool, String> {
-    let mut old_files = Vec::new();
+    let mut reboot = false;
     for entry in fs::read_dir(root.join("bin")).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
         let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-        if !entry
-            .file_type()
-            .map_err(|error| error.to_string())?
-            .is_file()
-            || binary_release(&name).is_none_or(|release| release == current)
-        {
+        if binary_release(&name).is_none_or(|release| release == current) {
             continue;
         }
-        old_files.push(entry.path());
-    }
-    // 任一舊元件仍在使用時，保留整組程式，以便登入工作仍可重新啟動舊字庫服務。
-    let in_use = old_files.iter().any(|path| {
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .share_mode(0)
-            .open(path)
-            .is_err_and(|error| error.kind() != io::ErrorKind::NotFound)
-    });
-    let mut reboot = false;
-    for path in old_files {
-        if !in_use {
-            match fs::remove_file(&path) {
-                Ok(()) => continue,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(_) => (),
-            }
+        let path = entry.path();
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.to_string()),
+        };
+        if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            continue;
+        }
+        match fs::remove_file(&path) {
+            Ok(()) => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => (),
         }
         defer(&path).map_err(|error| format!("無法清理舊版程式 {}（{error}）", path.display()))?;
         reboot = true;
@@ -318,6 +294,7 @@ fn clean_binary_group(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
 
     #[test]
     fn upgrade_removes_only_superseded_product_binaries() {
@@ -345,11 +322,11 @@ mod tests {
     }
 
     #[test]
-    fn one_in_use_old_binary_retains_the_entire_runtime() {
+    fn only_a_locked_superseded_binary_is_scheduled_for_removal() {
         let root = crate::tests::fixture_dir("upgrade-locked-binary");
         let bin = root.join("bin");
         fs::create_dir(&bin).unwrap();
-        let binary = bin.join("oxide_ime_maintenance_v1.0.exe");
+        let binary = bin.join("oxide_ime_v1.0.dll");
         let broker = bin.join("oxide_ime_broker_v1.0.exe");
         fs::write(&binary, b"fixture").unwrap();
         fs::write(&broker, b"fixture").unwrap();
@@ -364,8 +341,9 @@ mod tests {
             Ok(())
         })
         .unwrap());
-        assert!(binary.is_file() && broker.is_file());
-        assert!(pending.contains(&binary) && pending.contains(&broker));
+        assert!(binary.is_file());
+        assert!(!broker.exists());
+        assert_eq!(pending, [binary]);
         drop(locked);
         crate::tests::remove_fixture(&root);
     }

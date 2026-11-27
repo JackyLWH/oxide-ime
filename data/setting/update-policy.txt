@@ -1,5 +1,6 @@
+cangjie
+stroke
+jyutping
 opencc
 s2t
-jyutping
 ranking
-cangjie

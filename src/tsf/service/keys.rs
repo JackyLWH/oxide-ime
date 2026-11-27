@@ -1,6 +1,6 @@
 //! 將 Windows 按鍵轉成輸入引擎辨識的操作。
 use super::ffi;
-use crate::engine::{Key, Switch};
+use crate::engine::Key;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Modifiers {
@@ -86,7 +86,6 @@ pub(super) fn translate_key(
     composing: bool,
     menu_open: bool,
     stroke_input: bool,
-    reverse: bool,
 ) -> Option<Key> {
     let Modifiers {
         shift,
@@ -99,13 +98,9 @@ pub(super) fn translate_key(
     if ctrl && !shift && !alt && !win && key == 0xbf {
         return Some(Key::ToggleSimplification);
     }
-    if !shift && !alt && !win && key == 0xc0 {
-        if ctrl {
-            return Some(Key::ToggleReverseExact);
-        }
-        if !menu_open {
-            return Some(Key::ToggleJyutping);
-        }
+    if ctrl && !alt && !win && ((shift && (0x32..=0x34).contains(&key)) || (!shift && key == 0xc0))
+    {
+        return None;
     }
     if !ctrl && !shift && !alt && !win && key == 0x73 && !composing {
         return Some(Key::Menu);
@@ -114,7 +109,7 @@ pub(super) fn translate_key(
     {
         return Some(Key::Numpad((b'0' + (key - 0x60) as u8) as char));
     }
-    if composing || (reverse && !menu_open) {
+    if composing {
         // Caps Lock 必須交給系統切換狀態；單獨 Shift 由 key sink 處理。
         if key == 0x14 || shift_key(key) {
             return None;
@@ -138,15 +133,6 @@ pub(super) fn translate_key(
             0x27 | 0x28 => Key::Next,
             _ => Key::Block,
         });
-    }
-    if ctrl && shift && !alt && !win && key == 0x32 {
-        return Some(Key::ToggleMode);
-    }
-    if ctrl && shift && !alt && !win && key == 0x33 {
-        return Some(Key::ToggleOption(Switch::FullShape));
-    }
-    if ctrl && shift && !alt && !win && key == 0x34 {
-        return Some(Key::ToggleOption(Switch::Simplification));
     }
     if win {
         return None;
@@ -186,7 +172,7 @@ mod tests {
         composing: bool,
         menu_open: bool,
     ) -> Option<Key> {
-        super::translate_key(key, modifiers, composing, menu_open, false, false)
+        super::translate_key(key, modifiers, composing, menu_open, false)
     }
 
     #[test]
@@ -213,29 +199,30 @@ mod tests {
             ),
             Some(Key::Block)
         );
+    }
+
+    #[test]
+    fn removed_shortcuts_pass_through_in_all_normal_states() {
+        let control = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        let control_shift = Modifiers {
+            shift: true,
+            ..control
+        };
+        for (composing, menu_open) in [(false, false), (true, false), (false, true)] {
+            for key in 0x32..=0x34 {
+                assert_eq!(
+                    translate_key(key, control_shift, composing, menu_open),
+                    None
+                );
+            }
+            assert_eq!(translate_key(0xc0, control, composing, menu_open), None);
+        }
         assert_eq!(
-            translate_key(
-                0x33,
-                Modifiers {
-                    shift: true,
-                    ..control
-                },
-                false,
-                false
-            ),
-            Some(Key::ToggleOption(Switch::FullShape))
-        );
-        assert_eq!(
-            translate_key(
-                0x34,
-                Modifiers {
-                    shift: true,
-                    ..control
-                },
-                false,
-                false
-            ),
-            Some(Key::ToggleOption(Switch::Simplification))
+            translate_key(0xc0, Modifiers::default(), false, false),
+            Some(Key::Symbol('`'))
         );
     }
 
@@ -256,19 +243,6 @@ mod tests {
                 false
             ),
             Some(Key::Letter('A'))
-        );
-        assert_eq!(
-            translate_key(
-                0x32,
-                Modifiers {
-                    shift: true,
-                    ctrl: true,
-                    ..Modifiers::default()
-                },
-                false,
-                false
-            ),
-            Some(Key::ToggleMode)
         );
         let control = Modifiers {
             ctrl: true,
@@ -333,17 +307,17 @@ mod tests {
             let digit = (b'0' + (key - 0x60) as u8) as char;
             for composing in [false, true] {
                 assert_eq!(
-                    super::translate_key(key, Modifiers::default(), composing, false, true, false),
+                    super::translate_key(key, Modifiers::default(), composing, false, true),
                     Some(Key::Numpad(digit))
                 );
             }
             assert_eq!(
-                super::translate_key(key - 0x30, Modifiers::default(), true, false, true, false),
+                super::translate_key(key - 0x30, Modifiers::default(), true, false, true),
                 Some(Key::Select(key - 0x61))
             );
         }
         assert_eq!(
-            super::translate_key(0x25, Modifiers::default(), true, false, true, false),
+            super::translate_key(0x25, Modifiers::default(), true, false, true),
             Some(Key::Previous)
         );
     }

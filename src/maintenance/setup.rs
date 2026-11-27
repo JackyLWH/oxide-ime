@@ -1,5 +1,6 @@
-//! 正式安裝的共用重建來源。系統管理員發布，使用者登入時複製到個人資料目錄。
-use std::ffi::{c_void, OsStr, OsString};
+//! 安裝程式在 Program Files 發布受保護的完整字庫範本。
+use std::collections::BTreeMap;
+use std::ffi::c_void;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -7,8 +8,7 @@ use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
-use windows_sys::core::GUID;
-use windows_sys::Win32::Foundation::{LocalFree, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::{
     Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SE_FILE_OBJECT,
@@ -18,24 +18,19 @@ use windows_sys::Win32::Security::{
     OWNER_SECURITY_INFORMATION, SECURITY_ATTRIBUTES, SE_DACL_PROTECTED,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
 };
-use windows_sys::Win32::System::Com::CoCreateGuid;
 
-use crate::public_data::{BUILD_TEMPLATES, MAX_BYTES};
-use crate::win32::{
-    registry::{Key, HKLM},
-    wide, wide_os,
-};
+use crate::public_data::{BUILD_TEMPLATES, MAX_BYTES, TEMPLATE_NAMES};
+use crate::win32::{wide, wide_os};
 use crate::{project_files, update};
 
-const SOURCE_KEY: &str = r"SOFTWARE\OxideIME";
-const SOURCE_NAME: &str = "BuildSources";
-const PREFIX: &str = "OxideIME-Sources-";
 const ACL_TEXT: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;AU)";
-const QUERY_64: u32 = 0x0101;
-const SET_64: u32 = 0x0102;
+const MANIFEST: &str = ".oxide-package.json";
+const STAGE: &str = "bin/.oxide-templates-stage";
+const BACKUP: &str = "bin/.oxide-templates-backup";
+const ASSETS: &str = ".setup-assets";
 
 struct LocalMemory(*mut c_void);
 
@@ -49,7 +44,7 @@ fn io_error(path: &Path, error: io::Error) -> String {
     format!("{}：{error}", path.display())
 }
 
-fn plain(path: &Path, directory: bool) -> Result<bool, String> {
+pub(super) fn plain(path: &Path, directory: bool) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(io_error(path, error)),
@@ -82,33 +77,6 @@ fn check_ancestors(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn directory_name() -> Result<String, String> {
-    let mut id = GUID::default();
-    let hr = unsafe { CoCreateGuid(&mut id) };
-    if hr < 0 {
-        return Err(format!(
-            "無法建立共用重建來源目錄名稱（0x{:08X}）",
-            hr as u32
-        ));
-    }
-    let suffix = u64::from_be_bytes(id.data4);
-    Ok(format!(
-        "{PREFIX}{:08x}{:04x}{:04x}{suffix:016x}",
-        id.data1, id.data2, id.data3
-    ))
-}
-
-fn source_folder(base: &Path, name: &OsStr) -> Result<PathBuf, String> {
-    let valid = name
-        .to_str()
-        .and_then(|name| name.strip_prefix(PREFIX))
-        .is_some_and(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()));
-    if !valid {
-        return Err("共用重建來源的登錄路徑無效".into());
-    }
-    Ok(base.join(name))
-}
-
 fn security() -> Result<LocalMemory, String> {
     let mut descriptor = LocalMemory(ptr::null_mut());
     if unsafe {
@@ -138,9 +106,9 @@ fn create_protected(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn open_protected(path: &Path, deleting: bool) -> Result<File, String> {
+fn open_protected(path: &Path) -> Result<File, String> {
     let file = OpenOptions::new()
-        .access_mode(READ_CONTROL | if deleting { DELETE } else { 0 })
+        .access_mode(READ_CONTROL)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)
@@ -210,82 +178,135 @@ unsafe fn same_aces(left: *const ACL, right: *const ACL) -> bool {
     })
 }
 
-fn current(key: &Key) -> Result<Option<OsString>, String> {
-    key.string(Some(SOURCE_NAME))
-        .map_err(|code| format!("無法讀取重建來源登錄（{code}）"))
-}
-
-fn set_current(key: &Key, name: Option<&OsStr>) -> Result<(), String> {
-    let result = match name {
-        Some(name) => key.set_string(Some(SOURCE_NAME), name),
-        None => key.remove_value(SOURCE_NAME),
-    };
-    result.map_err(|code| format!("無法寫入重建來源登錄（{code}）"))
-}
-
-fn source_key(access: u32) -> Result<Option<Key>, String> {
-    match unsafe { Key::open(HKLM, SOURCE_KEY, access) } {
-        Ok(key) => Ok(Some(key)),
-        Err(code) if [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND].contains(&(code as u32)) => {
-            Ok(None)
-        }
-        Err(code) => Err(format!("無法開啟重建來源登錄（{code}）")),
-    }
-}
-
 pub(super) struct Sources {
     pub(super) path: PathBuf,
-    _guard: File,
+    _guard: Option<File>,
 }
 
-pub(super) fn templates() -> Result<Option<Sources>, String> {
-    let Some(key) = source_key(QUERY_64)? else {
-        return Ok(None);
-    };
-    let Some(name) = current(&key)? else {
-        return Ok(None);
-    };
-    let base = project_files::program_data()?;
-    check_ancestors(&base)?;
-    let path = source_folder(&base, &name)?;
-    let guard = open_protected(&path, false)?;
-    Ok(Some(Sources {
-        path,
-        _guard: guard,
-    }))
-}
-
-fn read_templates(source: &Path, hashes: &str) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
-    check_ancestors(&source.join("build/s2t-rules"))?;
-    let hashes: Vec<_> = hashes.split(',').collect();
-    if hashes.len() != BUILD_TEMPLATES.len() {
-        return Err("重建來源雜湊數量不符".into());
+pub(super) fn templates(root: &Path) -> Result<Sources, String> {
+    if !project_files::installed(root) {
+        let path = root.join("assets/templates");
+        check_ancestors(&path)?;
+        return Ok(Sources { path, _guard: None });
     }
-    BUILD_TEMPLATES
+
+    let mut path = root.join("templates");
+    // 如果安裝在切換資料夾後中斷，最後一份完整範本仍可供原有版本讀取。
+    if !plain(&path, true)? {
+        path = root.join(BACKUP);
+    }
+    protected_source(path)
+}
+
+pub(super) fn asset_sources(root: &Path) -> Result<Option<Sources>, String> {
+    let path = root.join(ASSETS);
+    if !project_files::installed(root) || !plain(&path, true)? {
+        return Ok(None);
+    }
+    let sources = protected_source(path)?;
+    if !plain(&sources.path.join("oxide-ime.png"), false)? {
+        return Ok(None);
+    }
+    Ok(Some(sources))
+}
+
+fn protected_source(path: PathBuf) -> Result<Sources, String> {
+    check_ancestors(&path)?;
+    let guard = open_protected(&path)?;
+    check_tree(&path)?;
+    Ok(Sources {
+        path,
+        _guard: Some(guard),
+    })
+}
+
+fn check_tree(path: &Path) -> Result<(), String> {
+    for entry in fs::read_dir(path).map_err(|error| io_error(path, error))? {
+        let entry = entry.map_err(|error| io_error(path, error))?;
+        let kind = entry.file_type().map_err(|error| io_error(path, error))?;
+        let child = entry.path();
+        if plain(&child, kind.is_dir())? && kind.is_dir() {
+            check_tree(&child)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn prepare_folders(root: &Path) -> Result<(), String> {
+    check_ancestors(root.parent().ok_or("找不到安裝目錄的上層")?)?;
+    if !plain(root, true)? {
+        fs::create_dir(root).map_err(|error| io_error(root, error))?;
+    }
+    check_tree(root)?;
+    if plain(&root.join("bin"), true)? {
+        recover_templates(root)?;
+    }
+    let assets = root.join(ASSETS);
+    if !plain(&assets, true)? {
+        create_protected(&assets)?;
+    } else {
+        protected_source(assets)?;
+    }
+    Ok(())
+}
+
+fn recover_templates(root: &Path) -> Result<(), String> {
+    let live = root.join("templates");
+    let backup = root.join(BACKUP);
+    if plain(&live, true)? {
+        protected_source(live)?;
+        remove_protected(&backup)?;
+    } else if plain(&backup, true)? {
+        protected_source(backup.clone())?;
+        publish(&backup, &live)?;
+    }
+    remove_protected(&root.join(STAGE))
+}
+
+fn read_templates(source: &Path, expected: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
+    check_ancestors(source)?;
+    let read = |path: &Path, limit| {
+        check_ancestors(path.parent().ok_or("找不到範本目錄")?)?;
+        if !plain(path, false)? {
+            return Err(format!("找不到範本 {}", path.display()));
+        }
+        project_files::read_bounded(path, limit).map_err(|error| io_error(path, error))
+    };
+    let manifest = read(&source.join(MANIFEST), 64 * 1024)?;
+    if !update::digest(&manifest)?.eq_ignore_ascii_case(expected) {
+        return Err("範本清單的 SHA-256 不符".into());
+    }
+    let files: BTreeMap<String, String> =
+        serde_json::from_slice(&manifest).map_err(|error| error.to_string())?;
+    for name in TEMPLATE_NAMES.iter().copied().chain(BUILD_TEMPLATES) {
+        if !files.contains_key(name) {
+            return Err(format!("範本清單缺少 {name}"));
+        }
+    }
+    files
         .into_iter()
-        .zip(hashes)
-        .map(|(name, expected)| {
-            let path = source.join(name);
-            if !plain(&path, false)? {
-                return Err(format!("找不到重建來源 {name}"));
+        .map(|(name, hash)| {
+            if name.contains(['\\', ':'])
+                || name
+                    .split('/')
+                    .any(|part| part.is_empty() || part.ends_with(['.', ' ']))
+            {
+                return Err(format!("範本路徑無效 {name}"));
             }
-            let bytes = project_files::read_bounded(&path, MAX_BYTES)
-                .map_err(|error| io_error(&path, error))?;
-            if !update::digest(&bytes)?.eq_ignore_ascii_case(expected) {
-                return Err(format!("重建來源 {name} 的 SHA-256 不符"));
+            let bytes = read(&source.join(&name), MAX_BYTES)?;
+            if !update::digest(&bytes)?.eq_ignore_ascii_case(&hash) {
+                return Err(format!("範本 {name} 的 SHA-256 不符"));
             }
             Ok((name, bytes))
         })
         .collect()
 }
 
-fn write_templates(path: &Path, sources: &[(&str, Vec<u8>)]) -> Result<(), String> {
-    let build = path.join("build");
-    for directory in [&build, &build.join("s2t-rules")] {
-        fs::create_dir(directory).map_err(|error| io_error(directory, error))?;
-    }
+fn write_templates(path: &Path, sources: &[(String, Vec<u8>)]) -> Result<(), String> {
     for (name, bytes) in sources {
         let file = path.join(name);
+        let parent = file.parent().ok_or("找不到範本目錄")?;
+        fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
         OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -296,94 +317,72 @@ fn write_templates(path: &Path, sources: &[(&str, Vec<u8>)]) -> Result<(), Strin
     Ok(())
 }
 
-fn remove_templates(path: &Path) -> Result<(), String> {
+fn publish(from: &Path, to: &Path) -> Result<(), String> {
+    project_files::publish_new(from, to).map_err(|error| io_error(to, error))
+}
+
+fn remove_protected(path: &Path) -> Result<(), String> {
     if !plain(path, true)? {
         return Ok(());
     }
-    let guard = open_protected(path, true)?;
-    let build = path.join("build");
-    let rules = build.join("s2t-rules");
-    if plain(&build, true)? {
-        let has_rules = plain(&rules, true)?;
-        for name in BUILD_TEMPLATES {
-            let file = path.join(name);
-            if plain(&file, false)? {
-                fs::remove_file(&file).map_err(|error| io_error(&file, error))?;
-            }
-        }
-        if has_rules {
-            fs::remove_dir(&rules).map_err(|error| io_error(&rules, error))?;
-        }
-        fs::remove_dir(&build).map_err(|error| io_error(&build, error))?;
-    }
-    drop(guard);
-    fs::remove_dir(path).map_err(|error| io_error(path, error))
+    protected_source(path.to_path_buf())?;
+    fs::remove_dir_all(path).map_err(|error| io_error(path, error))
 }
 
 pub(super) fn with_templates(
+    root: &Path,
     source: &Path,
-    hashes: &str,
+    hash: &str,
     register: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    let sources = read_templates(source, hashes)?;
-    let base = project_files::program_data()?;
-    check_ancestors(&base)?;
-    let (key, _) = unsafe { Key::create(HKLM, SOURCE_KEY, 0, QUERY_64 | SET_64) }
-        .map_err(|code| format!("無法建立重建來源登錄（{code}）"))?;
-    let previous = current(&key)?;
-    let previous_path = previous
-        .as_deref()
-        .map(|name| source_folder(&base, name))
-        .transpose()?;
-    if previous_path.as_ref().is_some_and(|path| {
-        open_protected(path, false).is_ok_and(|_guard| read_templates(path, hashes).is_ok())
-    }) {
-        return register();
+    let sources = read_templates(source, hash)?;
+    recover_templates(root)?;
+    let live = root.join("templates");
+    let stage = root.join(STAGE);
+    let backup = root.join(BACKUP);
+    let had_previous = plain(&live, true)?;
+    create_protected(&stage)?;
+    if let Err(error) = write_templates(&stage, &sources) {
+        return Err(with_cleanup(error, remove_protected(&stage)));
     }
-    let name = directory_name()?;
-    let path = source_folder(&base, OsStr::new(&name))?;
-    create_protected(&path)?;
-    let result = (|| {
-        let _guard = open_protected(&path, false)?;
-        write_templates(&path, &sources)?;
-        set_current(&key, Some(OsStr::new(&name)))?;
-        Ok(())
-    })();
-    if let Err(error) = result {
-        return Err(cleanup_failed_stage(&path, error));
+    if had_previous {
+        if let Err(error) = publish(&live, &backup) {
+            return Err(with_cleanup(error, remove_protected(&stage)));
+        }
+    }
+    let restore = || {
+        if had_previous {
+            publish(&backup, &live)?;
+        }
+        remove_protected(&stage)
+    };
+    if let Err(error) = publish(&stage, &live) {
+        return Err(with_cleanup(error, restore()));
     }
     if let Err(error) = register() {
-        if let Err(restore) = set_current(&key, previous.as_deref()) {
-            return Err(format!("{error} 無法還原重建來源登錄。{restore}"));
-        }
-        return Err(cleanup_failed_stage(&path, error));
+        return Err(with_cleanup(
+            error,
+            publish(&live, &stage).and_then(|()| restore()),
+        ));
     }
-    if let Some(previous) = previous_path {
-        if let Err(error) = remove_templates(&previous) {
-            eprintln!("無法清理先前的共用重建來源。{error}");
-        }
+    if let Err(error) = remove_protected(&backup) {
+        eprintln!("無法清理先前的範本。{error}");
     }
     Ok(())
 }
 
-fn cleanup_failed_stage(path: &Path, error: String) -> String {
-    match remove_templates(path) {
+fn with_cleanup(error: String, cleanup: Result<(), String>) -> String {
+    match cleanup {
         Ok(()) => error,
-        Err(cleanup) => format!("{error} 無法清理重建來源暫存。{cleanup}"),
+        Err(previous) => format!("{error} 無法還原範本。{previous}"),
     }
 }
 
-pub(super) fn unregister_templates() -> Result<(), String> {
-    let Some(key) = source_key(QUERY_64 | SET_64)? else {
-        return Ok(());
-    };
-    let Some(name) = current(&key)? else {
-        return Ok(());
-    };
-    let base = project_files::program_data()?;
-    check_ancestors(&base)?;
-    remove_templates(&source_folder(&base, &name)?)?;
-    set_current(&key, None)
+pub(super) fn unregister_templates(root: &Path) -> Result<(), String> {
+    for dir in ["templates", STAGE, BACKUP, ASSETS] {
+        remove_protected(&root.join(dir))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -391,47 +390,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn verifies_all_four_build_sources_before_creating_account_copies() {
-        let root = crate::tests::fixture_dir("shared-setup-source");
-        let templates = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/templates");
-        let hashes = BUILD_TEMPLATES
-            .iter()
-            .map(|name| update::digest(&fs::read(templates.join(name)).unwrap()).unwrap())
-            .collect::<Vec<_>>()
-            .join(",");
-        let contents = read_templates(&templates, &hashes).unwrap();
-        write_templates(&root, &contents).unwrap();
-        assert_eq!(read_templates(&root, &hashes).unwrap(), contents);
-        let data = root.join("account/data");
-        let docs = root.join("account/docs");
-        super::super::data::initialise(&data, &docs, Some(&root), "opencc").unwrap();
-        for (name, expected) in contents {
-            assert_eq!(
-                fs::read(data.join("dictionaries").join(name)).unwrap(),
-                expected
-            );
+    fn validates_the_entire_template_package_before_copying_files() {
+        let fixture = crate::tests::fixture_dir("setup-templates");
+        let source = fixture.join("source");
+        let output = fixture.join("output");
+        let mut manifest = BTreeMap::new();
+        for name in TEMPLATE_NAMES.iter().copied().chain(BUILD_TEMPLATES) {
+            let path = source.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, name).unwrap();
+            manifest.insert(name, update::digest(name.as_bytes()).unwrap());
         }
-        fs::write(root.join(BUILD_TEMPLATES[3]), b"altered").unwrap();
-        assert!(read_templates(&root, &hashes)
+        let contents = serde_json::to_vec(&manifest).unwrap();
+        fs::write(source.join(MANIFEST), &contents).unwrap();
+        let hash = update::digest(&contents).unwrap();
+        let sources = read_templates(&source, &hash).unwrap();
+        write_templates(&output, &sources).unwrap();
+        assert_eq!(
+            fs::read(output.join(crate::public_data::CANGJIE)).unwrap(),
+            b"cangjie3.dict.yaml"
+        );
+        assert_eq!(sources.len(), manifest.len());
+        fs::write(source.join(crate::public_data::CANGJIE), b"altered").unwrap();
+        assert!(read_templates(&source, &hash)
             .unwrap_err()
             .contains("SHA-256"));
-        crate::tests::remove_fixture(&root);
-    }
-
-    #[test]
-    fn setup_source_registry_names_cannot_escape_program_data() {
-        let base = Path::new(r"C:\ProgramData");
-        let name = directory_name().unwrap();
-        assert_eq!(
-            source_folder(base, OsStr::new(&name)).unwrap(),
-            base.join(name)
-        );
-        for name in [
-            r"..\elsewhere",
-            r"C:\unrelated",
-            r"OxideIME-Sources-..\elsewhere",
-        ] {
-            assert!(source_folder(base, OsStr::new(name)).is_err());
-        }
+        crate::tests::remove_fixture(&fixture);
     }
 }

@@ -127,6 +127,10 @@ fn main() {
     let output = out.join("oxide-ime.res");
     compile_resource(&rc, Path::new("assets/oxide-ime.rc"), &output, project);
     println!("cargo:rustc-link-arg-cdylib={}", output.display());
+    println!(
+        "cargo:rustc-link-arg-bin=oxide-ime-broker={}",
+        output.display()
+    );
     let version = version_resource(&rc, &out);
     println!("cargo:rustc-link-arg-cdylib={}", version.display());
     for app in ["oxide-ime-broker", "oxide-ime-maintenance"] {
