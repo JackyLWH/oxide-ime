@@ -78,6 +78,7 @@ const
 type
   TBinaryFile = record
     Name, PackageHash, OriginalHash: String;
+    RetireImage: Boolean;
   end;
 
 var
@@ -88,6 +89,7 @@ var
   TermesIndex, KaiIndex: Integer;
   TermesReady, KaiReady: Boolean;
   InstallError, BackupDir, CustomDirectory, PreviousMaintenance: String;
+  BackupAttempt: Integer;
   InstallGate: THandle;
   Binaries: array[0..3] of TBinaryFile;
   Upgrade, RestartForCleanup, ExistingRelease, DeferredInitialization: Boolean;
@@ -379,12 +381,33 @@ end;
 procedure ClearBackups;
 var
   I: Integer;
+  Loaded: String;
+  Scheduled: Boolean;
 begin
   if BackupDir = '' then exit;
-  for I := 0 to 3 do
+  Scheduled := False;
+  for I := 0 to 3 do begin
     if FileExists(BackupDir + '\' + Binaries[I].Name) then
       DeleteFile(BackupDir + '\' + Binaries[I].Name);
-  if not RemoveDir(BackupDir) then Log('無法移除 Oxide IME 備份目錄 ' + BackupDir);
+    Loaded := BackupDir + '\' + Binaries[I].Name + '.mapped';
+    if FileExists(Loaded) and not DeleteFile(Loaded) then
+      try
+        RestartReplace(Loaded, '');
+        Scheduled := True;
+        RestartForCleanup := True;
+      except
+        Log(GetExceptionMessage);
+      end;
+  end;
+  if not RemoveDir(BackupDir) then begin
+    if Scheduled then begin
+      try
+        RestartReplace(BackupDir, '');
+      except
+        Log(GetExceptionMessage);
+      end;
+    end else Log('無法移除 Oxide IME 備份目錄 ' + BackupDir);
+  end;
   BackupDir := '';
 end;
 
@@ -398,19 +421,23 @@ begin
   for I := 0 to 3 do begin
     Path := BinDir + '\' + Binaries[I].Name;
     Binaries[I].OriginalHash := BinaryHash(Path);
+    Binaries[I].RetireImage := False;
     if (Binaries[I].OriginalHash <> '') and CopyBinary(I) then begin
       try
         CheckWrite := TFileStream.Create(Path, fmOpenReadWrite or fmShareExclusive);
         CheckWrite.Free;
       except
-        RaiseException('程式檔案仍在使用或無法替換。請關閉使用 Oxide IME 的程式，或重新開機後重試。' + #13#10 + Path);
+        if CompareText(ExtractFileExt(Path), '.dll') <> 0 then
+          RaiseException('程式檔案仍在使用或無法替換。請關閉使用 Oxide IME 的程式，或重新開機後重試。' + #13#10 + Path);
+        Binaries[I].RetireImage := True;
       end;
     end;
   end;
   for I := 0 to 3 do
     if (Binaries[I].OriginalHash <> '') and CopyBinary(I) then begin
       if BackupDir = '' then begin
-        Staging := BinDir + '\.oxide-restore-' + ExtractFileName(ExpandConstant('{tmp}'));
+        BackupAttempt := BackupAttempt + 1;
+        Staging := BinDir + '\.oxide-restore-' + ExtractFileName(ExpandConstant('{tmp}')) + '-' + IntToStr(BackupAttempt);
         if not CreateDir(Staging) then
           RaiseException('無法建立既有程式的備份目錄。' + Staging);
         BackupDir := Staging;
@@ -420,6 +447,16 @@ begin
       if not CopyFile(Path, Staging, True) or
         (CompareText(BinaryHash(Staging), Binaries[I].OriginalHash) <> 0) then
         RaiseException('無法備份既有程式檔案。' + Path);
+    end;
+  for I := 0 to 3 do
+    if Binaries[I].RetireImage then begin
+      Path := BinDir + '\' + Binaries[I].Name;
+      Staging := BackupDir + '\' + Binaries[I].Name + '.mapped';
+      { 已映射的 DLL 仍供原宿主使用，讓新宿主從正式路徑載入新版。 }
+      if not MoveFileEx(Path, Staging, $8) then
+        RaiseException('DLL 仍在使用且無法移動。請關閉使用 Oxide IME 的程式，或重新開機後重試。' + #13#10 + Path);
+      BinaryInstallStarted := True;
+      Log('已保留宿主使用中的舊 DLL ' + Staging);
     end;
 end;
 
@@ -462,6 +499,10 @@ var
   Found: TFindRec;
 begin
   Result := '';
+  if BinaryInstallStarted and not BinaryInstallCommitted then begin
+    Result := RestoreBinaries;
+    if Result <> '' then exit;
+  end;
   ExistingRelease := False;
   PreviousMaintenance := '';
   AppDir := ExpandConstant('{app}');
@@ -532,7 +573,8 @@ begin
     PrepareBinaries(BinDir);
   except
     Result := GetExceptionMessage;
-    ClearBackups;
+    if BinaryInstallStarted then Result := Result + RestoreBinaries
+    else ClearBackups;
     ResumePreviousSession;
   end;
 end;

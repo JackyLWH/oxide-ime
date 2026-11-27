@@ -245,7 +245,7 @@ pub union VariantData {
     pub storage: [usize; 2],
 }
 
-#[repr(C)]
+#[repr(C, align(8))]
 pub struct Variant {
     pub kind: u16,
     pub reserved: [u16; 3],

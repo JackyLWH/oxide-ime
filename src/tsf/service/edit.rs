@@ -17,10 +17,7 @@ use crate::engine::{Edit, Session};
 use crate::tsf::OBJECTS;
 use crate::tsf::{
     composition,
-    ffi::{
-        self, ComPtr, ContextFullVtbl, ContextVtbl, EditSessionVtbl, Guid, HResult, Raw, Rect,
-        UnknownVtbl,
-    },
+    ffi::{self, ComPtr, ContextVtbl, EditSessionVtbl, Guid, HResult, Raw, Rect, UnknownVtbl},
 };
 
 #[repr(C)]
@@ -298,13 +295,9 @@ pub(super) unsafe fn inspect_anchor(
 }
 
 pub(super) unsafe fn read_scope(service: *mut TextService, context: Raw) -> Option<bool> {
-    let mut property = ptr::null_mut();
-    let hr = (ffi::vtable::<ContextFullVtbl>(context).get_app_property)(
-        context,
-        &super::scope::INPUT_SCOPE_PROPERTY,
-        &mut property,
-    );
-    let property = ComPtr::from_out(hr, property).ok()?;
+    let Some(property) = super::scope::property(context).ok()? else {
+        return Some(false);
+    };
     let password = Rc::new(Cell::new(None));
     submit(
         service,
@@ -567,8 +560,16 @@ unsafe extern "system" fn do_edit_session(this: Raw, cookie: u32) -> HResult {
             (*edit).result = Some(Err(ffi::E_FAIL));
             return ffi::E_FAIL;
         }
-        if pending && !begin_pending_edit(service, id) {
-            return ffi::S_OK;
+        if pending {
+            if !begin_pending_edit(service, id) {
+                return ffi::S_OK;
+            }
+            // 宿主等待寫入鎖時，可能在同一份 context 改用密碼範圍。
+            if !super::scope::can_write_deferred(service, (*edit).context, cookie) {
+                super::cancel_pending(service);
+                (*edit).result = Some(Err(ffi::E_FAIL));
+                return ffi::E_FAIL;
+            }
         }
         if (*edit).composition_anchor {
             Ok(composition::inspect_anchor(state, (*edit).context, cookie))

@@ -13,7 +13,7 @@ use super::focus::{is_current_context, same_object, FocusStamp};
 use super::{edit, input::DispatchGuard, TextService};
 use crate::win32::{GetCurrentThreadId, GetFocus};
 
-pub(super) const INPUT_SCOPE_PROPERTY: Guid = Guid::new(
+const INPUT_SCOPE_PROPERTY: Guid = Guid::new(
     0x1713dd5a,
     0x68e7,
     0x4a5b,
@@ -42,6 +42,20 @@ extern "system" {
 #[link(name = "ole32")]
 extern "system" {
     fn CoTaskMemFree(memory: Raw);
+}
+
+pub(super) unsafe fn property(context: Raw) -> Result<Option<ComPtr>, HResult> {
+    let mut property = ptr::null_mut();
+    let hr = (ffi::vtable::<ContextFullVtbl>(context).get_app_property)(
+        context,
+        &INPUT_SCOPE_PROPERTY,
+        &mut property,
+    );
+    if matches!(hr, ffi::S_FALSE | ffi::E_NOTIMPL) {
+        Ok(None)
+    } else {
+        ComPtr::from_out(hr, property).map(Some)
+    }
 }
 
 pub(super) unsafe fn read_property(context: Raw, cookie: u32, property: Raw) -> Option<bool> {
@@ -133,13 +147,17 @@ pub(super) unsafe fn bypass(service: *mut TextService, context: Raw) -> bool {
         .as_ref()
         .is_some_and(|old| same_object(old.as_raw(), context));
     let native = native_password();
-    let password = native
-        || (!context.is_null()
-            && super::focus::has_manager(service)
-            && edit::read_scope(service, context).unwrap_or(previously_marked));
+    let scope = if native {
+        Some(true)
+    } else if !context.is_null() && super::focus::has_manager(service) {
+        edit::read_scope(service, context)
+    } else {
+        Some(false)
+    };
     if !focus.matches_windows(service) {
         return true;
     }
+    let password = scope.unwrap_or(previously_marked);
     let keep = password && !context.is_null() && !native;
     if keep != previously_marked {
         (*service).password_context = keep.then(|| ComPtr::retain(context));
@@ -148,8 +166,30 @@ pub(super) unsafe fn bypass(service: *mut TextService, context: Raw) -> bool {
         super::cancel_pending(service);
         super::ToastUi::end(ptr::addr_of_mut!((*service).toast_ui));
         (*service).mode_toast.reset();
+    }
+    // 宿主暫未提供可讀取的範圍時，這次按鍵交回宿主，下次再讀取標記。
+    if password || scope.is_none() {
         (*service).shift_pending = false;
         (*service).eaten_keys.fill(false);
+        return true;
     }
-    password
+    false
+}
+
+pub(super) unsafe fn can_write_deferred(
+    service: *const TextService,
+    context: Raw,
+    cookie: u32,
+) -> bool {
+    if native_password() {
+        return false;
+    }
+    if !super::focus::has_manager(service) {
+        return true;
+    }
+    match property(context) {
+        Ok(None) => true,
+        Ok(Some(property)) => read_property(context, cookie, property.as_raw()) == Some(false),
+        Err(_) => false,
+    }
 }

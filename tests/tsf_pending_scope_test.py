@@ -25,6 +25,8 @@ class ScopedStore(t.MemoryTextStore):
         self.scopes = [0]
         self.wants_scope = False
         self.scope_requests = 0
+        self.scope_locks_denied = 0
+        self.refuse_scope_lock = False
         self.reads = 0
         self.scope_refs = 1
 
@@ -92,6 +94,13 @@ class ScopedStore(t.MemoryTextStore):
     def get_text(self, *args):
         self.reads += 1
         return super().get_text(*args)
+
+    def request_lock(self, this, flags, session):
+        if self.refuse_scope_lock and flags & 7 == 3:  # TS_LF_SYNC | TS_LF_READ
+            self.scope_locks_denied += 1
+            session[0] = c.c_int32(0x80040208).value  # TS_E_SYNCHRONOUS
+            return t.S_OK
+        return super().request_lock(this, flags, session)
 
 
 def fixture(dll):
@@ -163,6 +172,23 @@ def fixture(dll):
         key(7, 0x10)
         assert key(4, ord("F")) == 1, "字庫測試開始時應處於中文模式"
         if "--pending-only" not in sys.argv:
+            store.scopes = [31]
+            store.refuse_scope_lock = True
+            reads, writes = store.reads, store.write_count
+            for value in (0x73, ord("F"), 0x10, 0x20):
+                actions = [key(slot, value) for slot in (4, 6, 5, 7)]
+                assert actions == [0, 0, 0, 0], f"首次密碼範圍讀鎖遭拒時仍接管按鍵 {actions}"
+            store.refuse_scope_lock = False
+            assert store.scope_locks_denied, "測試宿主沒有收到同步屬性讀取請求"
+            assert store.reads == reads and store.write_count == writes
+            store.scopes = [0]
+            store.defer_write_once = True
+            press(ord("F"))
+            assert store.deferred_lock, "測試必須先在普通範圍排入未執行的組字"
+            store.scopes = [31]
+            writes = store.write_count
+            store.grant_deferred_write()
+            assert store.write_count == writes and not store.content(), "已排入的組字寫進後來標為密碼的範圍"
             for scopes in ([31], [0, 63], [64], [65], [66]):
                 store.scopes = scopes
                 writes, reads = store.write_count, store.reads

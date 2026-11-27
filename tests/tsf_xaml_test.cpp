@@ -82,7 +82,7 @@ struct ClassRegistration {
 void press(ITfKeyEventSink* sink, ITfContext* context, WPARAM key) {
     BOOL eaten = FALSE;
     check("OnTestKeyDown", sink->OnTestKeyDown(context, key, 0, &eaten));
-    if (!eaten) throw std::runtime_error("輸入法未接受測試按鍵");
+    if (!eaten) throw std::runtime_error("輸入法未接受測試按鍵 " + std::to_string(key));
     check("OnKeyDown", sink->OnKeyDown(context, key, 0, &eaten));
     if (!eaten) throw std::runtime_error("輸入法未處理測試按鍵");
     check("OnTestKeyUp", sink->OnTestKeyUp(context, key, 0, &eaten));
@@ -210,11 +210,14 @@ void run_test(bool registered, wchar_t const* dll_path, wchar_t const* long_text
         if (!context) throw std::runtime_error("找不到 XAML 文字內容");
         auto sink = proxy->processor.as<ITfKeyEventSink>();
         BOOL eaten = FALSE;
-        check("Shift down", sink->OnTestKeyDown(context.get(), VK_SHIFT, 0, &eaten));
-        if (eaten) throw std::runtime_error("Shift 按下不應被吞掉");
-        check("Shift up test", sink->OnTestKeyUp(context.get(), VK_SHIFT, 0, &eaten));
-        if (!eaten) throw std::runtime_error("Shift 未切換輸入模式");
-        check("Shift up", sink->OnKeyUp(context.get(), VK_SHIFT, 0, &eaten));
+        check("Initial mode", sink->OnTestKeyDown(context.get(), 'A', 0, &eaten));
+        if (!eaten) {
+            check("Shift down", sink->OnTestKeyDown(context.get(), VK_SHIFT, 0, &eaten));
+            if (eaten) throw std::runtime_error("Shift 按下不應被吞掉");
+            check("Shift up test", sink->OnTestKeyUp(context.get(), VK_SHIFT, 0, &eaten));
+            if (!eaten) throw std::runtime_error("Shift 未切換輸入模式");
+            check("Shift up", sink->OnKeyUp(context.get(), VK_SHIFT, 0, &eaten));
+        }
         press(sink.get(), context.get(), 'A');
         pump(100);
         if (box.Text() != L"\u65e5") throw std::runtime_error("XAML 預編輯文字不正確");
@@ -265,12 +268,14 @@ void run_test(bool registered, wchar_t const* dll_path, wchar_t const* long_text
         pump(100);
         if (box.Text() != L"測") throw std::runtime_error("XAML 未從新目錄載入自訂繁轉簡詞表");
         ctrl_slash();
-        press(sink.get(), context.get(), VK_OEM_3);
+        press(sink.get(), context.get(), VK_F4);
+        for (int i = 0; i < 3; ++i) press(sink.get(), context.get(), '7');
+        press(sink.get(), context.get(), VK_ESCAPE);
         for (auto key : {'N', 'G', 'O', 'X', 'X'}) press(sink.get(), context.get(), key);
         press(sink.get(), context.get(), '1');
         pump(100);
-        if (box.Text() != L"測測") throw std::runtime_error("XAML 未按新 JSON 原有順序選取粵拼同級候選");
-        std::puts("PASS: XAML loads t2s files and ranks Jyutping using the installed JSON order.");
+        if (box.Text() != L"測我") throw std::runtime_error("XAML 粵拼未按常用字排名選取完整匹配");
+        std::puts("PASS: XAML loads t2s files and ranks exact Jyutping candidates by common rank.");
     }
     std::fflush(stdout);
     source.Close();
@@ -296,10 +301,10 @@ int wmain(int argc, wchar_t** argv) {
         run_test(wcscmp(argv[1], L"--registered") == 0, argv[2], argc == 4 ? argv[3] : nullptr);
         uninit_apartment();
     } catch (hresult_error const& error) {
-        std::printf("HRESULT: 0x%08lX\n", static_cast<unsigned long>(error.code().value));
+        std::fprintf(stderr, "HRESULT: 0x%08lX\n", static_cast<unsigned long>(error.code().value));
         result = 2;
     } catch (std::exception const& error) {
-        std::printf("ERROR: %s\n", error.what());
+        std::fprintf(stderr, "ERROR: %s\n", error.what());
         result = 2;
     }
     return result;

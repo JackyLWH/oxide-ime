@@ -52,7 +52,7 @@ class Run(c.Structure):
 
 
 class VariantData(c.Union):
-    _fields_ = [("long", LONG), ("storage", c.c_size_t * 2)]
+    _fields_ = [("long", LONG), ("storage", c.c_size_t * 2), ("double", c.c_double)]
 
 
 class Variant(c.Structure):

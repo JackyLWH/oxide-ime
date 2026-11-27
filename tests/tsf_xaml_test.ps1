@@ -55,6 +55,7 @@ $dictionaries = Join-Path $fixture 'data\dictionaries'
 [IO.File]::WriteAllText((Join-Path $dictionaries 'cangjie3.dict.yaml'), "---`n...`n日`ta`n曰`ta`n髮`ts`n", $utf8)
 [IO.File]::WriteAllText((Join-Path $dictionaries 'jyut6ping3.chars.dict.csv.json'),
     '{"測":{"ngo5":"常用"},"我":{"ngo5":"預設"}}', $utf8)
+[IO.File]::WriteAllText((Join-Path $dictionaries 'common-rank.txt'), "我`n測`n", $utf8)
 $t2s = Join-Path $dictionaries 't2s'
 New-Item -ItemType Directory -Force -Path $t2s | Out-Null
 $tables = Join-Path $root 'assets\templates\t2s'
