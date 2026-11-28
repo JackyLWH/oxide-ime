@@ -21,8 +21,8 @@ use super::candidate_window::CandidateWindow;
 use super::composition::{self, CompositionState};
 use super::display_attribute;
 use super::ffi::{
-    self, ComPtr, CompositionSinkVtbl, DisplayAttributeProviderVtbl, Guid, HResult,
-    KeyEventSinkVtbl, KeyStrokeMgrVtbl, Raw, Rect, TextInputProcessorExVtbl, TextLayoutSinkVtbl,
+    self, CompositionSinkVtbl, DisplayAttributeProviderVtbl, Guid, HResult, KeyEventSinkVtbl,
+    KeyStrokeMgrVtbl, Raw, Rect, TextInputProcessorExVtbl, TextLayoutSinkVtbl,
     ThreadManagerSinkVtbl, UnknownVtbl,
 };
 use super::language_bar::LanguageBar;
@@ -100,7 +100,6 @@ struct TextService {
     client_id: u32,
     focus_epoch: u32,
     focus: FocusState,
-    password_context: Option<ComPtr>,
     layout: Option<layout::LayoutWatch>,
     next_mode_check: Option<Instant>,
     session: Option<Session>,
@@ -174,7 +173,6 @@ pub unsafe fn create(iid: *const Guid, out: *mut Raw) -> HResult {
         client_id: 0,
         focus_epoch: 0,
         focus: FocusState::default(),
-        password_context: None,
         layout: None,
         next_mode_check: None,
         session: None,
@@ -404,7 +402,6 @@ unsafe extern "system" fn deactivate(this: Raw) -> HResult {
     let service = this as *mut TextService;
     layout::stop(service);
     focus::detach(service);
-    (*service).password_context = None;
     cancel_pending(service);
     remove_mouse_hook(service);
     CandidateUi::detach(ptr::addr_of_mut!((*service).candidate_ui));
@@ -452,7 +449,6 @@ unsafe extern "system" fn on_set_focus(this: Raw, foreground: i32) -> HResult {
 unsafe fn lose_focus(service: *mut TextService) {
     (*service).focus_epoch = (*service).focus_epoch.wrapping_add(1);
     (*service).next_mode_check = None;
-    (*service).password_context = None;
     layout::stop(service);
     cancel_pending(service);
     remove_mouse_hook(service);

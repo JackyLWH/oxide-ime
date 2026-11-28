@@ -29,6 +29,7 @@ class ScopedStore(t.MemoryTextStore):
         self.scope_requests = 0
         self.scope_locks_denied = 0
         self.refuse_scope_lock = False
+        self.refuse_scope_value = False
         self.reads = 0
         self.scope_refs = 1
 
@@ -83,6 +84,9 @@ class ScopedStore(t.MemoryTextStore):
 
     def retrieve(self, _, count, attrs, fetched):
         fetched[0] = 0
+        if self.wants_scope and self.refuse_scope_value:
+            self.wants_scope = False
+            return c.c_int32(0x80004005).value
         if self.wants_scope and count:
             attrs[0].id = INPUT_SCOPE
             attrs[0].overlap = 0
@@ -188,15 +192,23 @@ def fixture(dll):
         key(4, 0x10)
         key(7, 0x10)
         assert key(4, ord("F")) == 1, "字庫測試開始時應處於中文模式"
-        store.scopes = [31]
-        store.refuse_scope_lock = True
-        reads, writes = store.reads, store.write_count
-        for value in (0x73, ord("F"), 0x10, 0x20):
-            actions = [key(slot, value) for slot in (4, 6, 5, 7)]
-            assert actions == [0, 0, 0, 0], f"首次密碼範圍讀鎖遭拒時仍接管按鍵 {actions}"
-        store.refuse_scope_lock = False
+        for failure in ("refuse_scope_lock", "refuse_scope_value"):
+            setattr(store, failure, True)
+            press(ord("F"))
+            assert store.content() == "火", "無法讀取輸入範圍時應正常組字"
+            press(0x1B)
+            assert not store.content()
+            setattr(store, failure, False)
         assert store.scope_locks_denied, "測試宿主沒有收到同步屬性讀取請求"
-        assert store.reads == reads and store.write_count == writes
+        store.defer_write_once = True
+        press(ord("F"))
+        assert store.deferred_lock
+        store.refuse_scope_value = True
+        store.grant_deferred_write()
+        assert store.content() == "火", "延後寫入時讀取範圍失敗應正常組字"
+        store.refuse_scope_value = False
+        press(0x1B)
+        assert not store.content()
         store.scopes = [0]
         store.defer_write_once = True
         press(ord("F"))
@@ -213,14 +225,27 @@ def fixture(dll):
                 assert actual == [0, 0, 0, 0], f"密碼範圍 {scopes} 的鍵盤動作仍被接管 {actual}"
             assert store.write_count == writes and store.reads == reads
         assert store.scope_requests, "TSF 沒有讀取宿主公開的 InputScope"
+        # 已知密碼標記不得在讀取失敗後繼續沿用。
+        store.refuse_scope_value = True
+        press(ord("F"))
+        press(0x1B)
+        store.refuse_scope_value = False
+        assert not store.content()
+        # 單獨任一標記都不代表目前是密碼欄。
+        for scopes, disabled in (([61], False), ([0], True)):
+            store.scopes = scopes
+            disable_keyboard(disabled)
+            press(ord("F"))
+            press(0x1B)
+            assert not store.content()
         # Chrome 的密碼欄及無痕普通欄都可能回傳 IS_PRIVATE。
         store.scopes = [61]
         disable_keyboard(True)
-        reads, writes, scope_requests = store.reads, store.write_count, store.scope_requests
+        reads, writes = store.reads, store.write_count
         for value in (ord("F"), 0x73, 0x10, 0x20, 0xBE, 0x08, 0x0D):
             assert [key(slot, value) for slot in (4, 6, 5, 7)] == [0, 0, 0, 0], \
                 "Chrome 式停用鍵盤 context 仍被接管"
-        assert (store.reads, store.write_count, store.scope_requests) == (reads, writes, scope_requests)
+        assert (store.reads, store.write_count) == (reads, writes)
         disable_keyboard(False)
         store.defer_write_once = True
         press(ord("F"))

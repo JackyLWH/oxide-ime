@@ -220,7 +220,7 @@ mod tests {
         unsafe {
             let mut raw = ptr::null_mut();
             let hr = super::super::create(&ffi::IID_IUnknown, &mut raw);
-            let owner = super::super::ComPtr::from_out(hr, raw).unwrap();
+            let owner = ComPtr::from_out(hr, raw).unwrap();
             let service = raw.cast::<TextService>();
             (*service).candidate_ui.attach(
                 raw,

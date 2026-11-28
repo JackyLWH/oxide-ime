@@ -38,7 +38,7 @@ enum Action {
     Text(InputEdit, FocusStamp),
     Pending(Rc<InputEdit>, FocusStamp),
     Cancel(ComPtr),
-    ReadScope(ComPtr, Rc<Cell<Option<bool>>>),
+    ReadScope(ComPtr, Rc<Cell<bool>>),
 }
 
 impl Action {
@@ -294,11 +294,11 @@ pub(super) unsafe fn inspect_anchor(
     .flatten()
 }
 
-pub(super) unsafe fn read_scope(service: *mut TextService, context: Raw) -> Option<bool> {
-    let Some(property) = super::scope::property(context).ok()? else {
-        return Some(false);
+pub(super) unsafe fn read_scope(service: *mut TextService, context: Raw) -> bool {
+    let Some(property) = super::scope::property(context) else {
+        return false;
     };
-    let password = Rc::new(Cell::new(None));
+    let password = Rc::new(Cell::new(false));
     submit(
         service,
         context,
@@ -539,7 +539,6 @@ unsafe extern "system" fn do_edit_session(this: Raw, cookie: u32) -> HResult {
     let action = (*edit).action.as_ref().expect("有效的編輯工作階段");
     if let Action::ReadScope(property, password) = action {
         password.set(super::scope::read_property(
-            service,
             (*edit).context,
             cookie,
             property.as_raw(),
