@@ -47,7 +47,47 @@ stage52 曾在手動重啟時留下舊服務。新程序建立命名管道收到
 
 ## LoL 顯示及重載
 
-在 LoL 已實測用 **中／英 → 重新啟動輸入法** 恢復輸入。新版先備妥字庫服務，再立即停用、嘗試釋放和重新啟用 TSF。Windows 在停用一刻可能短暫顯示另一個輸入法。
+### Vanguard 更新後的唯讀追蹤
+
+2026 年 11 月 28 日收到新回報。更新 Vanguard 後，Oxide IME 和小狼毫在 LoL 都無法透過重啟或切換恢復輸入。此前的重啟成功只適用於當時的版本。LeagueToolkit 在同一時期報告模組 DLL 載入失敗。其載入途徑與 Windows 載入 TSF 文字服務不同，仍需在實機對照。 [LeagueToolkit 討論 #1101](https://github.com/orgs/LeagueToolkit/discussions/1101) · [LeagueToolkit Issue #1100](https://github.com/LeagueToolkit/ltk-manager/issues/1100) · [Riot 公告](https://support.riotgames.com/en-us/riot/performance/game-memory-access-removed-for-third-party-apps/)
+
+在實體機將 [OxideIme-LoL-ReadOnly.ps1](../scripts/diagnostics/OxideIme-LoL-ReadOnly.ps1) 放到可寫入的資料夾。停留在對戰大廳，確認遊戲對戰視窗尚未開啟，再用 64 位元系統管理員 PowerShell 從該資料夾執行。若啟用了 Oxide IME 的自動重啟規則，記下設定及等候秒數，便於核對首次載入期間的自動重啟。
+
+```powershell
+.\OxideIme-LoL-ReadOnly.ps1 -Seconds 360
+```
+
+1. 顯示「追蹤已開始」後，在追蹤視窗按 `0`。到記事本測試已選用的輸入法，再回追蹤視窗按 `Y`（成功）或 `N`（失敗）。
+2. 在追蹤視窗按 `1`，隨即進入練習模式。首次開啟聊天時，確認已選用的輸入法處於中文模式，以普通字碼測試組字及選字，再按 Esc 關閉聊天。回追蹤視窗按 `Y` 或 `N`。
+3. 保留同一場遊戲。在追蹤視窗按 `2`，由工作列手動重啟 Oxide IME，回遊戲測試，再到追蹤視窗按 `Y` 或 `N`。
+4. 在追蹤視窗按 `3`，切到另一款輸入法再切回，回遊戲測試，回報 `Y` 或 `N`。如直接切到小狼毫測試，交回報告時註明是哪一款輸入法。
+5. 在追蹤視窗按 Enter，等完成後交回顯示的 JSONL。另開新一場並從進場前全程用小狼毫，可獨立觀察它的首次載入。使用小狼毫自身的重啟功能前同樣按 `2`。請一併記下 LoL 版本，以及當時出現的 Vanguard 提示。
+
+追蹤使用 Windows 事件、已登錄 DLL 的磁碟版 PE 欄位、服務狀態及 Vanguard 日誌檔案資料。兩個暫時 ETW 工作階段各有時間及容量上限，正常完成只留下篩選後的 JSONL。事件一律使用 UTC 並保留次毫秒精度。按鍵標籤只在追蹤視窗有焦點時讀取。JSONL 不包含遊戲聊天、輸入內容、完整檔案路徑或記憶體絕對位址。Vanguard 私有日誌只記檔名和時間。如需核對私有事件，可按 Riot 指引將對應時段的原始日誌交由官方支援查閱。 [Riot Windows 日誌位置](https://support.riotgames.com/en-us/riot/performance/network-system-and-logs-windows#vanguard-logs) · [Riot Repair Tool](https://support.riotgames.com/en-us/riot/performance/gathering-logs-riot-repair-tool-rrt)
+
+| 記錄 | 證據及判讀 |
+| --- | --- |
+| `image_map`、`image_unload` | Windows 核心觀察到 DLL 映射或卸載。映射本身無法確認入口已成功執行。 |
+| `access_violation` | 以同 PID、映射時間範圍和 PE 入口核對 Windows 事件。`entry_known` 為 `true` 才能判定是否落在入口。`entry_instruction` 和 `entry_address` 分別是指令與存取位址的核對結果。 |
+| `com_apartment`、`com_class_not_registered` | `id=49` 是宿主執行緒的 COM apartment 初始化事件，可按 PID、TID 核對。類別未登錄及 Oxide `com/create_factory` 失敗會另行記錄。 |
+| `windows_tsf`、`tsf/activate` | Windows 記錄指定 TIP 進入或返回啟用流程，`id=19/20` 無 HRESULT。Oxide `tsf/activate` 有 HRESULT，`0` 表示成功。小狼毫的實際輸入結果可與同一階段的 `Y` 或 `N` 核對。 |
+| `profile/restart_*`、`marker`、`outcome` | 前者來自 Oxide 自身日誌。後兩者標記實測操作及結果，用同一遊戲 PID 比較重啟和切換前後。 |
+| `windows`、`vanguard` | Windows 事件包含可取得的 Code Integrity、Security Mitigations、WER、Vanguard 服務或已登錄事件通道。Sysmon 只讀取電腦原有的映像載入事件。 |
+
+先看報告開頭的 `etw`、`channels` 和 `game_already_running`。追蹤啟用失敗、事件遺失、檔案達容量上限、事件格式無法解碼或開得太晚，都會降低結果的證明力。零筆封鎖事件只表示所查通道在該時段沒有相符紀錄。 [Microsoft ETW 存取違規事件](https://learn.microsoft.com/en-us/windows/win32/etw/pagefault-typegroup1) · [Microsoft App Control 事件](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/operations/event-id-explanations)
+
+| 新實機追蹤可能出現的情況 | 與舊版的差異 |
+| --- | --- |
+| 首次和重啟後皆無 `image_map`，同時有宿主啟用嘗試或明確的載入錯誤 | 故障可能已提前至映射前。先核對追蹤完整性、前景輸入法及有無原先已載入的映像。 |
+| 首次和重啟後均映射、在 PE 入口違規及卸載 | 入口故障持續出現，舊紀錄中的重啟成功這次未出現。 |
+| 重啟後有映射，入口沒有相符的違規，但 COM 或 TSF 回報失敗 | 根據錯誤碼調查載入後的初始化階段。 |
+| Oxide 已成功啟用 TSF，但遊戲仍不能輸入 | 比較同 PID 的啟用、提交及實測結果，定位後續輸入階段。 |
+
+### 2026 年 11 月 19 日的實機對照
+
+當時已實測用 **中／英 → 重新啟動輸入法** 恢復輸入。Oxide 先備妥字庫服務，再停用、嘗試釋放和重新啟用 TSF。Windows 在停用一刻可能短暫顯示另一個輸入法。
+
+舊小狼毫實機紀錄同樣在 `weasel.dll` 的 PE 入口錄得指令與被存取位址重合，之後 DLL 卸載及重新載入，操作回報為恢復輸入。Oxide stage52 的實機紀錄亦錄得入口違規和卸載，重載後同一遊戲 PID 的 `tsf/activate` 回傳 `0`。2026 年 11 月 28 日回報的已知變化是重啟與切換皆失去恢復作用。實體機新追蹤尚未取得，故障階段和觸發元件待確認。
 
 正式版可在 **中／英 → 指定程式重啟設定…** 新增或移除規則，也可調整每個程式的前景等待時間。未儲存過規則時，預設為 `League of Legends.exe` 在前景持續 1.5 秒。登入後的維護程序會重新讀取設定。符合規則的新遊戲程序在前景達到指定時間，且正在使用 Oxide IME 時，便會重啟一次。`Alt+Tab` 回到同一對戰程序時會沿用原狀態。可在事件檢視器核對 `profile/restart_deactivate`、`profile/restart_release` 和 `profile/restart_activate`。
 

@@ -56,7 +56,8 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline -PrivateDiscord
 | `sandbox-broker.ps1` | 開發版以一般使用者權限執行沙盒字庫服務。正式版由登入維護程序啟動 Broker。 |
 | `diagnostics.ps1` | 從開發目錄呼叫 Maintenance 的 `--events` 介面，讀取或管理事件檢視器通道。 |
 | `tests/tsf_xaml_test.ps1`、`tests/tsf_x86_test.ps1` | x64／x86 XAML 宿主測試與 x86 獨立 COM 登錄測試。 |
-| `scripts/diagnostics/` 中的兩個 LoL 追蹤腳本及 `build-entry-probe.ps1` | LoL 入口及系統事件診斷，留作開發排查。 |
+| `scripts/diagnostics/OxideIme-LoL-ReadOnly.ps1` | LoL 首次載入、重啟與切換輸入法的唯讀事件追蹤。 |
+| `scripts/diagnostics/` 內其餘 LoL 程式 | 既有 LoL 診斷及歷史紀錄回查，留作開發排查。 |
 
 原本的獨立 LoL 復原執行檔、安裝管理腳本和公用更新排程腳本已由 Maintenance 接管。Inno Setup 執行受保護的 Maintenance 做 x64／x86 註冊及清理。使用者資料初始化和背景更新由登入者以一般權限執行。自訂資料路徑用 `HKCU\Software\OxideIME\DataDirectory` 定位。從開發目錄執行時，讀取的詞庫、更新設定和套用的公用更新都位於專案的 `data/`。
 
