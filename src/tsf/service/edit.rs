@@ -539,6 +539,7 @@ unsafe extern "system" fn do_edit_session(this: Raw, cookie: u32) -> HResult {
     let action = (*edit).action.as_ref().expect("有效的編輯工作階段");
     if let Action::ReadScope(property, password) = action {
         password.set(super::scope::read_property(
+            service,
             (*edit).context,
             cookie,
             property.as_raw(),

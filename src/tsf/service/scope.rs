@@ -1,6 +1,7 @@
 //! 依照宿主明示的 TSF 鍵盤限制、輸入範圍及原生密碼標記放行按鍵。
 use std::{mem::size_of, ptr};
 
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetWindowLongW, GetWindowThreadProcessId, SendMessageW, ES_PASSWORD, GWL_STYLE,
 };
@@ -92,7 +93,12 @@ pub(super) unsafe fn property(context: Raw) -> Result<Option<ComPtr>, HResult> {
     }
 }
 
-pub(super) unsafe fn read_property(context: Raw, cookie: u32, property: Raw) -> Option<bool> {
+pub(super) unsafe fn read_property(
+    service: *const TextService,
+    context: Raw,
+    cookie: u32,
+    property: Raw,
+) -> Option<bool> {
     // InputScope 屬於整個 TSF context。以文件起點取得屬性，無需讀取文字。
     let mut range = ptr::null_mut();
     let hr = (ffi::vtable::<ContextFullVtbl>(context).get_start)(context, cookie, &mut range);
@@ -115,6 +121,13 @@ pub(super) unsafe fn read_property(context: Raw, cookie: u32, property: Raw) -> 
         None
     };
     VariantClear(&mut variant);
+    if hr == ffi::E_FAIL {
+        if let Some(edit) = focused_native_edit().filter(|edit| edit.is_d2dpt) {
+            // RichEditD2DPT（例如 Windows 記事本）在沒有 InputScope 時會回傳 E_FAIL。
+            // 仍以原生標記和同一 context 先前讀到的明確密碼範圍為準。
+            return Some(edit.password() || marked_password(service, context));
+        }
+    }
     if hr < 0 {
         return None;
     }
@@ -141,30 +154,47 @@ pub(super) unsafe fn read_property(context: Raw, cookie: u32, property: Raw) -> 
     password
 }
 
-unsafe fn native_password() -> bool {
+struct NativeEdit {
+    window: HWND,
+    is_d2dpt: bool,
+}
+
+impl NativeEdit {
+    unsafe fn password(&self) -> bool {
+        (GetWindowLongW(self.window, GWL_STYLE) as u32 & ES_PASSWORD as u32) != 0
+            || SendMessageW(self.window, EM_GETPASSWORDCHAR, 0, 0) != 0
+    }
+}
+
+unsafe fn focused_native_edit() -> Option<NativeEdit> {
     let window = GetFocus();
     if window.is_null() || GetWindowThreadProcessId(window, ptr::null_mut()) != GetCurrentThreadId()
     {
-        return false;
+        return None;
     }
     let mut class = [0u16; 32];
     let len = GetClassNameW(window, class.as_mut_ptr(), class.len() as i32);
     if len <= 0 {
-        return false;
+        return None;
     }
     let class = String::from_utf16_lossy(&class[..len as usize]);
-    let native_edit = [
-        "Edit",
-        "RichEdit20A",
-        "RichEdit20W",
-        "RichEdit50W",
-        "RichEditD2DPT",
-    ]
-    .iter()
-    .any(|name| class.eq_ignore_ascii_case(name));
-    native_edit
-        && ((GetWindowLongW(window, GWL_STYLE) as u32 & ES_PASSWORD as u32) != 0
-            || SendMessageW(window, EM_GETPASSWORDCHAR, 0, 0) != 0)
+    let is_d2dpt = class.eq_ignore_ascii_case("RichEditD2DPT");
+    (is_d2dpt
+        || ["Edit", "RichEdit20A", "RichEdit20W", "RichEdit50W"]
+            .iter()
+            .any(|name| class.eq_ignore_ascii_case(name)))
+    .then_some(NativeEdit { window, is_d2dpt })
+}
+
+unsafe fn native_password() -> bool {
+    focused_native_edit().is_some_and(|edit| edit.password())
+}
+
+unsafe fn marked_password(service: *const TextService, context: Raw) -> bool {
+    (*service)
+        .password_context
+        .as_ref()
+        .is_some_and(|old| same_object(old.as_raw(), context))
 }
 
 pub(super) unsafe fn bypass(service: *mut TextService, context: Raw) -> bool {
@@ -176,10 +206,7 @@ pub(super) unsafe fn bypass(service: *mut TextService, context: Raw) -> bool {
     }
     let focus = FocusStamp::capture(service);
     let _dispatch = DispatchGuard::enter(service);
-    let previously_marked = (*service)
-        .password_context
-        .as_ref()
-        .is_some_and(|old| same_object(old.as_raw(), context));
+    let previously_marked = marked_password(service, context);
     // Chromium 對密碼欄停用 TSF 鍵盤。IS_PRIVATE 亦用於無痕模式的普通欄位。
     let blocked = native_password() || (!context.is_null() && keyboard_disabled(context));
     let scope = if blocked {
@@ -224,7 +251,9 @@ pub(super) unsafe fn can_write_deferred(
     }
     match property(context) {
         Ok(None) => true,
-        Ok(Some(property)) => read_property(context, cookie, property.as_raw()) == Some(false),
+        Ok(Some(property)) => {
+            read_property(service, context, cookie, property.as_raw()) == Some(false)
+        }
         Err(_) => false,
     }
 }
