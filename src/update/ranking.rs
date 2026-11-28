@@ -1,5 +1,5 @@
 //! 沿用原來香港常用字排名的加權倒數名次。
-use super::{files, message, status, Failure, Update};
+use super::{files, message, status, Failure, Update, Updated};
 use crate::public_data;
 use num_rational::Ratio;
 use std::collections::{HashMap, HashSet};
@@ -204,7 +204,7 @@ fn validate_ranking(source: &str) -> Result<crate::dictionary::Ranking, String> 
     Ok(ranks)
 }
 
-pub(super) fn update(update: &Update<'_>) -> Result<String, Failure> {
+pub(super) fn update(update: &Update<'_>) -> Result<Updated, Failure> {
     let [cuhk] = files::read_build_inputs(update.data, [public_data::CUHK_RANK])?;
     let download = &update.source;
     let count = download.get(&format!("{WORDS_HK}/charcount.json"))?;

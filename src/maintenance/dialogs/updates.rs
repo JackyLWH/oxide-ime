@@ -105,7 +105,7 @@ fn report(report: &Report, setting: &Path, installed: bool) -> Result<(), String
                 "已取消此組更新，檔案已更改或刪除（{}）。可在<a href=\"settings\">定期更新設定</a>中停用此組更新。",
                 native::escape(&files.join("、"))
             ),
-            status => native::escape(&status.text()),
+            status => native::escape(&status.popup_text()),
         };
         body.push_str(&format!("{}　{result}\n\n", group.label));
     }
@@ -185,7 +185,7 @@ pub(super) fn notify_scheduled(
     }
 
     let state = Notice {
-        text: report.summary().replace('\n', "\r\n"),
+        text: report.popup_summary().replace('\n', "\r\n"),
         setting,
         installed,
     };

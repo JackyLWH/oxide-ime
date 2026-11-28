@@ -62,7 +62,7 @@ Source: "{tmp}\TW-Kai.ttf"; DestDir: "{autofonts}"; FontInstall: "全字庫正�
 Type: dirifempty; Name: "{app}"
 
 [Messages]
-FinishedLabel=已完成 Oxide IME 安裝。重新開啟要輸入的程式，按 Win+Space 選 Oxide IME。如未列出，請到 Windows 繁體中文語言選項新增鍵盤。
+FinishedLabel=已完成安裝，並將 Oxide IME 加入目前使用者的 Windows 鍵盤清單。重新開啟要輸入的程式，按 Win+Space 選 Oxide IME。
 
 [Code]
 const
@@ -74,6 +74,7 @@ const
   KaiUrl = 'https://data.cns11643.gov.tw/opendata/Fonts_Kai.zip';
   KaiHash = 'c602f1518f496252184ffd38f3cc8dc0a2d50fef4815e9340edda71dd501920f';
   DeferredInitializationText = '已登錄 Oxide IME。請以平常使用輸入法的帳戶登出後再登入。系統會按該帳戶原有設定或首次使用的預設值初始化資料。';
+  ProfileEnableErrorText = 'Windows 未能將 Oxide IME 加入目前使用者的鍵盤清單。可到 Windows 繁體中文語言選項新增 Oxide IME。';
 
 type
   TBinaryFile = record
@@ -92,7 +93,7 @@ var
   BackupAttempt: Integer;
   InstallGate: THandle;
   Binaries: array[0..3] of TBinaryFile;
-  Upgrade, RestartForCleanup, ExistingRelease, DeferredInitialization: Boolean;
+  Upgrade, RestartForCleanup, ExistingRelease, DeferredInitialization, ProfileEnableFailed: Boolean;
   BinaryInstallStarted, BinaryInstallCommitted, RuntimeStopped: Boolean;
 
 function MoveFileEx(const ExistingFile, NewFile: String; Flags: Cardinal): Boolean;
@@ -619,6 +620,15 @@ begin
     else ClearStagedAssets;
     RuntimeStopped := False;
     EndRuntimeOperation;
+    try
+      ProfileEnableFailed :=
+        not ExecAsOriginalUser(Exe, '--enable-profile', ExpandConstant('{app}'), SW_HIDE,
+          ewWaitUntilTerminated, Code) or (Code <> 0);
+      if ProfileEnableFailed then Log(Format('%s（%d）', [ProfileEnableErrorText, Code]));
+    except
+      ProfileEnableFailed := True;
+      Log(GetExceptionMessage);
+    end;
     if not DeferredInitialization then StartSession(Exe);
   end;
 end;
@@ -647,14 +657,22 @@ function GetCustomSetupExitCode: Integer;
 begin
   Result := 0;
   if InstallError <> '' then Result := 10
-  else if DeferredInitialization then Result := 11;
+  else if DeferredInitialization then Result := 11
+  else if ProfileEnableFailed then Result := 12;
 end;
 
 procedure CurPageChanged(PageID: Integer);
+var
+  MessageText: String;
 begin
   if PageID = wpFinished then begin
-    if InstallError <> '' then WizardForm.FinishedLabel.Caption := InstallError
-    else if DeferredInitialization then WizardForm.FinishedLabel.Caption := DeferredInitializationText;
+    MessageText := InstallError;
+    if DeferredInitialization then MessageText := DeferredInitializationText;
+    if ProfileEnableFailed then begin
+      if MessageText <> '' then MessageText := MessageText + #13#10;
+      MessageText := MessageText + ProfileEnableErrorText;
+    end;
+    if MessageText <> '' then WizardForm.FinishedLabel.Caption := MessageText;
   end;
 end;
 

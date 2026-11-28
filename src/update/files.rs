@@ -18,7 +18,7 @@ use crate::public_data::{BUILD_TEMPLATES, CANGJIE, MAX_BYTES, TEMPLATE_NAMES};
 use crate::tsf::ffi::Raw;
 use crate::win32::wide;
 
-use super::message;
+use super::{message, Failure};
 use publication::Publication;
 
 const MARKER: &str = ".initialized";
@@ -210,18 +210,6 @@ fn recover_locked(data: &Path, setting: &Path) -> Result<(), String> {
     pending.recover(committed)
 }
 
-pub(super) enum Failure {
-    Changed(Vec<String>),
-    Recovery(String),
-    Other(String),
-}
-
-impl From<String> for Failure {
-    fn from(error: String) -> Self {
-        Self::Other(error)
-    }
-}
-
 pub(super) fn read_build_inputs<const N: usize>(
     data: &Path,
     names: [&str; N],
@@ -399,7 +387,7 @@ pub(super) fn replace_snapshot(
     let committed = (|| {
         pending.publish().map_err(|error| match error {
             Failure::Changed(names) => format!("快照檔案已更改：{}", names.join("、")),
-            Failure::Recovery(error) | Failure::Other(error) => error,
+            error => error.into(),
         })?;
         for (name, expected) in files {
             if !read_table(&folder.join(name)).is_ok_and(|bytes| bytes == expected) {

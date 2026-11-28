@@ -4,6 +4,10 @@ use crate::win32::{
     wide,
 };
 use std::ptr;
+use windows_sys::Win32::{
+    Foundation::{FreeLibrary, GetLastError},
+    System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32},
+};
 
 use super::ffi::{self, CategoryMgrVtbl, ComPtr, HResult, ProfileMgrVtbl, Raw, ThreadManagerVtbl};
 use super::{CLSID, LANGUAGE, PROFILE};
@@ -16,6 +20,8 @@ pub(crate) const PROFILE_KEY: &str = concat!(
     r"SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}",
     r"\LanguageProfile\0x00000404\{21A75529-20A1-4CF2-B7D8-1BB94267E1C9}"
 );
+const INPUT_PROFILE: &str =
+    "0x0404:{4BD0700E-5DD1-4310-A9D2-F3D579D54730}{21A75529-20A1-4CF2-B7D8-1BB94267E1C9}";
 const DESCRIPTION: &str = crate::PRODUCT_NAME;
 const KEY_WRITE_VIEW: u32 = 0x20006
     | if cfg!(target_arch = "x86") {
@@ -86,6 +92,36 @@ pub(crate) fn profile_is_active() -> bool {
         }
         let active = active.assume_init();
         active.clsid == CLSID && active.profile == PROFILE
+    }
+}
+
+pub(crate) fn enable_profile_for_user() -> Result<(), HResult> {
+    unsafe {
+        let _registered = Key::open(HKLM, PROFILE_KEY, 0x0101).map_err(win32_error)?;
+        let _apartment = ComApartment::enter()?;
+        let library = LoadLibraryExW(
+            wide("input.dll").as_ptr(),
+            ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
+        if library.is_null() {
+            return Err(win32_error(GetLastError() as i32));
+        }
+        let result = match GetProcAddress(library, c"InstallLayoutOrTip".as_ptr().cast()) {
+            Some(function) => {
+                let install: unsafe extern "system" fn(*const u16, u32) -> i32 =
+                    std::mem::transmute(function);
+                // 使用零旗標加入目前使用者的鍵盤清單，沿用現有鍵盤及預設值。
+                if install(wide(INPUT_PROFILE).as_ptr(), 0) != 0 {
+                    Ok(())
+                } else {
+                    Err(ffi::E_FAIL)
+                }
+            }
+            None => Err(win32_error(GetLastError() as i32)),
+        };
+        FreeLibrary(library);
+        result
     }
 }
 

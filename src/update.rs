@@ -20,7 +20,6 @@ use crate::public_data;
 
 use crate::simplify::Converter;
 use crate::win32::hidden_command;
-use files::Failure;
 pub(crate) use files::{digest, initial_baseline_bytes, publication_reader, write_atomic};
 
 const OPENCC: &str = "BYVoid/OpenCC";
@@ -31,6 +30,55 @@ const STROKE: &str = "rime/rime-stroke";
 
 fn message(error: impl std::fmt::Display) -> String {
     error.to_string()
+}
+
+enum Failure {
+    Changed(Vec<String>),
+    Download(String),
+    Recovery(String),
+    Other(String),
+}
+
+impl From<String> for Failure {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl From<Failure> for String {
+    fn from(error: Failure) -> Self {
+        match error {
+            Failure::Changed(names) => format!("檔案已更改：{}", names.join("、")),
+            Failure::Download(error) | Failure::Recovery(error) | Failure::Other(error) => error,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct UpdateError {
+    reason: &'static str,
+    detail: String,
+}
+
+impl UpdateError {
+    fn new(reason: &'static str, detail: impl std::fmt::Display) -> Self {
+        Self {
+            reason,
+            detail: detail.to_string(),
+        }
+    }
+}
+
+impl From<&'static str> for UpdateError {
+    fn from(reason: &'static str) -> Self {
+        Self::new(reason, reason)
+    }
+}
+
+impl From<UpdateError> for String {
+    fn from(error: UpdateError) -> Self {
+        error.detail
+    }
 }
 
 struct Download {
@@ -54,7 +102,7 @@ impl Download {
         })
     }
 
-    fn get(&self, url: &str) -> Result<String, String> {
+    fn get(&self, url: &str) -> Result<String, Failure> {
         let path = self.folder.join(".download");
         let result = (|| {
             let output = hidden_command(&self.curl)
@@ -110,17 +158,17 @@ impl Download {
                 .map_err(message)
         })();
         let _ = fs::remove_file(path);
-        result
+        result.map_err(Failure::Download)
     }
 
-    fn latest(&self, repo: &'static str, branch: &str) -> Result<Revision<'_>, String> {
+    fn latest(&self, repo: &'static str, branch: &str) -> Result<Revision<'_>, Failure> {
         let url = format!("https://api.github.com/repos/{repo}/commits/{branch}");
         let source = self.get(&url)?;
         let json: serde_json::Value = serde_json::from_str(&source).map_err(message)?;
         let sha = json["sha"]
             .as_str()
             .filter(|value| value.len() == 40 && value.bytes().all(|ch| ch.is_ascii_hexdigit()))
-            .ok_or("GitHub 修訂編號無效")?;
+            .ok_or_else(|| "GitHub 修訂編號無效".to_owned())?;
         Ok(Revision {
             download: self,
             repo,
@@ -136,7 +184,7 @@ struct Revision<'a> {
 }
 
 impl Revision<'_> {
-    fn file(&self, path: &str) -> Result<String, String> {
+    fn file(&self, path: &str) -> Result<String, Failure> {
         self.download.get(&format!(
             "https://raw.githubusercontent.com/{}/{}/{path}",
             self.repo, self.sha,
@@ -175,7 +223,7 @@ impl Update<'_> {
     }
 }
 
-fn opencc(update: &Update<'_>) -> Result<String, Failure> {
+fn opencc(update: &Update<'_>) -> Result<Updated, Failure> {
     let source = update.source.latest(OPENCC, "master")?;
     let characters = source.file("data/dictionary/TSCharacters.txt")?;
     let phrases = source.file("data/dictionary/TSPhrases.txt")?;
@@ -187,7 +235,7 @@ fn opencc(update: &Update<'_>) -> Result<String, Failure> {
     Ok(status(changed, &source.sha))
 }
 
-fn s2t(update: &Update<'_>) -> Result<String, Failure> {
+fn s2t(update: &Update<'_>) -> Result<Updated, Failure> {
     let rules = files::read_build_inputs(update.data, public_data::S2T_RULES)?;
     let source = update.source.latest(OPENCC, "master")?;
     let build = s2t::build(
@@ -207,13 +255,15 @@ fn s2t(update: &Update<'_>) -> Result<String, Failure> {
         let mut report = report;
         let notice = discord::notify_s2t(update.setting, &update.source.curl, &build.choices);
         match notice {
-            Ok(Some(count)) => {
-                report.push_str(&format!("。已向 Discord 通知 {count} 個雙候選詞組"))
-            }
+            Ok(Some(count)) => report
+                .record
+                .push_str(&format!("。已向 Discord 通知 {count} 個雙候選詞組")),
             Ok(None) => (),
             Err(error) => {
                 diagnostics::event(Level::Warning, "update", "s2t_discord_notify_failed", &[]);
-                report.push_str(&format!("。Discord 通知未完成（{error}）"));
+                report
+                    .record
+                    .push_str(&format!("。Discord 通知未完成（{error}）"));
             }
         }
         report
@@ -221,7 +271,7 @@ fn s2t(update: &Update<'_>) -> Result<String, Failure> {
     Ok(report)
 }
 
-fn jyutping(update: &Update<'_>) -> Result<String, Failure> {
+fn jyutping(update: &Update<'_>) -> Result<Updated, Failure> {
     let rime = update.source.latest(RIME, "main")?;
     let canclid = update.source.latest(CANCLID, "main")?;
     let contents = jyutping::build(
@@ -286,7 +336,7 @@ fn cangjie_yaml(source: &str, sha: &str) -> Result<String, String> {
     Ok(yaml)
 }
 
-fn cangjie(update: &Update<'_>) -> Result<String, Failure> {
+fn cangjie(update: &Update<'_>) -> Result<Updated, Failure> {
     let source = update.source.latest(CANGJIE, "master")?;
     let contents = cangjie_yaml(&source.file("cj3.txt")?, &source.sha)?;
     let changed = update.publish(&[(public_data::CANGJIE, contents.as_bytes())])?;
@@ -318,7 +368,7 @@ fn validate_stroke(contents: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn stroke(update: &Update<'_>) -> Result<String, Failure> {
+fn stroke(update: &Update<'_>) -> Result<Updated, Failure> {
     let source = update.source.latest(STROKE, "master")?;
     let contents = source.file("stroke.dict.yaml")?;
     validate_stroke(&contents)?;
@@ -343,18 +393,26 @@ pub(crate) fn recover_pending(data: &Path, setting: &Path) -> Result<bool, Strin
     files::recover(data, setting)
 }
 
-fn status(changed: bool, revision: &str) -> String {
-    let verb = if changed { "已套用" } else { "已是最新" };
-    format!("{verb}（{revision}）")
+pub(crate) struct Updated {
+    outcome: &'static str,
+    record: String,
+}
+
+fn status(changed: bool, revision: &str) -> Updated {
+    let outcome = if changed { "已套用" } else { "已是最新" };
+    Updated {
+        outcome,
+        record: format!("{outcome}（{revision}）"),
+    }
 }
 
 pub(crate) enum GroupStatus {
-    Success(String),
+    Success(Updated),
     Disabled,
     Changed(Vec<String>),
-    Failed(String),
+    Failed(UpdateError),
     RecoveryIncomplete(String),
-    NotRun(String),
+    NotRun(UpdateError),
 }
 
 impl GroupStatus {
@@ -362,19 +420,29 @@ impl GroupStatus {
         !matches!(self, Self::Success(_) | Self::Disabled)
     }
 
-    pub(crate) fn text(&self) -> String {
+    pub(crate) fn popup_text(&self) -> String {
         match self {
-            Self::Success(status) => status.clone(),
+            Self::Success(update) => update.outcome.into(),
             Self::Disabled => "已停用更新".into(),
             Self::Changed(names) => format!(
                 "已取消此組更新，檔案已更改或刪除（{}）。可在定期更新設定中停用此組更新。",
                 names.join("、")
             ),
-            Self::Failed(reason) => format!("更新失敗，已保留上一版（{reason}）"),
-            Self::RecoveryIncomplete(reason) => {
-                format!("未能完成復原，已停止後續更新並保留復原紀錄（{reason}）")
+            Self::Failed(error) => format!("更新失敗，已保留上一版（{}）", error.reason),
+            Self::RecoveryIncomplete(_) => "未能完成復原，已停止後續更新並保留復原紀錄".into(),
+            Self::NotRun(error) => format!("未執行更新（{}）", error.reason),
+        }
+    }
+
+    fn record(&self) -> String {
+        match self {
+            Self::Success(update) => update.record.clone(),
+            Self::Failed(error) => format!("更新失敗，已保留上一版（{}）", error.detail),
+            Self::RecoveryIncomplete(detail) => {
+                format!("未能完成復原，已停止後續更新並保留復原紀錄（{detail}）")
             }
-            Self::NotRun(reason) => format!("未執行更新（{reason}）"),
+            Self::NotRun(error) => format!("未執行更新（{}）", error.detail),
+            _ => self.popup_text(),
         }
     }
 }
@@ -387,13 +455,13 @@ pub(crate) struct GroupReport {
 pub(crate) struct Report(pub(crate) Vec<GroupReport>);
 
 impl Report {
-    pub(crate) fn not_run(reason: String) -> Self {
+    pub(crate) fn not_run(error: UpdateError) -> Self {
         Self(
             settings::LABELS
                 .into_iter()
                 .map(|label| GroupReport {
                     label,
-                    status: GroupStatus::NotRun(reason.clone()),
+                    status: GroupStatus::NotRun(error.clone()),
                 })
                 .collect(),
         )
@@ -403,10 +471,18 @@ impl Report {
         self.0.iter().any(|group| group.status.failed())
     }
 
-    pub(crate) fn summary(&self) -> String {
+    pub(crate) fn popup_summary(&self) -> String {
+        self.render(GroupStatus::popup_text)
+    }
+
+    fn record(&self) -> String {
+        self.render(GroupStatus::record)
+    }
+
+    fn render(&self, text: fn(&GroupStatus) -> String) -> String {
         self.0
             .iter()
-            .map(|group| format!("{}　{}\n", group.label, group.status.text()))
+            .map(|group| format!("{}　{}\n", group.label, text(&group.status)))
             .collect()
     }
 
@@ -426,7 +502,7 @@ pub(crate) struct Progress {
     pub(crate) enabled: bool,
 }
 
-pub(super) fn run(root: &Path, progress: impl FnMut(Progress)) -> Result<Report, String> {
+pub(super) fn run(root: &Path, progress: impl FnMut(Progress)) -> Result<Report, UpdateError> {
     let result = update_enabled_groups(root, progress);
     let success = result.as_ref().is_ok_and(|report| !report.failed());
     diagnostics::event(
@@ -445,8 +521,8 @@ pub(super) fn run(root: &Path, progress: impl FnMut(Progress)) -> Result<Report,
 fn update_enabled_groups(
     root: &Path,
     mut progress: impl FnMut(Progress),
-) -> Result<Report, String> {
-    type Refresh = fn(&Update<'_>) -> Result<String, Failure>;
+) -> Result<Report, UpdateError> {
+    type Refresh = fn(&Update<'_>) -> Result<Updated, Failure>;
     let groups: &[(&[&str], Refresh); settings::GROUPS.len()] = &[
         (&[public_data::CANGJIE], cangjie),
         (&[public_data::STROKE], stroke),
@@ -466,11 +542,13 @@ fn update_enabled_groups(
             ranking::update,
         ),
     ];
-    let data = crate::project_files::user_data(root)?;
+    let data = crate::project_files::user_data(root)
+        .map_err(|error| UpdateError::new("無法取得資料目錄，請確認資料目錄設定", error))?;
     let setting = data.join("setting");
-    let _lock = exclusive(&setting)?;
+    let _lock = exclusive(&setting)
+        .map_err(|error| UpdateError::new("無法開始更新，請確認資料目錄可寫入或稍後再試", error))?;
     if !files::recover(&data, &setting)
-        .map_err(|error| format!("字庫更新已停止，未能完成復原：{error}"))?
+        .map_err(|error| UpdateError::new("上一批字庫未能完成復原", error))?
     {
         return Err("另一個程序正在讀取或復原字庫，請稍後再試".into());
     }
@@ -482,7 +560,7 @@ fn update_enabled_groups(
         {
             settings::Policy::default_for(false)
         }
-        Err(error) => return Err(message(error)),
+        Err(error) => return Err(UpdateError::new("無法讀取定期更新設定", error)),
     };
     if !policy.valid {
         return Err("公用資料更新選項無效".into());
@@ -490,11 +568,12 @@ fn update_enabled_groups(
     let context = Update {
         data: &data,
         setting: &setting,
-        source: Download::new(&setting)?,
+        source: Download::new(&setting)
+            .map_err(|error| UpdateError::new("無法使用 Windows 下載工具", error))?,
     };
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(message)?
+        .map_err(|error| UpdateError::new("無法取得系統時間", error))?
         .as_secs();
     let mut report = Report(Vec::with_capacity(groups.len()));
     let mut recovery_blocked = false;
@@ -518,7 +597,13 @@ fn update_enabled_groups(
         } else {
             match files::check_sources(&data, names).and_then(|()| refresh(&context)) {
                 Ok(result) => GroupStatus::Success(result),
-                Err(Failure::Other(error)) => GroupStatus::Failed(error),
+                Err(Failure::Download(error)) => {
+                    GroupStatus::Failed(UpdateError::new("未能下載來源資料，請稍後再試", error))
+                }
+                Err(Failure::Other(error)) => GroupStatus::Failed(UpdateError::new(
+                    "未能驗證或儲存更新資料，可查看更新紀錄",
+                    error,
+                )),
                 Err(Failure::Recovery(error)) => {
                     recovery_blocked = true;
                     GroupStatus::RecoveryIncomplete(error)
@@ -539,14 +624,71 @@ fn update_enabled_groups(
         );
         report.0.push(GroupReport { label, status });
     }
-    let log = format!("UTC Unix 時間 {timestamp}\n{}", report.summary());
-    write_atomic(&setting.join("last-update.txt"), log.as_bytes())?;
+    let log = format!("UTC Unix 時間 {timestamp}\n{}", report.record());
+    write_atomic(&setting.join("last-update.txt"), log.as_bytes())
+        .map_err(|error| UpdateError::new("無法儲存更新紀錄，請確認資料目錄可寫入", error))?;
     Ok(report)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dictionary_update_result_shows_outcomes_without_source_revisions() {
+        let revision = "0123456789abcdef0123456789abcdef01234567";
+        let report = Report(vec![
+            GroupReport {
+                label: "倉頡",
+                status: GroupStatus::Success(status(true, revision)),
+            },
+            GroupReport {
+                label: "筆劃",
+                status: GroupStatus::Success(status(false, revision)),
+            },
+        ]);
+
+        assert_eq!(report.popup_summary(), "倉頡　已套用\n筆劃　已是最新\n");
+        assert_eq!(report.0[0].status.popup_text(), "已套用");
+        assert_eq!(report.record().matches(revision).count(), 2);
+    }
+
+    #[test]
+    fn dictionary_update_result_hides_technical_failure_details() {
+        let detail = "https://raw.githubusercontent.com/example/0123456789abcdef/table：0x80004005";
+        let report = Report(vec![
+            GroupReport {
+                label: "粵拼",
+                status: GroupStatus::Failed(UpdateError::new(
+                    "未能下載來源資料，請稍後再試",
+                    detail,
+                )),
+            },
+            GroupReport {
+                label: "繁轉簡",
+                status: GroupStatus::RecoveryIncomplete(detail.into()),
+            },
+            GroupReport {
+                label: "簡轉繁",
+                status: GroupStatus::NotRun(UpdateError::new("無法讀取定期更新設定", detail)),
+            },
+            GroupReport {
+                label: "常用字及字頻",
+                status: GroupStatus::Changed(vec!["common-rank.txt".into()]),
+            },
+        ]);
+
+        let summary = report.popup_summary();
+        assert!(!summary.contains("0123456789abcdef"), "{summary}");
+        assert!(!summary.contains("0x80004005"), "{summary}");
+        assert!(summary.contains("粵拼　更新失敗，已保留上一版"));
+        assert!(summary.contains("未能下載來源資料"));
+        assert!(summary.contains("繁轉簡　未能完成復原"));
+        assert!(summary.contains("簡轉繁　未執行更新"));
+        assert!(summary.contains("無法讀取定期更新設定"));
+        assert!(summary.contains("common-rank.txt"));
+        assert_eq!(report.record().matches(detail).count(), 3);
+    }
 
     #[test]
     fn manually_checks_a_bom_policy_when_the_interval_is_disabled() {
@@ -560,9 +702,11 @@ mod tests {
         fs::write(setting.join("update-interval.txt"), "\u{feff}0\r\n").unwrap();
         let report = run(&root, |_| {}).unwrap();
         assert!(report.failed());
-        assert!(report.summary().contains(public_data::CUHK_RANK));
-        assert!(report.summary().contains("常用字及字頻　已取消此組更新"));
-        assert!(report.summary().contains("繁轉簡　已停用更新"));
+        assert!(report.popup_summary().contains(public_data::CUHK_RANK));
+        assert!(report
+            .popup_summary()
+            .contains("常用字及字頻　已取消此組更新"));
+        assert!(report.popup_summary().contains("繁轉簡　已停用更新"));
         crate::tests::remove_fixture(&root);
     }
 
@@ -582,8 +726,8 @@ mod tests {
         let report = run(&root, |progress| seen.push(progress.label)).unwrap();
         assert!(report.failed());
         assert_eq!(seen, settings::LABELS);
-        assert!(report.summary().contains(public_data::STROKE));
-        assert!(report.summary().contains("筆劃　已取消此組更新"));
+        assert!(report.popup_summary().contains(public_data::STROKE));
+        assert!(report.popup_summary().contains("筆劃　已取消此組更新"));
         assert_eq!(fs::read(stroke).unwrap(), b"edited");
         crate::tests::remove_fixture(&root);
     }

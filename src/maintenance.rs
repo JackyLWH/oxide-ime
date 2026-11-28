@@ -47,6 +47,16 @@ pub(super) fn run() -> Result<(), String> {
             };
             initialise(&root, updates, chosen, true)
         }
+        [command] if command == "--enable-profile" => {
+            let result = profile::enable_profile_for_user();
+            diagnostics::result("profile", "enable_for_user", result.err().unwrap_or(0));
+            result.map_err(|hr| {
+                format!(
+                    "無法將 Oxide IME 加入 Windows 鍵盤清單（0x{:08X}）。",
+                    hr as u32
+                )
+            })
+        }
         [command] if command == "--release-profile" => change_input_profile(false),
         [command] if command == "--activate-profile" => change_input_profile(true),
         [command]
