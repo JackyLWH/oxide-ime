@@ -5,7 +5,7 @@ Windows 安裝程式及開發註冊腳本會登錄兩個 ETW 事件記錄通道�
 | 通道 | 預設 | 記錄範圍 |
 | --- | --- | --- |
 | `OxideIme/Operational` | 開啟 | COM 登錄、TSF 啟用、共用輸入狀態變更、字庫載入與異常、服務啟動、資料更新及主要錯誤。 |
-| `OxideIme/Diagnostic` | 關閉 | 編輯鎖、提交次序、UTF-16 寫入及範圍讀回、候選介面、輸入焦點、字庫服務請求及 Windows 錯誤碼。 |
+| `OxideIme/Diagnostic` | 開啟 | 編輯鎖、提交次序、UTF-16 寫入及範圍讀回、候選介面、輸入焦點、字庫服務請求及 Windows 錯誤碼。 |
 
 stage49 起使用以上通道。已儲存的舊版事件仍可在事件檢視器的原通道查看。
 
@@ -27,7 +27,7 @@ stage49 起使用以上通道。已儲存的舊版事件仍可在事件檢視器
 
 相同 PID、TID 及 `edit_id` 可對照 `set_text`／`insert_at_selection`、`readback` 與編輯工作階段結果。`request_hr` 是請求編輯工作階段的 HRESULT，`session_hr` 是工作階段工作結果。兩者均為無號數值，`0` 代表成功。`readback.exact=1` 代表 TSF 寫入範圍當時與輸入法的 UTF-16 完全一致，宿主讀取並更新自己的文件模型可能在工作階段釋放後發生。
 
-字庫服務的 `phase` 依次為參數、連線、送出請求、讀取回應標頭及讀取回應內容（0 至 4）。字庫 `invalid_table.table` 為主碼表（0）或附加詞庫（1）。表格行號從 1 開始，標頭結束標記缺失時以 0 表示。可用事件時間對照使用者資料目錄的 `setting/last-update.txt`，查看公開來源、修訂及下載細節。
+字庫服務用戶端的 `phase` 依次為檢查參數（0）、連線（1）、核對服務程序身分（5）、送出請求（2）、讀取回應標頭（3）及讀取回應內容（4）。字庫 `invalid_table.table` 為主碼表（0）或附加詞庫（1）。表格行號從 1 開始，標頭結束標記缺失時以 0 表示。可用事件時間對照使用者資料目錄的 `setting/last-update.txt`，查看公開來源、修訂及下載細節。
 
 若工作列的「中／英」與實際輸入不同，可對照 `tsf/mode_change`、`language_bar/mode_notify` 和 `language_bar/mode_refresh`。stage51 將中英變更透過 TSF 全域通知交予其他執行緒。各指示器以字庫服務的共用狀態更新工作列。詳見 [Microsoft TSF Compartments](https://learn.microsoft.com/en-us/windows/win32/tsf/compartments)。
 
@@ -115,7 +115,7 @@ stage53 檔案的入口位於可執行、可讀的 `.text`，入口所在的 4 K
 
 v1.0 以標準 TSF 完成多行寫入與插入點定位。部分含段落節點的 ProseMirror 編輯區仍可能將游標停在預期末端前方。這是已知相容性限制。[Chromium TSF 文字儲存](https://chromium.googlesource.com/chromium/src/+/HEAD/ui/base/ime/win/tsf_text_store.cc)
 
-重用 stage38 的 Chromium 測試頁，以同一個 `zs` 詞條比對文件模型及 DOM。v1.0 的 Maintenance 將 ProseMirror 的插入點由 872 移到預期的 878，直接插入和替換選取範圍都通過。普通文字框及原生富文字欄的位置維持正確。另以 x64 和 x86 Windows TSF 接駁隔離 XAML 宿主，驗證原文、句號、換行、後文及插入點。
+以同一個 `zs` 詞條在 Chrome 及 Edge 比對文件模型及 DOM。ProseMirror 替換選取範圍時，候選原文、句號、換行及後方文字均正確，插入點實測為 872，預期為 878。一般文字欄及原生富文字欄的插入點正確。x64 和 x86 隔離 XAML 宿主亦通過原文、句號、換行、後文及插入點檢查。
 
 介面參考可查閱 [Microsoft TSF 的插入旗標](https://learn.microsoft.com/en-us/windows/win32/tsf/tf-ias--constants)、[Chromium 的 TSF 文字儲存實作](https://chromium.googlesource.com/chromium/src/+/HEAD/ui/base/ime/win/tsf_text_store.cc) 及 [ProseMirror 的 DOM 變更處理](https://github.com/ProseMirror/prosemirror-view/blob/master/src/domchange.ts)。
 

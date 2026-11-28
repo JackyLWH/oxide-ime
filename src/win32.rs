@@ -1,10 +1,17 @@
 //! 輸入服務及字庫服務共用的 Windows API。
 pub(crate) mod registry;
 
-use std::ffi::{c_void, OsStr};
+use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+
+pub(crate) use windows_sys::Win32::Foundation::GetLastError;
+pub(crate) use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+pub(crate) use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+pub(crate) use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, GetForegroundWindow};
 
 #[repr(C)]
 #[derive(Default)]
@@ -40,7 +47,6 @@ pub(crate) fn allow_foreground(process: u32) {
 }
 
 pub(crate) fn hidden_command(program: impl AsRef<OsStr>) -> Command {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut command = Command::new(program);
     command.creation_flags(CREATE_NO_WINDOW);
     command
@@ -49,14 +55,4 @@ pub(crate) fn hidden_command(program: impl AsRef<OsStr>) -> Command {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetLocalTime(time: *mut LocalTime);
-    pub(crate) fn GetCurrentThreadId() -> u32;
-    pub(crate) fn GetLastError() -> u32;
-}
-
-#[link(name = "user32")]
-extern "system" {
-    fn AllowSetForegroundWindow(process: u32) -> i32;
-    pub(crate) fn GetFocus() -> *mut c_void;
-    pub(crate) fn GetForegroundWindow() -> *mut c_void;
-    pub(crate) fn GetAncestor(window: *mut c_void, flags: u32) -> *mut c_void;
 }

@@ -7,12 +7,13 @@
 | `src/tsf/` | DLL 的 COM 匯出、Windows 輸入服務及原生介面。 |
 | `src/maintenance/` | 登入及重啟協調、使用者資料初始化、原生維護視窗、事件日誌及 TSF 安裝管理。 |
 | `scripts/` | 開發建置、註冊及診斷腳本。`setup.iss` 管理安裝、升級及解除安裝。 |
-| `assets/` | 編譯用圖示、COM 匯出定義、維護視窗資源、事件資訊清單和初始字庫範本。四張說明原圖存於 assets/help/。重建來源位於 `assets/templates/build/`。 |
+| `assets/` | 編譯用圖示、COM 匯出定義、維護視窗資源、事件資訊清單和初始字庫範本。四張說明原圖存於 `assets/help/`。重建來源位於 `assets/templates/build/`。 |
 | `data/` | 開發用資料，初始結構等同 `%LOCALAPPDATA%\OxideIME\`。 |
 | `tests/` | Windows、AppContainer 及 RIME 的隔離測試和樣本。 |
 | `licenses/` | 安裝程式加入 `C:\Program Files\OxideIME\licenses\` 的授權與來源說明。 |
 | `outputs/` | 正式發佈的 DLL、字庫服務、開發用維護程式及安裝包。 |
 | `work/` | 編譯快取、上游快照、回歸樣本及驗證原始輸出。診斷原始檔集中在 `work/diagnostics/`。 |
+| `backups/` | 已封存的安裝包及必要備份。 |
 
 ## 建置
 

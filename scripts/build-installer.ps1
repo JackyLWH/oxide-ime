@@ -37,8 +37,7 @@ foreach ($asset in @(
 }
 & (Join-Path $PSScriptRoot 'build-release.ps1') -Version $release.Version -Offline:$Offline -PrivateDiscord:$PrivateDiscord
 # 編譯器核對雜湊及讀取成員時，必須使用同一次完成的發佈。
-$target = Join-Path $release.Project $(if ($PrivateDiscord) { 'work\target-private-discord' } else { 'work\target-release' })
-$lock = [IO.File]::Open((Join-Path $target '.oxide-release.lock'), 'Open', 'Read', 'None')
+$lock = [IO.File]::Open((Join-Path $release.Target '.oxide-release.lock'), 'Open', 'Read', 'None')
 try {
     if (Test-Path -LiteralPath (Join-Path $release.Binaries '.oxide-release\release.json')) {
         throw '程式發佈曾中斷，請重新執行安裝包建置以復原。'

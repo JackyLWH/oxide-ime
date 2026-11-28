@@ -3,6 +3,7 @@ function Get-ImeRelease([string]$Version, [switch]$PrivateDiscord) {
     $project = Split-Path -Parent $PSScriptRoot
     $outputs = Join-Path $project 'outputs'
     $binaries = if ($PrivateDiscord) { Join-Path $project 'work\private-discord\outputs' } else { $outputs }
+    $target = Join-Path $project $(if ($PrivateDiscord) { 'work\target-private-discord' } else { 'work\target-release' })
     $suffix = if ($PrivateDiscord) { '-Private' } else { '' }
     if (-not $Version) { $Version = [IO.File]::ReadAllText((Join-Path $project 'release-version.txt')).Trim() }
     if ($Version -cnotmatch '^v[1-9][0-9]*\.[0-9]+(?:\.[0-9]+)?$') {
@@ -16,6 +17,7 @@ function Get-ImeRelease([string]$Version, [switch]$PrivateDiscord) {
         Project = $project
         Outputs = $outputs
         Binaries = $binaries
+        Target = $target
         Dll = Join-Path $binaries "oxide_ime_$Version.dll"
         DllX86 = Join-Path $binaries "oxide_ime_$($Version)_x86.dll"
         Broker = Join-Path $binaries "oxide_ime_broker_$Version.exe"

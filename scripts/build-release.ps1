@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'release-info.ps1')
 $release = Get-ImeRelease $Version -PrivateDiscord:$PrivateDiscord
-$target = Join-Path $release.Project $(if ($PrivateDiscord) { 'work\target-private-discord' } else { 'work\target-release' })
+$target = $release.Target
 $sources = [ordered]@{
     Dll = 'x86_64-pc-windows-msvc\release\oxide_ime.dll'
     DllX86 = 'i686-pc-windows-msvc\release\oxide_ime.dll'

@@ -3,6 +3,7 @@ mod fuzzy;
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::ops::Bound::{Included, Unbounded};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::de::{self, MapAccess, Visitor};
@@ -319,6 +320,17 @@ pub(crate) fn reverse(
     use_fuzzy: bool,
     ranking: &Ranking,
 ) -> Vec<(String, String)> {
+    ranked_jyutping(fuzzy, code, use_fuzzy, ranking)
+        .map(|text| (text.to_string(), String::new()))
+        .collect()
+}
+
+fn ranked_jyutping<'a>(
+    fuzzy: &'a Fuzzy,
+    code: &str,
+    use_fuzzy: bool,
+    ranking: &Ranking,
+) -> impl Iterator<Item = &'a Arc<str>> {
     let (stem, tone) = [
         ("vv", b'4'),
         ("xx", b'5'),
@@ -330,35 +342,31 @@ pub(crate) fn reverse(
     .into_iter()
     .find_map(|(suffix, tone)| code.strip_suffix(suffix).map(|stem| (stem, Some(tone))))
     .unwrap_or((code, None));
-    if stem.is_empty() || !stem.bytes().all(|byte| byte.is_ascii_lowercase()) {
-        return Vec::new();
-    }
-    let mut entries: Vec<_> = fuzzy
-        .aliases
-        .range(stem.to_owned()..)
-        .take_while(|(spelling, _)| spelling.starts_with(stem))
-        .flat_map(|(spelling, entries)| {
-            entries.iter().filter_map(move |entry| {
+    let mut entries = Vec::new();
+    if !stem.is_empty() && stem.bytes().all(|byte| byte.is_ascii_lowercase()) {
+        for (spelling, readings) in fuzzy
+            .aliases
+            .range::<str, _>((Included(stem), Unbounded))
+            .take_while(|(spelling, _)| spelling.starts_with(stem))
+        {
+            for entry in readings {
                 let last = entry.reading.as_bytes()[entry.reading.len() - 1];
-                ((use_fuzzy || entry.stem() == spelling) && tone.is_none_or(|tone| tone == last))
-                    .then(|| {
-                        (
-                            spelling != stem,
-                            ranking.rank(&entry.text),
-                            entry.order,
-                            entry,
-                        )
-                    })
-            })
-        })
-        .collect();
+                if (use_fuzzy || entry.stem() == spelling) && tone.is_none_or(|tone| tone == last) {
+                    entries.push((
+                        spelling != stem,
+                        ranking.rank(&entry.text),
+                        entry.order,
+                        entry,
+                    ));
+                }
+            }
+        }
+    }
     entries.sort_unstable_by_key(|&(prediction, rank, order, _)| (prediction, rank, order));
     let mut seen = HashSet::new();
     entries
         .into_iter()
-        .filter(|(_, _, _, entry)| seen.insert(entry.text.as_ref()))
-        .map(|(_, _, _, entry)| (entry.text.to_string(), String::new()))
-        .collect()
+        .filter_map(move |(_, _, _, entry)| seen.insert(entry.text.as_ref()).then_some(&entry.text))
 }
 
 pub(crate) fn jyutping_candidates(
@@ -369,17 +377,15 @@ pub(crate) fn jyutping_candidates(
     limit_chars: bool,
     converter: Option<&Converter>,
 ) -> Vec<Arc<str>> {
-    let entries = reverse(fuzzy, code, use_fuzzy, ranking)
-        .into_iter()
-        .map(|(text, _)| text)
+    let entries = ranked_jyutping(fuzzy, code, use_fuzzy, ranking)
         .filter(|text| !limit_chars || allowed_text(text));
     let Some(converter) = converter else {
-        return entries.map(Arc::from).collect();
+        return entries.cloned().collect();
     };
     let mut seen = HashSet::<Arc<str>>::new();
     let mut candidates = Vec::new();
     for original in entries {
-        for text in converter.candidate_forms(&original) {
+        for text in converter.candidate_forms(original) {
             if !seen.contains(text.as_ref()) {
                 let text: Arc<str> = Arc::from(text.as_ref());
                 seen.insert(text.clone());

@@ -21,6 +21,7 @@ pub(crate) const MAX_CODE_LEN: usize = 256;
 struct Entry {
     code: String,
     text: Arc<str>,
+    command: Option<Command>,
     allowed_in_hong_kong: bool,
     custom: bool,
 }
@@ -57,7 +58,7 @@ impl Entry {
         // 粵拼以 v 輸入聲調。共用字庫的剪貼簿標記只在粵拼換碼，私人詞條照用原碼。
         if self.code == Command::ClipboardRaw.code(InputMode::Cangjie)
             && matches!(
-                Command::from_marker(&self.text),
+                self.command,
                 Some(Command::ClipboardRaw | Command::ClipboardConverted)
             )
         {
@@ -233,6 +234,7 @@ impl Dictionary {
                 entries.push(Entry {
                     code: code.to_owned(),
                     text: Arc::from(text),
+                    command: Command::from_marker(text),
                     allowed_in_hong_kong: allowed_text(text),
                     custom: table > 0,
                 });
@@ -371,7 +373,7 @@ impl Dictionary {
                 let mut quick: Vec<_> = (0..self.entries.len())
                     .filter(|&index| {
                         let entry = &self.entries[index];
-                        !entry.custom && Command::from_marker(&entry.text).is_none()
+                        !entry.custom && entry.command.is_none()
                     })
                     .collect();
                 quick.sort_unstable_by_key(|&index| self.entries[index].quick());
@@ -428,7 +430,7 @@ impl Dictionary {
                 return;
             }
             let prediction = code_len != prefix.len();
-            let priority = if entry.custom || Command::from_marker(&entry.text).is_some() {
+            let priority = if entry.custom || entry.command.is_some() {
                 CandidatePriority::Private
             } else {
                 CandidatePriority::Ordinary
@@ -504,7 +506,7 @@ impl Dictionary {
     }
 
     pub(crate) fn command(&self, item: DictionaryMatch) -> Option<Command> {
-        Command::from_marker(&self.entries[item.entry].text)
+        self.entries[item.entry].command
     }
 
     pub(crate) fn is_custom(&self, item: DictionaryMatch) -> bool {
