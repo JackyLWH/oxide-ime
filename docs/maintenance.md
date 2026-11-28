@@ -26,7 +26,7 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline
 
 安裝包包含四個發行元件、授權、assets/templates/ 的完整字庫範本及五張圖片資源。安裝程式核對範本清單後發佈到受保護的 C:\Program Files\OxideIME\templates。一般權限的 Maintenance 在首次初始化時將範本複製到使用者資料的 dictionaries/，並將原始 PNG 寫入 assets/。覆蓋安裝會更新圖片和安裝範本，使用者詞庫和設定會保留。
 
-公開安裝包使用預設建置。自用版可另存帶有 Discord 通知的安裝包。
+公開安裝包使用預設建置，產物為 `outputs/OxideIme-Setup-v1.0.exe`。每次發佈從對應的 Git 標籤建置，並將版本相符的公開版上傳至 GitHub Releases。自用版可另外建置帶有 Discord 通知的安裝包，留在本機。
 
 ~~~powershell
 pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline -PrivateDiscord
