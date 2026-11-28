@@ -422,12 +422,14 @@ def main():
             shutil.copy2(ROOT / "assets/templates/stroke.dict.yaml", data)
             # 固定粵拼及同音搜尋的候選，測試只使用這份隔離資料。
             (data / "jyut6ping3.chars.dict.csv.json").write_text(
-                '{"日":{"jat6":"預設"},"逸":{"jat6":"預設"},"我":{"ngo5":"預設"}}', encoding="utf-8"
+                '{"日":{"jat6":"預設"},"逸":{"jat6":"預設"},"我":{"ngo5":"預設"},"昂":{"ngong5":"預設"}}',
+                encoding="utf-8",
             )
             private = data / "custom.dict.yaml"
             private.write_text(
                 "---\n...\n這是一條長文測試詞條超過二十個字元測試完整輸出" + "長" * 100 + "\\n第二行\tz\n"
                 + "我\tngoxx\n這是沙盒的自訂粵拼詞條超過二十個字元測試全文輸出\\n第二行\tngoxx\n"
+                + "沙盒預測\tngoxxa\n"
                 + "".join(f"{text}\tmmqtest\n" for text in "一二三四五六七八九")
                 + COMMAND_MARKERS, encoding="utf-8"
             )

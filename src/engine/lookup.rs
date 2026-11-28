@@ -3,7 +3,7 @@ use super::{
     preview, Command, HomophoneAnchor, HomophoneFrame, HomophoneSelection, Match, Session,
 };
 use crate::dictionary::{
-    allowed_text, decode_dictionary_text, stroke_key, DictionaryMatch, InputMode,
+    allowed_text, decode_dictionary_text, stroke_key, DictionaryMatch, InputMode, JyutpingMatches,
 };
 use std::{borrow::Cow, collections::HashSet, sync::Arc};
 
@@ -262,41 +262,57 @@ impl Session {
         if raw.is_empty() {
             return Vec::new();
         }
-        let (ordinary, shortcuts) = if let Some(dictionaries) = &self.dictionaries {
+        if let Some(dictionaries) = &self.dictionaries {
             let fuzzy = self
                 .fuzzy
                 .clone()
                 .unwrap_or_else(crate::homophone::Fuzzy::standard);
-            let (ordinary, entries) = dictionaries.jyutping(
+            let JyutpingMatches {
+                ordinary,
+                custom,
+                ordinary_exact,
+                custom_exact,
+            } = dictionaries.jyutping(
                 &fuzzy,
                 raw,
                 self.fuzzy_enabled,
                 self.limit_chars,
                 self.converter(),
             );
-            (ordinary, self.local_matches(entries, raw))
+            ordered_jyutping(
+                ordinary,
+                ordinary_exact,
+                custom_exact,
+                custom.into_iter().map(|item| self.local_match(item, raw)),
+            )
         } else {
-            let Ok((ordinary, entries)) = crate::broker::jyutping(
+            let Ok(JyutpingMatches {
+                ordinary,
+                custom,
+                ordinary_exact,
+                custom_exact,
+            }) = crate::broker::jyutping(
                 raw,
                 self.fuzzy_enabled,
                 self.limit_chars,
                 self.simplification,
-            ) else {
+            )
+            else {
                 self.lookup_failed = true;
                 return Vec::new();
             };
-            (ordinary, self.remote_matches(entries, raw))
-        };
-        let empty_comment: Arc<str> = Arc::from("");
-        ordinary
-            .into_iter()
-            .map(|text| Match::Homophone {
-                original: text.clone(),
-                text,
-                comment: empty_comment.clone(),
-            })
-            .chain(shortcuts)
-            .collect()
+            let snapshot = custom.snapshot;
+            ordered_jyutping(
+                ordinary,
+                ordinary_exact,
+                custom_exact,
+                custom
+                    .entries
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, preview)| self.remote_match(snapshot, index, preview, raw)),
+            )
+        }
     }
 
     fn lookup_dictionary(&mut self, raw: &str) -> Vec<Match> {
@@ -344,10 +360,7 @@ impl Session {
     fn local_matches(&mut self, entries: Vec<DictionaryMatch>, raw: &str) -> Vec<Match> {
         entries
             .into_iter()
-            .filter_map(|item| match self.local_dictionary().command(item) {
-                Some(command) => self.generated_command(command, raw),
-                None => Some(Match::Local(item)),
-            })
+            .filter_map(|item| self.local_match(item, raw))
             .collect()
     }
 
@@ -360,15 +373,32 @@ impl Session {
             .entries
             .into_iter()
             .enumerate()
-            .filter_map(|(index, preview)| match Command::from_marker(&preview) {
-                Some(command) => self.generated_command(command, raw),
-                None => Some(Match::Remote {
-                    preview,
-                    snapshot: entries.snapshot,
-                    index: index as u32,
-                }),
-            })
+            .filter_map(|(index, preview)| self.remote_match(entries.snapshot, index, preview, raw))
             .collect()
+    }
+
+    fn local_match(&mut self, item: DictionaryMatch, raw: &str) -> Option<Match> {
+        match self.local_dictionary().command(item) {
+            Some(command) => self.generated_command(command, raw),
+            None => Some(Match::Local(item)),
+        }
+    }
+
+    fn remote_match(
+        &mut self,
+        snapshot: u64,
+        index: usize,
+        preview: Arc<str>,
+        raw: &str,
+    ) -> Option<Match> {
+        match Command::from_marker(&preview) {
+            Some(command) => self.generated_command(command, raw),
+            None => Some(Match::Remote {
+                preview,
+                snapshot,
+                index: index as u32,
+            }),
+        }
     }
 
     fn generated_command(&mut self, command: Command, raw: &str) -> Option<Match> {
@@ -412,4 +442,24 @@ impl Session {
             Match::Generated { text, .. } => Cow::Borrowed(text),
         }
     }
+}
+
+fn ordered_jyutping(
+    ordinary: Vec<Arc<str>>,
+    ordinary_exact: usize,
+    custom_exact: usize,
+    mut custom: impl Iterator<Item = Option<Match>>,
+) -> Vec<Match> {
+    let mut result = Vec::with_capacity(ordinary.len() + custom.size_hint().0);
+    let empty_comment: Arc<str> = Arc::from("");
+    let mut ordinary = ordinary.into_iter().map(|text| Match::Homophone {
+        original: text.clone(),
+        text,
+        comment: empty_comment.clone(),
+    });
+    result.extend(ordinary.by_ref().take(ordinary_exact));
+    result.extend(custom.by_ref().take(custom_exact).flatten());
+    result.extend(ordinary);
+    result.extend(custom.flatten());
+    result
 }

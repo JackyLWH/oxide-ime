@@ -296,6 +296,12 @@ def main():
     press(ord("2"))
     expected = "這是沙盒的自訂粵拼詞條超過二十個字元測試全文輸出\n第二行"
     assert store.content() == before + expected and store.wrote_payload_once(writes, expected)
+    for number, expected in [("3", "昂"), ("4", "沙盒預測")]:
+        before = store.content()
+        for letter in "NGOXX":
+            press(ord(letter))
+        press(ord(number))
+        assert store.content() == before + expected, "沙盒粵拼完整匹配與預測的順序不符"
     before = store.content()
     for letter in "MMQTEST":
         press(ord(letter))
@@ -306,7 +312,7 @@ def main():
     press(ord("C"))
     press(ord("1"))
     assert store.content() == before + "合成简体\n第二行🙂", "沙盒粵拼以 zc 查剪貼簿原文"
-    print("PASS: 沙盒粵拼普通字優先及去重，自訂長詞完整上屏，數字 9 及 zc 可用。", flush=True)
+    print("PASS: 沙盒粵拼完整及預測匹配排序、去重、自訂長詞完整上屏、數字 9 及 zc。", flush=True)
     cycle_input_scheme()
     before_homophone = store.content()
     for letter in "AZX":

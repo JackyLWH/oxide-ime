@@ -17,6 +17,13 @@ pub(crate) struct Dictionaries {
     pub ranking: Arc<Ranking>,
 }
 
+pub(crate) struct JyutpingMatches<Custom> {
+    pub ordinary: Vec<Arc<str>>,
+    pub custom: Custom,
+    pub ordinary_exact: usize,
+    pub custom_exact: usize,
+}
+
 impl Dictionaries {
     pub(crate) fn table(&self, mode: InputMode) -> Option<&Arc<Dictionary>> {
         match mode {
@@ -32,8 +39,8 @@ impl Dictionaries {
         use_fuzzy: bool,
         limit_chars: bool,
         converter: Option<&crate::simplify::Converter>,
-    ) -> (Vec<Arc<str>>, Vec<DictionaryMatch>) {
-        let ordinary = crate::homophone::jyutping_candidates(
+    ) -> JyutpingMatches<Vec<DictionaryMatch>> {
+        let (mut ordinary, ordinary_exact) = crate::homophone::jyutping_candidates(
             fuzzy,
             code,
             use_fuzzy,
@@ -41,18 +48,41 @@ impl Dictionaries {
             limit_chars,
             converter,
         );
-        let mut shortcuts = self.cangjie.lookup(
+        let mut custom = self.cangjie.lookup(
             InputMode::Jyutping,
             code,
             limit_chars,
             converter,
             &self.ranking,
         );
-        if !shortcuts.is_empty() && !ordinary.is_empty() {
-            let seen: HashSet<&str> = ordinary.iter().map(Arc::as_ref).collect();
-            shortcuts.retain(|&item| !seen.contains(self.cangjie.text(item, converter).as_ref()));
+        let is_exact =
+            |item: &DictionaryMatch| self.cangjie.entries[item.entry].jyutping_shortcut() == code;
+        let mut custom_exact = custom.partition_point(is_exact);
+        if !custom.is_empty() && !ordinary.is_empty() {
+            let mut seen: HashSet<Arc<str>> = ordinary[..ordinary_exact].iter().cloned().collect();
+            let predictions = custom.split_off(custom_exact);
+            custom.retain(|&item| {
+                let text = self.cangjie.text(item, converter);
+                !seen.contains(text.as_ref()) && seen.insert(Arc::from(text.as_ref()))
+            });
+            custom_exact = custom.len();
+            let mut index = 0;
+            ordinary.retain(|text| {
+                index += 1;
+                index <= ordinary_exact || seen.insert(text.clone())
+            });
+            custom.extend(
+                predictions
+                    .into_iter()
+                    .filter(|&item| !seen.contains(self.cangjie.text(item, converter).as_ref())),
+            );
         }
-        (ordinary, shortcuts)
+        JyutpingMatches {
+            ordinary,
+            custom,
+            ordinary_exact,
+            custom_exact,
+        }
     }
 }
 

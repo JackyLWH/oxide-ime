@@ -14,9 +14,9 @@ use super::pipe::{
     project_id, read_all, request_stop, stopped, write_all, Raw,
 };
 use super::protocol::{
-    add_text, read_u32, Operation, Status, EXTENDED_MODES, HOMOPHONE_NO_FUZZY, JYUTPING_NO_FUZZY,
-    LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY, MAX_COUNT, MAX_PREFIX, MODERN_MODES, RAW_STROKE_KEYS,
-    STROKE_PAGE_SIZE,
+    add_text, read_u32, Operation, Status, EXTENDED_MODES, HOMOPHONE_NO_FUZZY,
+    JYUTPING_MATCH_ORDER, JYUTPING_NO_FUZZY, LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY, MAX_COUNT,
+    MAX_PREFIX, MODERN_MODES, RAW_STROKE_KEYS, STROKE_PAGE_SIZE,
 };
 use crate::diagnostics::{self, Level, WarningLimit};
 use crate::dictionary::{Dictionary, DictionaryMatch, DictionaryStore, InputMode};
@@ -152,18 +152,23 @@ impl BrokerState {
         let dictionary = dictionaries.table(mode).ok_or("無法讀取筆劃字庫")?.clone();
         let converter = (flags & 2 != 0).then(simplify::current);
         let limit = flags & 1 != 0;
-        let (ordinary, mut matches) = if let Some(fuzzy) = fuzzy {
-            let (ordinary, shortcuts) = dictionaries.jyutping(
+        let (ordinary, match_order, mut matches) = if let Some(fuzzy) = fuzzy {
+            let result = dictionaries.jyutping(
                 &fuzzy,
                 code,
                 flags & JYUTPING_NO_FUZZY == 0,
                 limit,
                 converter.as_deref(),
             );
-            (Some(ordinary), shortcuts)
+            (
+                Some(result.ordinary),
+                (result.ordinary_exact, result.custom_exact),
+                result.custom,
+            )
         } else {
             (
                 None,
+                (0, 0),
                 dictionary.lookup(
                     mode,
                     code,
@@ -235,6 +240,11 @@ impl BrokerState {
             body[4..8].copy_from_slice(&private_size.to_le_bytes());
             for text in ordinary {
                 add_text(body, &text)?;
+            }
+            if flags & JYUTPING_MATCH_ORDER != 0 {
+                // 舊 DLL 仍可使用原回應。新版才索取完整匹配區的長度。
+                body.extend_from_slice(&(match_order.0 as u32).to_le_bytes());
+                body.extend_from_slice(&(match_order.1 as u32).to_le_bytes());
             }
         }
         Ok(page_end + ordinary_count)
@@ -509,7 +519,10 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
             });
             0
         }
-        JyutpingLookup if flags <= 7 && InputMode::Jyutping.accepts_lookup(&payload) => {
+        JyutpingLookup
+            if flags <= (7 | JYUTPING_MATCH_ORDER)
+                && InputMode::Jyutping.accepts_lookup(&payload) =>
+        {
             let input = std::str::from_utf8(&payload).map_err(|_| "拼音查詢無效")?;
             state.lookup(
                 &client,

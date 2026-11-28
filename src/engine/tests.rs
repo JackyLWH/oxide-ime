@@ -201,10 +201,10 @@ fn cangjie_space_commits_the_selected_exact_match_immediately() {
 }
 
 #[test]
-fn cangjie_private_match_follows_public_predictions_and_commits() {
+fn cangjie_completes_both_tables_before_predictions() {
     let dictionary = Dictionary::parse([
         ("base", "...\n日\ta\n曰\ta\n昌\taa\n"),
-        ("custom", "...\n私人詞條\ta\n"),
+        ("custom", "...\n私人詞條\ta\n私人預測\tab\n"),
     ])
     .unwrap();
     let mut session = Session::new(Arc::new(dictionary));
@@ -213,10 +213,10 @@ fn cangjie_private_match_follows_public_predictions_and_commits() {
     let visible: Vec<_> = (0..session.ui_count())
         .map(|index| session.ui_text(index).unwrap())
         .collect();
-    assert_eq!(visible, ["日", "曰", "昌", "私人詞條"]);
+    assert_eq!(visible, ["日", "曰", "私人詞條", "昌", "私人預測"]);
     assert_eq!(session.page_size(), 2);
     assert_eq!(
-        session.handle(Key::SelectCandidate(3)).edit,
+        session.handle(Key::SelectCandidate(2)).edit,
         Edit::CommitCandidate("私人詞條".into())
     );
 }
@@ -316,14 +316,12 @@ fn jyutping_custom_candidates_follow_ordinary_matches_and_use_number_nine() {
         .collect();
     assert_eq!(first_search.first().map(String::as_str), Some("我"));
     assert_eq!(first_search.iter().filter(|text| *text == "我").count(), 1);
+    let custom_index = first_search
+        .iter()
+        .position(|text| text == "自訂粵拼↵第二行")
+        .expect("粵拼漏掉自訂詞條");
     assert_eq!(
-        first_search.last().map(String::as_str),
-        Some("自訂粵拼↵第二行")
-    );
-    assert_eq!(
-        session
-            .handle(Key::SelectCandidate(first_search.len() - 1))
-            .edit,
+        session.handle(Key::SelectCandidate(custom_index)).edit,
         Edit::CommitCandidate("自訂粵拼\n第二行".into())
     );
 
@@ -442,10 +440,59 @@ fn shared_shortcuts_keep_their_full_codes_in_every_scheme() {
             .collect::<Vec<_>>()
     };
     assert_eq!(texts(InputMode::Quick, "of"), ["你"]);
-    assert_eq!(texts(InputMode::Stroke, "ui"), ["十", "工", "共用筆劃"]);
+    assert_eq!(texts(InputMode::Stroke, "ui"), ["十", "共用筆劃", "工"]);
     assert_eq!(texts(InputMode::Stroke, "78"), ["十", "工"]);
     assert!(texts(InputMode::Stroke, "l").contains(&"個人通配".to_owned()));
     assert!(!texts(InputMode::Stroke, "6").contains(&"個人通配".to_owned()));
+}
+
+#[test]
+fn quick_completes_custom_matches_before_public_predictions() {
+    let base = "...\n日\ta\n目\tabu\n";
+    let custom = "...\n私人詞條\ta\n私人預測\tax\n";
+    let mut session = Session::new(Arc::new(
+        Dictionary::parse([("base", base), ("custom", custom)]).unwrap(),
+    ));
+    session.ascii_mode = false;
+    session.input_mode = InputMode::Quick;
+    session.handle(Key::Letter('a'));
+    let results: Vec<_> = (0..session.ui_count())
+        .map(|index| session.ui_text(index).unwrap())
+        .collect();
+    assert_eq!(results, ["日", "私人詞條", "目", "私人預測"]);
+}
+
+#[test]
+fn jyutping_interleaves_matches_and_deduplicates_at_the_new_priority() {
+    let data = crate::homophone::Data::from_json(
+        r#"{"安":{"aa1":"常用"},"愛":{"aai3":"預設"},"押":{"aap3":"預設"},"呀":{"ngaa1":"棄用"}}"#,
+    )
+    .unwrap();
+    let fuzzy =
+        crate::homophone::Fuzzy::for_data("rules: ['derive/^ngaa/aa/']\n", Arc::new(data)).unwrap();
+    let mut session = Session::new(Arc::new(
+        Dictionary::parse([
+            ("base", "...\n安\ta\n"),
+            (
+                "custom",
+                "...\n安\taa\n愛\taa\n私人詞\taa\n押\taap\n私人預測\taaz\n",
+            ),
+        ])
+        .unwrap(),
+    ));
+    session.set_fuzzy(fuzzy);
+    session.ascii_mode = false;
+    session.input_mode = InputMode::Jyutping;
+    session.handle(Key::Letter('a'));
+    session.handle(Key::Letter('a'));
+    let results: Vec<_> = (0..session.ui_count())
+        .map(|index| session.ui_text(index).unwrap())
+        .collect();
+    assert_eq!(results, ["安", "呀", "愛", "私人詞", "押", "私人預測"]);
+    assert_eq!(
+        session.handle(Key::Select(2)).edit,
+        Edit::CommitCandidate("愛".into())
+    );
 }
 
 #[test]
@@ -758,6 +805,43 @@ fn homophone_sessions_keep_source_comments_and_check_exact_tones() {
         .iter()
         .any(|item| matches!(item, Match::Homophone { text, .. } if &**text == "一")));
     assert_eq!(make_session("azxxxx").candidates()[0].text, "「輸入錯誤」");
+}
+
+#[test]
+fn cangjie_uses_nine_slots_for_both_homophone_pages_and_two_for_normal_matches() {
+    let mut ortho = chinese();
+    ortho.handle(Key::Letter('a'));
+    assert_eq!(ortho.page_size(), 2);
+    let data = crate::homophone::Data::from_json(
+        r#"{
+            "日":{"jat6":"預設"},"一":{"jat6":"常用"},"二":{"jat6":"常用"},
+            "三":{"jat6":"常用"},"四":{"jat6":"常用"},"五":{"jat6":"常用"},
+            "六":{"jat6":"常用"},"七":{"jat6":"常用"},"八":{"jat6":"常用"},
+            "九":{"jat6":"常用"},"十":{"jat6":"常用"},"百":{"jat6":"常用"}
+        }"#,
+    )
+    .unwrap();
+    let fuzzy = crate::homophone::Fuzzy::for_data("rules: []\n", Arc::new(data)).unwrap();
+    for lookup in ["az", "azx"] {
+        let mut session = chinese();
+        session.set_fuzzy(fuzzy.clone());
+        for letter in lookup.chars() {
+            session.handle(Key::Letter(letter));
+        }
+        assert_eq!(session.candidates().len(), 9);
+        assert_eq!(
+            session.clone().handle(Key::Select(8)).edit,
+            Edit::Commit("八".into())
+        );
+        for _ in 0..9 {
+            session.handle(Key::Next);
+        }
+        assert_eq!(session.page(), 1);
+        assert_eq!(
+            session.handle(Key::Select(0)).edit,
+            Edit::Commit("九".into())
+        );
+    }
 }
 
 #[test]

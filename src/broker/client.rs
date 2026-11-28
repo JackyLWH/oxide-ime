@@ -6,12 +6,12 @@ use super::identity;
 use super::pipe::{client_pipe_name, open_client, pipe_name, read_all, write_all};
 use super::protocol::{
     decode_response, decode_single, read_u32, Operation, Status, EXTENDED_MODES,
-    HOMOPHONE_NO_FUZZY, JYUTPING_NO_FUZZY, LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY, MAX_COUNT,
-    MAX_PREFIX, MODERN_MODES, RAW_STROKE_KEYS, STROKE_PAGE_SIZE, TIMEOUT,
+    HOMOPHONE_NO_FUZZY, JYUTPING_MATCH_ORDER, JYUTPING_NO_FUZZY, LOOKUP_MODE_SHIFT, MAGIC,
+    MAX_BODY, MAX_COUNT, MAX_PREFIX, MODERN_MODES, RAW_STROKE_KEYS, STROKE_PAGE_SIZE, TIMEOUT,
 };
 use super::{ModeAction, Modes};
 use crate::diagnostics::{self, Level, WarningLimit};
-use crate::dictionary::InputMode;
+use crate::dictionary::{InputMode, JyutpingMatches};
 use crate::project_files;
 
 fn request(
@@ -442,9 +442,11 @@ pub(crate) fn jyutping(
     use_fuzzy: bool,
     limit: bool,
     simplified: bool,
-) -> Result<(Vec<Arc<str>>, RemoteCandidates), String> {
-    let flags =
-        u8::from(limit) | (u8::from(simplified) << 1) | (u8::from(!use_fuzzy) * JYUTPING_NO_FUZZY);
+) -> Result<JyutpingMatches<RemoteCandidates>, String> {
+    let flags = u8::from(limit)
+        | (u8::from(simplified) << 1)
+        | (u8::from(!use_fuzzy) * JYUTPING_NO_FUZZY)
+        | JYUTPING_MATCH_ORDER;
     let (count, body) = request(
         client_pipe_name()?,
         Operation::JyutpingLookup,
@@ -457,12 +459,17 @@ pub(crate) fn jyutping(
 fn decode_jyutping_candidates(
     body: &[u8],
     count: usize,
-) -> Result<(Vec<Arc<str>>, RemoteCandidates), String> {
+) -> Result<JyutpingMatches<RemoteCandidates>, String> {
+    let (body, order) = body
+        .split_last_chunk::<8>()
+        .ok_or("粵拼候選排序資料不完整")?;
+    let ordinary_exact = read_u32(&order[..4]) as usize;
+    let custom_exact = read_u32(&order[4..]) as usize;
     let (header, body) = body.split_at_checked(8).ok_or("粵拼候選資料不完整")?;
     let private_count = read_u32(&header[..4]) as usize;
     let private_size = read_u32(&header[4..]) as usize;
     let ordinary_count = count.checked_sub(private_count).ok_or("粵拼候選數量無效")?;
-    if count > MAX_COUNT {
+    if count > MAX_COUNT || ordinary_exact > ordinary_count || custom_exact > private_count {
         return Err("粵拼候選數量無效".into());
     }
     let (private, ordinary) = body
@@ -472,10 +479,12 @@ fn decode_jyutping_candidates(
         .into_iter()
         .map(Arc::from)
         .collect();
-    Ok((
+    Ok(JyutpingMatches {
         ordinary,
-        decode_candidates(private, private_count, private_count)?,
-    ))
+        custom: decode_candidates(private, private_count, private_count)?,
+        ordinary_exact,
+        custom_exact,
+    })
 }
 
 pub(crate) fn homophones(

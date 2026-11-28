@@ -12,6 +12,7 @@ pub(super) const MODERN_MODES: u8 = 0x40;
 pub(super) const EXTENDED_MODES: u8 = 0x80;
 pub(super) const HOMOPHONE_NO_FUZZY: u8 = 0x80;
 pub(super) const JYUTPING_NO_FUZZY: u8 = 4;
+pub(super) const JYUTPING_MATCH_ORDER: u8 = 8;
 pub(super) const TIMEOUT: Duration = Duration::from_millis(750);
 pub(super) const MAGIC: &[u8; 4] = b"RI01";
 

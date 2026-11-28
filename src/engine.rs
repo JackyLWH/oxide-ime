@@ -315,7 +315,9 @@ impl Session {
     }
 
     pub(crate) fn page_size(&self) -> usize {
-        if self.input_mode != InputMode::Cangjie && self.punctuation_candidates().is_none() {
+        if self.punctuation_candidates().is_none()
+            && (self.input_mode != InputMode::Cangjie || self.homophone_anchor().is_some())
+        {
             9
         } else {
             2

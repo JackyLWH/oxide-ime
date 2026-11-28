@@ -147,7 +147,7 @@ impl Data {
         Ok(data)
     }
 
-    fn from_json(source: &str) -> Result<Self, String> {
+    pub(crate) fn from_json(source: &str) -> Result<Self, String> {
         let Ordered(rows): Ordered<Ordered<Status>> =
             serde_json::from_str(source.trim_start_matches('\u{feff}'))
                 .map_err(|error| error.to_string())?;
@@ -321,7 +321,7 @@ pub(crate) fn reverse(
     ranking: &Ranking,
 ) -> Vec<(String, String)> {
     ranked_jyutping(fuzzy, code, use_fuzzy, ranking)
-        .map(|text| (text.to_string(), String::new()))
+        .map(|(_, text)| (text.to_string(), String::new()))
         .collect()
 }
 
@@ -330,7 +330,7 @@ fn ranked_jyutping<'a>(
     code: &str,
     use_fuzzy: bool,
     ranking: &Ranking,
-) -> impl Iterator<Item = &'a Arc<str>> {
+) -> impl Iterator<Item = (bool, &'a Arc<str>)> {
     let (stem, tone) = [
         ("vv", b'4'),
         ("xx", b'5'),
@@ -366,7 +366,10 @@ fn ranked_jyutping<'a>(
     let mut seen = HashSet::new();
     entries
         .into_iter()
-        .filter_map(move |(_, _, _, entry)| seen.insert(entry.text.as_ref()).then_some(&entry.text))
+        .filter_map(move |(prediction, _, _, entry)| {
+            seen.insert(entry.text.as_ref())
+                .then_some((prediction, &entry.text))
+        })
 }
 
 pub(crate) fn jyutping_candidates(
@@ -376,24 +379,29 @@ pub(crate) fn jyutping_candidates(
     ranking: &Ranking,
     limit_chars: bool,
     converter: Option<&Converter>,
-) -> Vec<Arc<str>> {
+) -> (Vec<Arc<str>>, usize) {
     let entries = ranked_jyutping(fuzzy, code, use_fuzzy, ranking)
-        .filter(|text| !limit_chars || allowed_text(text));
-    let Some(converter) = converter else {
-        return entries.cloned().collect();
-    };
+        .filter(|(_, text)| !limit_chars || allowed_text(text));
     let mut seen = HashSet::<Arc<str>>::new();
     let mut candidates = Vec::new();
-    for original in entries {
-        for text in converter.candidate_forms(original) {
-            if !seen.contains(text.as_ref()) {
-                let text: Arc<str> = Arc::from(text.as_ref());
-                seen.insert(text.clone());
-                candidates.push(text);
+    let mut exact = 0;
+    for (prediction, original) in entries {
+        if let Some(converter) = converter {
+            for text in converter.candidate_forms(original) {
+                if !seen.contains(text.as_ref()) {
+                    let text: Arc<str> = Arc::from(text.as_ref());
+                    seen.insert(text.clone());
+                    candidates.push(text);
+                }
             }
+        } else {
+            candidates.push(original.clone());
+        }
+        if !prediction {
+            exact = candidates.len();
         }
     }
-    candidates
+    (candidates, exact)
 }
 
 #[cfg(test)]

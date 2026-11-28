@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 pub(crate) use mode::{stroke_key, InputMode};
-pub(crate) use store::{Dictionaries, DictionaryStore};
+pub(crate) use store::{Dictionaries, DictionaryStore, JyutpingMatches};
 
 pub(crate) const DICTIONARY_FILES: [&str; 2] = [CANGJIE, CUSTOM];
 pub(crate) const MAX_CODE_LEN: usize = 256;
@@ -353,7 +353,7 @@ impl Dictionary {
 
     fn append_ordered(
         &self,
-        ordered: &mut Vec<(CandidatePriority, bool, usize, usize)>,
+        ordered: &mut Vec<(bool, CandidatePriority, usize, usize)>,
         kind: LookupKind,
         prefix: &str,
         limit_chars: bool,
@@ -409,10 +409,10 @@ impl Dictionary {
             if kind == LookupKind::Stroke && entry.custom {
                 return;
             }
-            let code_len = if kind == LookupKind::Quick {
-                entry.code.len().min(2)
-            } else {
-                entry.code.len()
+            let code_len = match kind {
+                LookupKind::Quick => entry.code.len().min(2),
+                LookupKind::JyutpingShortcut => entry.jyutping_shortcut().len(),
+                _ => entry.code.len(),
             };
             if kind == LookupKind::Stroke
                 && (code_len < prefix.len()
@@ -434,7 +434,7 @@ impl Dictionary {
             } else {
                 0
             };
-            ordered.push((priority, prediction, rank, index));
+            ordered.push((prediction, priority, rank, index));
         };
         if by_table {
             (0..self.entries.len()).for_each(append);
