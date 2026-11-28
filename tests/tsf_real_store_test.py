@@ -751,8 +751,6 @@ def main():
         press(0x42)
         store.grant_deferred_write()
         press(0x20)
-        if reworked:
-            press(0x31)
         if store.content() != "明":
             raise RuntimeError(f"非同步組字的按鍵順序不正確：{store.content()!r}")
         store.text.clear()

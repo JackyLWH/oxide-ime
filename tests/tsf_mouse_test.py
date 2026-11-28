@@ -801,7 +801,6 @@ def worker(dll_path, ui_less=False, regression=None):
                 toast_rect.right <= candidate_rect.left or toast_rect.left >= candidate_rect.right
                 or toast_rect.bottom <= candidate_rect.top or toast_rect.top >= candidate_rect.bottom
             ), "狀態提示與候選窗重疊"
-        press(0x20)
         before = store.write_count
         click(candidate_window(), 16, 16)
         if store.content() != "日" or store.write_count - before != 1:

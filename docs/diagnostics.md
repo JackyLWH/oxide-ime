@@ -21,7 +21,7 @@ stage49 起使用以上通道。已儲存的舊版事件仍可在事件檢視器
     Where-Object { $_.component -eq 'edit' } | Format-List
 ```
 
-詳細通道會在平常輸入時收集診斷資料。在有明確密碼標記的欄位，輸入法將按鍵交給應用程式，且不記錄該次按鍵。清空兩個通道由同一個提升權限的維護程序處理。
+詳細通道會在平常輸入時收集診斷資料。在有明確密碼標記或停用 TSF 鍵盤的欄位，輸入法將按鍵交給應用程式，且不記錄該次按鍵。Chromium 的密碼欄透過 `GUID_COMPARTMENT_KEYBOARD_DISABLED` 停用 TSF 鍵盤；無痕模式的普通欄位也可回傳 `IS_PRIVATE` 輸入範圍。清空兩個通道由同一個提升權限的維護程序處理。 [Windows TSF 鍵盤標記](https://learn.microsoft.com/en-us/windows/win32/tsf/predefined-compartments) · [Chromium 的 TSF Bridge](https://chromium.googlesource.com/chromium/src/+/HEAD/ui/base/ime/win/tsf_bridge.cc)
 
 工作列的 **中／英 → 清空 Oxide IME 日誌…** 可清空兩個通道。請先匯出需要保留的事件。也可在系統管理員 PowerShell 執行 `.\scripts\diagnostics.ps1 -Action Clear`。
 

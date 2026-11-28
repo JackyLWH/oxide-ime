@@ -1,4 +1,4 @@
-//! 只使用宿主明示的 TSF 密碼範圍及原生控制項密碼標記。
+//! 依照宿主明示的 TSF 鍵盤限制、輸入範圍及原生密碼標記放行按鍵。
 use std::{mem::size_of, ptr};
 
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -6,8 +6,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::super::ffi::{
-    self, ComPtr, ContextFullVtbl, Guid, HResult, PropertyVtbl, Raw, UnknownVtbl, Variant,
-    VariantData,
+    self, ComPtr, CompartmentMgrVtbl, CompartmentVtbl, ContextFullVtbl, Guid, HResult,
+    PropertyVtbl, Raw, UnknownVtbl, Variant, VariantData,
 };
 use super::focus::{is_current_context, same_object, FocusStamp};
 use super::{edit, input::DispatchGuard, TextService};
@@ -25,6 +25,19 @@ const IID_INPUT_SCOPE: Guid = Guid::new(
     0x4cdf,
     [0x91, 0xe7, 0xda, 0x38, 0xcf, 0xf5, 0x55, 0x9d],
 );
+const IID_COMPARTMENT_MGR: Guid = Guid::new(
+    0x7dcf57ac,
+    0x18ad,
+    0x438b,
+    [0x82, 0x4d, 0x97, 0x9b, 0xff, 0xb7, 0x4b, 0x7c],
+);
+const KEYBOARD_DISABLED: Guid = Guid::new(
+    0x71a5b253,
+    0x1951,
+    0x466b,
+    [0x9f, 0xbc, 0x9c, 0x88, 0x08, 0xfa, 0x84, 0xf2],
+);
+const VT_I4: u16 = 3;
 const VT_UNKNOWN: u16 = 13;
 const EM_GETPASSWORDCHAR: u32 = 0x00d2;
 
@@ -42,6 +55,27 @@ extern "system" {
 #[link(name = "ole32")]
 extern "system" {
     fn CoTaskMemFree(memory: Raw);
+}
+
+unsafe fn keyboard_disabled(context: Raw) -> bool {
+    let Ok(manager) = ComPtr::query(context, &IID_COMPARTMENT_MGR) else {
+        return false;
+    };
+    let mut channel = ptr::null_mut();
+    let hr = (ffi::vtable::<CompartmentMgrVtbl>(manager.as_raw()).get_compartment)(
+        manager.as_raw(),
+        &KEYBOARD_DISABLED,
+        &mut channel,
+    );
+    let Ok(channel) = ComPtr::from_out(hr, channel) else {
+        return false;
+    };
+    let mut value: Variant = std::mem::zeroed();
+    let hr =
+        (ffi::vtable::<CompartmentVtbl>(channel.as_raw()).get_value)(channel.as_raw(), &mut value);
+    let disabled = hr == ffi::S_OK && value.kind == VT_I4 && value.data.long != 0;
+    VariantClear(&mut value);
+    disabled
 }
 
 pub(super) unsafe fn property(context: Raw) -> Result<Option<ComPtr>, HResult> {
@@ -146,8 +180,9 @@ pub(super) unsafe fn bypass(service: *mut TextService, context: Raw) -> bool {
         .password_context
         .as_ref()
         .is_some_and(|old| same_object(old.as_raw(), context));
-    let native = native_password();
-    let scope = if native {
+    // Chromium 對密碼欄停用 TSF 鍵盤。IS_PRIVATE 亦用於無痕模式的普通欄位。
+    let blocked = native_password() || (!context.is_null() && keyboard_disabled(context));
+    let scope = if blocked {
         Some(true)
     } else if !context.is_null() && super::focus::has_manager(service) {
         edit::read_scope(service, context)
@@ -158,7 +193,7 @@ pub(super) unsafe fn bypass(service: *mut TextService, context: Raw) -> bool {
         return true;
     }
     let password = scope.unwrap_or(previously_marked);
-    let keep = password && !context.is_null() && !native;
+    let keep = password && !context.is_null() && !blocked;
     if keep != previously_marked {
         (*service).password_context = keep.then(|| ComPtr::retain(context));
     }
@@ -181,7 +216,7 @@ pub(super) unsafe fn can_write_deferred(
     context: Raw,
     cookie: u32,
 ) -> bool {
-    if native_password() {
+    if native_password() || keyboard_disabled(context) {
         return false;
     }
     if !super::focus::has_manager(service) {

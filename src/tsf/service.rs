@@ -36,9 +36,8 @@ use crate::engine::{Key, Session};
 use crate::project_files;
 use focus::FocusState;
 use input::{
-    cancel_pending, confirm_before_native_key, deliver_key_down, edits_host_text,
-    finish_on_focus_loss, has_confirmation, host_edit_waits, observe_key_down, perform_key,
-    synchronize_modes, window_event, DeferredInput,
+    cancel_pending, deliver_key_down, edits_host_text, host_edit_waits, observe_key_down,
+    perform_key, synchronize_modes, window_event, DeferredInput,
 };
 use keys::{modifiers, shift_key};
 use mouse::remove_mouse_hook;
@@ -118,8 +117,6 @@ struct TextService {
     deferred: Option<DeferredInput>,
     dispatching: bool,
     shift_pending: bool,
-    released_confirmation_key: Option<(usize, isize)>,
-    scintilla_confirmation: Option<scintilla::ConfirmationOrder>,
     eaten_keys: [bool; 256],
 }
 
@@ -194,8 +191,6 @@ pub unsafe fn create(iid: *const Guid, out: *mut Raw) -> HResult {
         deferred: None,
         dispatching: false,
         shift_pending: false,
-        released_confirmation_key: None,
-        scintilla_confirmation: None,
         eaten_keys: [false; 256],
     }));
     (*service)
@@ -410,7 +405,7 @@ unsafe extern "system" fn deactivate(this: Raw) -> HResult {
     layout::stop(service);
     focus::detach(service);
     (*service).password_context = None;
-    finish_on_focus_loss(service);
+    cancel_pending(service);
     remove_mouse_hook(service);
     CandidateUi::detach(ptr::addr_of_mut!((*service).candidate_ui));
     ToastUi::detach(ptr::addr_of_mut!((*service).toast_ui));
@@ -419,8 +414,6 @@ unsafe extern "system" fn deactivate(this: Raw) -> HResult {
     (*service).language_bar.detach();
     (*service).session = None;
     (*service).shift_pending = false;
-    (*service).released_confirmation_key = None;
-    (*service).scintilla_confirmation = None;
     (*service).eaten_keys.fill(false);
     let key_mgr = std::mem::replace(&mut (*service).key_mgr, ptr::null_mut());
     let client_id = std::mem::replace(&mut (*service).client_id, 0);
@@ -461,15 +454,13 @@ unsafe fn lose_focus(service: *mut TextService) {
     (*service).next_mode_check = None;
     (*service).password_context = None;
     layout::stop(service);
-    finish_on_focus_loss(service);
+    cancel_pending(service);
     remove_mouse_hook(service);
     CandidateUi::end(ptr::addr_of_mut!((*service).candidate_ui));
     ToastUi::end(ptr::addr_of_mut!((*service).toast_ui));
     (*service).window.reset();
     (*service).mode_toast.reset();
     (*service).shift_pending = false;
-    (*service).released_confirmation_key = None;
-    (*service).scintilla_confirmation = None;
     (*service).eaten_keys.fill(false);
 }
 
@@ -477,7 +468,7 @@ unsafe extern "system" fn on_test_key_down(
     this: Raw,
     context: Raw,
     key: usize,
-    flags: isize,
+    _flags: isize,
     eaten: *mut i32,
 ) -> HResult {
     if eaten.is_null() {
@@ -485,16 +476,7 @@ unsafe extern "system" fn on_test_key_down(
     }
     *eaten = 0;
     let service = key_owner(this);
-    (*service).released_confirmation_key = None;
-    (*service).scintilla_confirmation = None;
     if scope::bypass(service, context) {
-        return ffi::S_OK;
-    }
-    if confirm_before_native_key(service, context, key) {
-        (*service).released_confirmation_key = Some((key, flags));
-        if key < 256 {
-            (*service).eaten_keys[key] = false;
-        }
         return ffi::S_OK;
     }
     let handled =
@@ -534,7 +516,7 @@ unsafe extern "system" fn on_key_down(
     this: Raw,
     context: Raw,
     key: usize,
-    flags: isize,
+    _flags: isize,
     eaten: *mut i32,
 ) -> HResult {
     if eaten.is_null() {
@@ -542,9 +524,7 @@ unsafe extern "system" fn on_key_down(
     }
     *eaten = 0;
     let service = key_owner(this);
-    if (*service).released_confirmation_key.take() == Some((key, flags))
-        || scope::bypass(service, context)
-    {
+    if scope::bypass(service, context) {
         return ffi::S_OK;
     }
     // 有些 TSF 宿主直接呼叫 OnKeyDown／OnKeyUp，不會先試探按鍵。
@@ -607,7 +587,6 @@ unsafe extern "system" fn on_composition_terminated(
         ptr::addr_of_mut!((*service).composition),
         composition_ptr,
         cookie,
-        has_confirmation(service),
     ) {
         (*service).deferred.take();
         if let Some(session) = (*service).session.as_mut() {

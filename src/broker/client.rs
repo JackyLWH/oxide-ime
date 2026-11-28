@@ -150,7 +150,7 @@ fn exchange(
 
 pub(crate) struct RemoteCandidates {
     pub snapshot: u64,
-    pub entries: Vec<(Arc<str>, bool)>,
+    pub entries: Vec<Arc<str>>,
 }
 
 pub(crate) struct RemoteStrokePages {
@@ -344,27 +344,27 @@ pub(crate) fn lookup(
     }
     let (count, body) = request(
         client_pipe_name()?,
-        Operation::ClassifiedLookup,
+        Operation::Lookup,
         flags,
         prefix.as_bytes(),
     )?;
-    decode_classified_candidates(&body, count)
+    decode_candidates(&body, count, 0)
 }
 
-fn decode_classified_candidates(body: &[u8], count: usize) -> Result<RemoteCandidates, String> {
+fn decode_candidates(
+    body: &[u8],
+    count: usize,
+    reserved_bytes: usize,
+) -> Result<RemoteCandidates, String> {
     let (token, body) = body.split_at_checked(8).ok_or("候選資料不完整")?;
     let snapshot = u64::from_le_bytes(token.try_into().expect("八位元組"));
     if (snapshot == 0) != (count == 0) {
         return Err("候選快照無效".into());
     }
-    let (classes, text) = body.split_at_checked(count).ok_or("候選分類不完整")?;
-    if classes.iter().any(|&class| class > 1) {
-        return Err("候選分類無效".into());
-    }
+    let text = body.get(reserved_bytes..).ok_or("候選資料不完整")?;
     let entries = decode_response(text, count)?
         .into_iter()
-        .zip(classes)
-        .map(|(text, &class)| (Arc::from(text), class == 1))
+        .map(Arc::from)
         .collect();
     Ok(RemoteCandidates { snapshot, entries })
 }
@@ -474,7 +474,7 @@ fn decode_jyutping_candidates(
         .collect();
     Ok((
         ordinary,
-        decode_classified_candidates(private, private_count)?,
+        decode_candidates(private, private_count, private_count)?,
     ))
 }
 

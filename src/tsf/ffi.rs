@@ -188,6 +188,7 @@ pub struct CompartmentMgrVtbl {
 pub struct CompartmentVtbl {
     pub base: UnknownVtbl,
     pub set_value: unsafe extern "system" fn(Raw, u32, *const Variant) -> HResult,
+    pub get_value: unsafe extern "system" fn(Raw, *mut Variant) -> HResult,
 }
 
 #[repr(C)]

@@ -52,7 +52,7 @@ pub(super) enum Operation {
     Modes = 10,
     StrokePageLookup = 11,
     StrokePage = 12,
-    ClassifiedLookup = 13,
+    LookupWithPadding = 13,
     JyutpingLookup = 14,
 }
 
@@ -73,7 +73,7 @@ impl TryFrom<u8> for Operation {
             10 => Self::Modes,
             11 => Self::StrokePageLookup,
             12 => Self::StrokePage,
-            13 => Self::ClassifiedLookup,
+            13 => Self::LookupWithPadding,
             14 => Self::JyutpingLookup,
             _ => return Err("查字要求無效".into()),
         };

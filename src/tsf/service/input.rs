@@ -138,25 +138,10 @@ impl Drop for DispatchGuard {
 }
 
 pub(super) unsafe fn cancel_pending(service: *mut TextService) {
-    clear_input(service, false);
-}
-
-pub(super) unsafe fn finish_on_focus_loss(service: *mut TextService) {
-    clear_input(service, has_confirmation(service));
-}
-
-pub(super) unsafe fn has_confirmation(service: *const TextService) -> bool {
-    (*service)
-        .session
-        .as_ref()
-        .is_some_and(Session::is_pending_confirmation)
-}
-
-unsafe fn clear_input(service: *mut TextService, keep_preedit: bool) {
     let _dispatch = DispatchGuard::enter(service);
     let had_deferred = (*service).deferred.take().is_some();
     let had_prepared = (*service).composition.has_prepared_commit();
-    let target = (*service).composition.begin_cancel(keep_preedit);
+    let target = (*service).composition.begin_cancel();
     (*service).composition.finish_multiline();
     let had_menu = (*service).session.as_mut().is_some_and(|session| {
         session.reset_preedit();
@@ -175,20 +160,11 @@ unsafe fn clear_input(service: *mut TextService, keep_preedit: bool) {
 }
 
 pub(super) unsafe fn cancel_from_click(service: *mut TextService) {
-    // 點擊仍由宿主處理。原組字範圍已含預覽文字時，直接結束該組字。
-    finish_on_focus_loss(service);
+    // 點擊仍由宿主處理。
+    cancel_pending(service);
 }
 
 pub(super) unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> KeyResult {
-    perform_key_at_boundary(service, context, key, false)
-}
-
-unsafe fn perform_key_at_boundary(
-    service: *mut TextService,
-    context: Raw,
-    key: Key,
-    after_confirmation: bool,
-) -> KeyResult {
     if (*service).dispatching || (*service).client_id == 0 {
         return KeyResult::Pass;
     }
@@ -246,23 +222,7 @@ unsafe fn perform_key_at_boundary(
             KeyResult::Pass
         }
     } else {
-        let mut pending = DeferredInput::new(context, focus);
-        // IMM 相容宿主會合併同一按鍵回呼中的上屏和新組字。
-        // 下一筆組字在回到訊息迴圈後開始，讓宿主先收到上一筆的結果。
-        if after_confirmation
-            && matches!(transition.work, Some(Work::Edit(Edit::Preedit(_))))
-            && (*service).window.ensure_window()
-            && (*service)
-                .window
-                .post_event(REPLAY_KEYS, pending.id as isize)
-        {
-            pending.ready.push_back(transition);
-            (*service).deferred = Some(pending);
-            update_mouse_watch(service);
-            KeyResult::Queued
-        } else {
-            run_transition(service, pending, transition)
-        }
+        run_transition(service, DeferredInput::new(context, focus), transition)
     }
 }
 
@@ -724,7 +684,7 @@ pub(super) unsafe fn host_edit_waits(
         })
 }
 
-unsafe fn before_host_edit(service: *mut TextService, context: Raw, show_retry: bool) -> bool {
+unsafe fn before_host_edit(service: *mut TextService, context: Raw) -> bool {
     let _dispatch = DispatchGuard::enter(service);
     let focus = FocusStamp::capture(service);
     loop {
@@ -748,7 +708,7 @@ unsafe fn before_host_edit(service: *mut TextService, context: Raw, show_retry: 
             );
         // 請求同步鎖時，宿主也可能先送達原非同步回呼。
         if !resumed && is_pending_edit(service, id) {
-            if show_retry && focus.is_current(service, context) {
+            if focus.is_current(service, context) {
                 show_mode_toast(service, "等待上屏，請再按一次", None, context);
             }
             return true;
@@ -777,26 +737,15 @@ pub(super) unsafe fn synchronize_modes(service: *mut TextService) -> bool {
     ascii
 }
 
-pub(super) enum KeyInput {
-    Execute(Key),
-    ConfirmThenDeliver,
-}
-
 pub(super) unsafe fn observe_key_down(
     service: *mut TextService,
     context: Raw,
     key: usize,
-) -> Option<KeyInput> {
+) -> Option<Key> {
     if (*service).dispatching || context.is_null() || !is_current_context(service, context) {
         return None;
     }
     let mods = modifiers();
-    if effective_session(service, context).is_some_and(Session::is_pending_confirmation) {
-        return Some(match key {
-            0x31..=0x32 if mods.plain() => KeyInput::Execute(Key::Select(key - 0x31)),
-            _ => KeyInput::ConfirmThenDeliver,
-        });
-    }
     if shift_key(key) {
         (*service).shift_pending = mods.can_toggle_shift();
         return None;
@@ -822,10 +771,10 @@ pub(super) unsafe fn observe_key_down(
             CandidateUi::index_for_host_row(ptr::addr_of!((*service).candidate_ui), session, row)
         {
             let action = choice.map_or(Key::Block, Key::SelectCandidate);
-            return session.accepts(action).then_some(KeyInput::Execute(action));
+            return session.accepts(action).then_some(action);
         }
     }
-    session.accepts(action).then_some(KeyInput::Execute(action))
+    session.accepts(action).then_some(action)
 }
 
 unsafe fn effective_session<'a>(service: *const TextService, context: Raw) -> Option<&'a Session> {
@@ -839,80 +788,10 @@ unsafe fn effective_session<'a>(service: *const TextService, context: Raw) -> Op
         .or((*service).session.as_ref())
 }
 
-unsafe fn settle_confirmation(service: *mut TextService, context: Raw) {
-    match perform_key(service, context, Key::SelectCandidate(0)) {
-        KeyResult::Applied => {}
-        KeyResult::Queued => {
-            // 先嘗試完成上屏。宿主仍不給寫鎖時，不能吞掉原生按鍵。
-            before_host_edit(service, context, false);
-        }
-        _ => keep_confirmation_preview(service, context),
-    }
-}
-
-unsafe fn keep_confirmation_preview(service: *mut TextService, context: Raw) {
-    if is_current_context(service, context) && has_confirmation(service) {
-        // 預覽已在文件中。若原生鍵先改了文字或選取，延後只結束組字。
-        finish_on_focus_loss(service);
-    }
-}
-
-pub(super) unsafe fn confirm_before_native_key(
-    service: *mut TextService,
-    context: Raw,
-    key: usize,
-) -> bool {
-    let Some(session) =
-        effective_session(service, context).filter(|session| session.is_pending_confirmation())
-    else {
-        return false;
-    };
-    let mods = modifiers();
-    if (0x31..=0x32).contains(&key) && mods.plain() {
-        return false;
-    }
-    if key != 0x20 {
-        let mut idle = session.clone();
-        idle.reset_preedit();
-        if translate_key(key, mods, false, idle.menu_open, idle.stroke_input())
-            .is_some_and(|action| idle.accepts(action))
-        {
-            return false;
-        }
-    }
-    // IMM 在預判接管時已把原鍵替換成 VK_PROCESSKEY，之後放行亦不能還原。
-    // 在預判階段結束上一筆組字，這次按鍵由宿主自行處理。
-    settle_confirmation(service, context);
-    keep_confirmation_preview(service, context);
-    if is_current_context(service, context) && !(*service).composition.is_active() {
-        (*service).scintilla_confirmation =
-            super::scintilla::ConfirmationOrder::before_key(service as usize, key);
-    }
-    (*service).shift_pending = shift_key(key) && mods.can_toggle_shift();
-    true
-}
-
 pub(super) unsafe fn deliver_key_down(service: *mut TextService, context: Raw, key: usize) -> bool {
-    let mut input = observe_key_down(service, context, key);
-    let after_confirmation = matches!(input, Some(KeyInput::ConfirmThenDeliver));
-    if after_confirmation {
-        settle_confirmation(service, context);
-        input = observe_key_down(service, context, key);
-        if key == 0x20 {
-            keep_confirmation_preview(service, context);
-            return false;
-        }
-    }
-    match input {
-        Some(KeyInput::Execute(action)) => {
-            perform_key_at_boundary(service, context, action, after_confirmation).eaten()
-        }
-        Some(KeyInput::ConfirmThenDeliver) | None if after_confirmation => {
-            keep_confirmation_preview(service, context);
-            false
-        }
-        Some(KeyInput::ConfirmThenDeliver) => false,
-        None => host_edit_waits(service, context, key) && before_host_edit(service, context, true),
+    match observe_key_down(service, context, key) {
+        Some(action) => perform_key(service, context, action).eaten(),
+        None => host_edit_waits(service, context, key) && before_host_edit(service, context),
     }
 }
 

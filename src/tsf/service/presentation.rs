@@ -8,7 +8,7 @@ use super::super::{
 use super::{
     edit,
     focus::FocusStamp,
-    input::{has_confirmation, perform_key, perform_ui_selection},
+    input::{perform_key, perform_ui_selection},
     TextService,
 };
 use crate::engine::{Edit, Key};
@@ -99,11 +99,6 @@ pub(super) unsafe fn mode_icon_clicked(owner: Raw) {
     if super::scope::bypass(service, context) {
         return;
     }
-    if has_confirmation(service)
-        && !perform_key(service, context, Key::SelectCandidate(0)).ui_accepted()
-    {
-        return;
-    }
     let _ = perform_key(service, context, Key::ToggleMode);
 }
 
@@ -140,12 +135,7 @@ pub(super) unsafe fn ui_finalize(owner: Raw) -> bool {
     let Some(session) = (*service).session.as_ref() else {
         return false;
     };
-    let index = session.ui_selection().or_else(|| {
-        session
-            .is_pending_confirmation()
-            .then(|| session.confirmation_selection().unwrap_or(0))
-    });
-    let Some(index) = index else {
+    let Some(index) = session.ui_selection() else {
         return false;
     };
     let context = current_context(service);
@@ -160,14 +150,9 @@ pub(super) unsafe fn ui_abort(owner: Raw) -> bool {
         return false;
     }
     let context = current_context(service);
-    let key = if has_confirmation(service) {
-        Key::SelectCandidate(0)
-    } else {
-        Key::Escape
-    };
     !context.is_null()
         && !super::scope::bypass(service, context)
-        && perform_key(service, context, key).ui_accepted()
+        && perform_key(service, context, Key::Escape).ui_accepted()
 }
 
 pub(super) unsafe fn ui_show(owner: Raw, show: bool) {

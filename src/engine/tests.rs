@@ -186,47 +186,22 @@ fn cangjie_ranks_complete_and_prefix_matches_before_deduplication() {
 }
 
 #[test]
-fn cangjie_space_shows_two_complete_choices_without_a_highlight() {
+fn cangjie_space_commits_the_selected_exact_match_immediately() {
     let mut session = chinese();
     session.handle(Key::Letter('a'));
-    assert_eq!(session.handle(Key::Space).edit, Edit::Preedit("日".into()));
-    assert_eq!(session.ui_selection(), None);
-    assert_eq!(session.ui_count(), 2);
     assert_eq!(session.ui_text(0).as_deref(), Some("日"));
     assert_eq!(session.ui_text(1).as_deref(), Some("曰"));
-    assert!(session
-        .candidates()
-        .iter()
-        .all(|candidate| !candidate.selected));
-    assert_eq!(
-        session.handle(Key::Select(1)).edit,
-        Edit::Commit("曰".into())
-    );
+    assert_eq!(session.handle(Key::Space).edit, Edit::Commit("日".into()));
+    assert!(!session.is_composing());
+    assert_eq!(session.ui_count(), 0);
+    session.handle(Key::Letter('a'));
+    session.handle(Key::Next);
+    assert_eq!(session.handle(Key::Space).edit, Edit::Commit("曰".into()));
     assert!(!session.is_composing());
 }
 
 #[test]
-fn cangjie_space_commits_when_conversion_merges_exact_candidates() {
-    let table = "...\n髮\ta\n发\ta\n會\tab\n";
-    let mut session = Session::new(Arc::new(Dictionary::parse([("test", table)]).unwrap()));
-    session.ascii_mode = false;
-    session.simplification = true;
-    session.handle(Key::Letter('a'));
-    assert_eq!(session.ui_count(), 2);
-    assert_eq!(session.handle(Key::Space).edit, Edit::Commit("发".into()));
-}
-
-#[test]
-fn cangjie_origin_arrow_prevents_pending_even_after_another_letter() {
-    let mut session = chinese();
-    session.handle(Key::Letter('a'));
-    session.handle(Key::Previous);
-    session.handle(Key::Letter('a'));
-    assert_eq!(session.handle(Key::Space).edit, Edit::Commit("昌".into()));
-}
-
-#[test]
-fn cangjie_private_match_follows_public_predictions_and_commits_without_confirmation() {
+fn cangjie_private_match_follows_public_predictions_and_commits() {
     let dictionary = Dictionary::parse([
         ("base", "...\n日\ta\n曰\ta\n昌\taa\n"),
         ("custom", "...\n私人詞條\ta\n"),
@@ -544,8 +519,11 @@ fn real_dictionary_ranks_matches_within_the_same_completeness() {
     for key in "kb".chars() {
         session.handle(Key::Letter(key));
     }
-    assert_eq!(session.handle(Key::Space).edit, Edit::Preedit("有".into()));
     assert_eq!(session.ui_text(1).as_deref(), Some("冇"));
+    assert_eq!(session.handle(Key::Space).edit, Edit::Commit("有".into()));
+    for key in "kb".chars() {
+        session.handle(Key::Letter(key));
+    }
     assert_eq!(
         session.handle(Key::SelectCandidate(1)).edit,
         Edit::Commit("冇".into())
@@ -873,7 +851,6 @@ fn homophone_history_restores_remote_previews_after_reordering() {
         preview: Arc::from(preview),
         snapshot: 0,
         index,
-        ordinary_complete: false,
     };
     let truncated = "字".repeat(PREVIEW_LIMIT) + "…";
     for displayed in ["短候選", &truncated] {

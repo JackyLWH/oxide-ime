@@ -85,6 +85,7 @@ $release = Get-ImeRelease
 python -B .\tests\tsf_real_store_test.py $release.Dll
 pwsh -NoProfile -File .\tests\tsf_xaml_test.ps1 -FixtureOnly -LongText .\work\regression\zs.txt
 python -B .\tests\tsf_privacy_test.py $release.Dll
+python -B .\tests\tsf_scope_test.py $release.Dll
 python -B .\tests\tsf_mouse_test.py $release.Dll
 python -B .\tests\tsf_uiless_activation_test.py $release.Dll
 ~~~

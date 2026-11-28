@@ -360,16 +360,13 @@ impl Session {
             .entries
             .into_iter()
             .enumerate()
-            .filter_map(|(index, (preview, ordinary_complete))| {
-                match Command::from_marker(&preview) {
-                    Some(command) => self.generated_command(command, raw),
-                    None => Some(Match::Remote {
-                        preview,
-                        snapshot: entries.snapshot,
-                        index: index as u32,
-                        ordinary_complete,
-                    }),
-                }
+            .filter_map(|(index, preview)| match Command::from_marker(&preview) {
+                Some(command) => self.generated_command(command, raw),
+                None => Some(Match::Remote {
+                    preview,
+                    snapshot: entries.snapshot,
+                    index: index as u32,
+                }),
             })
             .collect()
     }

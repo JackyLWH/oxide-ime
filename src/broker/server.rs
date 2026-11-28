@@ -175,7 +175,7 @@ impl BrokerState {
         };
         if !matches!(
             operation,
-            Operation::Lookup | Operation::ClassifiedLookup | Operation::JyutpingLookup
+            Operation::Lookup | Operation::LookupWithPadding | Operation::JyutpingLookup
         ) {
             // 舊操作只回傳詞條。宿主需要命令標記才能在自己的程序內產生結果。
             matches.retain(|item| dictionary.command(*item).is_none());
@@ -201,13 +201,9 @@ impl BrokerState {
         if paged {
             body.extend_from_slice(&(count as u32).to_le_bytes());
         }
-        if operation == Operation::ClassifiedLookup || jyutping {
-            body.extend(
-                snapshot
-                    .matches
-                    .iter()
-                    .map(|&item| u8::from(snapshot.dictionary.is_ordinary_complete(item))),
-            );
+        if operation == Operation::LookupWithPadding || jyutping {
+            // 舊 DLL 在文字前會讀取每項候選的一個位元組。留空仍可使用相同的管道格式。
+            body.resize(body.len() + count, 0);
         }
         let page_end = if paged {
             count.min(STROKE_PAGE_SIZE)
@@ -385,7 +381,7 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
     );
     let mut body = Vec::new();
     let count = match operation {
-        LegacyLookup | Lookup | ClassifiedLookup => {
+        LegacyLookup | Lookup | LookupWithPadding => {
             let raw_stroke_keys = flags & RAW_STROKE_KEYS != 0;
             let mode = InputMode::from_id((flags & !RAW_STROKE_KEYS) >> LOOKUP_MODE_SHIFT)
                 .filter(|mode| {

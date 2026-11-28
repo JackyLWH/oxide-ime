@@ -1,4 +1,4 @@
-"""用隔離字庫測試 TSF 的延後確認及密碼輸入範圍。"""
+"""用隔離字庫測試 TSF 的密碼輸入範圍。"""
 import ctypes as c
 from pathlib import Path
 import shutil
@@ -12,6 +12,8 @@ import tsf_real_store_test as t
 
 INPUT_SCOPE = t.guid("1713dd5a-68e7-4a5b-9af6-592a595c778d")
 IID_INPUT_SCOPE = t.guid("fde1eaee-6924-4cdf-91e7-da38cff5559d")
+IID_COMPARTMENT_MGR = t.guid("7dcf57ac-18ad-438b-824d-979bffb74b7c")
+KEYBOARD_DISABLED = t.guid("71a5b253-1951-466b-9fbc-9c8808fa84f2")
 
 
 class Attribute(c.Structure):
@@ -137,8 +139,6 @@ def fixture(dll):
 
     store = ScopedStore(ole)
     doc, context = document(store)
-    other_store = t.MemoryTextStore()
-    other_doc, other_context = document(other_store)
 
     def focus(target):
         t.checked("Set focus", t.call(manager, 8, [t.PTR], target))
@@ -167,103 +167,79 @@ def fixture(dll):
         if key(5, value, target):
             key(7, value, target)
 
+    def disable_keyboard(disabled):
+        hr, compartments = t.query(context, IID_COMPARTMENT_MGR)
+        t.checked("Context compartment manager", hr)
+        compartment = t.PTR()
+        try:
+            t.checked("Keyboard disabled compartment", t.call(compartments, 3,
+                [c.POINTER(t.Guid), t.PPTR], c.byref(KEYBOARD_DISABLED), c.byref(compartment)))
+            value = t.Variant()
+            value.kind = 3  # VT_I4
+            value.data.storage[0] = int(disabled)
+            t.checked("Set keyboard disabled", t.call(compartment, 3,
+                [t.DWORD, c.POINTER(t.Variant)], client.value, c.byref(value)))
+        finally:
+            if compartment:
+                t.release(compartment)
+            t.release(compartments)
+
     try:
         key(4, 0x10)
         key(7, 0x10)
         assert key(4, ord("F")) == 1, "字庫測試開始時應處於中文模式"
-        if "--pending-only" not in sys.argv:
-            store.scopes = [31]
-            store.refuse_scope_lock = True
-            reads, writes = store.reads, store.write_count
-            for value in (0x73, ord("F"), 0x10, 0x20):
-                actions = [key(slot, value) for slot in (4, 6, 5, 7)]
-                assert actions == [0, 0, 0, 0], f"首次密碼範圍讀鎖遭拒時仍接管按鍵 {actions}"
-            store.refuse_scope_lock = False
-            assert store.scope_locks_denied, "測試宿主沒有收到同步屬性讀取請求"
-            assert store.reads == reads and store.write_count == writes
-            store.scopes = [0]
-            store.defer_write_once = True
-            press(ord("F"))
-            assert store.deferred_lock, "測試必須先在普通範圍排入未執行的組字"
-            store.scopes = [31]
-            writes = store.write_count
-            store.grant_deferred_write()
-            assert store.write_count == writes and not store.content(), "已排入的組字寫進後來標為密碼的範圍"
-            for scopes in ([31], [0, 63], [64], [65], [66]):
-                store.scopes = scopes
-                writes, reads = store.write_count, store.reads
-                for value in [ord("F"), 0x73, 0x10, 0x20, 0xBE, 0x08, 0x0D]:
-                    actual = [key(slot, value) for slot in (4, 6, 5, 7)]
-                    assert actual == [0, 0, 0, 0], f"密碼範圍 {scopes} 的鍵盤動作仍被接管 {actual}"
-                assert store.write_count == writes and store.reads == reads
-            assert store.scope_requests, "TSF 沒有讀取宿主公開的 InputScope"
-            store.scopes = [61]  # IS_PRIVATE 未宣告本欄為密碼。
-            press(ord("F"))
-            press(ord("1"))
-            assert store.content() == "火"
-            print("PASS: TSF 密碼及 PIN 範圍放行鍵盤、不存取文字，返回編輯欄後續用原模式。", flush=True)
-
-        if "--scope-only" not in sys.argv:
-            def preview():
-                prefix = store.content()
-                for value in (ord("K"), ord("B"), 0x20):
-                    press(value)
-                assert store.content() == prefix + "有", "第一次空白鍵應在原文件預覽預設候選"
-                return prefix
-
-            prefix = preview()
-            press(ord("2"))
-            assert store.content() == prefix + "冇", "數字 2 只提交第二項"
-            for value in [0x08, 0x0D, 0x1B, 0x25, 0x26, 0x27, 0x28, 0x2E, 0x24, 0x23, 0x09, 0x11, 0x12, 0x61, 0x62]:
-                prefix = preview()
-                press(value, handled=0)
-                assert store.content() == prefix + "有"
-            for value in (0x0D, 0x1B, 0x20):
-                prefix = preview()
-                store.defer_write_once = True
-                store.refuse_sync_until_grant = True
-                try:
-                    press(value, handled=0)
-                    assert store.deferred_lock, "宿主應暫緩寫鎖"
-                    store.grant_deferred_write()
-                    assert store.content() == prefix + "有", "延後完成只能確認預覽一次"
-                finally:
-                    store.refuse_sync_until_grant = False
-            prefix = preview()
-            store.defer_write_once = True
-            store.refuse_sync_until_grant = True
-            try:
-                press(0x08, handled=0)
-                end = store.end
-                del store.text[end - 1:end]
-                store.start = store.end = end - 1
-                removed = t.Change(end - 1, end, end - 1)
-                t.checked("Host removes preview on native Backspace",
-                          t.call(store.sink, 3, [t.DWORD, c.POINTER(t.Change)], 0, c.byref(removed)))
-                t.checked("Host updates selection", t.call(store.sink, 4, []))
-                store.grant_deferred_write()
-                assert store.content() == prefix, "較晚取得寫鎖後不得重寫宿主已刪除的預覽"
-                assert (store.start, store.end) == (end - 1, end - 1)
-            finally:
-                store.refuse_sync_until_grant = False
-            prefix = preview()
-            press(ord("F"))
-            press(ord("1"))
-            assert store.content() == prefix + "有火"
-            prefix = preview()
-            focus(other_doc)
-            assert store.content() == prefix + "有" and not other_store.content(), "失焦應在原文件確認預設候選"
-            press(ord("F"), target=other_context)
-            press(ord("1"), target=other_context)
-            assert other_store.content() == "火", "新文件應建立自己的組字"
-            print("PASS: 選字、宿主按鍵、下一個字碼及失焦遵守延後確認。", flush=True)
+        store.scopes = [31]
+        store.refuse_scope_lock = True
+        reads, writes = store.reads, store.write_count
+        for value in (0x73, ord("F"), 0x10, 0x20):
+            actions = [key(slot, value) for slot in (4, 6, 5, 7)]
+            assert actions == [0, 0, 0, 0], f"首次密碼範圍讀鎖遭拒時仍接管按鍵 {actions}"
+        store.refuse_scope_lock = False
+        assert store.scope_locks_denied, "測試宿主沒有收到同步屬性讀取請求"
+        assert store.reads == reads and store.write_count == writes
+        store.scopes = [0]
+        store.defer_write_once = True
+        press(ord("F"))
+        assert store.deferred_lock, "測試必須先在普通範圍排入未執行的組字"
+        store.scopes = [31]
+        writes = store.write_count
+        store.grant_deferred_write()
+        assert store.write_count == writes and not store.content(), "已排入的組字寫進後來標為密碼的範圍"
+        for scopes in ([31], [0, 63], [64], [65], [66]):
+            store.scopes = scopes
+            writes, reads = store.write_count, store.reads
+            for value in [ord("F"), 0x73, 0x10, 0x20, 0xBE, 0x08, 0x0D]:
+                actual = [key(slot, value) for slot in (4, 6, 5, 7)]
+                assert actual == [0, 0, 0, 0], f"密碼範圍 {scopes} 的鍵盤動作仍被接管 {actual}"
+            assert store.write_count == writes and store.reads == reads
+        assert store.scope_requests, "TSF 沒有讀取宿主公開的 InputScope"
+        # Chrome 的密碼欄及無痕普通欄都可能回傳 IS_PRIVATE。
+        store.scopes = [61]
+        disable_keyboard(True)
+        reads, writes, scope_requests = store.reads, store.write_count, store.scope_requests
+        for value in (ord("F"), 0x73, 0x10, 0x20, 0xBE, 0x08, 0x0D):
+            assert [key(slot, value) for slot in (4, 6, 5, 7)] == [0, 0, 0, 0], \
+                "Chrome 式停用鍵盤 context 仍被接管"
+        assert (store.reads, store.write_count, store.scope_requests) == (reads, writes, scope_requests)
+        disable_keyboard(False)
+        store.defer_write_once = True
+        press(ord("F"))
+        assert store.deferred_lock
+        disable_keyboard(True)
+        writes = store.write_count
+        store.grant_deferred_write()
+        assert store.write_count == writes and not store.content(), "停用鍵盤後仍執行先前排入的組字"
+        disable_keyboard(False)
+        press(ord("F"))
+        press(ord("1"))
+        assert store.content() == "火"
+        print("PASS: TSF 密碼及 PIN 範圍放行鍵盤、不存取文字，返回編輯欄後續用原模式。", flush=True)
     finally:
         t.release(sink)
         focus(None)
-        for document_ptr, context_ptr in [(doc, context), (other_doc, other_context)]:
-            t.call(document_ptr, 5, [t.DWORD], 1)
-            t.release(context_ptr)
-            t.release(document_ptr)
+        t.call(doc, 5, [t.DWORD], 1)
+        t.release(context)
+        t.release(doc)
         t.call(manager, 4, [])
         t.release(proxy.processor)
         t.release(manager)
@@ -279,16 +255,16 @@ def main():
     if "--fixture" in sys.argv:
         fixture(source)
         return
-    with tempfile.TemporaryDirectory(prefix="tsf-pending-scope-", dir=project / "work") as directory:
+    with tempfile.TemporaryDirectory(prefix="tsf-scope-", dir=project / "work") as directory:
         path = Path(directory)
         data = path / "data" / "dictionaries"
         data.mkdir(parents=True)
-        (data / "cangjie3.dict.yaml").write_text("---\n...\n有\tkb\n冇\tkb\n火\tf\n", encoding="utf-8")
+        (data / "cangjie3.dict.yaml").write_text("---\n...\n火\tf\n", encoding="utf-8")
         (data / "custom.dict.yaml").write_text("---\n...\n", encoding="utf-8")
         dll = path / "outputs" / source.name
         dll.parent.mkdir()
         shutil.copy2(source, dll)
-        subprocess.run([sys.executable, str(Path(__file__).resolve()), str(dll), "--fixture", *sys.argv[2:]], check=True)
+        subprocess.run([sys.executable, str(Path(__file__).resolve()), str(dll), "--fixture"], check=True)
 
 
 if __name__ == "__main__":

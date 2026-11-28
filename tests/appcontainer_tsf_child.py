@@ -272,18 +272,14 @@ def main():
     oleauto.SysFreeString(value)
     if first != "日":
         raise RuntimeError("沙盒宿主收到的首個候選不正確")
-    press(0x20)
-    check("pending candidate count", t.call(candidates, 9, [c.POINTER(t.DWORD)], c.byref(count)))
-    selected = t.DWORD()
-    selection_status = t.call(candidates, 10, [c.POINTER(t.DWORD)], c.byref(selected))
-    if count.value != 2 or selection_status != 1 or store.content() != "日":
-        raise RuntimeError("沙盒延遲確認應只顯示兩個完整碼候選，且不選取候選")
     t.release(candidates)
+    press(0x20)
+    if store.content() != "日" or candidate_id not in ui_sink.closed:
+        raise RuntimeError("沙盒空格應立即上屏並關閉候選")
+    press(ord("A"))
     press(ord("2"))
-    if store.content() != "曰":
+    if store.content() != "日曰":
         raise RuntimeError(f"第二候選未能上屏，測試文字：{store.content()!r}")
-    if candidate_id not in ui_sink.closed:
-        raise RuntimeError("選字後沙盒宿主未收到候選結束通知")
 
     cycle_input_scheme(3)
     for letter in "NGOXX":

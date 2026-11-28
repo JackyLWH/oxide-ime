@@ -114,7 +114,6 @@ impl Ranking {
 pub(crate) struct DictionaryMatch {
     entry: usize,
     form: usize,
-    exact: bool,
 }
 
 #[derive(Debug)]
@@ -349,12 +348,7 @@ impl Dictionary {
             }
         }
         ordered.sort_unstable();
-        self.render_matches(
-            ordered
-                .into_iter()
-                .map(|(_, prediction, _, index)| (index, !prediction)),
-            converter,
-        )
+        self.render_matches(ordered.into_iter().map(|(_, _, _, index)| index), converter)
     }
 
     fn append_ordered(
@@ -451,29 +445,24 @@ impl Dictionary {
 
     fn render_matches(
         &self,
-        ordered: impl IntoIterator<Item = (usize, bool)>,
+        ordered: impl IntoIterator<Item = usize>,
         converter: Option<&Converter>,
     ) -> Vec<DictionaryMatch> {
         // 排序後去重，確保完整匹配優先。
         let mut seen = HashSet::new();
         let mut result = Vec::new();
-        for (index, exact) in ordered {
+        for index in ordered {
             let entry = &self.entries[index];
             if let Some(converter) = converter {
                 for (form, text) in converter.candidate_forms(&entry.text).enumerate() {
                     if seen.insert(decode_dictionary_text(text)) {
-                        result.push(DictionaryMatch {
-                            entry: index,
-                            form,
-                            exact,
-                        });
+                        result.push(DictionaryMatch { entry: index, form });
                     }
                 }
             } else if seen.insert(decode_dictionary_text(Cow::Borrowed(entry.text.as_ref()))) {
                 result.push(DictionaryMatch {
                     entry: index,
                     form: 0,
-                    exact,
                 });
             }
         }
@@ -511,10 +500,6 @@ impl Dictionary {
 
     pub(crate) fn is_custom(&self, item: DictionaryMatch) -> bool {
         self.entries[item.entry].custom
-    }
-
-    pub(crate) fn is_ordinary_complete(&self, item: DictionaryMatch) -> bool {
-        item.exact && !self.is_custom(item) && self.command(item).is_none()
     }
 
     pub(crate) fn reverse(&self, text: &str) -> String {

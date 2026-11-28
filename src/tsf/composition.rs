@@ -21,7 +21,6 @@ struct ActiveComposition {
     context: ComPtr,
     text: CompositionText,
     display_applied: bool,
-    keep_preedit: bool,
 }
 
 #[derive(Clone)]
@@ -98,9 +97,8 @@ impl CompositionState {
             .map_or(ptr::null_mut(), |active| active.object.as_raw())
     }
 
-    pub(super) unsafe fn begin_cancel(&mut self, keep_preedit: bool) -> Option<Cancellation> {
-        let mut active = self.active.take()?;
-        active.keep_preedit = keep_preedit;
+    pub(super) unsafe fn begin_cancel(&mut self) -> Option<Cancellation> {
+        let active = self.active.take()?;
         let target = Cancellation {
             context: ComPtr::retain(active.context.as_raw()),
             object: ComPtr::retain(active.object.as_raw()),
@@ -571,7 +569,6 @@ unsafe fn start(
             writing: None,
         },
         display_applied: false,
-        keep_preedit: false,
     });
     Ok(())
 }
@@ -610,10 +607,6 @@ pub(super) unsafe fn cancel_external(
     }
     let context = active.context.as_raw();
     let text = active.text.clone();
-    if active.keep_preedit {
-        finish_cancelled(state, object, cookie);
-        return Ok(None);
-    }
     let owns = || {
         (*state)
             .cancelling
@@ -1011,21 +1004,18 @@ pub(crate) unsafe fn terminated(
     state: *mut CompositionState,
     composition: Raw,
     cookie: u32,
-    keep_preedit: bool,
 ) -> bool {
     if composition.is_null() || (*state).object() != composition {
         if let Some(active) = (*state).take_cancel(composition) {
-            if !active.keep_preedit {
-                let result = restore_cancelled(
-                    active.context.as_raw(),
-                    active.object.as_raw(),
-                    cookie,
-                    &active.text,
-                    || true,
-                );
-                if let Err(hr) = result {
-                    diagnostics::result("edit", "host_terminated_cancelled_composition", hr);
-                }
+            let result = restore_cancelled(
+                active.context.as_raw(),
+                active.object.as_raw(),
+                cookie,
+                &active.text,
+                || true,
+            );
+            if let Err(hr) = result {
+                diagnostics::result("edit", "host_terminated_cancelled_composition", hr);
             }
             clear_cancelled_attribute(&active, cookie);
         }
@@ -1035,7 +1025,7 @@ pub(crate) unsafe fn terminated(
         return false;
     };
     if let Ok(range) = composition_range(active.object.as_raw()) {
-        let hr = if keep_preedit || matches!(active.text.writing, Some(CompositionWrite::Finish)) {
+        let hr = if matches!(active.text.writing, Some(CompositionWrite::Finish)) {
             ffi::S_OK
         } else {
             set_range_text(range.as_raw(), cookie, &active.text.original)
