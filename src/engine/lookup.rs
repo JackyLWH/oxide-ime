@@ -2,7 +2,9 @@
 use super::{
     preview, Command, HomophoneAnchor, HomophoneFrame, HomophoneSelection, Match, Session,
 };
-use crate::dictionary::{allowed_text, decode_dictionary_text, stroke_key, InputMode};
+use crate::dictionary::{
+    allowed_text, decode_dictionary_text, stroke_key, DictionaryMatch, InputMode,
+};
 use std::{borrow::Cow, collections::HashSet, sync::Arc};
 
 impl Session {
@@ -230,30 +232,18 @@ impl Session {
 
     pub(super) fn refresh(&mut self) {
         let raw = self.raw.to_ascii_lowercase();
-        if !"zv".starts_with(&raw) || raw.is_empty() || self.punctuation.is_some() {
+        if !Command::ClipboardRaw
+            .code(self.input_mode)
+            .starts_with(&raw)
+            || raw.is_empty()
+            || self.punctuation.is_some()
+        {
             self.clipboard_snapshot = None;
         }
         self.lookup_failed = false;
         self.remote_strokes = None;
         self.matches = (if self.input_mode == InputMode::Jyutping {
-            let entries = if raw.is_empty() {
-                Vec::new()
-            } else if let Some(dictionaries) = &self.dictionaries {
-                let fuzzy = self
-                    .fuzzy
-                    .clone()
-                    .unwrap_or_else(crate::homophone::Fuzzy::standard);
-                crate::homophone::reverse(&fuzzy, &raw, self.fuzzy_enabled, &dictionaries.ranking)
-            } else {
-                match crate::broker::jyutping(&raw, self.fuzzy_enabled) {
-                    Ok(entries) => entries,
-                    Err(_) => {
-                        self.lookup_failed = true;
-                        Vec::new()
-                    }
-                }
-            };
-            self.phonetic_matches(entries)
+            self.lookup_jyutping(&raw)
         } else if let Some((anchor, tone)) = self.homophone_frames.last().and_then(|frame| {
             frame
                 .anchor
@@ -266,6 +256,47 @@ impl Session {
         })
         .into();
         self.selected = 0;
+    }
+
+    fn lookup_jyutping(&mut self, raw: &str) -> Vec<Match> {
+        if raw.is_empty() {
+            return Vec::new();
+        }
+        let (ordinary, shortcuts) = if let Some(dictionaries) = &self.dictionaries {
+            let fuzzy = self
+                .fuzzy
+                .clone()
+                .unwrap_or_else(crate::homophone::Fuzzy::standard);
+            let (ordinary, entries) = dictionaries.jyutping(
+                &fuzzy,
+                raw,
+                self.fuzzy_enabled,
+                self.limit_chars,
+                self.converter(),
+            );
+            (ordinary, self.local_matches(entries, raw))
+        } else {
+            let Ok((ordinary, entries)) = crate::broker::jyutping(
+                raw,
+                self.fuzzy_enabled,
+                self.limit_chars,
+                self.simplification,
+            ) else {
+                self.lookup_failed = true;
+                return Vec::new();
+            };
+            (ordinary, self.remote_matches(entries, raw))
+        };
+        let empty_comment: Arc<str> = Arc::from("");
+        ordinary
+            .into_iter()
+            .map(|text| Match::Homophone {
+                original: text.clone(),
+                text,
+                comment: empty_comment.clone(),
+            })
+            .chain(shortcuts)
+            .collect()
     }
 
     fn lookup_dictionary(&mut self, raw: &str) -> Vec<Match> {
@@ -285,13 +316,7 @@ impl Session {
                 self.converter(),
                 &dictionaries.ranking,
             );
-            return entries
-                .into_iter()
-                .filter_map(|item| match self.local_dictionary().command(item) {
-                    Some(command) => self.generated_command(command, raw),
-                    None => Some(Match::Local(item)),
-                })
-                .collect();
+            return self.local_matches(entries, raw);
         }
         if mode == InputMode::Stroke
             && raw
@@ -313,6 +338,24 @@ impl Session {
             self.lookup_failed = true;
             return Vec::new();
         };
+        self.remote_matches(entries, raw)
+    }
+
+    fn local_matches(&mut self, entries: Vec<DictionaryMatch>, raw: &str) -> Vec<Match> {
+        entries
+            .into_iter()
+            .filter_map(|item| match self.local_dictionary().command(item) {
+                Some(command) => self.generated_command(command, raw),
+                None => Some(Match::Local(item)),
+            })
+            .collect()
+    }
+
+    fn remote_matches(
+        &mut self,
+        entries: crate::broker::RemoteCandidates,
+        raw: &str,
+    ) -> Vec<Match> {
         entries
             .entries
             .into_iter()
@@ -332,7 +375,7 @@ impl Session {
     }
 
     fn generated_command(&mut self, command: Command, raw: &str) -> Option<Match> {
-        if raw.is_empty() || !command.code().starts_with(raw) {
+        if raw.is_empty() || !command.code(self.input_mode).starts_with(raw) {
             return None;
         }
         let (text, comment) = match command {

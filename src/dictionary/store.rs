@@ -1,9 +1,10 @@
 //! 各宿主程序按專案字典的檔案狀態重新載入，失敗時保留上一份有效字庫。
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 
-use super::{Dictionary, InputMode, Ranking, DICTIONARY_FILES};
+use super::{Dictionary, DictionaryMatch, InputMode, Ranking, DICTIONARY_FILES};
 use crate::diagnostics::{self, Level, WarningLimit};
 use crate::homophone::Fuzzy;
 use crate::project_files::{self, FileStamp};
@@ -19,10 +20,39 @@ pub(crate) struct Dictionaries {
 impl Dictionaries {
     pub(crate) fn table(&self, mode: InputMode) -> Option<&Arc<Dictionary>> {
         match mode {
-            InputMode::Cangjie | InputMode::Quick => Some(&self.cangjie),
+            InputMode::Cangjie | InputMode::Quick | InputMode::Jyutping => Some(&self.cangjie),
             InputMode::Stroke => self.stroke.as_ref(),
-            InputMode::Jyutping => None,
         }
+    }
+
+    pub(crate) fn jyutping(
+        &self,
+        fuzzy: &Fuzzy,
+        code: &str,
+        use_fuzzy: bool,
+        limit_chars: bool,
+        converter: Option<&crate::simplify::Converter>,
+    ) -> (Vec<Arc<str>>, Vec<DictionaryMatch>) {
+        let ordinary = crate::homophone::jyutping_candidates(
+            fuzzy,
+            code,
+            use_fuzzy,
+            &self.ranking,
+            limit_chars,
+            converter,
+        );
+        let mut shortcuts = self.cangjie.lookup(
+            InputMode::Jyutping,
+            code,
+            limit_chars,
+            converter,
+            &self.ranking,
+        );
+        if !shortcuts.is_empty() && !ordinary.is_empty() {
+            let seen: HashSet<&str> = ordinary.iter().map(Arc::as_ref).collect();
+            shortcuts.retain(|&item| !seen.contains(self.cangjie.text(item, converter).as_ref()));
+        }
+        (ordinary, shortcuts)
     }
 }
 
@@ -292,7 +322,8 @@ mod tests {
         let mut session = Session::new(second.clone());
         session.handle(Key::ToggleMode);
         session.handle(Key::Letter('a'));
-        assert_eq!(session.candidates()[0].text, "第二版");
+        assert_eq!(session.ui_text(0).as_deref(), Some("日"));
+        assert_eq!(session.ui_text(1).as_deref(), Some("第二版"));
         std::fs::write(&custom, "---\n...\n格式無效\n").unwrap();
         assert!(Arc::ptr_eq(&second, &store.refresh().unwrap()));
         std::fs::write(&custom, "---\n...\n已修復的詞條\ta\n").unwrap();
@@ -375,6 +406,18 @@ mod tests {
         );
         assert_eq!(commands("ztime"), [Command::Time]);
         assert_eq!(commands("zdate"), [Command::Date]);
+
+        std::fs::write(&custom, "...\n__rime_clipboard_raw__\tzv\n私人原碼\tzv\n").unwrap();
+        let dictionary = store.refresh().unwrap();
+        let lookup =
+            |code| dictionary.lookup(InputMode::Jyutping, code, true, None, &Ranking::default());
+        assert_eq!(
+            dictionary.command(lookup("zc")[0]),
+            Some(Command::ClipboardRaw)
+        );
+        let original = lookup("zv");
+        assert_eq!(original.len(), 1);
+        assert_eq!(dictionary.text(original[0], None), "私人原碼");
         crate::tests::remove_fixture(&dir);
     }
 

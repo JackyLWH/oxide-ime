@@ -8,6 +8,8 @@ Oxide IME v1.0 是以 Rust 和 Windows 原生 Text Services Framework（TSF）�
 
 在輸入區按 **Win+Space** 選 Oxide IME。操作說明可從工作列 **中／英** 右鍵選單的「使用說明」離線查看。相同選單亦提供程式及字庫更新、定期更新設定、完整重置字庫與日誌功能。
 
+四種輸入方案共用 `dictionaries/custom.dict.yaml` 的字碼。候選依序顯示普通字庫完整匹配、普通字庫預測匹配及自訂候選。剪貼簿原文與簡轉繁候選在倉頡、速成及筆劃用 `zv` 查詢，在粵拼用 `zc` 查詢。倉頡每頁兩項，速成、筆劃及粵拼每頁九項。用主鍵盤上排數字選取當頁候選。
+
 ## 開發
 
 版本由 [release-version.txt](release-version.txt) 指定。請使用 Windows Rust MSVC 工具鏈、Windows SDK 及 Inno Setup。建置指令、重建資料來源和回歸測試見 [開發及維護](docs/maintenance.md)。事件記錄和相容性調查見 [事件記錄及問題排查](docs/diagnostics.md)。

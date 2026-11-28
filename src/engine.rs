@@ -334,9 +334,7 @@ impl Session {
     }
 
     pub(crate) fn page_size(&self) -> usize {
-        if matches!(self.input_mode, InputMode::Quick | InputMode::Stroke)
-            && self.punctuation_candidates().is_none()
-        {
+        if self.input_mode != InputMode::Cangjie && self.punctuation_candidates().is_none() {
             9
         } else {
             2
@@ -737,6 +735,7 @@ impl Session {
             let item = &self.matches[index];
             batch_candidate = match item {
                 Match::Local(item) => self.local_dictionary().is_custom(*item),
+                Match::Remote { .. } => self.input_mode == InputMode::Jyutping,
                 Match::Generated {
                     command: Command::ClipboardRaw | Command::ClipboardConverted,
                     ..

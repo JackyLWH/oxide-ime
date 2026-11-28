@@ -14,8 +14,9 @@ use super::pipe::{
     project_id, read_all, request_stop, stopped, write_all, Raw,
 };
 use super::protocol::{
-    add_text, read_u32, Operation, Status, EXTENDED_MODES, HOMOPHONE_NO_FUZZY, LOOKUP_MODE_SHIFT,
-    MAGIC, MAX_BODY, MAX_COUNT, MAX_PREFIX, MODERN_MODES, RAW_STROKE_KEYS, STROKE_PAGE_SIZE,
+    add_text, read_u32, Operation, Status, EXTENDED_MODES, HOMOPHONE_NO_FUZZY, JYUTPING_NO_FUZZY,
+    LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY, MAX_COUNT, MAX_PREFIX, MODERN_MODES, RAW_STROKE_KEYS,
+    STROKE_PAGE_SIZE,
 };
 use crate::diagnostics::{self, Level, WarningLimit};
 use crate::dictionary::{Dictionary, DictionaryMatch, DictionaryStore, InputMode};
@@ -140,26 +141,48 @@ impl BrokerState {
         operation: Operation,
         body: &mut Vec<u8>,
     ) -> Result<usize, String> {
-        let dictionaries = self
-            .dictionary
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .dictionaries(mode)?;
+        let jyutping = operation == Operation::JyutpingLookup;
+        let (dictionaries, fuzzy) = {
+            let mut store = self
+                .dictionary
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            (store.dictionaries(mode)?, jyutping.then(|| store.fuzzy()))
+        };
         let dictionary = dictionaries.table(mode).ok_or("無法讀取筆劃字庫")?.clone();
         let converter = (flags & 2 != 0).then(simplify::current);
-        let mut matches = dictionary.lookup(
-            mode,
-            code,
-            flags & 1 != 0,
-            converter.as_deref(),
-            &dictionaries.ranking,
-        );
-        if !matches!(operation, Operation::Lookup | Operation::ClassifiedLookup) {
+        let limit = flags & 1 != 0;
+        let (ordinary, mut matches) = if let Some(fuzzy) = fuzzy {
+            let (ordinary, shortcuts) = dictionaries.jyutping(
+                &fuzzy,
+                code,
+                flags & JYUTPING_NO_FUZZY == 0,
+                limit,
+                converter.as_deref(),
+            );
+            (Some(ordinary), shortcuts)
+        } else {
+            (
+                None,
+                dictionary.lookup(
+                    mode,
+                    code,
+                    limit,
+                    converter.as_deref(),
+                    &dictionaries.ranking,
+                ),
+            )
+        };
+        if !matches!(
+            operation,
+            Operation::Lookup | Operation::ClassifiedLookup | Operation::JyutpingLookup
+        ) {
             // 舊操作只回傳詞條。宿主需要命令標記才能在自己的程序內產生結果。
             matches.retain(|item| dictionary.command(*item).is_none());
         }
         let count = matches.len();
-        if count > MAX_COUNT {
+        let ordinary_count = ordinary.as_ref().map_or(0, Vec::len);
+        if count + ordinary_count > MAX_COUNT {
             return Err("候選數量過多".into());
         }
         let paged = operation == Operation::StrokePageLookup;
@@ -172,11 +195,13 @@ impl BrokerState {
             matches,
             converter,
         };
-        body.extend_from_slice(&0u64.to_le_bytes());
+        // 粵拼同時回傳普通候選及自訂詞條快照。只有自訂詞條需要另行取出全文。
+        let snapshot_start = if jyutping { 8 } else { 0 };
+        body.resize(snapshot_start + 8, 0);
         if paged {
             body.extend_from_slice(&(count as u32).to_le_bytes());
         }
-        if operation == Operation::ClassifiedLookup {
+        if operation == Operation::ClassifiedLookup || jyutping {
             body.extend(
                 snapshot
                     .matches
@@ -206,9 +231,17 @@ impl BrokerState {
             trim_snapshots(&mut snapshots, client, count);
             snapshot.token = token;
             snapshots.push_back(Arc::new(snapshot));
-            body[..8].copy_from_slice(&token.to_le_bytes());
+            body[snapshot_start..snapshot_start + 8].copy_from_slice(&token.to_le_bytes());
         }
-        Ok(page_end)
+        if let Some(ordinary) = ordinary {
+            let private_size = (body.len() - snapshot_start) as u32;
+            body[..4].copy_from_slice(&(count as u32).to_le_bytes());
+            body[4..8].copy_from_slice(&private_size.to_le_bytes());
+            for text in ordinary {
+                add_text(body, &text)?;
+            }
+        }
+        Ok(page_end + ordinary_count)
     }
 
     fn snapshot(&self, client: &Client, token: u64) -> Result<Arc<Snapshot>, String> {
@@ -479,6 +512,17 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
                 value.legacy_bits(flags & EXTENDED_MODES != 0)
             });
             0
+        }
+        JyutpingLookup if flags <= 7 && InputMode::Jyutping.accepts_lookup(&payload) => {
+            let input = std::str::from_utf8(&payload).map_err(|_| "拼音查詢無效")?;
+            state.lookup(
+                &client,
+                input,
+                flags,
+                InputMode::Jyutping,
+                operation,
+                &mut body,
+            )?
         }
         Jyutping | Homophones if length > 0 => {
             let input = std::str::from_utf8(&payload).map_err(|_| "字音查詢編碼無效")?;

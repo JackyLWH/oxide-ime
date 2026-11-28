@@ -946,18 +946,18 @@ def verify_input_modes(store, press, ui_less, manager, ui_sink, candidate_window
             t.release(behavior)
             t.release(element)
 
-        finalize_quick(9)
+        finalize_quick(7)
         assert store.content() == before + "件", store.content()[len(before):]
         press(ord("O"))
         press(ord("F"))
-        finalize_quick(1)
+        finalize_quick(9)
         t.release(ui_manager)
         assert store.content() == before + "件第十个自订候选\n第二行", store.content()[len(before):]
     else:
         label = c.create_unicode_buffer(512)
         u.GetWindowTextW(candidate_window(), label, len(label))
-        assert "1. 加長候選..." in label.value
-        press(ord("1"))
+        assert "1. 你" in label.value and "9. 加長候選..." in label.value
+        press(ord("9"))
         assert store.content() == before + "加長候選文字"
     before = store.content()
     press(0x73)

@@ -9,8 +9,9 @@ use serde::de::{self, MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::dictionary::Ranking;
+use crate::dictionary::{allowed_text, Ranking};
 use crate::public_data::{self, Cache};
+use crate::simplify::Converter;
 
 pub(crate) use fuzzy::Fuzzy;
 
@@ -358,6 +359,35 @@ pub(crate) fn reverse(
         .filter(|(_, _, _, entry)| seen.insert(entry.text.as_ref()))
         .map(|(_, _, _, entry)| (entry.text.to_string(), String::new()))
         .collect()
+}
+
+pub(crate) fn jyutping_candidates(
+    fuzzy: &Fuzzy,
+    code: &str,
+    use_fuzzy: bool,
+    ranking: &Ranking,
+    limit_chars: bool,
+    converter: Option<&Converter>,
+) -> Vec<Arc<str>> {
+    let entries = reverse(fuzzy, code, use_fuzzy, ranking)
+        .into_iter()
+        .map(|(text, _)| text)
+        .filter(|text| !limit_chars || allowed_text(text));
+    let Some(converter) = converter else {
+        return entries.map(Arc::from).collect();
+    };
+    let mut seen = HashSet::<Arc<str>>::new();
+    let mut candidates = Vec::new();
+    for original in entries {
+        for text in converter.candidate_forms(&original) {
+            if !seen.contains(text.as_ref()) {
+                let text: Arc<str> = Arc::from(text.as_ref());
+                seen.insert(text.clone());
+                candidates.push(text);
+            }
+        }
+    }
+    candidates
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 //! 動態命令；剪貼簿只由目前宿主以 Windows 權限讀取，永不透過字庫服務讀取。
 use crate::conversion::{replace_prefixes, PhraseTable};
+use crate::dictionary::InputMode;
 #[cfg(not(feature = "integration-fixtures"))]
 use std::ffi::c_void;
 #[cfg(not(feature = "integration-fixtures"))]
@@ -30,9 +31,12 @@ impl Command {
             .find_map(|(marker, command)| (text == marker).then_some(command))
     }
 
-    pub(crate) fn code(self) -> &'static str {
+    pub(crate) fn code(self, mode: InputMode) -> &'static str {
         match self {
-            Self::ClipboardRaw | Self::ClipboardConverted => "zv",
+            Self::ClipboardRaw | Self::ClipboardConverted => match mode {
+                InputMode::Jyutping => "zc",
+                _ => "zv",
+            },
             Self::Time => "ztime",
             Self::Date => "zdate",
         }

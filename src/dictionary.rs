@@ -1,4 +1,4 @@
-//! 倉頡、速成與筆劃的碼表索引及候選排序。
+//! 倉頡、速成與筆劃的碼表索引，及各方案共用的自訂詞條。
 mod mode;
 mod store;
 
@@ -31,13 +31,13 @@ enum LookupKind {
     Quick,
     Stroke,
     Shortcut,
+    JyutpingShortcut,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum CandidatePriority {
-    ExactCommand,
-    Private,
     Ordinary,
+    Private,
 }
 
 impl Entry {
@@ -51,6 +51,20 @@ impl Entry {
                 code[code.len() - 1]
             },
         ]
+    }
+
+    fn jyutping_shortcut(&self) -> &str {
+        // 粵拼以 v 輸入聲調。共用字庫的剪貼簿標記只在粵拼換碼，私人詞條照用原碼。
+        if self.code == Command::ClipboardRaw.code(InputMode::Cangjie)
+            && matches!(
+                Command::from_marker(&self.text),
+                Some(Command::ClipboardRaw | Command::ClipboardConverted)
+            )
+        {
+            Command::ClipboardRaw.code(InputMode::Jyutping)
+        } else {
+            &self.code
+        }
     }
 }
 
@@ -113,6 +127,7 @@ pub(crate) struct Dictionary {
     entries: Vec<Entry>,
     by_code: Vec<usize>,
     by_shortcut: Vec<usize>,
+    by_jyutping_shortcut: OnceLock<Vec<usize>>,
     by_quick: OnceLock<Vec<usize>>,
     max_code_len: usize,
 }
@@ -251,6 +266,7 @@ impl Dictionary {
             entries,
             by_code,
             by_shortcut,
+            by_jyutping_shortcut: OnceLock::new(),
             by_quick: OnceLock::new(),
             max_code_len,
         }
@@ -320,7 +336,15 @@ impl Dictionary {
                     );
                 }
             }
-            InputMode::Jyutping => return Vec::new(),
+            InputMode::Jyutping => {
+                self.append_ordered(
+                    &mut ordered,
+                    LookupKind::JyutpingShortcut,
+                    prefix,
+                    limit_chars,
+                    ranking,
+                );
+            }
         }
         ordered.sort_unstable();
         self.render_matches(
@@ -355,6 +379,15 @@ impl Dictionary {
             });
             prefix_indices(quick, prefix.as_bytes(), |index| {
                 self.entries[index].quick()
+            })
+        } else if kind == LookupKind::JyutpingShortcut {
+            let index = self.by_jyutping_shortcut.get_or_init(|| {
+                let mut index = self.by_shortcut.clone();
+                index.sort_unstable_by_key(|&index| self.entries[index].jyutping_shortcut());
+                index
+            });
+            prefix_indices(index, prefix.as_bytes(), |index| {
+                self.entries[index].jyutping_shortcut().as_bytes()
             })
         } else {
             let literal = prefix.split_once('*').map_or(prefix, |(start, _)| start);
@@ -395,12 +428,7 @@ impl Dictionary {
                 return;
             }
             let prediction = code_len != prefix.len();
-            let command = Command::from_marker(&entry.text);
-            let exact_command =
-                !prediction && command.is_some_and(|command| command.code() == prefix);
-            let priority = if exact_command {
-                CandidatePriority::ExactCommand
-            } else if entry.custom || command.is_some() {
+            let priority = if entry.custom || Command::from_marker(&entry.text).is_some() {
                 CandidatePriority::Private
             } else {
                 CandidatePriority::Ordinary

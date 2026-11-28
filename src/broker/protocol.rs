@@ -11,6 +11,7 @@ pub(super) const RAW_STROKE_KEYS: u8 = 0x10;
 pub(super) const MODERN_MODES: u8 = 0x40;
 pub(super) const EXTENDED_MODES: u8 = 0x80;
 pub(super) const HOMOPHONE_NO_FUZZY: u8 = 0x80;
+pub(super) const JYUTPING_NO_FUZZY: u8 = 4;
 pub(super) const TIMEOUT: Duration = Duration::from_millis(750);
 pub(super) const MAGIC: &[u8; 4] = b"RI01";
 
@@ -52,6 +53,7 @@ pub(super) enum Operation {
     StrokePageLookup = 11,
     StrokePage = 12,
     ClassifiedLookup = 13,
+    JyutpingLookup = 14,
 }
 
 impl TryFrom<u8> for Operation {
@@ -72,6 +74,7 @@ impl TryFrom<u8> for Operation {
             11 => Self::StrokePageLookup,
             12 => Self::StrokePage,
             13 => Self::ClassifiedLookup,
+            14 => Self::JyutpingLookup,
             _ => return Err("查字要求無效".into()),
         };
         Ok(operation)

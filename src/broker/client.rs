@@ -6,8 +6,8 @@ use super::identity;
 use super::pipe::{client_pipe_name, open_client, pipe_name, read_all, write_all};
 use super::protocol::{
     decode_response, decode_single, read_u32, Operation, Status, EXTENDED_MODES,
-    HOMOPHONE_NO_FUZZY, LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY, MAX_COUNT, MAX_PREFIX, MODERN_MODES,
-    RAW_STROKE_KEYS, STROKE_PAGE_SIZE, TIMEOUT,
+    HOMOPHONE_NO_FUZZY, JYUTPING_NO_FUZZY, LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY, MAX_COUNT,
+    MAX_PREFIX, MODERN_MODES, RAW_STROKE_KEYS, STROKE_PAGE_SIZE, TIMEOUT,
 };
 use super::{ModeAction, Modes};
 use crate::diagnostics::{self, Level, WarningLimit};
@@ -334,7 +334,7 @@ pub(crate) fn lookup(
             entries: Vec::new(),
         });
     }
-    if !mode.accepts_lookup(prefix.as_bytes()) {
+    if mode == InputMode::Jyutping || !mode.accepts_lookup(prefix.as_bytes()) {
         return Err("查字編碼無效".into());
     }
     let mut flags =
@@ -437,8 +437,45 @@ fn phonetic_request(
         .collect())
 }
 
-pub(crate) fn jyutping(code: &str, use_fuzzy: bool) -> Result<Vec<(String, String)>, String> {
-    phonetic_request(Operation::Jyutping, u8::from(!use_fuzzy), code)
+pub(crate) fn jyutping(
+    code: &str,
+    use_fuzzy: bool,
+    limit: bool,
+    simplified: bool,
+) -> Result<(Vec<Arc<str>>, RemoteCandidates), String> {
+    let flags =
+        u8::from(limit) | (u8::from(simplified) << 1) | (u8::from(!use_fuzzy) * JYUTPING_NO_FUZZY);
+    let (count, body) = request(
+        client_pipe_name()?,
+        Operation::JyutpingLookup,
+        flags,
+        code.as_bytes(),
+    )?;
+    decode_jyutping_candidates(&body, count)
+}
+
+fn decode_jyutping_candidates(
+    body: &[u8],
+    count: usize,
+) -> Result<(Vec<Arc<str>>, RemoteCandidates), String> {
+    let (header, body) = body.split_at_checked(8).ok_or("粵拼候選資料不完整")?;
+    let private_count = read_u32(&header[..4]) as usize;
+    let private_size = read_u32(&header[4..]) as usize;
+    let ordinary_count = count.checked_sub(private_count).ok_or("粵拼候選數量無效")?;
+    if count > MAX_COUNT {
+        return Err("粵拼候選數量無效".into());
+    }
+    let (private, ordinary) = body
+        .split_at_checked(private_size)
+        .ok_or("粵拼候選資料不完整")?;
+    let ordinary = decode_response(ordinary, ordinary_count)?
+        .into_iter()
+        .map(Arc::from)
+        .collect();
+    Ok((
+        ordinary,
+        decode_classified_candidates(private, private_count)?,
+    ))
 }
 
 pub(crate) fn homophones(

@@ -11,7 +11,7 @@ pub(crate) use client::{
     check, clipboard_enabled, convert_clipboard, homophones, jyutping, lookup, modes, resolve,
     resolve_original, reverse, reverse_match,
 };
-pub(crate) use client::{lookup_stroke_pages, RemoteStrokePages};
+pub(crate) use client::{lookup_stroke_pages, RemoteCandidates, RemoteStrokePages};
 pub(crate) use modes::{ModeAction, Modes};
 pub(crate) use pipe::{current_logon_sid, is_appcontainer, is_elevated};
 pub(crate) use server::serve;

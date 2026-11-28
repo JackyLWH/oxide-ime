@@ -31,8 +31,7 @@ impl InputMode {
     }
 
     pub(crate) fn accepts_lookup(self, keys: &[u8]) -> bool {
-        self != Self::Jyutping
-            && !keys.is_empty()
+        !keys.is_empty()
             && keys.iter().all(|key| {
                 key.is_ascii_lowercase() || (self == Self::Stroke && (b'4'..=b'9').contains(key))
             })

@@ -293,6 +293,24 @@ def main():
     press(ord("1"))
     if not store.content().endswith("我"):
         raise RuntimeError("粵拼未能選出第五聲的「我」")
+    before = store.content()
+    for letter in "NGOXX":
+        press(ord(letter))
+    writes = store.write_count
+    press(ord("2"))
+    expected = "這是沙盒的自訂粵拼詞條超過二十個字元測試全文輸出\n第二行"
+    assert store.content() == before + expected and store.wrote_payload_once(writes, expected)
+    before = store.content()
+    for letter in "MMQTEST":
+        press(ord(letter))
+    press(ord("9"))
+    assert store.content() == before + "九", "沙盒粵拼應可用上排 9 選第九項"
+    before = store.content()
+    press(ord("Z"))
+    press(ord("C"))
+    press(ord("1"))
+    assert store.content() == before + "合成简体\n第二行🙂", "沙盒粵拼以 zc 查剪貼簿原文"
+    print("PASS: 沙盒粵拼普通字優先及去重，自訂長詞完整上屏，數字 9 及 zc 可用。", flush=True)
     cycle_input_scheme()
     before_homophone = store.content()
     for letter in "AZX":
