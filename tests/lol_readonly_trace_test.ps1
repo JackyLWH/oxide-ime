@@ -38,4 +38,22 @@ Assert-True ((Format-TraceUtc ($t.AddTicks(3))) -eq '2026-11-28T10:00:00.0000003
 
 $private = Get-EventDetails @{ HResult = '0x80070005'; ExceptionCode = 'c0000005'; Details = 'PRIVATE'; Unrelated = 1 } @('HResult','ExceptionCode')
 Assert-True ($private.Count -eq 2 -and -not $private.Contains('Details')) '只應匯出明確允許的數值欄位。'
+
+$class = '531FDEBF-9B4C-4A43-A2AA-960E8FCDC732'
+$profile = '4BDF9F03-C7D3-11D4-B2AB-0080C882687E'
+$classes = @{ microsoft_cht = $class }
+$profiles = @{ microsoft_cangjie = $profile }
+$keys = Get-TracePhaseKeys $true
+Assert-True ($keys.D1 -eq 'native_first' -and $keys.D2 -eq 'oxide' -and $keys.D3 -eq 'native_return') '同場對照的三段須獨立標記。'
+Assert-True ((Get-TracePhaseKeys $false).D2 -eq 'after_restart') '保留原有追蹤模式。'
+$classEvent = Resolve-TsfIdentity 19 ('{' + $class.ToLowerInvariant() + '}') $classes $profiles
+$profileEvent = Resolve-TsfIdentity 75 ('{' + $profile + '}') $classes $profiles
+Assert-True ($classEvent.ime -eq 'microsoft_cht' -and $classEvent.identity -eq 'class') '共用繁中服務的 CLSID 不等於倉頡設定檔。'
+Assert-True ($profileEvent.ime -eq 'microsoft_cangjie' -and $profileEvent.identity -eq 'profile') '僅以倉頡設定檔 GUID 確認倉頡。'
+Assert-True ($null -eq (Resolve-TsfIdentity 75 '{6024B45F-5C54-11D4-B921-0080C882687E}' $classes $profiles)) '不得把微軟速成歸類為微軟倉頡。'
+$serverPath = Resolve-WindowsComServer '"C:\Windows Test\System32\InputMethod\CHT\ChtIME.exe" -Embedding' 'C:\Windows Test'
+Assert-True ($serverPath -eq 'C:\Windows Test\System32\InputMethod\CHT\ChtIME.exe') '須讀取帶引號及參數的 COM 本機伺服器。'
+Assert-True ($null -eq (Resolve-WindowsComServer 'C:\Windows Test\..\Other\ChtIME.exe' 'C:\Windows Test')) '只接受 Windows 目錄內的內置伺服器。'
+Assert-True ((Get-ImeKind 'ChtIME.exe' @(@{ime='microsoft_cht'; image='ChtIME.exe'})) -eq 'microsoft_cht') '已登錄的內置元件須正確標示。'
+Assert-True ($null -eq (Get-ImeKind 'ChtIME.exe' @())) '沒有已知登錄時不可猜測內置元件。'
 Write-Output 'PASS LoL read-only correlation, access violation decoding and event privacy'

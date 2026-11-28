@@ -3,7 +3,8 @@
 param(
     [ValidateRange(5,900)][int]$Seconds = 360,
     [string]$OutputDirectory,
-    [ValidateRange(1,2147483647)][int[]]$ControlProcessId = @()
+    [ValidateRange(1,2147483647)][int[]]$ControlProcessId = @(),
+    [switch]$CompareNative
 )
 
 function Get-ImageLeaf([string]$Value) {
@@ -18,9 +19,12 @@ function Get-IdNumber([string]$Value) {
     return $null
 }
 
-function Get-ImeKind([string]$Image) {
+function Get-ImeKind([string]$Image, $Registered) {
     if ($Image -match '^(?:oxide|rust)_ime(?:_[a-z0-9.]+)*\.dll$') { return 'oxide' }
     if ($Image -match '^weasel(?:x64|x86|arm64x?|t(?:x64|x86)?)?\.(?:dll|ime)$') { return 'rime' }
+    foreach ($entry in $Registered) {
+        if ($entry.ime -eq 'microsoft_cht' -and $entry.image -eq $Image -and $Image) { return $entry.ime }
+    }
 }
 
 function Get-EventFields([xml]$Xml) {
@@ -44,6 +48,40 @@ function Get-EventDetails($Fields, [string[]]$Names) {
 
 function Format-TraceUtc([datetime]$Value) {
     $Value.ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+}
+
+function Get-TracePhaseKeys([bool]$Compare) {
+    if ($Compare) {
+        return @{ D1 = 'native_first'; D2 = 'oxide'; D3 = 'native_return'; Y = 'input_ok'; N = 'input_failed' }
+    }
+    @{ D0 = 'desktop'; D1 = 'first_match'; D2 = 'after_restart'; D3 = 'after_switch'; Y = 'input_ok'; N = 'input_failed' }
+}
+
+function Get-ImeForGuid([string]$Value, $Guids) {
+    foreach ($kind in $Guids.Keys) {
+        if ($Value.Trim('{}') -eq $Guids[$kind]) { return $kind }
+    }
+    return $null
+}
+
+function Resolve-TsfIdentity([int]$Id, [string]$Guid, $Classes, $Profiles) {
+    if ($Id -eq 75) {
+        $ime = Get-ImeForGuid $Guid $Profiles
+        if ($ime) { return @{ ime = $ime; identity = 'profile' } }
+    }
+    $ime = Get-ImeForGuid $Guid $Classes
+    if ($ime) { return @{ ime = $ime; identity = 'class' } }
+    return $null
+}
+
+function Resolve-WindowsComServer([string]$Command, [string]$WindowsDirectory) {
+    $expanded = [Environment]::ExpandEnvironmentVariables($Command).Trim()
+    if ($expanded -notmatch '^(?:"([^"]+\.(?:exe|dll))"|([^"]+?\.(?:exe|dll)))(?:\s|$)') { return $null }
+    $path = $Matches[1] + $Matches[2]
+    if ($path -notmatch '^[a-z]:[\\/]') { return $null }
+    $full = [IO.Path]::GetFullPath($path)
+    if ($full.StartsWith($WindowsDirectory.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { return $full }
+    return $null
 }
 
 function Read-PeIdentity([string]$Path) {
@@ -79,12 +117,22 @@ function Get-ImeRegistrations($Classes) {
             foreach ($kind in $Classes.Keys) {
                 $data = [ordered]@{ ime = $kind; view = $view; status = 'not_registered' }
                 try {
-                    $key = $root.OpenSubKey(('CLSID\{{{0}}}\InprocServer32' -f $Classes[$kind]))
+                    $baseKey = 'CLSID\{{{0}}}' -f $Classes[$kind]
+                    $key = $root.OpenSubKey("$baseKey\InprocServer32")
+                    $server = 'InprocServer32'
+                    if ($null -eq $key -and $kind -eq 'microsoft_cht') {
+                        $server = 'LocalServer32'
+                        $key = $root.OpenSubKey("$baseKey\$server")
+                    }
                     if ($null -ne $key) {
-                        try { $path = [Environment]::ExpandEnvironmentVariables([string]$key.GetValue('')).Trim('"') }
+                        try { $command = [string]$key.GetValue('') }
                         finally { $key.Dispose() }
+                        $data.server = $server
+                        $path = if ($kind -eq 'microsoft_cht') {
+                            Resolve-WindowsComServer $command $env:WINDIR
+                        } else { [Environment]::ExpandEnvironmentVariables($command).Trim('"') }
                         $image = Get-ImageLeaf $path
-                        if ((Get-ImeKind $image) -eq $kind) {
+                        if (($kind -eq 'microsoft_cht' -and $path) -or (Get-ImeKind $image) -eq $kind) {
                             $data.image = $image
                             (Read-PeIdentity $path).GetEnumerator() | ForEach-Object { $data[$_.Key] = $_.Value }
                             $data.status = 'ok'
@@ -99,7 +147,7 @@ function Get-ImeRegistrations($Classes) {
 
 function Update-ImageMap($Rows, $Active, $Registered, [datetime]$Utc, [int]$Id, $Fields, $Tid) {
     $image = Get-ImageLeaf $Fields.ImageName
-    $ime = Get-ImeKind $image
+    $ime = Get-ImeKind $image $Registered
     if (-not $ime) { return }
     $target = Get-IdNumber $Fields.ProcessID
     $base = Get-IdNumber $Fields.ImageBase
@@ -170,8 +218,19 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 
 $classes = @{ oxide = '4BD0700E-5DD1-4310-A9D2-F3D579D54730'; rime = 'A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A' }
 $profiles = @{ oxide = '21A75529-20A1-4CF2-B7D8-1BB94267E1C9'; rime = '3D02CAB6-2B8E-4781-BA20-1C9267529467' }
+if ($CompareNative) {
+    # Microsoft [MS-RDPERP] 2.2.2.11.6.2. GUID_CHTIME 亦供速成使用。
+    $classes.microsoft_cht = '531FDEBF-9B4C-4A43-A2AA-960E8FCDC732'
+    $profiles.microsoft_cangjie = '4BDF9F03-C7D3-11D4-B2AB-0080C882687E'
+}
 $registered = @(Get-ImeRegistrations $classes)
 $hostPattern = '^(?:League of Legends|notepad|notepad\+\+)\.exe$'
+$contextImages = @()
+if ($CompareNative) {
+    $contextImages = @('ctfmon.exe','TextInputHost.exe') + @($registered | Where-Object {
+        $_.ime -eq 'microsoft_cht' -and $_.server -eq 'LocalServer32' -and $_.image -match '^[a-z0-9_.-]+\.exe$'
+    } | ForEach-Object image | Select-Object -Unique)
+}
 $providers = [ordered]@{
     kernel = [guid]'22FB2CD6-0E7B-422B-A0C7-2FAD1FD0E716'
     loader = [guid]'B059B83F-D946-4B13-87CA-4292839DC2F2'
@@ -183,12 +242,10 @@ $providers = [ordered]@{
 $faultProvider = [guid]'3d6fa8d3-fe05-11d0-9dda-00c04fd7ba7c'
 # TSF Perf + OOPIME contain TIP start/stop events and profile activation, without Editing.
 $keywords = @{ kernel = 0x50; loader = 0; com_class = 16; com_perf = 0; tsf = 0x02020000; oxide = 0 }
-
-function Get-ImeForGuid([string]$Value, $Guids) {
-    foreach ($kind in $Guids.Keys) {
-        if ($Value.Trim('{}') -eq $Guids[$kind]) { return $kind }
-    }
-    return $null
+$tsfIds = @(1,2,5,7,8,9,19,20,21,22,75)
+if ($CompareNative) {
+    $keywords.tsf = $keywords.tsf -bor 0x00100000 # Focus
+    $tsfIds += @(31,32,33,34)
 }
 
 function Get-EventErrorCode($Failure) {
@@ -261,14 +318,14 @@ function Read-EventChannels($CaptureStart, $CaptureEnd, $OutputRows) {
                         'TargetModName','CallReturnModName','ProcessNameBuffer','Process Name','ProcessPath','AppPath',
                         'AppName','ModuleName','ModulePath','FaultingModuleName','FaultingApplicationName','P1','P4') {
                         $leaf = Get-ImageLeaf $fields[$key]
-                        if ((Get-ImeKind $leaf) -or $leaf -match $hostPattern -or $leaf -match '^vg[ck]\.(?:exe|sys)$') { $leaf }
+                        if ((Get-ImeKind $leaf $registered) -or $leaf -match $hostPattern -or $leaf -match '^vg[ck]\.(?:exe|sys)$') { $leaf }
                     })
                     $vendor = ($channel -match 'Riot|Vanguard') -or ($channel -eq 'System' -and
                         $xml.Event.EventData.InnerText -match '(?i)(?:\bVanguard\b|\bvg[ck](?:\.(?:exe|sys))?\b)')
                     $signature = $channel -eq 'Microsoft-Windows-CodeIntegrity/Operational' -and $event.Id -eq 3089
                     if (-not ($names.Count -or $vendor -or $signature)) { return }
                     if ($channel -eq 'Microsoft-Windows-Sysmon/Operational' -and
-                        (-not (Get-ImeKind (Get-ImageLeaf $fields.ImageLoaded)) -or (Get-ImageLeaf $fields.Image) -notmatch $hostPattern)) { return }
+                        (-not (Get-ImeKind (Get-ImageLeaf $fields.ImageLoaded) $registered) -or (Get-ImageLeaf $fields.Image) -notmatch $hostPattern)) { return }
                     $details = Get-EventDetails $fields @('Status','RequestedPolicy','ValidatedPolicy','Requested Signing Level',
                         'Validated Signing Level','RequiredSignatureLevel','SignatureLevel','TotalSignatureCount','VerificationError',
                         'ProcessId','TargetProcessId','FaultingProcessId','ExceptionCode','FaultingOffset','P7','P8')
@@ -399,17 +456,25 @@ if (-not $OutputDirectory) {
 }
 $out = [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)).FullName
 $token = [guid]::NewGuid().ToString('N')
-$destination = Join-Path $out ('OxideIme-LoL-ReadOnly-{0:yyyyMMdd-HHmmss}-{1}.jsonl' -f (Get-Date), $token.Substring(0,8))
+$reportMode = if ($CompareNative) { 'Compare' } else { 'ReadOnly' }
+$destination = Join-Path $out ('OxideIme-LoL-{0}-{1:yyyyMMdd-HHmmss}-{2}.jsonl' -f $reportMode, (Get-Date), $token.Substring(0,8))
 $scratch = [IO.Directory]::CreateDirectory((Join-Path $out "etw-$token")).FullName
 $capturePaths = @{ events = Join-Path $scratch 'events.etl'; faults = Join-Path $scratch 'faults.etl' }
 $traceNames = @{ events = "OxideIme-LoL-$token"; faults = "OxideIme-LoL-Faults-$token" }
 $status = [ordered]@{ events = [ordered]@{}; faults = [ordered]@{}; providers = [ordered]@{} }
 $handles = @{}
-$limits = @{ events = 128; faults = 768 }
+$limits = @{ events = $(if ($CompareNative) { 384 } else { 128 }); faults = 768 }
 $stages = [Collections.Generic.List[object]]::new()
 $targets = @{}
-foreach ($process in @(Get-Process -Name 'League of Legends','notepad','notepad++' -ErrorAction SilentlyContinue)) {
-    $targets[[uint64]$process.Id] = "$($process.ProcessName).exe"
+$contextTargets = @{}
+$session = (Get-Process -Id $PID).SessionId
+$processNames = @('League of Legends','notepad','notepad++') + @($contextImages | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
+foreach ($process in @(Get-Process -Name $processNames -ErrorAction SilentlyContinue)) {
+    $image = "$($process.ProcessName).exe"
+    if ($image -in $contextImages) {
+        if ($process.SessionId -eq $session) { $contextTargets[[uint64]$process.Id] = $image }
+    }
+    else { $targets[[uint64]$process.Id] = $image }
 }
 foreach ($id in $ControlProcessId) {
     if (-not $targets.ContainsKey([uint64]$id)) { $targets[[uint64]$id] = 'control' }
@@ -433,8 +498,12 @@ try {
     }
     $started = [DateTime]::UtcNow
     $stages.Add([ordered]@{ utc = $started; kind = 'marker'; phase = 'capture_ready' })
-    $keys = @{ D0 = 'desktop'; D1 = 'first_match'; D2 = 'after_restart'; D3 = 'after_switch'; Y = 'input_ok'; N = 'input_failed' }
-    Write-Host '追蹤已開始。此視窗內按 0 桌面、1 首次入場、2 重啟前、3 切換前。返回此視窗後按 Y 成功、N 失敗，按 Enter 結束。'
+    $keys = Get-TracePhaseKeys $CompareNative
+    if ($CompareNative) {
+        Write-Host '追蹤已開始。此視窗內按 1 原生倉頡、2 Oxide、3 切回原生倉頡。每次試打後返嚟按 Y 成功或 N 失敗，按 Enter 結束。'
+    } else {
+        Write-Host '追蹤已開始。此視窗內按 0 桌面、1 首次入場、2 重啟前、3 切換前。返回此視窗後按 Y 成功、N 失敗，按 Enter 結束。'
+    }
     Write-Host ('追蹤上限 {0} 秒。報告位置 {1}' -f $Seconds, $destination)
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $phase = 'capture_ready'
@@ -481,7 +550,11 @@ if (Test-Path -LiteralPath $eventsPath -PathType Leaf) {
             $target = Get-IdNumber $fields.ProcessID
             $image = Get-ImageLeaf $fields.ImageName
             if ($event.Id -eq 1 -and $target -and $image -match $hostPattern) { $targets[$target] = $image }
-            if (-not $target -or -not $targets.ContainsKey($target)) { return }
+            if ($event.Id -eq 1 -and $target -and $image -in $contextImages -and (Get-IdNumber $fields.SessionID) -eq $session) {
+                $contextTargets[$target] = $image
+            }
+            if (-not $target -or (-not $targets.ContainsKey($target) -and -not $contextTargets.ContainsKey($target))) { return }
+            $eventHost = if ($targets.ContainsKey($target)) { $targets[$target] } else { $contextTargets[$target] }
             $utc = $event.TimeCreated.ToUniversalTime()
             if ($event.Id -in 5,6) {
                 Update-ImageMap $maps $active $registered $utc $event.Id $fields $event.ThreadId
@@ -493,7 +566,7 @@ if (Test-Path -LiteralPath $eventsPath -PathType Leaf) {
                     }
                 }
                 $rows.Add([ordered]@{ utc = $utc; kind = $(if ($event.Id -eq 1) { 'process_start' } else { 'process_stop' })
-                    pid = $target; tid = $event.ThreadId; host = $targets[$target]; exit_code = Get-IdNumber $fields.ExitCode })
+                    pid = $target; tid = $event.ThreadId; host = $eventHost; exit_code = Get-IdNumber $fields.ExitCode })
             }
         }
     } catch {
@@ -508,17 +581,21 @@ if (Test-Path -LiteralPath $eventsPath -PathType Leaf) {
             if ($null -eq $event.ProcessId) { return }
             $target = [uint64]$event.ProcessId
             $provider = $event.ProviderId
-            if ($provider -ne $providers.oxide -and -not $targets.ContainsKey($target)) { return }
+            $isTarget = $targets.ContainsKey($target)
+            $isContext = $contextTargets.ContainsKey($target)
+            if ($provider -ne $providers.oxide -and -not ($isTarget -or $isContext)) { return }
             if ($provider -eq $providers.com_perf -and $event.Id -notin 48,49) { return }
-            if ($provider -eq $providers.tsf -and $event.Id -notin 1,2,5,7,8,9,19,20,21,22,75) { return }
+            if ($provider -eq $providers.tsf -and ($event.Id -notin $tsfIds -or
+                ($isContext -and -not $isTarget -and $event.Id -notin 19,20,21,22,75))) { return }
             $fields = Get-EventFields ([xml]$event.ToXml())
             $kind = $null
             $ime = $null
+            $identity = $null
             $details = $null
             if ($provider -eq $providers.oxide) {
                 $name = "$($fields.Component)/$($fields.Operation)"
                 if ($name -notmatch '^(?:tsf/(?:activate(?:_[a-z_]+)?|deactivate)|com/(?:create_factory|create_instance)|profile/restart_[a-z_]+|edit/(?:commit|readback))$') { return }
-                if (-not $targets.ContainsKey($target) -and $name -notmatch '^profile/restart_') { return }
+                if (-not $isTarget -and $name -notmatch '^profile/restart_') { return }
                 $numeric = @{}
                 try {
                     $raw = ConvertFrom-Json -InputObject $fields.Details -ErrorAction Stop
@@ -528,11 +605,13 @@ if (Test-Path -LiteralPath $eventsPath -PathType Leaf) {
                 $kind = $name
                 $ime = 'oxide'
             } elseif ($provider -eq $providers.tsf) {
-                $ime = Get-ImeForGuid $fields.guid $classes
-                if (-not $ime -and $event.Id -eq 75) { $ime = Get-ImeForGuid $fields.guid $profiles }
-                if ($event.Id -in 19,20,21,22,75 -and -not $ime) { return }
-                $kind = 'windows_tsf'
-                $details = Get-EventDetails $fields @('thread_flags','activation_flags','langid')
+                if ($event.Id -in 19,20,21,22,75) {
+                    $identity = Resolve-TsfIdentity $event.Id $fields.guid $classes $profiles
+                    if (-not $identity) { return }
+                    $ime = $identity.ime
+                }
+                $kind = if ($event.Id -in 31,32,33,34) { 'windows_tsf_focus' } else { 'windows_tsf' }
+                $details = Get-EventDetails $fields @('thread_flags','activation_flags','langid','event','flags','event_order')
             } elseif ($provider -eq $providers.com_perf) {
                 $kind = 'com_apartment'
                 $details = Get-EventDetails $fields @('AptKind')
@@ -542,7 +621,7 @@ if (Test-Path -LiteralPath $eventsPath -PathType Leaf) {
                 $kind = 'com_class_not_registered'
             } elseif ($provider -eq $providers.loader) {
                 foreach ($field in 'FileName','ImportDllName','DLLName','ExportModule','FoundDllPath') {
-                    $ime = Get-ImeKind (Get-ImageLeaf $fields[$field])
+                    $ime = Get-ImeKind (Get-ImageLeaf $fields[$field]) $registered
                     if ($ime) { break }
                 }
                 if (-not $ime) { return }
@@ -550,8 +629,13 @@ if (Test-Path -LiteralPath $eventsPath -PathType Leaf) {
                 $details = Get-EventDetails $fields @('FailureReason','Status','ExceptionCode')
             }
             if ($kind) {
-                $rows.Add([ordered]@{ utc = $event.TimeCreated.ToUniversalTime(); kind = $kind; pid = $target
-                    tid = $event.ThreadId; ime = $ime; id = $event.Id; values = $details })
+                $row = [ordered]@{ utc = $event.TimeCreated.ToUniversalTime(); kind = $kind; pid = $target
+                    tid = $event.ThreadId; ime = $ime; id = $event.Id; values = $details }
+                if ($CompareNative) {
+                    $row.host = if ($isTarget) { $targets[$target] } elseif ($isContext) { $contextTargets[$target] } else { $null }
+                    if ($identity) { $row.identity = $identity.identity }
+                }
+                $rows.Add($row)
             }
         }
     } catch {
@@ -606,6 +690,10 @@ try {
         windows_build = "$($windows.CurrentBuild).$($windows.UBR)"; registered = $registered
         targets = @($targets.GetEnumerator() | Sort-Object Key | ForEach-Object { @{ pid = $_.Key; image = $_.Value } })
         game_already_running = $alreadyRunning; etw = $status; channels = $windowsLogs
+    }
+    if ($CompareNative) {
+        $header.mode = 'native_oxide_native'
+        $header.ime_context_targets = @($contextTargets.GetEnumerator() | Sort-Object Key | ForEach-Object { @{ pid = $_.Key; image = $_.Value } })
     }
     $writer.WriteLine(($header | ConvertTo-Json -Compress -Depth 8))
     $writer.WriteLine(($vanguard | ConvertTo-Json -Compress -Depth 8))

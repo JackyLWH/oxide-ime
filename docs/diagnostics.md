@@ -83,6 +83,22 @@ stage52 曾在手動重啟時留下舊服務。新程序建立命名管道收到
 | 重啟後有映射，入口沒有相符的違規，但 COM 或 TSF 回報失敗 | 根據錯誤碼調查載入後的初始化階段。 |
 | Oxide 已成功啟用 TSF，但遊戲仍不能輸入 | 比較同 PID 的啟用、提交及實測結果，定位後續輸入階段。 |
 
+### 原生倉頡與 Oxide 同場對照
+
+同一支 [唯讀工具](../scripts/diagnostics/OxideIme-LoL-ReadOnly.ps1) 加上 `-CompareNative` 便使用同場對照模式。在實體機進入練習模式前，從 64 位元系統管理員 PowerShell 啟動。
+
+```powershell
+.\OxideIme-LoL-ReadOnly.ps1 -CompareNative -Seconds 360
+```
+
+1. 追蹤視窗按 `1`，進入練習模式。在遊戲聊天框用 Windows 的輸入法選單選 Microsoft 倉頡，試打一個中文字。返回追蹤視窗按 `Y`（成功）或 `N`（失敗）。
+2. 追蹤視窗按 `2`。回到同一場的同一聊天框，從輸入法選單切至 Oxide，試打相同字碼，再回來標記結果。
+3. 追蹤視窗按 `3`。回遊戲切回 Microsoft 倉頡，再做一次相同測試及標記。按 Enter 產生 `OxideIme-LoL-Compare-*.jsonl`。
+
+在三段測試中使用選單切換，並維持同一遊戲程序。可按 Esc 關閉聊天，無需送出任何訊息。若已設定 LoL 自動重啟，可暫停該條規則，或記下等候秒數供比對。
+
+同場模式另外記錄 Windows TSF 焦點事件及已知輸入法設定檔事件。`host` 可辨認事件來自 LoL 或 Windows 輸入程序。`microsoft_cangjie` 是倉頡設定檔 GUID，`microsoft_cht` 是與速成共用的微軟繁中服務 CLSID。`identity` 將兩者分開。測試機的微軟繁中服務登錄為程序外 COM 伺服器 `ChtIME.exe`。工具會依實測電腦的登錄資料觀測該程序。相關事件可能由 Windows 輸入程序發出，需按時間和同場操作核對。 [Microsoft 的設定檔及服務 GUID](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdperp/f09de18b-902c-413c-bbd7-4560a4493d2a)
+
 ### 2026 年 11 月 28 日的實機結果
 
 追蹤從台灣時間 20:06:46 至 20:08:16，早於對戰程序 PID 6084 啟動。兩個 ETW 工作階段皆正常停止，沒有回報事件或緩衝遺失，亦未達檔案容量上限。Windows 組建為 `26300.9974`，與 11 月 19 日的 stage49 和 stage52 對照相同。Vanguard 檔案版本為 `1.19.3-24+20261125.145021`。
