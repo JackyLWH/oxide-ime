@@ -99,7 +99,19 @@ stage52 曾在手動重啟時留下舊服務。新程序建立命名管道收到
 
 同場模式另外記錄 Windows TSF 焦點事件及已知輸入法設定檔事件。`host` 可辨認事件來自 LoL 或 Windows 輸入程序。`microsoft_cangjie` 是倉頡設定檔 GUID，`microsoft_cht` 是與速成共用的微軟繁中服務 CLSID。`identity` 將兩者分開。測試機的微軟繁中服務登錄為程序外 COM 伺服器 `ChtIME.exe`。工具會依實測電腦的登錄資料觀測該程序。相關事件可能由 Windows 輸入程序發出，需按時間和同場操作核對。 [Microsoft 的設定檔及服務 GUID](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdperp/f09de18b-902c-413c-bbd7-4560a4493d2a)
 
-### 2026 年 11 月 28 日的實機結果
+#### 2026 年 11 月 28 日 21:12 同場追蹤
+
+同一場 LoL（PID 8084、TSF 執行緒 7044），兩組 ETW 均無回報遺失。時間為台灣時間。
+
+| 時間 | 可核對的事件 |
+| --- | --- |
+| 21:12:08–19 | Microsoft 繁中服務完成 `ActivateTIP` 流程，原生倉頡試打成功。 |
+| 21:12:23–38 | 標記切到 Oxide。微軟繁中服務在 21:12:26 停用，LoL 繼續收到 TSF 焦點事件，未錄得 Oxide 啟用、DLL 映射或存取違規。試打標記為失敗。 |
+| 21:12:41–49 | 同一遊戲執行緒再次啟用微軟繁中服務，之後試打成功。JSONL 沒有第三段標記，所以最後的成功仍標在第二段。 |
+
+測試者確認最後曾手動切回微軟倉頡，但忘記按第三段標記。原生服務重新啟用和最後一次試打成功的時序與這項操作吻合。整段無相符的 Windows 封鎖事件，也沒有足以確認 Oxide 載入請求是否發出或遭拒的設定檔或載入事件。 [Microsoft TSF 執行緒管理](https://learn.microsoft.com/en-us/windows/win32/tsf/thread-manager)
+
+### 2026 年 11 月 28 日 20:06 的實機結果
 
 追蹤從台灣時間 20:06:46 至 20:08:16，早於對戰程序 PID 6084 啟動。兩個 ETW 工作階段皆正常停止，沒有回報事件或緩衝遺失，亦未達檔案容量上限。Windows 組建為 `26300.9974`，與 11 月 19 日的 stage49 和 stage52 對照相同。Vanguard 檔案版本為 `1.19.3-24+20261125.145021`。
 
