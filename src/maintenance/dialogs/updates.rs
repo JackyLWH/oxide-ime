@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, Sender, TryRecvError};
 use std::thread;
 use std::{ffi::OsStr, io, ptr};
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows_sys::Win32::UI::{Controls::*, WindowsAndMessaging::*};
 
 use super::{native, settings, windows};
@@ -94,43 +94,12 @@ pub(super) fn dictionaries(root: &Path, setting: &Path, installed: bool) -> Resu
             ));
         })
     })?;
-    report(&result.unwrap_or_else(Report::not_run), setting, installed)
-}
-
-fn report(report: &Report, setting: &Path, installed: bool) -> Result<(), String> {
-    let mut body = String::new();
-    for group in &report.0 {
-        let result = match &group.status {
-            GroupStatus::Changed(files) => format!(
-                "已取消此組更新，檔案已更改或刪除（{}）。可在<a href=\"settings\">定期更新設定</a>中停用此組更新。",
-                native::escape(&files.join("、"))
-            ),
-            status => native::escape(&status.popup_text()),
-        };
-        body.push_str(&format!("{}　{result}\n\n", group.label));
-    }
-    native::Task {
-        heading: if report.failed() {
-            "詞庫更新結果"
-        } else {
-            "詞庫更新完成"
-        },
-        body: body.trim_end(),
-        footer: "<a href=\"settings\">定期更新設定…</a>",
-        buttons: TDCBF_CLOSE_BUTTON,
-        flags: TDF_ENABLE_HYPERLINKS | TDF_ALLOW_DIALOG_CANCELLATION,
-        width: 322,
-        ..Default::default()
-    }
-    .show(|window, event, _, _| {
-        if event == TDN_HYPERLINK_CLICKED {
-            if let Err(error) = settings::updates_for(window, setting, installed) {
-                windows::show_message(window, &error, 0x10);
-            }
-        }
-        0
-    })
-    .map(|_| ())
+    show_report(
+        &result.unwrap_or_else(Report::not_run),
+        setting,
+        installed,
+        false,
+    )
 }
 
 pub(super) fn notify_scheduled(
@@ -138,15 +107,25 @@ pub(super) fn notify_scheduled(
     setting: &Path,
     installed: bool,
 ) -> Result<(), String> {
+    show_report(report, setting, installed, true)
+}
+
+fn show_report(
+    report: &Report,
+    setting: &Path,
+    installed: bool,
+    scheduled: bool,
+) -> Result<(), String> {
     const DIALOG: u16 = 105;
-    const BODY: i32 = 150;
     const SETTINGS: i32 = 151;
+    const COLUMNS: [(i32, i32); 2] = [(150, 153), (152, 154)];
     const USER: i32 = (2 * std::mem::size_of::<isize>()) as i32;
 
     struct Notice<'a> {
-        text: String,
+        report: &'a Report,
         setting: &'a Path,
         installed: bool,
+        scheduled: bool,
     }
 
     unsafe extern "system" fn event(
@@ -159,7 +138,39 @@ pub(super) fn notify_scheduled(
             SetWindowLongPtrW(window, USER, lparam as _);
             let state = &*(lparam as *const Notice<'_>);
             native::set_icon(window);
-            SetDlgItemTextW(window, BODY, wide(&state.text).as_ptr());
+            let title = if state.scheduled {
+                "Oxide IME 定期更新結果"
+            } else if state.report.failed() {
+                "Oxide IME 詞庫更新結果"
+            } else {
+                "Oxide IME 詞庫更新完成"
+            };
+            SetWindowTextW(window, wide(title).as_ptr());
+            for ((link, overflow), groups) in COLUMNS.into_iter().zip(state.report.0.chunks(3)) {
+                let mut markup = Vec::new();
+                let mut plain = Vec::new();
+                for group in groups {
+                    let status = group.status.popup_text();
+                    let result = if matches!(&group.status, GroupStatus::Changed(_)) {
+                        native::escape(&status)
+                            .replace("定期更新設定中停用", "<a>定期更新設定</a>中停用")
+                    } else {
+                        native::escape(&status)
+                    };
+                    markup.push(format!("{}\n{result}", group.label));
+                    plain.push(format!("{}\r\n{status}", group.label));
+                }
+                SetDlgItemTextW(window, link, wide(&markup.join("\n\n")).as_ptr());
+                let control = GetDlgItem(window, link);
+                let mut bounds = RECT::default();
+                GetClientRect(control, &mut bounds);
+                let height = SendMessageW(control, LM_GETIDEALHEIGHT, bounds.right as usize, 0);
+                if height > bounds.bottom as isize {
+                    ShowWindow(control, SW_HIDE);
+                    SetDlgItemTextW(window, overflow, wide(&plain.join("\r\n\r\n")).as_ptr());
+                    ShowWindow(GetDlgItem(window, overflow), SW_SHOWNA);
+                }
+            }
             SetDlgItemTextW(window, SETTINGS, wide("<a>定期更新設定…</a>").as_ptr());
             return 0;
         }
@@ -168,7 +179,7 @@ pub(super) fn notify_scheduled(
             WM_COMMAND if (wparam & 0xffff) as i32 == IDCANCEL => DestroyWindow(window) as isize,
             WM_NOTIFY if lparam != 0 => {
                 let notice = &*(lparam as *const NMHDR);
-                if notice.idFrom == SETTINGS as usize && matches!(notice.code, NM_CLICK | NM_RETURN)
+                if matches!(notice.idFrom, 150..=152) && matches!(notice.code, NM_CLICK | NM_RETURN)
                 {
                     let state = &*(GetWindowLongPtrW(window, USER) as *const Notice<'_>);
                     if let Err(error) =
@@ -185,9 +196,10 @@ pub(super) fn notify_scheduled(
     }
 
     let state = Notice {
-        text: report.popup_summary().replace('\n', "\r\n"),
+        report,
         setting,
         installed,
+        scheduled,
     };
     let controls = INITCOMMONCONTROLSEX {
         dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
@@ -211,7 +223,14 @@ pub(super) fn notify_scheduled(
             ));
         }
         // 先建立隱藏的非模態視窗，再以 Windows 明確不啟用的方式顯示。
-        ShowWindow(window, SW_SHOWNOACTIVATE);
+        ShowWindow(
+            window,
+            if scheduled {
+                SW_SHOWNOACTIVATE
+            } else {
+                SW_SHOWNORMAL
+            },
+        );
         native::message_loop(window, |_| false)
     }
 }

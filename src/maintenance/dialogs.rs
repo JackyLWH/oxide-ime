@@ -40,6 +40,7 @@ fn about(root: &Path, directory: &Path) -> Result<(), String> {
         body: &body,
         buttons: TDCBF_CLOSE_BUTTON,
         flags: TDF_ENABLE_HYPERLINKS | TDF_ALLOW_DIALOG_CANCELLATION,
+        width: 360,
         ..Default::default()
     }
     .show(|window, event, _, _| {

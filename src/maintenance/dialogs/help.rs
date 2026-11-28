@@ -16,6 +16,7 @@ use windows_sys::Win32::Graphics::{
 };
 use windows_sys::Win32::UI::{
     Controls::*,
+    HiDpi::GetDpiForWindow,
     Input::KeyboardAndMouse::{EnableWindow, VK_LEFT, VK_RIGHT},
     Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
     WindowsAndMessaging::*,
@@ -33,6 +34,38 @@ const PAGE: i32 = 144;
 const ZOOM: i32 = 145;
 const SUBCLASS: usize = 1;
 const USER: i32 = (2 * std::mem::size_of::<isize>()) as i32; // DWLP_USER
+
+fn initial_size(dpi: u32, (work_width, work_height): (i32, i32)) -> (i32, i32) {
+    let dpi = if dpi == 0 { 96 } else { dpi as i32 };
+    let fit = |size: i32, work: i32| ((size * dpi + 95) / 96).min((work - 32).max(1));
+    (fit(1200, work_width), fit(852, work_height))
+}
+
+unsafe fn size_initial_window(dialog: HWND) {
+    let mut monitor = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if GetMonitorInfoW(
+        MonitorFromWindow(dialog, MONITOR_DEFAULTTONEAREST),
+        &mut monitor,
+    ) == 0
+    {
+        return;
+    }
+    let work = monitor.rcWork;
+    let available = (work.right - work.left, work.bottom - work.top);
+    let (width, height) = initial_size(GetDpiForWindow(dialog), available);
+    SetWindowPos(
+        dialog,
+        ptr::null_mut(),
+        work.left + (available.0 - width) / 2,
+        work.top + (available.1 - height) / 2,
+        width,
+        height,
+        SWP_NOACTIVATE | SWP_NOZORDER,
+    );
+}
 
 const PAGES: [(&str, &str); 4] = [
     ("通用操作", "通用操作.png"),
@@ -443,6 +476,7 @@ pub(super) fn show(assets: &Path) -> Result<(), String> {
             DestroyWindow(dialog);
             return Err(error);
         }
+        size_initial_window(dialog);
         ShowWindow(dialog, SW_SHOWNORMAL);
         native::message_loop(dialog, |message| {
             if message.message == WM_KEYDOWN
@@ -465,7 +499,14 @@ pub(super) fn show(assets: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::fit;
+    use super::{fit, initial_size};
+
+    #[test]
+    fn guide_uses_the_requested_default_and_fits_the_work_area() {
+        assert_eq!(initial_size(96, (2560, 1392)), (1200, 852));
+        assert_eq!(initial_size(144, (2560, 1368)), (1800, 1278));
+        assert_eq!(initial_size(192, (1920, 1032)), (1888, 1000));
+    }
 
     #[test]
     fn guide_fits_without_cropping_or_stretching() {

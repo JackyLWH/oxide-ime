@@ -471,6 +471,7 @@ impl Report {
         self.0.iter().any(|group| group.status.failed())
     }
 
+    #[cfg(test)]
     pub(crate) fn popup_summary(&self) -> String {
         self.render(GroupStatus::popup_text)
     }
