@@ -3,6 +3,14 @@ use crate::win32::{GetAncestor, GetCurrentThreadId, GetFocus};
 
 use std::ffi::CStr;
 use std::time::Instant;
+use windows_sys::Win32::UI::{
+    Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+    WindowsAndMessaging::{
+        DispatchMessageW, PeekMessageW, PostQuitMessage, MSG, PM_NOREMOVE, PM_REMOVE,
+        WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP,
+        WM_KILLFOCUS, WM_NCDESTROY, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    },
+};
 
 use super::ffi::Raw;
 use crate::diagnostics::{self, Level};
@@ -48,6 +56,88 @@ unsafe fn query(window: Raw, message: u32) -> isize {
     SendMessageW(window, message, 0, 0)
 }
 
+unsafe fn focused_editor() -> Option<Raw> {
+    let window = GetFocus();
+    (!window.is_null()
+        && GetWindowThreadProcessId(window, std::ptr::null_mut()) == GetCurrentThreadId()
+        && has_class(window, "Scintilla")
+        && has_class(GetAncestor(window, GA_ROOT), "Notepad++"))
+    .then_some(window)
+}
+
+pub(super) struct ConfirmationOrder {
+    window: Raw,
+    owner: usize,
+}
+
+impl ConfirmationOrder {
+    pub(super) unsafe fn before_key(owner: usize, key: usize) -> Option<Self> {
+        let window = focused_editor()?;
+        (SetWindowSubclass(window, Some(order_confirmation), owner, key) != 0)
+            .then_some(Self { window, owner })
+    }
+}
+
+impl Drop for ConfirmationOrder {
+    fn drop(&mut self) {
+        unsafe { RemoveWindowSubclass(self.window, Some(order_confirmation), self.owner) };
+    }
+}
+
+unsafe extern "system" fn order_confirmation(
+    window: Raw,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+    owner: usize,
+    key: usize,
+) -> isize {
+    let key_down = matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN);
+    if key_down
+        || matches!(
+            message,
+            WM_KEYUP | WM_SYSKEYUP | WM_KILLFOCUS | WM_NCDESTROY
+        )
+    {
+        RemoveWindowSubclass(window, Some(order_confirmation), owner);
+    }
+    if key_down && wparam == key && GetFocus() == window {
+        deliver_confirmed_result(window);
+    }
+    DefSubclassProc(window, message, wparam, lparam)
+}
+
+unsafe fn deliver_confirmed_result(window: Raw) {
+    const GCS_RESULTSTR: isize = 0x0800;
+    const GCS_COMPSTR: isize = 0x0008;
+    let mut message = MSG::default();
+    for expected in [WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION] {
+        if GetFocus() != window
+            || PeekMessageW(
+                &mut message,
+                window,
+                WM_IME_STARTCOMPOSITION,
+                WM_IME_COMPOSITION,
+                PM_NOREMOVE,
+            ) == 0
+            || message.hwnd != window
+            || message.message != expected
+            || (expected == WM_IME_COMPOSITION
+                && message.lParam & (GCS_RESULTSTR | GCS_COMPSTR) != GCS_RESULTSTR)
+            || PeekMessageW(&mut message, window, expected, expected, PM_REMOVE) == 0
+        {
+            break;
+        }
+        if message.message == WM_QUIT {
+            PostQuitMessage(message.wParam as i32);
+            break;
+        }
+        // IMM 在按鍵預判返回後才入列。讓同一編輯區先收到 Windows 原有的
+        // 上屏及結束訊息，再由原本的視窗程序處理這次按鍵。
+        DispatchMessageW(&message);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Selection {
     window: Raw,
@@ -59,14 +149,7 @@ pub(super) struct Selection {
 
 impl Selection {
     pub(super) unsafe fn focused() -> Option<Self> {
-        let window = GetFocus();
-        if window.is_null()
-            || GetWindowThreadProcessId(window, std::ptr::null_mut()) != GetCurrentThreadId()
-            || !has_class(window, "Scintilla")
-            || !has_class(GetAncestor(window, GA_ROOT), "Notepad++")
-        {
-            return None;
-        }
+        let window = focused_editor()?;
         // 視窗式 IME 的預編輯在文件外部。也確認批量取代符合原本的單一選取範圍。
         if query(window, SCI_GETIMEINTERACTION) != SC_IME_WINDOWED
             || query(window, SCI_GETCODEPAGE) != SC_CP_UTF8

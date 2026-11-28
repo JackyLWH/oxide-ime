@@ -162,7 +162,7 @@ def fixture(dll):
         return eaten.value
 
     def press(value, handled=1, target=context):
-        assert key(4, value, target) == 1, f"按鍵 {value:#x} 未依預期先送到 TSF"
+        assert key(4, value, target) == handled, f"按鍵 {value:#x} 的預判結果錯誤"
         assert key(6, value, target) == handled, f"按鍵 {value:#x} 的實際接管結果錯誤"
         if key(5, value, target):
             key(7, value, target)
@@ -218,6 +218,34 @@ def fixture(dll):
                 prefix = preview()
                 press(value, handled=0)
                 assert store.content() == prefix + "有"
+            for value in (0x0D, 0x1B, 0x20):
+                prefix = preview()
+                store.defer_write_once = True
+                store.refuse_sync_until_grant = True
+                try:
+                    press(value, handled=0)
+                    assert store.deferred_lock, "宿主應暫緩寫鎖"
+                    store.grant_deferred_write()
+                    assert store.content() == prefix + "有", "延後完成只能確認預覽一次"
+                finally:
+                    store.refuse_sync_until_grant = False
+            prefix = preview()
+            store.defer_write_once = True
+            store.refuse_sync_until_grant = True
+            try:
+                press(0x08, handled=0)
+                end = store.end
+                del store.text[end - 1:end]
+                store.start = store.end = end - 1
+                removed = t.Change(end - 1, end, end - 1)
+                t.checked("Host removes preview on native Backspace",
+                          t.call(store.sink, 3, [t.DWORD, c.POINTER(t.Change)], 0, c.byref(removed)))
+                t.checked("Host updates selection", t.call(store.sink, 4, []))
+                store.grant_deferred_write()
+                assert store.content() == prefix, "較晚取得寫鎖後不得重寫宿主已刪除的預覽"
+                assert (store.start, store.end) == (end - 1, end - 1)
+            finally:
+                store.refuse_sync_until_grant = False
             prefix = preview()
             press(ord("F"))
             press(ord("1"))

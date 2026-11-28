@@ -495,6 +495,7 @@ unsafe fn matches_selection(
     prepared: &MultilineSelection,
     context: Raw,
     cookie: u32,
+    selected: bool,
 ) -> Result<bool, HResult> {
     if prepared.context.as_raw() != context {
         return Ok(false);
@@ -505,15 +506,34 @@ unsafe fn matches_selection(
     let vtbl = ffi::vtable::<RangeVtbl>(current);
     let mut start = 0;
     let mut end = 0;
-    if (vtbl.compare_start)(current, cookie, original_range, 0, &mut start) < 0
+    let start_anchor = if selected { 0 } else { 1 }; // TF_ANCHOR_START / TF_ANCHOR_END
+    if (vtbl.compare_start)(current, cookie, original_range, start_anchor, &mut start) < 0
         || (vtbl.compare_end)(current, cookie, original_range, 1, &mut end) < 0
         || start != 0
         || end != 0
     {
         return Ok(false);
     }
-    let current_text = read_range(current, cookie, prepared.original.len())?;
+    let current_text = read_range(original_range, cookie, prepared.original.len())?;
     Ok(current_text.as_slice() == prepared.original.as_ref())
+}
+
+unsafe fn select_replacement(
+    prepared: &MultilineSelection,
+    context: Raw,
+    cookie: u32,
+    is_current: &impl Fn() -> bool,
+) -> Result<(), HResult> {
+    if !matches_selection(prepared, context, cookie, false)? || !is_current() {
+        return Err(ffi::E_FAIL);
+    }
+    if !prepared.original.is_empty() {
+        let hr = set_selection(context, cookie, prepared.range.as_raw(), 2); // TF_AE_END
+        if hr < 0 {
+            return Err(hr);
+        }
+    }
+    Ok(())
 }
 
 unsafe fn start(
@@ -772,12 +792,14 @@ unsafe fn prepare_multiline(
         }
     }
     let range = composition_range(object)?;
-    let active_end = if original.is_empty() { 0 } else { 2 }; // TF_AE_END
+    let caret = caret_at_end(range.as_raw(), cookie).ok_or(ffi::E_FAIL)?;
     if !is_current() || (*state).object() != object {
         return Err(ffi::E_FAIL);
     }
     // 尚未設定插入範圍時保留組字，讓同一候選可重新準備。
-    let hr = set_selection(context, cookie, range.as_raw(), active_end);
+    // 結束組字時，讓宿主與 TSF 都停在原文末端。下一個寫鎖才選取保存的範圍，
+    // 讓 Chromium 以原插入點至取代範圍開端的距離處理刪除。
+    let hr = set_caret(context, cookie, caret.as_raw());
     if hr < 0 {
         return Err(hr);
     }
@@ -839,9 +861,7 @@ pub(crate) unsafe fn apply(
             }
             let prepared = if matches!(edit, Edit::InsertMultiline(_)) {
                 let prepared = (*state).multiline.clone().ok_or(ffi::E_UNEXPECTED)?;
-                if !matches_selection(&prepared, context, cookie)? {
-                    return Err(ffi::E_FAIL);
-                }
+                select_replacement(&prepared, context, cookie, &is_current)?;
                 Some(prepared)
             } else {
                 None
@@ -865,8 +885,16 @@ pub(crate) unsafe fn apply(
                 Ok(inserted) => inserted,
                 Err(hr) => {
                     if let Some(prepared) = prepared {
-                        if !matches!(matches_selection(&prepared, context, cookie), Ok(true)) {
+                        if !matches!(
+                            matches_selection(&prepared, context, cookie, true),
+                            Ok(true)
+                        ) {
                             return Err(WRITE_UNCERTAIN);
+                        }
+                        if is_current() {
+                            if let Some(caret) = caret_at_end(prepared.range.as_raw(), cookie) {
+                                set_caret(context, cookie, caret.as_raw());
+                            }
                         }
                     }
                     return Err(hr);
@@ -891,9 +919,7 @@ pub(crate) unsafe fn apply(
             let fresh = !(*state).is_active();
             if fresh {
                 if let Some(prepared) = (*state).multiline.clone() {
-                    if !matches_selection(&prepared, context, cookie)? {
-                        return Err(ffi::E_FAIL);
-                    }
+                    select_replacement(&prepared, context, cookie, &is_current)?;
                 }
                 start(state, context, cookie, sink, &is_current)?;
             }
