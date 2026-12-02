@@ -2,9 +2,18 @@
 use std::ptr;
 use std::{ffi::OsStr, io};
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT, SIZE, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{CreateFontIndirectW, DeleteObject, CLEARTYPE_QUALITY};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::{Controls::*, Shell::ShellExecuteW, WindowsAndMessaging::*};
+use windows_sys::Win32::UI::{
+    Controls::*,
+    HiDpi::{
+        AdjustWindowRectExForDpi, GetDpiForSystem, GetSystemMetricsForDpi,
+        SystemParametersInfoForDpi,
+    },
+    Shell::ShellExecuteW,
+    WindowsAndMessaging::*,
+};
 
 use crate::win32::{wide, wide_os};
 
@@ -76,6 +85,97 @@ impl Task<'_> {
         } else {
             Ok(button)
         }
+    }
+}
+
+/// 依無擁有者的原生對話框所在的主螢幕量度含連結的正文。
+pub(super) fn linked_content_width(body: &str) -> Option<u32> {
+    let body = wide(body);
+    unsafe {
+        let dpi = GetDpiForSystem();
+        let units = (GetDialogBaseUnits() & 0xffff) as u32;
+        let mut work = RECT::default();
+        let mut frame = RECT::default();
+        if dpi == 0
+            || units == 0
+            || SystemParametersInfoW(SPI_GETWORKAREA, 0, ptr::from_mut(&mut work).cast(), 0) == 0
+            || AdjustWindowRectExForDpi(
+                &mut frame,
+                WS_CAPTION | WS_SYSMENU,
+                0,
+                WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE,
+                dpi,
+            ) == 0
+        {
+            return None;
+        }
+        let max_client_width =
+            u32::try_from(work.right - work.left - (frame.right - frame.left)).ok()?;
+        let max_units = max_client_width * 4 / units;
+        if max_units == 0 {
+            return None;
+        }
+
+        let mut metrics = NONCLIENTMETRICSW {
+            cbSize: std::mem::size_of::<NONCLIENTMETRICSW>() as u32,
+            ..Default::default()
+        };
+        let controls = INITCOMMONCONTROLSEX {
+            dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_LINK_CLASS,
+        };
+        if SystemParametersInfoForDpi(
+            SPI_GETNONCLIENTMETRICS,
+            metrics.cbSize,
+            ptr::from_mut(&mut metrics).cast(),
+            0,
+            dpi,
+        ) == 0
+            || InitCommonControlsEx(&controls) == 0
+        {
+            return None;
+        }
+        let link = CreateWindowExW(
+            0,
+            windows_sys::w!("SysLink"),
+            body.as_ptr(),
+            WS_POPUP | LWS_TRANSPARENT,
+            0,
+            0,
+            0,
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            module(),
+            ptr::null(),
+        );
+        if link.is_null() {
+            return None;
+        }
+        metrics.lfMessageFont.lfQuality = CLEARTYPE_QUALITY;
+        let font = CreateFontIndirectW(&metrics.lfMessageFont);
+        let mut size = SIZE::default();
+        if !font.is_null() {
+            SendMessageW(link, WM_SETFONT, font as usize, 0);
+            SendMessageW(
+                link,
+                LM_GETIDEALSIZE,
+                usize::from(u16::MAX),
+                ptr::from_mut(&mut size) as isize,
+            );
+        }
+        DestroyWindow(link);
+        if !font.is_null() {
+            DeleteObject(font);
+        }
+        if size.cx <= 0 {
+            return None;
+        }
+
+        // 原生版面在圖示前、圖示與正文間、正文後各留十個邏輯像素。
+        let padding = 3 * (10 * dpi).div_ceil(96) + GetSystemMetricsForDpi(SM_CXICON, dpi) as u32;
+        let ideal_width = size.cx as u32 + padding;
+        Some((ideal_width * 4).div_ceil(units).min(max_units))
     }
 }
 

@@ -11,7 +11,8 @@ use std::io;
 use std::path::Path;
 
 use windows_sys::Win32::UI::Controls::{
-    TDCBF_CLOSE_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION, TDF_ENABLE_HYPERLINKS, TDN_HYPERLINK_CLICKED,
+    TDCBF_CLOSE_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION, TDF_ENABLE_HYPERLINKS, TDF_SIZE_TO_CONTENT,
+    TDN_HYPERLINK_CLICKED,
 };
 
 use super::{data, events, require_normal_user, spawn_self, windows, RELEASE};
@@ -39,8 +40,8 @@ fn about(root: &Path, directory: &Path) -> Result<(), String> {
         heading: &format!("Oxide IME {RELEASE}"),
         body: &body,
         buttons: TDCBF_CLOSE_BUTTON,
-        flags: TDF_ENABLE_HYPERLINKS | TDF_ALLOW_DIALOG_CANCELLATION,
-        width: 360,
+        flags: TDF_ENABLE_HYPERLINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT,
+        width: native::linked_content_width(&body).unwrap_or_default(),
         ..Default::default()
     }
     .show(|window, event, _, _| {
