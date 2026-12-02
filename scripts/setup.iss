@@ -66,7 +66,8 @@ FinishedLabel=已完成安裝，並將 Oxide IME 加入目前使用者的 Window
 
 [Code]
 const
-  ClassKey = 'SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\InprocServer32';
+  ClassRoot = 'SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}';
+  ClassKey = ClassRoot + '\InprocServer32';
   RunKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Run';
   RuntimeGateName = 'Global\OxideIme.Installing';
   TermesUrl = 'https://mirrors.mit.edu/CTAN/fonts/tex-gyre/opentype/texgyretermes-regular.otf';
@@ -74,7 +75,7 @@ const
   KaiUrl = 'https://data.cns11643.gov.tw/opendata/Fonts_Kai.zip';
   KaiHash = 'c602f1518f496252184ffd38f3cc8dc0a2d50fef4815e9340edda71dd501920f';
   DeferredInitializationText = '已登錄 Oxide IME。請以平常使用輸入法的帳戶登出後再登入。系統會按該帳戶原有設定或首次使用的預設值初始化資料。';
-  ProfileEnableErrorText = 'Windows 未能將 Oxide IME 加入目前使用者的鍵盤清單。可到 Windows 繁體中文語言選項新增 Oxide IME。';
+  ProfileEnableErrorText = '未能完成 Windows 輸入法語言設定。可到 Windows 繁體中文語言選項確認 Oxide IME。';
 
 type
   TBinaryFile = record
@@ -83,7 +84,7 @@ type
   end;
 
 var
-  UpdatesPage, FontsPage, DataPage: TInputOptionWizardPage;
+  UpdatesPage, FontsPage, DataPage, LanguagePage: TInputOptionWizardPage;
   LocationPage: TInputDirWizardPage;
   DownloadPage: TOutputProgressWizardPage;
   Keys: TArrayOfString;
@@ -137,7 +138,7 @@ end;
 procedure InitializeWizard;
 var
   I: Integer;
-  OldPath: String;
+  OldPath, Language: String;
 begin
   Binaries[0].Name := '{#DLL}';
   Binaries[0].PackageHash := '{#DLLHash}';
@@ -161,6 +162,23 @@ begin
     '選擇一個現有資料夾，或使用「瀏覽」建立資料夾。',
     False, '');
   LocationPage.Add('');
+  LanguagePage := CreateInputOptionPage(LocationPage.ID, 'Windows 輸入法語言',
+    '選擇 Oxide IME 在 Windows 鍵盤清單中所屬的語言。',
+    '請選擇與 Windows 首選語言相符的項目。',
+    True, False);
+  LanguagePage.Add('中文（繁體，香港）');
+  LanguagePage.Add('中文（繁體，台灣）');
+  Language := 'hk';
+  if Upgrade then
+    if not RegQueryStringValue(HKLM64, ClassRoot, 'InputLanguage', Language) then
+      Language := 'tw';
+  if Language = 'hk' then LanguagePage.SelectedValueIndex := 0
+  else LanguagePage.SelectedValueIndex := 1;
+  Language := Lowercase(ExpandConstant('{param:INPUTLANGUAGE|}'));
+  if Language = 'hk' then LanguagePage.SelectedValueIndex := 0
+  else if Language = 'tw' then LanguagePage.SelectedValueIndex := 1
+  else if Language <> '' then RaiseException('Windows 輸入法語言必須為 hk 或 tw。');
+
   SetArrayLength(Keys, 6);
   Keys[0] := 'cangjie';
   Keys[1] := 'stroke';
@@ -168,7 +186,7 @@ begin
   Keys[3] := 'opencc';
   Keys[4] := 's2t';
   Keys[5] := 'ranking';
-  UpdatesPage := CreateInputOptionPage(LocationPage.ID, '公用資料更新',
+  UpdatesPage := CreateInputOptionPage(LanguagePage.ID, '公用資料更新',
     '選擇要自動更新的資料',
     '取消勾選的項目會保留現有版本。自訂詞庫由使用者自行管理。',
     False, False);
@@ -291,6 +309,12 @@ begin
       Result := Result + Keys[I];
     end;
   if Result = '' then Result := '-';
+end;
+
+function SelectedLanguage: String;
+begin
+  if LanguagePage.SelectedValueIndex = 1 then Result := 'tw'
+  else Result := 'hk';
 end;
 
 function QuotedDirectory(const Directory: String): String;
@@ -594,6 +618,7 @@ begin
         if CompareText(BinaryHash(Path), Binaries[I].PackageHash) <> 0 then
           RaiseException('安裝檔案不完整，未提交新版本的登錄。' + Path);
       end;
+      Log('Oxide IME Windows input language: ' + SelectedLanguage);
       ManageInstall(Exe, '--register "' + ExpandConstant('{tmp}\oxide-seed') + '" {#TemplatesHash}');
     except
       InstallError := GetExceptionMessage;
@@ -622,9 +647,13 @@ begin
     EndRuntimeOperation;
     try
       ProfileEnableFailed :=
-        not ExecAsOriginalUser(Exe, '--enable-profile', ExpandConstant('{app}'), SW_HIDE,
+        not ExecAsOriginalUser(Exe, '--enable-profile ' + SelectedLanguage, ExpandConstant('{app}'), SW_HIDE,
           ewWaitUntilTerminated, Code) or (Code <> 0);
-      if ProfileEnableFailed then Log(Format('%s（%d）', [ProfileEnableErrorText, Code]));
+      if ProfileEnableFailed then Log(Format('%s（%d）', [ProfileEnableErrorText, Code]))
+      else if not RegWriteStringValue(HKLM64, ClassRoot, 'InputLanguage', SelectedLanguage) then begin
+        ProfileEnableFailed := True;
+        Log('無法儲存已啟用的 Windows 輸入法語言。');
+      end;
     except
       ProfileEnableFailed := True;
       Log(GetExceptionMessage);

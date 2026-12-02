@@ -1,27 +1,25 @@
 //! 透過 Windows COM、TSF 與登錄 API 註冊；失敗時回復新建的項目。
 use crate::win32::{
-    registry::{self, Key, HKLM},
-    wide,
+    registry::{self, Key, HKCU, HKLM},
+    wide, wide_os,
 };
-use std::ptr;
+use std::{ffi::OsStr, mem::MaybeUninit, ptr};
 use windows_sys::Win32::{
     Foundation::{FreeLibrary, GetLastError},
     System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32},
 };
 
 use super::ffi::{self, CategoryMgrVtbl, ComPtr, HResult, ProfileMgrVtbl, Raw, ThreadManagerVtbl};
-use super::{CLSID, LANGUAGE, PROFILE};
+use super::{CLSID, PROFILE};
 use crate::project_files;
 
 const CLASS_KEY: &str = r"SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}";
 pub(crate) const SERVER_KEY: &str =
     r"SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\InprocServer32";
-pub(crate) const PROFILE_KEY: &str = concat!(
-    r"SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}",
-    r"\LanguageProfile\0x00000404\{21A75529-20A1-4CF2-B7D8-1BB94267E1C9}"
-);
-const INPUT_PROFILE: &str =
-    "0x0404:{4BD0700E-5DD1-4310-A9D2-F3D579D54730}{21A75529-20A1-4CF2-B7D8-1BB94267E1C9}";
+const LANGUAGE_VALUE: &str = "InputLanguage";
+const CLSID_TEXT: &str = "{4BD0700E-5DD1-4310-A9D2-F3D579D54730}";
+const PROFILE_TEXT: &str = "{21A75529-20A1-4CF2-B7D8-1BB94267E1C9}";
+const INPUT_PROCESSOR: u32 = 1;
 const DESCRIPTION: &str = crate::PRODUCT_NAME;
 const KEY_WRITE_VIEW: u32 = 0x20006
     | if cfg!(target_arch = "x86") {
@@ -29,6 +27,49 @@ const KEY_WRITE_VIEW: u32 = 0x20006
     } else {
         0x100
     };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u16)]
+pub(crate) enum InputLanguage {
+    HongKong = 0x0c04,
+    Taiwan = 0x0404,
+}
+
+impl InputLanguage {
+    pub(crate) const ALL: [Self; 2] = [Self::HongKong, Self::Taiwan];
+
+    pub(crate) fn parse(value: &OsStr) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|language| value == language.code())
+    }
+
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::HongKong => "hk",
+            Self::Taiwan => "tw",
+        }
+    }
+
+    pub(crate) fn profile_key(self) -> String {
+        let langid = self as u16;
+        format!(
+            r"SOFTWARE\Microsoft\CTF\TIP\{CLSID_TEXT}\LanguageProfile\0x{langid:08x}\{PROFILE_TEXT}"
+        )
+    }
+
+    fn input_tip(self) -> String {
+        let langid = self as u16;
+        format!("0x{langid:04x}:{CLSID_TEXT}{PROFILE_TEXT}")
+    }
+
+    fn other(self) -> Self {
+        match self {
+            Self::HongKong => Self::Taiwan,
+            Self::Taiwan => Self::HongKong,
+        }
+    }
+}
 
 fn win32_error(code: i32) -> HResult {
     if code <= 0 {
@@ -72,33 +113,69 @@ unsafe fn profiles() -> Result<ComPtr, HResult> {
     )
 }
 
-pub(crate) fn profile_is_active() -> bool {
+pub(crate) fn active_language() -> Option<InputLanguage> {
     unsafe {
-        let Ok(_apartment) = ComApartment::enter() else {
-            return false;
-        };
-        let Ok(manager) = profiles() else {
-            return false;
-        };
+        let _apartment = ComApartment::enter().ok()?;
+        let manager = profiles().ok()?;
         let manager = manager.as_raw();
-        let mut active = std::mem::MaybeUninit::<ffi::InputProcessorProfile>::uninit();
+        let mut active = MaybeUninit::<ffi::InputProcessorProfile>::uninit();
         let hr = (ffi::vtable::<ProfileMgrVtbl>(manager).get_active_profile)(
             manager,
             &ffi::GUID_TFCAT_TIP_KEYBOARD,
             active.as_mut_ptr(),
         );
         if hr != ffi::S_OK {
-            return false;
+            return None;
         }
         let active = active.assume_init();
-        active.clsid == CLSID && active.profile == PROFILE
+        if active.clsid != CLSID || active.profile != PROFILE {
+            return None;
+        }
+        InputLanguage::ALL
+            .into_iter()
+            .find(|&language| language as u16 == active.langid)
     }
 }
 
-pub(crate) fn enable_profile_for_user() -> Result<(), HResult> {
+pub(crate) fn profile_is_active() -> bool {
+    active_language().is_some()
+}
+
+pub(crate) fn installed_language() -> Result<InputLanguage, HResult> {
+    let key = unsafe { Key::open(HKLM, CLASS_KEY, 0x0101) }.map_err(win32_error)?;
+    match key.string(Some(LANGUAGE_VALUE)).map_err(win32_error)? {
+        Some(value) => InputLanguage::parse(&value).ok_or(ffi::E_INVALIDARG),
+        None => Ok(InputLanguage::Taiwan),
+    }
+}
+
+unsafe fn machine_registered(language: InputLanguage) -> Result<bool, HResult> {
+    match Key::open(HKLM, &language.profile_key(), 0x0101) {
+        Ok(_) => Ok(true),
+        Err(2 | 3) => Ok(false),
+        Err(code) => Err(win32_error(code)),
+    }
+}
+
+unsafe fn user_enabled(language: InputLanguage) -> Result<bool, HResult> {
+    // GetProfile 可能仍回傳本程序的舊快取。只讀取 Windows 剛寫入的用戶狀態。
+    match Key::open(HKCU, &language.profile_key(), 0x0101) {
+        Ok(key) => Ok(key.dword("Enable").unwrap_or_default() != 0),
+        Err(2 | 3) => Ok(false),
+        Err(code) => Err(win32_error(code)),
+    }
+}
+
+pub(crate) fn enable_profile_for_user(language: InputLanguage) -> Result<(), HResult> {
+    const DISABLE_LAYOUT: u32 = 0x80;
     unsafe {
-        let _registered = Key::open(HKLM, PROFILE_KEY, 0x0101).map_err(win32_error)?;
         let _apartment = ComApartment::enter()?;
+        if !machine_registered(language)? {
+            return Err(ffi::E_FAIL);
+        }
+        let new_was_enabled = user_enabled(language)?;
+        let previous = language.other();
+        let previous_enabled = machine_registered(previous)? && user_enabled(previous)?;
         let library = LoadLibraryExW(
             wide("input.dll").as_ptr(),
             ptr::null_mut(),
@@ -111,12 +188,41 @@ pub(crate) fn enable_profile_for_user() -> Result<(), HResult> {
             Some(function) => {
                 let install: unsafe extern "system" fn(*const u16, u32) -> i32 =
                     std::mem::transmute(function);
-                // 使用零旗標加入目前使用者的鍵盤清單，沿用現有鍵盤及預設值。
-                if install(wide(INPUT_PROFILE).as_ptr(), 0) != 0 {
+                let update = |language: InputLanguage, flags| {
+                    (install(wide(&language.input_tip()).as_ptr(), flags) != 0)
+                        .then_some(())
+                        .ok_or(ffi::E_FAIL)
+                };
+                // 先啟用新設定檔，再移除目前用戶所選的另一個 Oxide 項目。
+                (|| {
+                    let verify = |language, expected| {
+                        user_enabled(language).and_then(|enabled| {
+                            if enabled == expected {
+                                Ok(())
+                            } else {
+                                Err(ffi::E_FAIL)
+                            }
+                        })
+                    };
+                    if let Err(hr) = update(language, 0).and_then(|()| verify(language, true)) {
+                        if !new_was_enabled {
+                            let _ = update(language, DISABLE_LAYOUT);
+                        }
+                        return Err(hr);
+                    }
+                    if previous_enabled {
+                        let removed =
+                            update(previous, DISABLE_LAYOUT).and_then(|()| verify(previous, false));
+                        if let Err(hr) = removed {
+                            let _ = update(previous, 0);
+                            if !new_was_enabled {
+                                let _ = update(language, DISABLE_LAYOUT);
+                            }
+                            return Err(hr);
+                        }
+                    }
                     Ok(())
-                } else {
-                    Err(ffi::E_FAIL)
-                }
+                })()
             }
             None => Err(win32_error(GetLastError() as i32)),
         };
@@ -125,8 +231,7 @@ pub(crate) fn enable_profile_for_user() -> Result<(), HResult> {
     }
 }
 
-pub(crate) fn change_profile(activate: bool) -> Result<(), HResult> {
-    const INPUT_PROCESSOR: u32 = 1;
+pub(crate) fn change_profile(activate: bool, language: InputLanguage) -> Result<(), HResult> {
     const FOR_SESSION: u32 = 0x2000_0000;
     const ENABLE_PROFILE: u32 = 1;
     const IGNORE_INPUT_LANGUAGE: u32 = 4;
@@ -154,7 +259,7 @@ pub(crate) fn change_profile(activate: bool) -> Result<(), HResult> {
             let hr = (vtbl.activate_profile)(
                 raw,
                 INPUT_PROCESSOR,
-                LANGUAGE,
+                language as u16,
                 &CLSID,
                 &PROFILE,
                 ptr::null_mut(),
@@ -166,7 +271,7 @@ pub(crate) fn change_profile(activate: bool) -> Result<(), HResult> {
             let hr = (vtbl.deactivate_profile)(
                 raw,
                 INPUT_PROCESSOR,
-                LANGUAGE,
+                language as u16,
                 &CLSID,
                 &PROFILE,
                 ptr::null_mut(),
@@ -183,7 +288,7 @@ pub(crate) fn change_profile(activate: bool) -> Result<(), HResult> {
             }
         };
         (thread_vtbl.deactivate)(thread.as_raw());
-        if result < 0 {
+        if result != ffi::S_OK {
             Err(result)
         } else {
             Ok(())
@@ -234,6 +339,70 @@ unsafe fn register_class_only(path: &str) -> Result<(), HResult> {
     result
 }
 
+unsafe fn register_profile(
+    manager: Raw,
+    language: InputLanguage,
+    path: &OsStr,
+) -> Result<(), HResult> {
+    let desc = wide(DESCRIPTION);
+    let icon = wide_os(path);
+    let hr = (ffi::vtable::<ProfileMgrVtbl>(manager).register_profile)(
+        manager,
+        &CLSID,
+        language as u16,
+        &PROFILE,
+        desc.as_ptr(),
+        (desc.len() - 1) as u32,
+        icon.as_ptr(),
+        (icon.len() - 1) as u32,
+        0,
+        ptr::null_mut(),
+        0,
+        0, // 由安裝程式以原使用者身分啟用所選語言。
+        0,
+    );
+    if hr == ffi::S_OK {
+        Ok(())
+    } else {
+        Err(hr)
+    }
+}
+
+unsafe fn unregister_profile(manager: Raw, language: InputLanguage) -> Result<(), HResult> {
+    let hr = (ffi::vtable::<ProfileMgrVtbl>(manager).unregister_profile)(
+        manager,
+        &CLSID,
+        language as u16,
+        &PROFILE,
+        0,
+    );
+    if hr == ffi::S_OK {
+        Ok(())
+    } else {
+        Err(hr)
+    }
+}
+
+/// 覆蓋安裝可補登記新的語言設定檔，既有的 COM 與其他設定檔仍有效。
+pub(crate) fn register_language(language: InputLanguage, path: &OsStr) -> Result<(), HResult> {
+    unsafe {
+        let _apartment = ComApartment::enter()?;
+        let manager = profiles()?;
+        register_profile(manager.as_raw(), language, path)
+    }
+}
+
+pub(crate) fn unregister_language(language: InputLanguage) -> Result<(), HResult> {
+    unsafe {
+        let _apartment = ComApartment::enter()?;
+        if !machine_registered(language)? {
+            return Ok(());
+        }
+        let manager = profiles()?;
+        unregister_profile(manager.as_raw(), language)
+    }
+}
+
 unsafe fn register_inner(path: &str) -> Result<(), HResult> {
     let _apartment = ComApartment::enter()?;
     let profile_mgr = profiles()?;
@@ -244,37 +413,23 @@ unsafe fn register_inner(path: &str) -> Result<(), HResult> {
         // 不覆蓋已安裝的版本；先解除註冊才能重新安裝。
         return Err(win32_error(183));
     }
-    let mut profile_registered = false;
+    let mut profiles_registered = Vec::new();
     let mut categories_registered = Vec::new();
     let result = (|| {
         class.set_string(None, DESCRIPTION).map_err(win32_error)?;
+        class
+            .set_string(Some(LANGUAGE_VALUE), InputLanguage::HongKong.code())
+            .map_err(win32_error)?;
         let (server, _) = create_key(class.0, "InprocServer32")?;
         server.set_string(None, path).map_err(win32_error)?;
         server
             .set_string(Some("ThreadingModel"), "Apartment")
             .map_err(win32_error)?;
 
-        let desc: Vec<u16> = DESCRIPTION.encode_utf16().collect();
-        let icon: Vec<u16> = path.encode_utf16().collect();
-        let hr = (ffi::vtable::<ProfileMgrVtbl>(profile_mgr.as_raw()).register_profile)(
-            profile_mgr.as_raw(),
-            &CLSID,
-            LANGUAGE,
-            &PROFILE,
-            desc.as_ptr(),
-            desc.len() as u32,
-            icon.as_ptr(),
-            icon.len() as u32,
-            0,
-            ptr::null_mut(),
-            0,
-            0,
-            0,
-        );
-        if hr < 0 {
-            return Err(hr);
+        for language in InputLanguage::ALL {
+            register_profile(profile_mgr.as_raw(), language, OsStr::new(path))?;
+            profiles_registered.push(language);
         }
-        profile_registered = true;
 
         for category in profile_categories() {
             let hr = (ffi::vtable::<CategoryMgrVtbl>(category_mgr.as_raw()).register_category)(
@@ -300,14 +455,8 @@ unsafe fn register_inner(path: &str) -> Result<(), HResult> {
                 &CLSID,
             );
         }
-        if profile_registered {
-            let _ = (ffi::vtable::<ProfileMgrVtbl>(profile_mgr.as_raw()).unregister_profile)(
-                profile_mgr.as_raw(),
-                &CLSID,
-                LANGUAGE,
-                &PROFILE,
-                0,
-            );
+        for language in profiles_registered.into_iter().rev() {
+            let _ = unregister_profile(profile_mgr.as_raw(), language);
         }
         drop(class);
         let _ = registry::RegDeleteTreeW(HKLM, wide(CLASS_KEY).as_ptr());
@@ -377,19 +526,11 @@ pub unsafe fn install_capability(install: bool, category: *const ffi::Guid) -> H
 
 unsafe fn unregister_inner() -> Result<(), HResult> {
     let _apartment = ComApartment::enter()?;
-    match Key::open(HKLM, PROFILE_KEY, 0x0101) {
-        Ok(_) => {
+    for language in InputLanguage::ALL {
+        if machine_registered(language)? {
             let manager = profiles()?;
-            let manager = manager.as_raw();
-            let hr = (ffi::vtable::<ProfileMgrVtbl>(manager).unregister_profile)(
-                manager, &CLSID, LANGUAGE, &PROFILE, 0,
-            );
-            if hr < 0 {
-                return Err(hr);
-            }
+            unregister_profile(manager.as_raw(), language)?;
         }
-        Err(2 | 3) => (),
-        Err(code) => return Err(win32_error(code)),
     }
 
     let manager = categories()?;

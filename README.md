@@ -6,6 +6,8 @@ Oxide IME v1.1 是以 Rust 和 Windows 原生 Text Services Framework（TSF）�
 
 從 GitHub Releases 下載並執行公開版安裝程式。程式安裝在 `C:\Program Files\OxideIME`，使用者資料預設放在 `%LOCALAPPDATA%\OxideIME`。首次安裝可另選資料位置、自動更新項目及選用字型。覆蓋安裝會保留詞庫及設定，並更新程式和使用說明圖片。 [下載最新公開版](https://github.com/JackyLWH/oxide-ime/releases/latest)
 
+在「Windows 輸入法語言」選擇與 Windows 首選語言相符的香港或台灣繁體中文。首次安裝預選香港，覆蓋安裝預選上次安裝的語言。安裝程式會把所選 Oxide IME 項目加入目前使用者的鍵盤清單。
+
 在輸入區按 **Win+Space** 選 Oxide IME。操作說明可從工作列 **中／英** 右鍵選單的「使用說明」離線查看。相同選單亦提供程式及字庫更新、定期更新設定、完整重置字庫與日誌功能。
 
 右鍵選單的「檢查更新」會查詢 GitHub 的正式程式版本，有新版本時可開啟下載頁。「更新詞庫」會依各組字庫的設定檢查公開資料來源。

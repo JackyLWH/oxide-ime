@@ -149,9 +149,7 @@ def fixture(dll):
 
     focus(doc)
     profiles = t.create_com(ole, "33c53a50-f456-4884-b049-85fd643ecfed", "71c6e74c-0f28-11d8-a82a-00065b84435c")
-    t.checked("Activate isolated processor", t.call(profiles, 3, [
-        t.DWORD, c.c_uint16, c.POINTER(t.Guid), c.POINTER(t.Guid), t.PTR, t.DWORD,
-    ], 1, 0x0404, c.byref(t.OUR_CLSID), c.byref(t.PROFILE), None, 0x10000004))
+    t.activate_oxide_profile(profiles)
     if not proxy.processor:
         raise RuntimeError("TSF 未建立本程序的文字服務")
     hr, sink = t.query(proxy.processor, t.IKEYEVENTSINK)

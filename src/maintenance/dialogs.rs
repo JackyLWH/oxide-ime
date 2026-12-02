@@ -97,7 +97,7 @@ pub(super) fn run(root: &Path, action: &str) -> Result<(), String> {
                 return Err("指定程式重啟功能由正式版的登入維護程序提供。".into());
             }
             if settings::restart(&setting)? {
-                spawn_self("--session")?;
+                spawn_self(&["--session"])?;
             }
             Ok(())
         }

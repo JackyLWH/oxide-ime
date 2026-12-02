@@ -146,6 +146,30 @@ DISPLAY_PROPERTY = guid("34b45670-7526-11d2-a147-00105a2799b5")
 INPUT_ATTRIBUTE = guid("240e3ecc-a260-41cf-985a-e17252572803")
 
 
+def activate_oxide_profile(profiles):
+    class InputProfile(c.Structure):
+        _fields_ = [
+            ("kind", DWORD), ("langid", c.c_uint16),
+            ("clsid", Guid), ("profile", Guid), ("category", Guid),
+            ("substitute", PTR), ("capabilities", DWORD), ("layout", PTR), ("flags", DWORD),
+        ]
+
+    # 啟用呼叫有時回傳 S_OK，但只將不同語言的設定檔排入等待。
+    for language in (0x0404, 0x0c04):
+        profile = InputProfile()
+        hr = call(profiles, 5, [DWORD, c.c_uint16, c.POINTER(Guid), c.POINTER(Guid), PTR,
+                                c.POINTER(InputProfile)],
+                  1, language, c.byref(OUR_CLSID), c.byref(PROFILE), None, c.byref(profile))
+        if hr != S_OK or not profile.flags & 0x02:  # TF_IPP_FLAG_ENABLED
+            continue
+        hr = call(profiles, 3, [DWORD, c.c_uint16, c.POINTER(Guid), c.POINTER(Guid), PTR, DWORD],
+                  1, language, c.byref(OUR_CLSID), c.byref(PROFILE), None, 0x10000004)
+        print(f"ActivateProfile({language:04x}, for process): {hr_text(hr)}", flush=True)
+        if hr == S_OK:
+            return
+    raise RuntimeError("無法啟用台灣或香港的 Oxide IME 設定檔")
+
+
 class UiElementSink:
     """模擬自行繪製候選的宿主，記錄 TSF 的生命週期通知。"""
 
@@ -689,7 +713,7 @@ def main():
     checked("CreateContext", call(document, 3, [DWORD, DWORD, PTR, PPTR, c.POINTER(DWORD)], client.value, 0, store.ptr, c.byref(context), c.byref(cookie)))
     checked("Push", call(document, 4, [PTR], context))
     checked("SetFocus", call(manager, 8, [PTR], document))
-    checked("ActivateProfile(for process)", call(profiles, 3, [DWORD, c.c_uint16, c.POINTER(Guid), c.POINTER(Guid), PTR, DWORD], 1, 0x0404, c.byref(OUR_CLSID), c.byref(PROFILE), None, 0x10000004))
+    activate_oxide_profile(profiles)
     if not proxy.processor:
         raise RuntimeError("TSF 未建立正式版文字服務物件")
     hr, sink = query(proxy.processor, IKEYEVENTSINK)

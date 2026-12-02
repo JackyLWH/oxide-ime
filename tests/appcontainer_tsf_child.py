@@ -211,7 +211,7 @@ def main():
     check("context", t.call(document, 3, [t.DWORD, t.DWORD, t.PTR, t.PPTR, c.POINTER(t.DWORD)], client.value, 0, store.ptr, c.byref(context), c.byref(cookie)))
     check("push", t.call(document, 4, [t.PTR], context))
     check("focus", t.call(manager, 8, [t.PTR], document))
-    check("activate profile", t.call(profiles, 3, [t.DWORD, c.c_uint16, c.POINTER(t.Guid), c.POINTER(t.Guid), t.PTR, t.DWORD], 1, 0x0404, c.byref(t.OUR_CLSID), c.byref(t.PROFILE), None, 0x10000004))
+    t.activate_oxide_profile(profiles)
     if not proxy.processor:
         raise RuntimeError("AppContainer 內沒有啟用文字服務")
     hr, sink = t.query(proxy.processor, t.IKEYEVENTSINK)
@@ -610,7 +610,7 @@ def main():
         check("正式版文字區", t.call(document, 3, [t.DWORD, t.DWORD, t.PTR, t.PPTR, c.POINTER(t.DWORD)], client.value, 0, store.ptr, c.byref(context), c.byref(cookie)))
         check("正式版推入文字區", t.call(document, 4, [t.PTR], context))
         check("正式版焦點", t.call(manager, 8, [t.PTR], document))
-        check("正式版設定檔啟用", t.call(profiles, 3, [t.DWORD, c.c_uint16, c.POINTER(t.Guid), c.POINTER(t.Guid), t.PTR, t.DWORD], 1, 0x0404, c.byref(t.OUR_CLSID), c.byref(t.PROFILE), None, 0x10000004))
+        t.activate_oxide_profile(profiles)
         if not system_proxy.processor:
             raise RuntimeError("TSF 未建立已登錄的正式版文字服務")
         hr, sink = t.query(system_proxy.processor, t.IKEYEVENTSINK)

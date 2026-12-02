@@ -176,9 +176,21 @@ void run_test(bool registered, wchar_t const* dll_path, wchar_t const* long_text
     check("ITfInputProcessorProfileMgr", CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr,
                                                              CLSCTX_INPROC_SERVER, IID_PPV_ARGS(profiles.put())));
 
-    check("ActivateProfile", profiles->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR, 0x0404,
-                                                         service_id, profile_id, nullptr,
-                                                         TF_IPPMF_FORPROCESS | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE));
+    HRESULT activation = S_FALSE;
+    for (LANGID language : {0x0404, 0x0c04}) {
+        TF_INPUTPROCESSORPROFILE profile{};
+        if (profiles->GetProfile(TF_PROFILETYPE_INPUTPROCESSOR, language, service_id, profile_id,
+                                 nullptr, &profile) != S_OK || !(profile.dwFlags & TF_IPP_FLAG_ENABLED)) {
+            continue;
+        }
+        activation = profiles->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR, language,
+                                               service_id, profile_id, nullptr,
+                                               TF_IPPMF_FORPROCESS | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE);
+        std::printf("ActivateProfile(%04x): 0x%08lx\n", static_cast<unsigned>(language),
+                    static_cast<unsigned long>(activation));
+        if (activation == S_OK) break;
+    }
+    if (activation != S_OK) throw std::runtime_error("無法啟用台灣或香港的 Oxide IME 設定檔");
     pump(300);
     auto keys = thread.as<ITfKeystrokeMgr>();
     GUID foreground{};

@@ -35,7 +35,7 @@ use windows_sys::Win32::System::{
 };
 
 use super::{events, profile, setup, windows, RELEASE};
-use crate::tsf::registration::PROFILE_KEY;
+use crate::tsf::registration::{InputLanguage, SERVER_KEY};
 use crate::win32::{
     hidden_command,
     registry::{Key, HKLM},
@@ -43,7 +43,6 @@ use crate::win32::{
 };
 use crate::{broker, project_files};
 
-use crate::tsf::registration::SERVER_KEY;
 const RUN_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
 const RUN_NAME: &str = "OxideIme";
 const VIEW_64: u32 = 0x0100;
@@ -404,7 +403,7 @@ struct Existing {
     dll64: Option<PathBuf>,
     dll32: Option<PathBuf>,
     run: Option<OsString>,
-    icon: Option<OsString>,
+    profiles: Vec<(InputLanguage, Option<OsString>)>,
     resource: Option<PathBuf>,
 }
 
@@ -442,16 +441,22 @@ impl Existing {
         {
             return Err("Oxide IME 事件通道由另一個安裝登記。".into());
         }
-        let icon = if dll64.is_some() {
-            read(VIEW_64, PROFILE_KEY, Some("IconFile"))?
-        } else {
-            None
-        };
+        let mut profiles = Vec::new();
+        if dll64.is_some() {
+            for language in InputLanguage::ALL {
+                if let Some(key) = existing_key(VIEW_64, &language.profile_key(), QUERY)? {
+                    let icon = key
+                        .string(Some("IconFile"))
+                        .map_err(|code| format!("無法讀取 Windows 輸入法圖示（{code}）"))?;
+                    profiles.push((language, icon));
+                }
+            }
+        }
         Ok(Self {
             dll64,
             dll32,
             run,
-            icon,
+            profiles,
             resource,
         })
     }
@@ -462,6 +467,11 @@ struct Changes {
     dll64: bool,
     dll32: bool,
     events: bool,
+    added_profiles: Vec<InputLanguage>,
+}
+
+fn profile_error(hr: i32) -> String {
+    format!("無法更新 Windows 輸入法設定檔（0x{:08X}）", hr as u32)
 }
 
 impl Changes {
@@ -492,11 +502,16 @@ impl Changes {
         if self.dll64 {
             attempt(restore(VIEW_64, old.dll64.as_deref()));
             if old.dll64.is_some() {
-                let icon = match &old.icon {
-                    Some(icon) => set(VIEW_64, PROFILE_KEY, Some("IconFile"), icon),
-                    None => delete(VIEW_64, PROFILE_KEY, "IconFile"),
-                };
-                attempt(icon);
+                for &language in self.added_profiles.iter().rev() {
+                    attempt(profile::unregister_language(language).map_err(profile_error));
+                }
+                for (language, icon) in &old.profiles {
+                    let key = language.profile_key();
+                    attempt(match icon {
+                        Some(icon) => set(VIEW_64, &key, Some("IconFile"), icon),
+                        None => delete(VIEW_64, &key, "IconFile"),
+                    });
+                }
             }
         }
         errors
@@ -527,7 +542,19 @@ fn register(
         if old.dll64.is_some() {
             changes.dll64 = true;
             set(VIEW_64, SERVER_KEY, None, dll64.as_os_str())?;
-            set(VIEW_64, PROFILE_KEY, Some("IconFile"), dll64.as_os_str())?;
+            for new in InputLanguage::ALL {
+                if old.profiles.iter().any(|(existing, _)| *existing == new) {
+                    set(
+                        VIEW_64,
+                        &new.profile_key(),
+                        Some("IconFile"),
+                        dll64.as_os_str(),
+                    )?;
+                } else {
+                    profile::register_language(new, dll64.as_os_str()).map_err(profile_error)?;
+                    changes.added_profiles.push(new);
+                }
+            }
         } else {
             com_server(VIEW_64, &dll64)?;
             changes.dll64 = true;

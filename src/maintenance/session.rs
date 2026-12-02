@@ -154,7 +154,7 @@ pub(super) fn run(root: &Path) -> Result<(), String> {
                 && now >= next_update_attempt
                 && update_due(&directory, SystemTime::now())
             {
-                match spawn_self("--update-scheduled") {
+                match spawn_self(&["--update-scheduled"]) {
                     Ok(child) => {
                         updater = Some(child);
                         // 如果無法寫下檢查紀錄，也留時間給網路或資料目錄恢復。
@@ -212,12 +212,15 @@ pub(super) fn restart(root: &Path, still_requested: impl Fn() -> bool) -> Result
     if !still_requested() {
         return Ok(false);
     }
+    let language = registration::active_language()
+        .map_or_else(registration::installed_language, Ok)
+        .map_err(|hr| format!("無法查詢輸入法語言（0x{:08X}）。", hr as u32))?;
     restart_broker(root)?;
     if !still_requested() {
         return Ok(false);
     }
     let run_profile = |operation| {
-        spawn_self(operation)?
+        spawn_self(&[operation, language.code()])?
             .wait()
             .map(|status| status.success())
             .map_err(|error| error.to_string())

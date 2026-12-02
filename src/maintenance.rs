@@ -7,11 +7,11 @@ mod session;
 mod setup;
 mod windows;
 
-use std::path::Path;
 use std::process::{Child, Command};
+use std::{ffi::OsString, path::Path};
 
 use crate::diagnostics::{self, Level};
-use crate::tsf::registration as profile;
+use crate::tsf::registration::{self as profile, InputLanguage};
 use crate::win32::hidden_command;
 use crate::{broker, project_files, update};
 
@@ -51,8 +51,10 @@ pub(super) fn run() -> Result<(), String> {
             };
             initialise(&root, updates, chosen, true)
         }
-        [command] if command == "--enable-profile" => {
-            let result = profile::enable_profile_for_user();
+        [command, arguments @ ..] if command == "--enable-profile" => {
+            let result = optional_language(arguments)?
+                .map_or_else(profile::installed_language, Ok)
+                .and_then(profile::enable_profile_for_user);
             diagnostics::result("profile", "enable_for_user", result.err().unwrap_or(0));
             result.map_err(|hr| {
                 format!(
@@ -61,8 +63,14 @@ pub(super) fn run() -> Result<(), String> {
                 )
             })
         }
-        [command] if command == "--release-profile" => change_input_profile(false),
-        [command] if command == "--activate-profile" => change_input_profile(true),
+        [command, arguments @ ..]
+            if command == "--release-profile" || command == "--activate-profile" =>
+        {
+            change_input_profile(
+                command == "--activate-profile",
+                optional_language(arguments)?,
+            )
+        }
         [command]
             if ["--register", "--unregister"]
                 .iter()
@@ -89,9 +97,22 @@ pub(super) fn run() -> Result<(), String> {
     }
 }
 
-fn change_input_profile(activate: bool) -> Result<(), String> {
+fn optional_language(arguments: &[OsString]) -> Result<Option<InputLanguage>, String> {
+    match arguments {
+        [] => Ok(None),
+        [value] => InputLanguage::parse(value)
+            .map(Some)
+            .ok_or_else(|| "無效的 Windows 輸入法語言".into()),
+        _ => Err("只可選擇一種 Windows 輸入法語言".into()),
+    }
+}
+
+fn change_input_profile(activate: bool, language: Option<InputLanguage>) -> Result<(), String> {
     let operation = if activate { "啟用" } else { "釋放" };
-    profile::change_profile(activate)
+    language
+        .or_else(profile::active_language)
+        .map_or_else(profile::installed_language, Ok)
+        .and_then(|language| profile::change_profile(activate, language))
         .map_err(|hr| format!("無法{operation}輸入法（0x{:08X}）", hr as u32))
 }
 
@@ -134,9 +155,9 @@ fn broker_command(root: &Path) -> Command {
     hidden_command(project_files::binaries(root).join(format!("oxide_ime_broker_{RELEASE}.exe")))
 }
 
-fn spawn_self(argument: &str) -> Result<Child, String> {
+fn spawn_self(arguments: &[&str]) -> Result<Child, String> {
     hidden_command(std::env::current_exe().map_err(|error| error.to_string())?)
-        .arg(argument)
+        .args(arguments)
         .spawn()
         .map_err(|error| error.to_string())
 }
