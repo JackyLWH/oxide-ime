@@ -39,6 +39,7 @@ extern "system" {
     fn SetFocus(window: Raw) -> Raw;
     fn CloseDesktop(desktop: Raw) -> i32;
     fn GetWindowTextW(window: Raw, text: *mut u16, capacity: i32) -> i32;
+    fn GetWindow(window: Raw, relation: u32) -> Raw;
     fn GetUpdateRect(window: Raw, rect: *mut Rect, erase: i32) -> i32;
     fn GetGuiResources(process: Raw, flags: u32) -> u32;
     fn PeekMessageW(message: *mut Message, window: Raw, min: u32, max: u32, remove: u32) -> i32;
@@ -658,6 +659,32 @@ fn candidate_window_shows_and_hides_without_activation() {
         assert_ne!(DestroyWindow(window.window), 0);
         window.update(&candidates, 0, Some(edge_anchor));
         assert!(window.visible_rect().is_some(), "已銷毀的候選窗應重新建立");
+        let rect = window.visible_rect().unwrap();
+        window.hide();
+        let dialog = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            crate::win32::wide("STATIC").as_ptr(),
+            crate::win32::wide("重排後的宿主對話窗").as_ptr(),
+            WS_POPUP | SS_NOTIFY,
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            host,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        assert!(!dialog.is_null());
+        ShowWindow(dialog, SW_SHOWNOACTIVATE);
+        window.update(&candidates, 0, Some(edge_anchor));
+        let mut next = GetWindow(window.window, 2); // GW_HWNDNEXT
+        while !next.is_null() && next != dialog {
+            next = GetWindow(next, 2);
+        }
+        assert_eq!(next, dialog, "再次組字時候選窗須顯示在宿主對話窗上");
+        assert_eq!(GetFocus(), host, "重新顯示候選窗不可改變焦點");
+        assert_ne!(DestroyWindow(dialog), 0);
         drop(window);
         assert_ne!(DestroyWindow(host), 0);
     }

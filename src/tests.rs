@@ -448,6 +448,30 @@ fn text_service_lifecycle_and_native_tsf_manager() {
             ffi::S_OK
         );
         assert_eq!(eaten, 0);
+        // Num Lock 開啟時，Windows 會為小鍵盤方向鍵暫時合成 Shift up/down。
+        // 合成放開發生在小鍵盤按鍵之前，不能因此誤判為單獨按下 Shift。
+        let left_shift_down = 0x002a_0001;
+        let left_shift_up = 0xc02a_0001u32 as i32 as isize;
+        let fake_shift_up = 0xc22a_0001u32 as i32 as isize;
+        let fake_shift_down = 0x022a_0001;
+        for keypad_key in [
+            0x2d, 0x23, 0x28, 0x22, 0x25, 0x0c, 0x27, 0x24, 0x26, 0x21, 0x2e,
+        ] {
+            let _ =
+                (sink_vtbl.on_test_key_down)(sink, context_ptr, 0x10, left_shift_down, &mut eaten);
+            let _ = (sink_vtbl.on_test_key_up)(sink, context_ptr, 0x10, fake_shift_up, &mut eaten);
+            assert_eq!(eaten, 0, "合成的 Shift 放開須交回宿主");
+            let _ = (sink_vtbl.on_key_up)(sink, context_ptr, 0x10, fake_shift_up, &mut eaten);
+            let _ = (sink_vtbl.on_test_key_down)(sink, context_ptr, keypad_key, 0, &mut eaten);
+            assert_eq!(eaten, 0, "小鍵盤方向鍵須交回宿主");
+            let _ =
+                (sink_vtbl.on_test_key_down)(sink, context_ptr, 0x10, fake_shift_down, &mut eaten);
+            let _ = (sink_vtbl.on_test_key_up)(sink, context_ptr, 0x10, left_shift_up, &mut eaten);
+            assert_eq!(eaten, 0, "組合鍵結束時不可切換模式");
+            let _ = (sink_vtbl.on_key_up)(sink, context_ptr, 0x10, left_shift_up, &mut eaten);
+            let _ = (sink_vtbl.on_test_key_down)(sink, context_ptr, 0x41, 0, &mut eaten);
+            assert_eq!(eaten, 0, "應維持英文模式");
+        }
         assert_eq!((proc_vtbl.deactivate)(processor), ffi::S_OK);
         assert!(manager.sink.is_null());
         assert_eq!(manager.refs.load(Ordering::SeqCst), 1);

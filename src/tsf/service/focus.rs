@@ -2,11 +2,14 @@
 use std::{mem::offset_of, ptr};
 
 use super::{lose_focus, processor_add_ref, processor_query, processor_release, TextService};
+use crate::diagnostics::{self, Level};
 use crate::tsf::ffi::{
     self, ComPtr, ContextFullVtbl, DocumentManagerVtbl, Guid, HResult, Raw, SourceVtbl,
     ThreadManagerSinkVtbl, ThreadManagerVtbl, UnknownVtbl,
 };
 use crate::win32::{GetFocus, GetForegroundWindow};
+
+pub(super) const RECONCILE_DOCUMENT: usize = 5;
 
 #[derive(Default)]
 pub(super) struct FocusState {
@@ -172,11 +175,60 @@ unsafe extern "system" fn ignore_document(_this: Raw, _document: Raw) -> HResult
     ffi::S_OK
 }
 
+unsafe fn change_top(service: *mut TextService, top: Option<ComPtr>) {
+    let raw = |context: Option<&ComPtr>| context.map_or(ptr::null_mut(), ComPtr::as_raw);
+    let active = (*service).composition.context();
+    let previous = if active.is_null() {
+        raw((*service).focus.top.as_ref())
+    } else {
+        active
+    };
+    let changed = !same_object(previous, raw(top.as_ref()));
+    (*service).focus.top = top;
+    if changed {
+        lose_focus(service);
+    }
+}
+
+pub(super) unsafe fn reconcile_document(service: *mut TextService, epoch: u32) {
+    if (*service).focus_epoch == epoch {
+        let top = current_context(service);
+        change_top(service, top);
+    }
+}
+
 unsafe extern "system" fn document_focus(this: Raw, document: Raw, previous: Raw) -> HResult {
     if !same_object(document, previous) {
         let service = thread_owner(this);
-        (*service).focus.top = top_context(document);
-        lose_focus(service);
+        let top = top_context(document);
+        let unchanged = top
+            .as_ref()
+            .is_some_and(|top| same_object(top.as_raw(), (*service).composition.context()));
+        diagnostics::event(
+            Level::Detail,
+            "tsf",
+            "document_focus",
+            &[
+                ("has_document", i64::from(!document.is_null())),
+                (
+                    "had_composition",
+                    i64::from((*service).composition.is_active()),
+                ),
+                ("same_composition_context", i64::from(unchanged)),
+            ],
+        );
+        // 宿主可能先清除 TSF 焦點，再把同一個 context 設回來。
+        // 鍵盤失焦仍會即時取消。等這輪通知完成後再核對文件。
+        if document.is_null()
+            && (*service).composition.is_active()
+            && (*service).window.ensure_window()
+            && (*service)
+                .window
+                .post_event(RECONCILE_DOCUMENT, (*service).focus_epoch as isize)
+        {
+            return ffi::S_OK;
+        }
+        change_top(service, top);
     }
     ffi::S_OK
 }
@@ -192,6 +244,15 @@ unsafe extern "system" fn push_context(this: Raw, context: Raw) -> HResult {
             focused_document(manager.as_raw()),
         ) {
             if same_object(document.as_raw(), focused.as_raw()) {
+                diagnostics::event(
+                    Level::Detail,
+                    "tsf",
+                    "push_context",
+                    &[(
+                        "had_composition",
+                        i64::from((*service).composition.is_active()),
+                    )],
+                );
                 (*service).focus.top = Some(ComPtr::retain(context));
                 lose_focus(service);
             }
@@ -207,6 +268,15 @@ unsafe extern "system" fn pop_context(this: Raw, context: Raw) -> HResult {
         (*service).focus.manager.as_ref().map(ComPtr::as_raw),
     ) {
         if same_object(top, context) {
+            diagnostics::event(
+                Level::Detail,
+                "tsf",
+                "pop_context",
+                &[(
+                    "had_composition",
+                    i64::from((*service).composition.is_active()),
+                )],
+            );
             (*service).focus.top = focused_document(manager)
                 .and_then(|doc| top_context(doc.as_raw()))
                 .filter(|top| !same_object(top.as_raw(), context));

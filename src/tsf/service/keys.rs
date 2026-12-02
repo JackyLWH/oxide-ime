@@ -37,6 +37,63 @@ pub(super) fn shift_key(key: usize) -> bool {
     matches!(key, 0x10 | 0xa0 | 0xa1)
 }
 
+#[derive(Default)]
+pub(super) struct ShiftTap {
+    down: u8,
+    alone: bool,
+}
+
+impl ShiftTap {
+    pub(super) fn press(&mut self, key: usize, flags: isize, mods: Modifiers) {
+        let Some(side) = physical_shift_side(key, flags) else {
+            self.cancel_tap();
+            return;
+        };
+        if self.down & side == 0 {
+            const PREVIOUSLY_DOWN: isize = 1 << 30;
+            self.alone = self.down == 0 && flags & PREVIOUSLY_DOWN == 0 && mods.can_toggle_shift();
+            self.down |= side;
+        }
+    }
+
+    pub(super) fn cancel_tap(&mut self) {
+        self.alone = false;
+    }
+
+    pub(super) fn test_release(&mut self, key: usize, flags: isize, mods: Modifiers) -> bool {
+        if self.wants_release(key, flags, mods) {
+            return true;
+        }
+        // TSF 可能不再送出未攔截按鍵的 OnKeyUp。
+        self.release(key, flags, mods)
+    }
+
+    pub(super) fn release(&mut self, key: usize, flags: isize, mods: Modifiers) -> bool {
+        let toggle = self.wants_release(key, flags, mods);
+        if let Some(side) = physical_shift_side(key, flags) {
+            self.down &= !side;
+        }
+        self.cancel_tap();
+        toggle
+    }
+
+    fn wants_release(&self, key: usize, flags: isize, mods: Modifiers) -> bool {
+        self.alone && physical_shift_side(key, flags) == Some(self.down) && mods.can_toggle_shift()
+    }
+}
+
+fn physical_shift_side(key: usize, flags: isize) -> Option<u8> {
+    const EXTENDED_OR_FAKE: isize = (1 << 24) | (1 << 25);
+    // 小鍵盤導航會合成 Shift 放開和按下。左右實體 Shift 都沒有 E0 前綴。
+    if flags & EXTENDED_OR_FAKE != 0 {
+        None
+    } else if key == 0xa1 || (flags >> 16) & 0xff == 0x36 {
+        Some(2)
+    } else {
+        Some(1)
+    }
+}
+
 fn letter_for_key(key: usize, uppercase: bool) -> Option<Key> {
     (0x41..=0x5a).contains(&key).then(|| {
         let letter = key as u8 as char;

@@ -39,6 +39,7 @@ struct Button {
     mode_vtbl: *const CompartmentSinkVtbl,
     refs: AtomicU32,
     ascii: AtomicBool,
+    icon_reported: AtomicBool,
     owner: Raw,
     thread_manager: Raw,
     toggle: unsafe fn(Raw),
@@ -123,6 +124,7 @@ impl LanguageBar {
             mode_vtbl: &MODE_VTBL,
             refs: AtomicU32::new(1),
             ascii: AtomicBool::new(ascii),
+            icon_reported: AtomicBool::new(false),
             owner,
             thread_manager,
             toggle,
@@ -138,6 +140,29 @@ impl LanguageBar {
         }
         self.manager = manager;
         self.button = button.cast();
+        if diagnostics::detailed() {
+            let mut item = ptr::null_mut();
+            let hr = (ffi::vtable::<LangBarMgrVtbl>(manager).get_item)(
+                manager,
+                &ffi::GUID_LBI_INPUTMODE,
+                &mut item,
+            );
+            let registered = ffi::ComPtr::from_out(hr, item)
+                .ok()
+                .and_then(|item| ffi::ComPtr::query(item.as_raw(), &ffi::IID_IUnknown).ok());
+            diagnostics::event(
+                Level::Detail,
+                "language_bar",
+                "attached",
+                &[
+                    ("hresult", diagnostics::hresult(hr)),
+                    (
+                        "is_oxide",
+                        i64::from(registered.is_some_and(|item| item.as_raw() == button.cast())),
+                    ),
+                ],
+            );
+        }
         if let Some(notification) = self.notification.as_mut() {
             let sink = ptr::addr_of_mut!((*button).mode_vtbl).cast();
             if let Err(hr) = notification.subscribe(sink) {
@@ -359,12 +384,26 @@ unsafe extern "system" fn get_icon(this: Raw, icon: *mut Raw) -> HResult {
     if icon.is_null() {
         return ffi::E_POINTER;
     }
-    *icon = make_icon(displayed_ascii(this.cast()));
-    if (*icon).is_null() {
+    let button = this.cast::<Button>();
+    let ascii = displayed_ascii(button);
+    *icon = make_icon(ascii);
+    let hr = if (*icon).is_null() {
         ffi::E_FAIL
     } else {
         ffi::S_OK
+    };
+    if diagnostics::detailed() && !(*button).icon_reported.swap(true, Ordering::Relaxed) {
+        diagnostics::event(
+            Level::Detail,
+            "language_bar",
+            "first_icon",
+            &[
+                ("ascii_mode", i64::from(ascii)),
+                ("hresult", diagnostics::hresult(hr)),
+            ],
+        );
     }
+    hr
 }
 unsafe extern "system" fn get_text(this: Raw, result: *mut Raw) -> HResult {
     let ascii = displayed_ascii(this.cast());
@@ -632,6 +671,7 @@ mod tests {
                 mode_vtbl: &MODE_VTBL,
                 refs: AtomicU32::new(1),
                 ascii: AtomicBool::new(true),
+                icon_reported: AtomicBool::new(false),
                 owner: ptr::null_mut(),
                 thread_manager: ptr::null_mut(),
                 toggle: noop,

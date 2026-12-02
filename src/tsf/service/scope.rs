@@ -187,7 +187,7 @@ pub(super) unsafe fn bypass(service: *mut TextService, context: Raw) -> bool {
         super::cancel_pending(service);
         super::ToastUi::end(ptr::addr_of_mut!((*service).toast_ui));
         (*service).mode_toast.reset();
-        (*service).shift_pending = false;
+        (*service).shift_tap = super::keys::ShiftTap::default();
         (*service).eaten_keys.fill(false);
     }
     password

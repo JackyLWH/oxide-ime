@@ -66,8 +66,10 @@ pub(super) unsafe fn update_window(service: *mut TextService, anchor: Option<Rec
     (*service).window.remember_anchor(anchor);
     let show = CandidateUi::update(candidate_ui, snapshot, context);
     if show {
-        render_window(service, anchor);
         super::layout::watch(service, context);
+        if !super::layout::await_worksheet_layout(service, anchor) {
+            render_window(service, anchor);
+        }
     } else {
         super::layout::stop(service);
         (*service).window.hide();
@@ -175,8 +177,10 @@ pub(super) unsafe fn ui_show(owner: Raw, show: bool) {
         if let Some(anchor) = anchor {
             (*service).window.relocate(anchor);
         }
-        render_window(service, None);
         super::layout::watch(service, context.as_raw());
+        if !super::layout::await_worksheet_layout(service, anchor) {
+            render_window(service, None);
+        }
     } else {
         super::layout::stop(service);
         (*service).window.hide();

@@ -25,7 +25,11 @@ const SW_HIDE: i32 = 0;
 const SW_SHOWNOACTIVATE: i32 = 4;
 const SWP_NOACTIVATE: u32 = 0x0010;
 const SWP_NOSIZE: u32 = 0x0001;
+const SWP_NOMOVE: u32 = 0x0002;
 const SWP_NOZORDER: u32 = 0x0004;
+const SWP_SHOWWINDOW: u32 = 0x0040;
+const SWP_NOOWNERZORDER: u32 = 0x0200;
+const HWND_TOPMOST: Raw = (-1isize) as Raw;
 const LOGPIXELSY: i32 = 90;
 const GWLP_WNDPROC: i32 = -4;
 const GWLP_HWNDPARENT: i32 = -8;
@@ -253,6 +257,12 @@ unsafe extern "system" fn window_proc(
             }
             return 0;
         }
+        if message == WM_TIMER {
+            if let Some(handler) = (*model).event_handler {
+                handler((*model).click_owner, wparam, lparam);
+            }
+            return 0;
+        }
         if message == WM_ERASEBKGND {
             return 1;
         }
@@ -347,6 +357,27 @@ impl CandidateWindow {
 
     pub(crate) fn post_event(&self, kind: usize, token: isize) -> bool {
         self.has_window() && unsafe { PostMessageW(self.window, WM_OXIDE_EVENT, kind, token) != 0 }
+    }
+
+    pub(crate) fn start_hidden_timer(&mut self, kind: usize, interval: u32) -> bool {
+        unsafe {
+            if !self.ensure_window() || IsWindowVisible(self.window) != 0 {
+                return false;
+            }
+            // 等候中的視窗須跨越宿主編輯控制項更換。顯示時再設定目前的擁有者。
+            if GetWindowLongPtrW(self.window, GWLP_HWNDPARENT) != 0
+                && SetWindowLongPtrW(self.window, GWLP_HWNDPARENT, 0) == 0
+            {
+                return false;
+            }
+            SetTimer(self.window, kind, interval, ptr::null_mut()) != 0
+        }
+    }
+
+    pub(crate) fn cancel_event_timer(&self, kind: usize) {
+        if self.has_window() {
+            unsafe { KillTimer(self.window, kind) };
+        }
     }
 
     pub(crate) fn visible_rect(&self) -> Option<Rect> {
@@ -518,7 +549,7 @@ impl CandidateWindow {
             if !self.model.layered && moved {
                 SetWindowPos(
                     self.window,
-                    (-1isize) as Raw,
+                    HWND_TOPMOST,
                     x,
                     y,
                     width,
@@ -552,8 +583,16 @@ impl CandidateWindow {
                 InvalidateRect(self.window, ptr::null(), 0);
             }
             if IsWindowVisible(self.window) == 0 {
-                ShowWindow(self.window, SW_SHOWNOACTIVATE);
-                NotifyWinEvent(0x8027, self.window, -4, 0);
+                // 宿主對話窗可以在候選隱藏期間改變 Z 順序。
+                // 再次顯示時把候選放回置頂層首位，保留宿主焦點及擁有者的順序。
+                let flags =
+                    SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSIZE | SWP_NOMOVE;
+                if SetWindowPos(self.window, HWND_TOPMOST, 0, 0, 0, 0, flags) == 0 {
+                    ShowWindow(self.window, SW_SHOWNOACTIVATE);
+                }
+                if IsWindowVisible(self.window) != 0 {
+                    NotifyWinEvent(0x8027, self.window, -4, 0);
+                }
             }
             // 新顯示的視窗仍要處理 Windows 自行安排的 WM_PAINT。
             UpdateWindow(self.window);

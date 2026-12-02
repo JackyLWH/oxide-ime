@@ -64,6 +64,20 @@ u.PeekMessageW.argtypes = [c.POINTER(Message), t.PTR, t.DWORD, t.DWORD, t.DWORD]
 u.DispatchMessageW.argtypes = [c.POINTER(Message)]
 
 
+class WindowClass(c.Structure):
+    _fields_ = [
+        ("style", t.DWORD), ("proc", t.PTR), ("class_extra", c.c_int), ("window_extra", c.c_int),
+        ("instance", t.PTR), ("icon", t.PTR), ("cursor", t.PTR), ("brush", t.PTR),
+        ("menu", c.c_wchar_p), ("name", c.c_wchar_p),
+    ]
+
+
+u.RegisterClassW.argtypes = [c.POINTER(WindowClass)]
+u.RegisterClassW.restype = c.c_uint16
+k.GetModuleHandleW.argtypes = [c.c_wchar_p]
+k.GetModuleHandleW.restype = t.PTR
+
+
 class FakeKeyManager:
     """隔離桌面不載入目前使用者 TIP；編輯內容仍使用真正的 TSF context。"""
 
@@ -133,8 +147,14 @@ def worker(dll_path, ui_less=False, regression=None):
                                 client.value, 0, store.ptr, c.byref(context), c.byref(cookie)))
     t.checked("Push", t.call(document, 4, [t.PTR], context))
     # 測試宿主也必須能接收真正的滑鼠命中；STATIC 預設會穿透滑鼠。
-    hwnd = u.CreateWindowExW(0x08000000, "STATIC", "隔離測試", 0x90000100,
-                             100, 100, 300, 100, None, None, None, None)
+    name, instance = "STATIC", None
+    if regression == "worksheet-anchor":
+        name, instance = "EXCEL7", k.GetModuleHandleW(None)
+        window_class = WindowClass(proc=c.cast(u.DefWindowProcW, t.PTR), instance=instance, name=name)
+        if not u.RegisterClassW(c.byref(window_class)):
+            raise c.WinError(c.get_last_error())
+    hwnd = u.CreateWindowExW(0x08000000, name, "隔離測試", 0x90000100,
+                             100, 100, 300, 100, None, None, instance, None)
     if not hwnd:
         raise OSError(c.get_last_error(), "無法建立隔離測試視窗")
     store.window = hwnd
@@ -215,7 +235,7 @@ def worker(dll_path, ui_less=False, regression=None):
             raise RuntimeError("無法取得隔離滑鼠訊息")
         u.DispatchMessageW(c.byref(message))
 
-    def candidate_window():
+    def candidate_window(allow_hidden=False):
         found = []
 
         @callback_type
@@ -227,6 +247,8 @@ def worker(dll_path, ui_less=False, regression=None):
             return 1
 
         u.EnumThreadWindows(k.GetCurrentThreadId(), visit, 0)
+        if allow_hidden and not found:
+            return None
         if len(found) != 1:
             raise RuntimeError(f"候選窗數量不正確：{len(found)}")
         return found[0]
@@ -575,6 +597,44 @@ def worker(dll_path, ui_less=False, regression=None):
         assert not u.IsWindowVisible(window)
         assert (event(4, ord("1")), event(6, ord("1"))) == (0, 0)
         assert store.content() == expected * 2
+    elif regression == "worksheet-anchor":
+        pump_messages()
+        hr, layout_owner = t.query(context, t.guid("b23eb630-3e1c-11d3-a745-0050040ab407"))
+        t.checked("Query context owner services", hr)
+
+        def report_layout():
+            t.checked("Report worksheet layout", t.call(layout_owner, 3, []))
+            pump_messages()
+
+        formula = (145, 60)
+        cell = (185, 135)
+        store.layout_origin = formula
+        press(ord("A"))
+        assert store.content() == "日"
+        assert not candidate_window(allow_hidden=True), "首次候選不應出現在公式列"
+        store.layout_origin = cell
+        report_layout()
+        rect = Rect()
+        assert u.GetWindowRect(candidate_window(), c.byref(rect))
+        assert rect.left == cell[0] and rect.top >= cell[1] + 20, "候選應首次顯示在儲存格旁"
+        press(0x20)
+        assert not candidate_window(allow_hidden=True) and store.content() == "日"
+
+        store.layout_origin = formula
+        press(ord("A"))
+        press(0x1B)
+        report_layout()
+        assert not candidate_window(allow_hidden=True) and store.content() == "日"
+
+        press(ord("A"))
+        deadline = time.monotonic() + 0.8
+        while not candidate_window(allow_hidden=True) and time.monotonic() < deadline:
+            pump_messages()
+            time.sleep(0.01)
+        assert u.GetWindowRect(candidate_window(), c.byref(rect))
+        assert rect.top < cell[1], "沒有新佈局時應使用公式列座標"
+        press(0x1B)
+        t.release(layout_owner)
     elif regression == "anchor":
         hr, layout_owner = t.query(context, t.guid("b23eb630-3e1c-11d3-a745-0050040ab407"))
         t.checked("Query context owner services", hr)

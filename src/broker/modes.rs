@@ -6,7 +6,7 @@ use crate::{
 };
 use std::path::{Path, PathBuf};
 
-use super::pipe::{current_logon_sid, Raw};
+use super::pipe::{current_logon_sid, project_id, Raw};
 
 const ASCII: u32 = 1;
 const SIMPLIFIED: u32 = 2;
@@ -122,6 +122,53 @@ fn mode_key(parent: Raw, path: &str, volatile: bool) -> Result<Key, String> {
         .map_err(|rc| format!("無法開啟輸入設定（{rc}）"))
 }
 
+fn settings_path(root: &Path, id: u64) -> String {
+    let namespace = if project_files::installed(root) {
+        r"Software\OxideIME\Runtime"
+    } else {
+        r"Software\RustIme"
+    };
+    format!(r"{namespace}\{id:016x}")
+}
+
+fn startup_file(root: &Path) -> Result<Option<PathBuf>, String> {
+    let path = project_files::user_data(root)?.join("setting/startup-mode.txt");
+    Ok((project_files::installed(root) || path.is_file()).then_some(path))
+}
+
+fn configured_startup(settings: Option<&Key>, file: Option<&Path>) -> u32 {
+    match file {
+        Some(path) => u32::from(
+            !project_files::read_text_bounded(path, 64).is_ok_and(|value| value.trim() == "zh"),
+        ),
+        None => {
+            settings
+                .and_then(|key| key.dword("StartupAscii"))
+                .unwrap_or(1)
+                & 1
+        }
+    }
+}
+
+pub(crate) fn startup_modes(root: &Path) -> Result<Modes, String> {
+    const QUERY_VIEW: u32 = 0x0101;
+    let path = settings_path(root, project_id(root));
+    let settings = unsafe { Key::open(HKCU, &path, QUERY_VIEW).ok() };
+    let file = startup_file(root)?;
+    let startup = configured_startup(settings.as_ref(), file.as_deref());
+    let live = settings.as_ref().and_then(|settings| {
+        let path = format!(r"Logons\{}", current_logon_sid().ok()?);
+        unsafe { Key::open(settings.0, &path, QUERY_VIEW).ok()? }.dword("Modes")
+    });
+    let preferences = settings
+        .as_ref()
+        .and_then(|settings| settings.dword("Preferences"))
+        .unwrap_or_else(|| live.unwrap_or_default() & INPUT_MODE);
+    Ok(Modes::from_bits(
+        (live.unwrap_or(startup) & LIVE) | (preferences & PREFERENCES) | (startup * STARTUP_ASCII),
+    ))
+}
+
 pub(super) struct ModeStore {
     settings: Key,
     startup_file: Option<PathBuf>,
@@ -132,18 +179,11 @@ pub(super) struct ModeStore {
 
 impl ModeStore {
     pub(super) fn new(project_id: u64, root: &Path) -> Result<Self, String> {
-        let installed = project_files::installed(root);
-        let startup_file = project_files::user_data(root)?.join("setting/startup-mode.txt");
-        let startup_file = (installed || startup_file.is_file()).then_some(startup_file);
-        let namespace = if installed {
-            r"Software\OxideIME\Runtime"
-        } else {
-            r"Software\RustIme"
-        };
-        let settings = mode_key(HKCU, &format!(r"{namespace}\{project_id:016x}"), false)?;
+        let startup_file = startup_file(root)?;
+        let settings = mode_key(HKCU, &settings_path(root, project_id), false)?;
         let sessions = mode_key(settings.0, "Logons", true)?;
         let login = mode_key(sessions.0, &current_logon_sid()?, true)?;
-        let startup = Self::startup(&settings, startup_file.as_deref());
+        let startup = configured_startup(Some(&settings), startup_file.as_deref());
         let live = match login.dword("Modes") {
             Some(live) => live,
             None => {
@@ -170,7 +210,8 @@ impl ModeStore {
 
     pub(super) fn apply(&mut self, action: ModeAction) -> Result<Modes, String> {
         if matches!(action, ModeAction::ToggleStartup) {
-            let startup = Self::startup(&self.settings, self.startup_file.as_deref()) ^ 1;
+            let startup =
+                configured_startup(Some(&self.settings), self.startup_file.as_deref()) ^ 1;
             if let Some(path) = &self.startup_file {
                 let contents = if startup == 1 { b"en\n" } else { b"zh\n" };
                 project_files::replace_file(path, contents)
@@ -192,15 +233,6 @@ impl ModeStore {
             self.live = live;
         }
         Ok(Modes::from_bits(live | (self.startup * STARTUP_ASCII)))
-    }
-
-    fn startup(settings: &Key, file: Option<&Path>) -> u32 {
-        match file {
-            Some(path) => {
-                u32::from(!std::fs::read_to_string(path).is_ok_and(|value| value.trim() == "zh"))
-            }
-            None => settings.dword("StartupAscii").unwrap_or(1) & 1,
-        }
     }
 }
 

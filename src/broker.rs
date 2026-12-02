@@ -11,6 +11,6 @@ pub(crate) use client::{
     reverse, reverse_match,
 };
 pub(crate) use client::{lookup_stroke_pages, RemoteCandidates, RemoteStrokePages};
-pub(crate) use modes::{ModeAction, Modes};
+pub(crate) use modes::{startup_modes, ModeAction, Modes};
 pub(crate) use pipe::{current_logon_sid, is_appcontainer, is_elevated};
 pub(crate) use server::serve;

@@ -603,6 +603,8 @@ def run_with_fixture(dll_path):
             shutil.copy2(templates / "cangjie3.dict.yaml", dictionaries)
             shutil.copy2(templates / "jyut6ping3.chars.dict.csv.json", dictionaries)
             shutil.copytree(templates / "t2s", dictionaries / "t2s")
+            # 固定翻頁測試的順序，避免隨公開字頻更新改變預期的提交文字。
+            (dictionaries / "common-rank.txt").write_text("時\n同\n我\n", encoding="utf-8")
         else:
             shutil.copy2(data_dir / "cangjie3.dict.yaml", dictionaries)
         copied_custom = fixture / "data" / "dictionaries" / "custom.dict.yaml"
@@ -624,6 +626,10 @@ def run_with_fixture(dll_path):
             (conversion / "s2t-char.min.json").write_text('{"简":"簡","体":"體"}', encoding="utf-8")
             (conversion / "s2t-phrase.min.json").write_text("{}", encoding="utf-8")
         copied_custom.write_text("---\n...\n" + long_text + "\t" + code + "\n" + markers, encoding="utf-8")
+        if "--cold-start" in sys.argv:
+            setting = fixture / "data" / "setting"
+            setting.mkdir()
+            (setting / "startup-mode.txt").write_text("zh\n", encoding="utf-8")
         copied_dll = fixture / "outputs" / dll_path.name
         shutil.copy2(dll_path, copied_dll)
         print("使用 work 內的隔離碼表及合成詞條進行測試。", flush=True)
@@ -645,8 +651,8 @@ def main():
     release_name = release_dll().stem
     reworked = dll_path.stem.lower() in (release_name, release_name + "_x86")
     ranked = reworked or (formal and int(formal.group(1)) >= 2)
-    completion = "時" if ranked else "昌"
-    moon_completion = "同" if ranked else "㸓"
+    completion = "時" if formal else "昌"
+    moon_completion = "同" if formal else "㸓"
     # 正式版涵蓋各開發階段已交付的功能。保留舊版作回歸對照。
     stage = 54 if formal else int(version.group(1)) if version else 0
     stage5 = "--stage5" in sys.argv or stage >= 5
@@ -717,7 +723,7 @@ def main():
                 raise RuntimeError("輸入模式圖示為空")
             user32.DestroyIcon(icon)
             return text
-        if mode_text() != "英":
+        if mode_text() != ("中" if "--cold-start" in sys.argv else "英"):
             raise RuntimeError("輸入模式初始圖示不正確")
         if ranked:
             verify_mode_menu(mode_button, reworked)
@@ -741,9 +747,50 @@ def main():
         if key_event(4, 0x10) != 0 or key_event(5, 0x10) != 1 or key_event(7, 0x10) != 0:
             raise RuntimeError("Shift 切換或按鍵釋放不符合預期")
 
+    if "--cold-start" in sys.argv:
+        press(0x41)
+        if store.content() != "日":
+            raise RuntimeError("字庫服務尚未啟動時首筆中文組字失敗")
+        press(0x20)
+        if store.content() != "日":
+            raise RuntimeError("字庫服務尚未啟動時首筆上屏失敗")
+        print("PASS: 首次啟用使用設定的模式並直接上屏。", flush=True)
+        return
     toggle()
     if mode_button and mode_text() != "中":
         raise RuntimeError("Shift 後輸入模式未同步更新")
+    if "--document-focus" in sys.argv:
+        event_iid = guid("aa80e80e-2021-11d2-93e0-0060b067b86e")
+        hr, events = query(proxy.processor, event_iid)
+        checked("Query TSF document focus sink", hr)
+        press(0x41)
+        checked("Transient document focus loss", call(events, 5, [PTR, PTR], None, document))
+        checked("Original document regains focus", call(events, 5, [PTR, PTR], document, None))
+        if store.content() != "日":
+            raise RuntimeError("原 TSF 文件返回後，首筆組字已消失")
+        press(0x20)
+        if store.content() != "日":
+            raise RuntimeError("原 TSF 文件返回後，選字未能上屏")
+
+        press(0x41)
+        other_document = PTR()
+        other_context = PTR()
+        other_cookie = DWORD()
+        other_store = MemoryTextStore()
+        checked("Create second document", call(manager, 5, [PPTR], c.byref(other_document)))
+        checked("Create second context", call(other_document, 3, [DWORD, DWORD, PTR, PPTR, c.POINTER(DWORD)], client.value, 0, other_store.ptr, c.byref(other_context), c.byref(other_cookie)))
+        checked("Push second context", call(other_document, 4, [PTR], other_context))
+        checked("Focus second document", call(manager, 8, [PTR], other_document))
+        checked("Notify second document focus", call(events, 5, [PTR, PTR], other_document, document))
+        if store.content() != "日" or other_store.content():
+            raise RuntimeError("換到另一份文件時應清除原組字，且不寫入新文件")
+        checked("Return to first document", call(manager, 8, [PTR], document))
+        checked("Pop second context", call(other_document, 5, [DWORD], 1))
+        release(other_context)
+        release(other_document)
+        release(events)
+        print("PASS: 短暫切換保留同一 TSF 文件的組字，換到其他文件會取消組字。", flush=True)
+        return
     if formal:
         # 非同步寫入還未獲准時，後續按鍵已由輸入法接管。
         store.defer_write_once = True
@@ -855,7 +902,7 @@ def main():
         press(0x22)  # PageDown
     press(0x31)
     if store.content() != "曰" + completion:
-        raise RuntimeError("翻頁後的候選提交不正確")
+        raise RuntimeError(f"翻頁後預期 {'曰' + completion!r}，實際 {store.content()!r}")
 
     press(0x41)
     press(0x42)

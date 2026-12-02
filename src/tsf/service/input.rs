@@ -161,6 +161,7 @@ pub(super) unsafe fn cancel_pending(service: *mut TextService) {
 
 pub(super) unsafe fn cancel_from_click(service: *mut TextService) {
     // 點擊仍由宿主處理。
+    diagnostics::event(Level::Detail, "tsf", "composition_click_cancel", &[]);
     cancel_pending(service);
 }
 
@@ -584,6 +585,8 @@ pub(super) unsafe fn window_event(owner: Raw, kind: usize, token: isize) {
             show_mode_toast(service, "輸入已取消", None, context);
         }
         super::layout::REFRESH_LAYOUT => super::layout::refresh(service, token as u32),
+        super::focus::RECONCILE_DOCUMENT => super::focus::reconcile_document(service, token as u32),
+        super::layout::INITIAL_LAYOUT_TIMEOUT => super::layout::worksheet_timeout(service),
         _ => {}
     }
 }
@@ -717,6 +720,14 @@ unsafe fn before_host_edit(service: *mut TextService, context: Raw) -> bool {
 }
 
 pub(super) unsafe fn synchronize_modes(service: *mut TextService) -> bool {
+    read_modes(service, false)
+}
+
+pub(super) unsafe fn initialize_modes(service: *mut TextService) -> bool {
+    read_modes(service, true)
+}
+
+unsafe fn read_modes(service: *mut TextService, starting: bool) -> bool {
     let may_refresh = (*service).deferred.is_none();
     let Some(session) = (*service).session.as_mut() else {
         return true;
@@ -728,7 +739,22 @@ pub(super) unsafe fn synchronize_modes(service: *mut TextService) -> bool {
                 session.set_modes(modes);
                 MODE_REFRESH
             }
-            Err(_) => MODE_RETRY,
+            Err(_) => {
+                if starting && !session.is_sandboxed() {
+                    if let Some(root) = crate::project_files::runtime_root() {
+                        if let Ok(modes) = broker::startup_modes(root) {
+                            session.set_modes(modes);
+                            diagnostics::event(
+                                Level::Detail,
+                                "tsf",
+                                "initial_modes",
+                                &[("ascii_mode", i64::from(modes.ascii))],
+                            );
+                        }
+                    }
+                }
+                MODE_RETRY
+            }
         };
         (*service).next_mode_check = Some(Instant::now() + delay);
     }
@@ -741,16 +767,17 @@ pub(super) unsafe fn observe_key_down(
     service: *mut TextService,
     context: Raw,
     key: usize,
+    flags: isize,
 ) -> Option<Key> {
     if (*service).dispatching || context.is_null() || !is_current_context(service, context) {
         return None;
     }
     let mods = modifiers();
     if shift_key(key) {
-        (*service).shift_pending = mods.can_toggle_shift();
+        (*service).shift_tap.press(key, flags, mods);
         return None;
     }
-    (*service).shift_pending = false;
+    (*service).shift_tap.cancel_tap();
     // 多數宿主先試探再執行同一按鍵，兩個回呼共用剛取得的模式。
     if (*service)
         .next_mode_check
@@ -788,8 +815,13 @@ unsafe fn effective_session<'a>(service: *const TextService, context: Raw) -> Op
         .or((*service).session.as_ref())
 }
 
-pub(super) unsafe fn deliver_key_down(service: *mut TextService, context: Raw, key: usize) -> bool {
-    match observe_key_down(service, context, key) {
+pub(super) unsafe fn deliver_key_down(
+    service: *mut TextService,
+    context: Raw,
+    key: usize,
+    flags: isize,
+) -> bool {
+    match observe_key_down(service, context, key, flags) {
         Some(action) => perform_key(service, context, action).eaten(),
         None => host_edit_waits(service, context, key) && before_host_edit(service, context),
     }

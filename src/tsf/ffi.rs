@@ -380,7 +380,7 @@ pub struct LangBarInfo {
 pub struct LangBarMgrVtbl {
     pub base: UnknownVtbl,
     pub enum_items: usize,
-    pub get_item: usize,
+    pub get_item: unsafe extern "system" fn(Raw, *const Guid, *mut Raw) -> HResult,
     pub add_item: unsafe extern "system" fn(Raw, Raw) -> HResult,
     pub remove_item: unsafe extern "system" fn(Raw, Raw) -> HResult,
 }
