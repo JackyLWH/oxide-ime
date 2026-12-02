@@ -60,7 +60,6 @@ def configure_api():
     userenv.DeleteAppContainerProfile.argtypes = [w.LPCWSTR]
     userenv.DeleteAppContainerProfile.restype = c.c_long
     advapi.FreeSid.argtypes = [PTR]
-    advapi.ConvertSidToStringSidW.argtypes = [PTR, c.POINTER(PTR)]
     kernel.CreatePipe.argtypes = [c.POINTER(PTR), c.POINTER(PTR), c.POINTER(SecurityAttributes), w.DWORD]
     kernel.SetHandleInformation.argtypes = [PTR, w.DWORD, w.DWORD]
     kernel.InitializeProcThreadAttributeList.argtypes = [PTR, w.DWORD, w.DWORD, c.POINTER(c.c_size_t)]
@@ -156,22 +155,6 @@ def verify_foreign_snapshot_denied(pipe_name, token):
                 raise RuntimeError("不同程序不應能取得其他程序的候選快照或其反查字碼")
 
 
-def sid_text(kernel, sid):
-    advapi = c.WinDLL("advapi32", use_last_error=True)
-    advapi.ConvertSidToStringSidW.argtypes = [PTR, c.POINTER(PTR)]
-    value = PTR()
-    if not advapi.ConvertSidToStringSidW(sid, c.byref(value)):
-        raise c.WinError(c.get_last_error())
-    try:
-        return c.wstring_at(value)
-    finally:
-        kernel.LocalFree(value)
-
-
-def set_permission(broker, setting, sid):
-    subprocess.run([str(broker), setting, sid], creationflags=subprocess.CREATE_NO_WINDOW, check=True, timeout=5)
-
-
 def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture, lpac, registered, server_ref, broker, desktop_dll):
     security = SecurityAttributes(c.sizeof(SecurityAttributes), None, 1)
     input_read, input_write, output_read, output_write = PTR(), PTR(), PTR(), PTR()
@@ -225,7 +208,6 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
         offline_checked = False
         restarted = False
         stale_checked = False
-        clipboard_checked = False
         shared_checked = False
         sent = set()
         deadline = time.monotonic() + 45
@@ -239,13 +221,6 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
                 output.extend(data.raw[:received.value])
                 if len(output) > 65536:
                     raise RuntimeError("AppContainer 測試輸出過多")
-            if b"READY_INITIAL_GRANT" in output and b"INITIAL_GRANT" not in sent:
-                set_permission(broker, "--test-allow", sid_text(kernel, sid) + "1")
-                reply = b"other allowed\n"
-                written = w.DWORD()
-                if not kernel.WriteFile(input_write, c.create_string_buffer(reply), len(reply), c.byref(written), None):
-                    raise c.WinError(c.get_last_error())
-                sent.add(b"INITIAL_GRANT")
             if not shared_checked and b"READY_SHARED" in output:
                 desktop = [sys.executable, str(ROOT / "tests/tsf_uiless_activation_test.py"),
                            str(desktop_dll), "--test-fixture", "--test-shared"]
@@ -283,7 +258,6 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
                     raise c.WinError(c.get_last_error())
                 offline_checked = True
             if offline_checked and not restarted and b"READY_RESTART" in output:
-                set_permission(broker, "--test-deny", sid_text(kernel, sid))
                 server_ref[0] = subprocess.Popen([str(broker)], creationflags=subprocess.CREATE_NO_WINDOW, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 time.sleep(0.5)
                 if server_ref[0].poll() is not None:
@@ -337,13 +311,6 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
                 if not kernel.WriteFile(input_write, c.create_string_buffer(reply), len(reply), c.byref(written), None):
                     raise c.WinError(c.get_last_error())
                 sent.add(b"STROKE_RESTORED")
-            if restarted and not clipboard_checked and b"READY_CLIPBOARD" in output:
-                set_permission(broker, "--test-allow", sid_text(kernel, sid))
-                reply = b"clipboard\n"
-                written = w.DWORD()
-                if not kernel.WriteFile(input_write, c.create_string_buffer(reply), len(reply), c.byref(written), None):
-                    raise c.WinError(c.get_last_error())
-                clipboard_checked = True
             if kernel.WaitForSingleObject(process.process, 0) == 0:
                 break
             time.sleep(0.01)
@@ -362,7 +329,7 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
         kernel.GetExitCodeProcess(process.process, c.byref(status))
         text = output.decode("utf-8", errors="replace")
         print(re.sub(r"SNAPSHOT_TEST \d+", "候選快照已驗證程序隔離", text), end="")
-        if status.value != 0 or not all((reloaded, snapshot_checked, offline_checked, restarted, clipboard_checked, shared_checked)) or "PASS: AppContainer TSF" not in text:
+        if status.value != 0 or not all((reloaded, snapshot_checked, offline_checked, restarted, shared_checked)) or "PASS: AppContainer TSF" not in text:
             raise RuntimeError(f"AppContainer 測試失敗，結束碼 {status.value}")
     finally:
         if process.process:
@@ -418,7 +385,10 @@ def main():
                 desktop_dll = outputs / "rust_ime_desktop_fixture.dll"
                 shutil.copy2(args.desktop_dll, desktop_dll)
             shutil.copy2(broker_source, broker)
-            (data / "cangjie3.dict.yaml").write_text("---\n...\n日\ta\n曰\ta\n昌\taa\n髮\ts\n𠀀\tsx\n你\tonf\n", encoding="utf-8")
+            (data / "cangjie3.dict.yaml").write_text(
+                "---\n...\n日\ta\n日\tabca\n曰\ta\n昌\taa\n逸\tynau\n髮\ts\n𠀀\tsx\n你\tonf\n",
+                encoding="utf-8",
+            )
             shutil.copy2(ROOT / "assets/templates/stroke.dict.yaml", data)
             # 固定粵拼及同音搜尋的候選，測試只使用這份隔離資料。
             (data / "jyut6ping3.chars.dict.csv.json").write_text(
@@ -463,7 +433,7 @@ def main():
                         winreg.DeleteKey(winreg.HKEY_CURRENT_USER, logons + "\\" + name)
                 except FileNotFoundError:
                     pass
-                for key in (registry_key + r"\SandboxDictionaries", logons, registry_key):
+                for key in (logons, registry_key):
                     try:
                         winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
                     except FileNotFoundError:

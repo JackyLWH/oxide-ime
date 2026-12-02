@@ -128,7 +128,7 @@ enum Match {
 #[derive(Clone)]
 struct HomophoneAnchor {
     source: Arc<str>,
-    reverse: Arc<str>,
+    roots: Arc<str>,
     command_start: usize,
 }
 
@@ -758,7 +758,7 @@ impl Session {
         if let Some(anchor) = self.homophone_anchor() {
             if !self.matches.is_empty() || self.raw.len() > 6 {
                 let suffix = self.raw[anchor.command_start..].to_ascii_lowercase();
-                return format!("{prefix}{}{suffix}", radicals(&anchor.reverse));
+                return format!("{prefix}{}{suffix}", anchor.roots);
             }
         }
         if self.input_mode == InputMode::Stroke {

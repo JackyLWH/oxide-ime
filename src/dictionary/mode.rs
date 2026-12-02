@@ -39,13 +39,26 @@ impl InputMode {
 }
 
 pub(crate) fn stroke_key(key: char) -> Option<(char, char)> {
-    match key.to_ascii_lowercase() {
-        'u' | '7' => Some(('h', '一')),
-        'i' | '8' => Some(('s', '丨')),
-        'o' | '9' => Some(('p', '丿')),
-        'j' | '4' => Some(('n', '丶')),
-        'k' | '5' => Some(('z', '乛')),
-        'l' | '6' => Some(('*', '＊')),
-        _ => None,
+    let code = match key.to_ascii_lowercase() {
+        'u' | '7' => 'h',
+        'i' | '8' => 's',
+        'o' | '9' => 'p',
+        'j' | '4' => 'n',
+        'k' | '5' => 'z',
+        'l' | '6' => '*',
+        _ => return None,
+    };
+    Some((code, stroke_root(code)))
+}
+
+pub(super) fn stroke_root(code: char) -> char {
+    match code {
+        'h' => '一',
+        's' => '丨',
+        'p' => '丿',
+        'n' => '丶',
+        'z' => '乛',
+        '*' => '＊',
+        _ => code,
     }
 }

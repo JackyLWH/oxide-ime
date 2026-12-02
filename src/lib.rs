@@ -48,9 +48,3 @@ pub fn run_dictionary_broker(replace: bool) -> Result<(), String> {
 pub fn check_dictionary_broker(expected_pid: Option<u32>) -> Result<(), String> {
     broker::check(expected_pid)
 }
-
-#[doc(hidden)]
-#[cfg(feature = "integration-fixtures")]
-pub fn set_test_sandbox_permission(sid: &str, enabled: bool) -> Result<(), String> {
-    broker::set_test_permission(sid, enabled)
-}

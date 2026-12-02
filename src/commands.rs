@@ -116,10 +116,7 @@ impl CommandProvider for WindowsCommands {
         let read = started.elapsed();
         let conversion_started = Instant::now();
         let converted = if self.sandboxed {
-            // 轉換規則有獨立權限，由字庫服務查核。
-            crate::broker::clipboard_enabled()
-                .then(|| crate::broker::convert_clipboard(&raw).ok())
-                .flatten()
+            crate::broker::convert_clipboard(&raw).ok()
         } else {
             convert_clipboard_text(&raw)
         };

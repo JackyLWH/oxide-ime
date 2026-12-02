@@ -845,35 +845,104 @@ fn cangjie_uses_nine_slots_for_both_homophone_pages_and_two_for_normal_matches()
 }
 
 #[test]
-fn quick_and_numeric_stroke_keys_allow_homophone_suffixes() {
-    let cangjie = Arc::new(Dictionary::parse([("test", "...\n日\ta\n")]).unwrap());
-    let stroke = Arc::new(Dictionary::parse_stroke("...\n日\th\n", &cangjie).unwrap());
+fn homophone_preedit_follows_the_active_mode_and_original_character() {
+    let cangjie = Arc::new(
+        Dictionary::parse([
+            (
+                "test",
+                "...\n國\twirm\n國\twttm\n國\twgr\n或\tirm\n国\twmyi\n",
+            ),
+            ("custom", "...\n國\thsp\n"),
+        ])
+        .unwrap(),
+    );
+    let stroke = Arc::new(
+        Dictionary::parse_stroke("...\n國\tszhn\n國\tszhzn\n或\ths\n国\tsp\n", &cangjie).unwrap(),
+    );
     let tables = Dictionaries {
         cangjie,
         stroke: Some(stroke),
         ranking: Arc::default(),
     };
-    for (mode, initial_key) in [
-        (InputMode::Quick, Key::Letter('a')),
-        (InputMode::Stroke, Key::Numpad('7')),
+    let data = crate::homophone::Data::from_json(
+        r#"{"國":{"gwok3":"預設"},"或":{"gwok3":"預設"},"国":{"gwok1":"預設"}}"#,
+    )
+    .unwrap();
+    let fuzzy = crate::homophone::Fuzzy::for_data("rules: []\n", Arc::new(data)).unwrap();
+    for (mode, input, source_roots, nested_roots) in [
+        (
+            InputMode::Cangjie,
+            "wirm",
+            "田戈口一 田廿廿一 田土口 竹尸心",
+            "戈口一",
+        ),
+        (InputMode::Quick, "wm", "田一 田口 竹尸心", "戈一"),
+        (InputMode::Stroke, "8574", "丨乛一丶 丨乛一乛丶", "一丨"),
     ] {
         let mut session = Session::local(tables.clone());
         session.input_mode = mode;
         session.ascii_mode = false;
-        session.handle(initial_key);
-        session.handle(Key::Letter('z'));
+        session.simplification = true;
+        session.set_fuzzy(fuzzy.clone());
+        for key in input.chars() {
+            session.handle(if mode == InputMode::Stroke {
+                Key::Numpad(key)
+            } else {
+                Key::Letter(key)
+            });
+        }
+        assert_eq!(session.ui_text(0).as_deref(), Some("国"));
+        assert_eq!(
+            session.handle(Key::Letter('z')).edit,
+            Edit::Preedit(format!("{source_roots}z")),
+            "{mode:?} Z"
+        );
+        assert_eq!(session.ui_text(0).as_deref(), Some("国 \"gwok3\" 嘅同音字"));
+        assert_eq!(
+            session.handle(Key::Letter('x')).edit,
+            Edit::Preedit(format!("{source_roots}zx")),
+            "{mode:?} X"
+        );
         assert_eq!(
             session.ui_text(0).as_deref(),
-            Some("日 \"jat6, jat2, mik6\" 嘅同音字")
+            Some("国 \"gwok3\" 嘅完全同音字")
         );
-        session.handle(Key::Letter('x'));
+        session.handle(Key::Next);
+        assert_eq!(session.ui_selection(), Some(1));
         assert_eq!(
-            session.ui_text(0).as_deref(),
-            Some("日 \"jat6\" 嘅完全同音字")
+            session.handle(Key::Letter('z')).edit,
+            Edit::Preedit(format!("{nested_roots}zxz")),
+            "{mode:?} 巢狀 Z"
         );
-        assert_eq!(session.handle(Key::Space).edit, Edit::Commit("日".into()));
+        assert_eq!(session.handle(Key::Space).edit, Edit::Commit("或".into()));
         assert_eq!(session.input_mode, mode);
     }
+}
+
+#[test]
+fn stroke_homophone_preedit_preserves_custom_shortcut_letters() {
+    let cangjie = Arc::new(
+        Dictionary::parse([("test", "...\n日\ta\n"), ("custom", "...\n越\ths\n")]).unwrap(),
+    );
+    let stroke = Arc::new(Dictionary::parse_stroke("...\n日\th\n", &cangjie).unwrap());
+    let mut session = Session::local(Dictionaries {
+        cangjie,
+        stroke: Some(stroke),
+        ranking: Arc::default(),
+    });
+    session.input_mode = InputMode::Stroke;
+    session.ascii_mode = false;
+    session.handle(Key::Letter('h'));
+    session.handle(Key::Letter('s'));
+    assert_eq!(session.ui_text(0).as_deref(), Some("越"));
+    assert_eq!(
+        session.handle(Key::Letter('z')).edit,
+        Edit::Preedit("hsz".into())
+    );
+    assert_eq!(
+        session.handle(Key::Letter('x')).edit,
+        Edit::Preedit("hszx".into())
+    );
 }
 
 #[test]

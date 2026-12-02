@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use super::identity;
 use super::modes::{ModeAction, ModeStore};
-use super::permissions;
 use super::pipe::{
     client_process, connect, create_pipe, create_stop_event, make_security, open_anchor, pipe_name,
     project_id, read_all, request_stop, stopped, write_all, Raw,
@@ -54,6 +54,7 @@ struct Snapshot {
 }
 
 struct Selection {
+    mode: InputMode,
     dictionary: Arc<Dictionary>,
     entry: DictionaryMatch,
     converter: Option<Arc<Converter>>,
@@ -62,7 +63,6 @@ struct Selection {
 struct BrokerState {
     dictionary: Mutex<DictionaryStore>,
     snapshots: Mutex<VecDeque<Arc<Snapshot>>>,
-    permissions: permissions::Permissions,
     modes: Mutex<ModeStore>,
     clipboard_bytes: AtomicUsize,
 }
@@ -125,11 +125,14 @@ impl Snapshot {
 }
 
 impl BrokerState {
-    fn dictionary(&self) -> Result<Arc<Dictionary>, String> {
+    fn dictionary(&self, mode: InputMode) -> Result<Arc<Dictionary>, String> {
         self.dictionary
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .refresh()
+            .dictionaries(mode)?
+            .table(mode)
+            .cloned()
+            .ok_or_else(|| "找不到反查字庫".into())
     }
 
     fn lookup(
@@ -268,6 +271,7 @@ impl BrokerState {
         let snapshot = self.snapshot(client, token)?;
         let entry = *snapshot.matches.get(index).ok_or("候選編號無效")?;
         Ok(Selection {
+            mode: snapshot.mode,
             dictionary: snapshot.dictionary.clone(),
             entry,
             converter: snapshot.converter.clone(),
@@ -330,20 +334,12 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
     }
     let flags = header[4];
     let operation = Operation::try_from(header[5])?;
-    let sid = permissions::client_sid(&pipe)?;
+    let sid = identity::client_appcontainer_sid(&pipe)?;
     let client = Client { process, sid };
     let mut length = u16::from_le_bytes([header[6], header[7]]) as usize;
     if operation == ConvertClipboard {
         if flags != 0 {
             return reply(&pipe, Status::Invalid, 0, &[], deadline);
-        }
-        // 先以管道標頭的來源身分驗證授權，再讀取其餘長度及內容。
-        if !client
-            .sid
-            .as_deref()
-            .is_some_and(|sid| state.permissions.enabled(sid))
-        {
-            return reply(&pipe, Status::AccessDenied, 0, &[], deadline);
         }
         if length == 0 {
             let mut extended = [0u8; 4];
@@ -461,18 +457,20 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
             };
             snapshot.write_previews(&snapshot.matches[start..end], &mut body)?
         }
-        Resolve | ReverseMatch
-            if length == 12 && (flags == 0 || (operation == Resolve && flags == 1)) =>
-        {
+        Resolve | ReverseMatch if length == 12 && flags <= 1 => {
             let token = u64::from_le_bytes(payload[..8].try_into().expect("八位元組"));
             let index = read_u32(&payload[8..]) as usize;
             let Selection {
+                mode,
                 dictionary,
                 entry,
                 converter,
             } = state.selected(&client, token, index)?;
             let text = if operation == ReverseMatch {
-                Cow::Owned(dictionary.reverse(&dictionary.original(entry)))
+                // 旗標 0 保留舊版 DLL 的反查結果。
+                Cow::Owned(
+                    dictionary.reverse(&dictionary.original(entry), (flags == 1).then_some(mode)),
+                )
             } else if flags == 1 {
                 dictionary.original(entry)
             } else {
@@ -481,26 +479,20 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
             add_text(&mut body, &text)?;
             1
         }
-        PermissionStatus if flags == 0 && length == 0 => {
-            // 舊版探測仍可用。詞典查詢不再依賴此值。
-            body.push(u8::from(
-                client
-                    .sid
-                    .as_deref()
-                    .is_some_and(|sid| state.permissions.enabled(sid)),
-            ));
-            0
-        }
-        Reverse if flags == 0 && length > 0 => {
+        Reverse if length > 0 => {
             let text = std::str::from_utf8(&payload).map_err(|_| "反查文字無效")?;
-            let dictionary = state.dictionary()?;
-            add_text(&mut body, &dictionary.reverse(text))?;
+            let mode = InputMode::from_id(flags)
+                .filter(|mode| *mode != InputMode::Jyutping)
+                .ok_or("反查方案無效")?;
+            let dictionary = state.dictionary(mode)?;
+            add_text(&mut body, &dictionary.reverse(text, Some(mode)))?;
             1
         }
         ConvertClipboard => {
+            // 宿主讀取自己的剪貼簿；Broker 僅轉換本次要求傳入的文字。
             let text = std::str::from_utf8(&payload).map_err(|_| "轉換文字編碼無效")?;
             let converted =
-                crate::commands::convert_clipboard_text(text).ok_or("無法讀取私人轉換規則")?;
+                crate::commands::convert_clipboard_text(text).ok_or("無法讀取簡轉繁規則")?;
             add_text(&mut body, &converted)?;
             1
         }
@@ -589,21 +581,12 @@ fn reply(
     write_all(pipe, body, deadline)
 }
 
-#[cfg(feature = "integration-fixtures")]
-pub(crate) fn set_test_permission(sid: &str, enabled: bool) -> Result<(), String> {
-    if !sid.starts_with("S-1-15-2-") || !sid.bytes().all(|ch| b"S-0123456789".contains(&ch)) {
-        return Err("無效測試 SID".into());
-    }
-    permissions::Permissions::new(project_id(&project_files::executable_root()?))
-        .write(sid, enabled)
-}
-
 pub(crate) fn serve(replace: bool) -> Result<(), String> {
     let root = project_files::executable_root()?;
     if project_files::installed(&root) && project_files::installation_in_progress()? {
         return Err("Oxide IME 安裝期間暫停字庫服務".into());
     }
-    super::identity::allow_process_query()?;
+    identity::allow_process_query()?;
     let name = pipe_name(&root)?;
     let security = make_security()?;
     if replace {
@@ -620,7 +603,6 @@ pub(crate) fn serve(replace: bool) -> Result<(), String> {
     let state = Arc::new(BrokerState {
         dictionary: Mutex::new(DictionaryStore::for_root(&root)?),
         snapshots: Mutex::new(VecDeque::new()),
-        permissions: permissions::Permissions::new(id),
         modes: Mutex::new(ModeStore::new(id, &root)?),
         clipboard_bytes: AtomicUsize::new(0),
     });

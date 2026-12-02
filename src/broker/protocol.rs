@@ -21,7 +21,6 @@ pub(super) const MAGIC: &[u8; 4] = b"RI01";
 pub(super) enum Status {
     Success = 0,
     TooLarge = 1,
-    AccessDenied = 2,
     Busy = 3,
     Invalid = 4,
 }
@@ -30,7 +29,6 @@ impl Status {
     pub(super) fn message(code: u32) -> &'static str {
         match code {
             n if n == Self::TooLarge as u32 => "查字要求過長",
-            n if n == Self::AccessDenied as u32 => "私人剪貼簿轉換未獲授權",
             n if n == Self::Busy as u32 => "字庫服務正處理其他大型轉換",
             n if n == Self::Invalid as u32 => "查字要求無效",
             _ => "字庫未能處理查詢",
@@ -43,7 +41,6 @@ impl Status {
 pub(super) enum Operation {
     LegacyLookup = 0,
     Resolve = 1,
-    PermissionStatus = 2,
     Reverse = 3,
     Lookup = 4,
     ConvertClipboard = 5,
@@ -64,7 +61,6 @@ impl TryFrom<u8> for Operation {
         let operation = match value {
             0 => Self::LegacyLookup,
             1 => Self::Resolve,
-            2 => Self::PermissionStatus,
             3 => Self::Reverse,
             4 => Self::Lookup,
             5 => Self::ConvertClipboard,

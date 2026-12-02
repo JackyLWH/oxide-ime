@@ -73,60 +73,52 @@ def main():
     if c.get_last_error() not in (2, 5):
         raise RuntimeError("字庫服務停止事件沒有以命名空間或存取權限隔離")
 
-    def convert(text, allowed):
+    def convert(text, expected):
         payload = text.encode("utf-8")
         short_length = len(payload) if len(payload) <= 0xffff else 0
         request = struct.pack("<4sBBH", b"RI01", 0, 5, short_length)
         if not short_length:
             request += struct.pack("<I", len(payload))
-        try:
-            pipe = kernel.CreateFileW(pipe_name, 0x00120003, 0, None, 3, 0, None)
-            if pipe == invalid:
-                raise c.WinError(c.get_last_error())
-            try:
-                request += payload
-                offset = 0
-                while offset < len(request):
-                    chunk = c.create_string_buffer(request[offset:])
-                    written = w.DWORD()
-                    if not kernel.WriteFile(pipe, chunk, len(request) - offset, c.byref(written), None) or not written.value:
-                        raise c.WinError(c.get_last_error())
-                    offset += written.value
-                def read_exact(length):
-                    result = bytearray()
-                    while len(result) < length:
-                        part, received = c.create_string_buffer(length - len(result)), w.DWORD()
-                        if not kernel.ReadFile(pipe, part, len(part), c.byref(received), None) or not received.value:
-                            break
-                        result.extend(part.raw[:received.value])
-                    return bytes(result)
-                header = read_exact(16)
-                if len(header) != 16:
-                    if allowed:
-                        raise RuntimeError("已有剪貼簿轉換權限時，未收到轉換結果")
-                    return
-                magic, status, count, length = struct.unpack("<4sIII", header)
-                body = read_exact(length)
-                if not allowed:
-                    if (magic, status, count, body) != (b"RI01", 2, 0, b""):
-                        raise RuntimeError("未授權時只應回傳拒絕狀態")
-                    return
-                if magic != b"RI01" or status or count != 1 or len(body) != length:
-                    raise RuntimeError("私人轉換回應無效")
-                text_length = struct.unpack_from("<I", body)[0]
-                result = body[4:].decode("utf-8")
-                if text_length != len(body) - 4 or result != text.replace("简体", "繁體"):
-                    raise RuntimeError("合成轉換結果不正確")
-            finally:
-                kernel.CloseHandle(pipe)
-        except OSError:
-            if allowed:
-                raise
+        return clipboard_request(request + payload, 1, expected.encode("utf-8"))
 
-    convert("简体", False)
-    print("READY_INITIAL_GRANT", flush=True)
-    assert sys.stdin.readline().strip() == "other allowed"
-    convert("简体", False)
+    def clipboard_request(request, expected_count, expected_text=None, expected_status=0):
+        pipe = kernel.CreateFileW(pipe_name, 0x00120003, 0, None, 3, 0, None)
+        if pipe == invalid:
+            raise c.WinError(c.get_last_error())
+        try:
+            offset = 0
+            while offset < len(request):
+                chunk = c.create_string_buffer(request[offset:])
+                written = w.DWORD()
+                if not kernel.WriteFile(pipe, chunk, len(request) - offset, c.byref(written), None) or not written.value:
+                    raise c.WinError(c.get_last_error())
+                offset += written.value
+
+            def read_response(length):
+                result = bytearray()
+                while len(result) < length:
+                    part, received = c.create_string_buffer(length - len(result)), w.DWORD()
+                    if not kernel.ReadFile(pipe, part, len(part), c.byref(received), None) or not received.value:
+                        raise RuntimeError("剪貼簿轉換回應不完整")
+                    result.extend(part.raw[:received.value])
+                return bytes(result)
+
+            magic, status, count, length = struct.unpack("<4sIII", read_response(16))
+            if status != expected_status:
+                raise RuntimeError(f"剪貼簿轉換預期狀態 {expected_status}，實際為 {status}")
+            expected_body = b"" if expected_text is None else struct.pack("<I", len(expected_text)) + expected_text
+            if magic != b"RI01" or count != expected_count or length != len(expected_body):
+                raise RuntimeError("剪貼簿轉換回應格式不正確")
+            if read_response(length) != expected_body:
+                raise RuntimeError("字庫服務未按傳入文字套用自訂轉換規則")
+        finally:
+            kernel.CloseHandle(pipe)
+
+    # 合成要求與宿主的剪貼簿測試資料不同。自訂詞組也與逐字結果不同。
+    convert("外部简体\n🙂", "外部繁體\n🙂")
+    clipboard_request(struct.pack("<4sBBHI", b"RI01", 0, 5, 0, 64 * 1024 * 1024 + 1), 0, expected_status=1)
+    clipboard_request(struct.pack("<4sBBHI", b"RI01", 0, 5, 0, 0), 0, expected_status=4)
+    clipboard_request(struct.pack("<4sBBH", b"RI01", 1, 5, 1), 0, expected_status=4)
 
     user32 = c.WinDLL("user32", use_last_error=True)
     user32.CreateWindowExW.argtypes = [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD, c.c_int, c.c_int, c.c_int, c.c_int, t.PTR, t.PTR, t.PTR, t.PTR]
@@ -314,12 +306,28 @@ def main():
     assert store.content() == before + "合成简体\n第二行🙂", "沙盒粵拼以 zc 查剪貼簿原文"
     print("PASS: 沙盒粵拼完整及預測匹配排序、去重、自訂長詞完整上屏、數字 9 及 zc。", flush=True)
     cycle_input_scheme()
-    before_homophone = store.content()
-    for letter in "AZX":
-        press(ord(letter))
-    press(ord("2"))
-    if store.content() != before_homophone + "逸":
-        raise RuntimeError("沙盒內同音完整音搜尋或選字失敗")
+    for mode, keys, roots, nested_roots in [
+        ("倉頡", (ord("A"),), "日 日月金日", "卜弓日山"),
+        ("速成", (ord("A"),), "日 日日", "卜山"),
+        ("筆劃", (0x68, 0x65, 0x67, 0x67), "丨乛一一", "丿乛丨乛一丿乛丶丶乛乛丶 丿乛丨乛一丿乛丶丶乛丶"),
+    ]:
+        before = store.content()
+        for key in keys:
+            press(key)
+        for key, expected in [("Z", roots + "z"), ("X", roots + "zx")]:
+            press(ord(key))
+            actual = store.content()[len(before):]
+            assert actual == expected, f"沙盒{mode} {key} 字根為 {actual!r}，預期 {expected!r}"
+        press(0x28)  # 移至第二個完全同音候選「逸」。
+        press(ord("Z"))
+        actual = store.content()[len(before):]
+        assert actual == nested_roots + "zxz", f"沙盒{mode}巢狀同音字根為 {actual!r}"
+        press(0x08)  # 回到完全同音候選。
+        press(ord("2"))
+        assert store.content() == before + "逸", f"沙盒{mode}完全同音選字失敗"
+        cycle_input_scheme()
+    cycle_input_scheme()  # 粵拼 → 倉頡。
+    print("PASS: 沙盒三種方案的 Z、X、巢狀同音字根與選字。", flush=True)
     before_reload = store.content()
 
     # 詞條更改前已顯示的候選仍須完整提交；下次組字才採用新版。
@@ -404,7 +412,8 @@ def main():
     print("READY_RESTART", flush=True)
     if sys.stdin.readline().strip() != "restarted":
         raise RuntimeError("測試未收到重啟訊號")
-    convert("简体", False)
+    # 驗證逾 64 KiB 的合成文字在重啟後仍能完整轉換。
+    convert("简体" * 12000, "繁體" * 12000)
     press(ord("Z"))
     before_stale = store.content()
     print("READY_STALE", flush=True)
@@ -443,18 +452,9 @@ def main():
     before_clipboard = store.content()
     press(ord("Z"))
     press(ord("V"))
-    raw_preedit = store.content()
-    press(ord("2"))
-    if store.content() != raw_preedit:
-        raise RuntimeError("字庫開放後，仍須檢查私人剪貼簿轉換權限")
     press(ord("1"))
     if store.content() != before_clipboard + "合成简体\n第二行🙂":
         raise RuntimeError("沙盒合成剪貼簿原文未完整上屏")
-    print("READY_CLIPBOARD", flush=True)
-    if sys.stdin.readline().strip() != "clipboard":
-        raise RuntimeError("測試未收到剪貼簿轉換啟用訊號")
-    # 請求包含超過 64 KiB 的合成內容，驗證完整回應和延長封包。
-    convert("简体" * 12000, True)
     check_menu()
     press(0x73)
     press(ord("1"))  # 簡 → 繁
@@ -467,9 +467,12 @@ def main():
     before_clipboard = store.content()
     press(ord("Z"))
     press(ord("V"))
+    writes = store.write_count
     press(ord("2"))
-    if store.content() != before_clipboard + "合成繁體\n第二行🙂":
-        raise RuntimeError("有剪貼簿權限時，沙盒簡轉繁候選未完整上屏")
+    converted = "合成繁體\n第二行🙂"
+    if store.content() != before_clipboard + converted or not store.wrote_payload_once(writes, converted):
+        raise RuntimeError("沙盒合成剪貼簿簡轉繁候選未以一次提交完整上屏")
+    print("PASS: 沙盒剪貼簿原文、自訂簡轉繁、長文封包及輸入限制。", flush=True)
 
     before = store.content()
     cycle_input_scheme()  # 倉頡 → 速成

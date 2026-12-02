@@ -118,7 +118,7 @@ fn exchange(
     }
     *phase = 2;
     write_all(&pipe, &request, deadline)?;
-    // 若服務已拒絕轉換，先嘗試讀回拒絕原因。
+    // 服務可能在接收文字前回報超出限制，先嘗試讀回狀態。
     let upload_error = clipboard
         .then(|| write_all(&pipe, payload, deadline).err())
         .flatten();
@@ -377,26 +377,30 @@ pub(crate) fn resolve_original(snapshot: u64, index: u32) -> Result<String, Stri
     snapshot_text(Operation::Resolve, snapshot, index, 1)
 }
 
-pub(crate) fn reverse(text: &str) -> Result<String, String> {
+pub(crate) fn reverse(text: &str, mode: InputMode) -> Result<String, String> {
     if text.is_empty() || text.len() > MAX_PREFIX {
         return Ok(String::new());
     }
-    let (count, body) = request(client_pipe_name()?, Operation::Reverse, 0, text.as_bytes())?;
+    let (count, body) = request(
+        client_pipe_name()?,
+        Operation::Reverse,
+        mode as u8,
+        text.as_bytes(),
+    )?;
     decode_single(&body, count, "反查字碼資料無效")
 }
 
-pub(crate) fn reverse_match(snapshot: u64, index: u32) -> Result<String, String> {
-    snapshot_text(Operation::ReverseMatch, snapshot, index, 0)
+pub(crate) fn reverse_match(snapshot: u64, index: u32, mode: InputMode) -> Result<String, String> {
+    snapshot_text(
+        Operation::ReverseMatch,
+        snapshot,
+        index,
+        u8::from(mode != InputMode::Cangjie),
+    )
 }
 
 pub(crate) fn modes(action: ModeAction) -> Result<Modes, String> {
     mode_request(client_pipe_name()?, action, None)
-}
-
-pub(crate) fn clipboard_enabled() -> bool {
-    client_pipe_name()
-        .and_then(|name| request(name, Operation::PermissionStatus, 0, &[]))
-        .is_ok_and(|(count, body)| count == 0 && body == [1])
 }
 
 fn mode_request(

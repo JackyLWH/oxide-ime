@@ -88,17 +88,26 @@ impl Session {
         {
             return None;
         }
+        let mode = self.input_mode;
         let reverse = if let Some(dictionaries) = &self.dictionaries {
-            dictionaries.cangjie.reverse(&source)
+            dictionaries
+                .table(mode)
+                .map(|dictionary| dictionary.reverse(&source, Some(mode)))
+                .unwrap_or_default()
         } else if let Some((snapshot, index)) = snapshot {
-            crate::broker::reverse_match(snapshot, index).unwrap_or_default()
+            crate::broker::reverse_match(snapshot, index, mode).unwrap_or_default()
         } else {
-            crate::broker::reverse(&source).unwrap_or_default()
+            crate::broker::reverse(&source, mode).unwrap_or_default()
+        };
+        let roots = if mode == InputMode::Stroke {
+            reverse
+        } else {
+            super::radicals(&reverse)
         };
         let anchor = previous.anchor.as_deref();
         Some(Arc::new(HomophoneAnchor {
             source,
-            reverse: Arc::from(reverse),
+            roots: Arc::from(roots),
             command_start: anchor.map_or(self.raw.len(), |anchor| anchor.command_start),
         }))
     }

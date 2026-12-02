@@ -1,4 +1,4 @@
-//! 核對字庫管道由同一安裝目錄的 Windows 程序持有。
+//! 核對字庫管道的服務程序與客戶端身分。
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -14,19 +14,56 @@ use windows_sys::Win32::Security::{
         BuildTrusteeWithSidW, ConvertStringSidToSidW, GetSecurityInfo, SetEntriesInAclW,
         SetSecurityInfo, EXPLICIT_ACCESS_W, GRANT_ACCESS, SE_KERNEL_OBJECT,
     },
-    DACL_SECURITY_INFORMATION,
+    RevertToSelf, TokenAppContainerSid, DACL_SECURITY_INFORMATION, TOKEN_QUERY,
 };
 use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, GetCurrentThread, OpenProcess, OpenThreadToken, QueryFullProcessImageNameW,
+    WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
-use super::pipe::{last_error, own_handle, server_process, verify_server_session, LocalMemory};
+use super::pipe::{
+    last_error, own_handle, server_process, sid_string, token_information, verify_server_session,
+    LocalMemory, Raw,
+};
 use crate::project_files;
 use crate::win32::wide;
 
 const QUERY_ACCESS: u32 = PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE;
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn ImpersonateNamedPipeClient(pipe: Raw) -> i32;
+}
+
+struct Impersonation;
+
+impl Drop for Impersonation {
+    fn drop(&mut self) {
+        // 此執行緒若不能還原，不得再以錯誤身分存取資料。
+        if unsafe { RevertToSelf() } == 0 {
+            std::process::abort();
+        }
+    }
+}
+
+pub(super) fn client_appcontainer_sid(pipe: &OwnedHandle) -> Result<Option<String>, String> {
+    if unsafe { ImpersonateNamedPipeClient(pipe.as_raw_handle()) } == 0 {
+        return Err(last_error());
+    }
+    let identity = Impersonation;
+    let mut raw = ptr::null_mut();
+    if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut raw) } == 0 {
+        return Err(last_error());
+    }
+    let token = unsafe { own_handle(raw) }?;
+    drop(identity);
+    let info = token_information(&token, TokenAppContainerSid as u32)?;
+    match info[0] as Raw {
+        sid if sid.is_null() => Ok(None),
+        sid => sid_string(sid).map(Some),
+    }
+}
 
 pub(super) fn verify_server(
     pipe: &OwnedHandle,

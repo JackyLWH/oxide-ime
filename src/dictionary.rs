@@ -88,10 +88,6 @@ impl Ranking {
         Ok(Self(ranks))
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.0.len()
-    }
-
     pub(crate) fn rank(&self, text: &str) -> usize {
         let mut chars = text.chars();
         match (chars.next(), chars.next()) {
@@ -502,21 +498,47 @@ impl Dictionary {
         self.entries[item.entry].custom
     }
 
-    pub(crate) fn reverse(&self, text: &str) -> String {
-        let mut seen = HashSet::new();
-        self.entries
+    pub(crate) fn reverse(&self, text: &str, mode: Option<InputMode>) -> String {
+        let mut entries = self
+            .entries
             .iter()
             .filter(|entry| {
                 entry.text.as_ref() == text
                     || (entry.text.contains("\\n")
                         && decode_dictionary_text(Cow::Borrowed(&entry.text)) == text)
             })
-            .filter_map(|entry| {
-                seen.insert(entry.code.as_str())
-                    .then_some(entry.code.as_str())
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
+            .peekable();
+        // 筆劃字庫把私人快捷碼排在公開筆劃碼後面。缺少筆劃碼時保留快捷鍵原文。
+        let show_strokes =
+            mode == Some(InputMode::Stroke) && entries.peek().is_some_and(|entry| !entry.custom);
+        let mut seen = HashSet::new();
+        let mut result = String::new();
+        for entry in entries.take_while(|entry| !show_strokes || !entry.custom) {
+            let code = if mode == Some(InputMode::Quick) && !entry.custom && entry.command.is_none()
+            {
+                Cow::Owned(
+                    entry
+                        .quick()
+                        .into_iter()
+                        .filter(|&key| key != 0)
+                        .map(char::from)
+                        .collect(),
+                )
+            } else {
+                Cow::Borrowed(entry.code.as_str())
+            };
+            if seen.insert(code.clone()) {
+                if !result.is_empty() {
+                    result.push(' ');
+                }
+                if show_strokes {
+                    result.extend(code.chars().map(mode::stroke_root));
+                } else {
+                    result.push_str(&code);
+                }
+            }
+        }
+        result
     }
 }
 
