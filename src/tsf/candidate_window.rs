@@ -1,12 +1,14 @@
 //! 不搶焦點的原生橫向候選窗。
 use crate::win32::wide;
 use crate::win32::{GetAncestor, GetFocus};
+mod emoji;
 mod layout;
 mod paint;
 mod placement;
 use layout::{CandidateFont, PANEL_FONT_POINTS};
 use placement::{fit_toast, monitor_work_area};
 
+use std::cell::RefCell;
 use std::ptr;
 
 use super::ffi::{Raw, Rect};
@@ -76,6 +78,7 @@ struct PaintRun {
     text: Vec<u16>,
     font: Raw,
     width: i32,
+    emoji: Option<emoji::EmojiLayout>,
 }
 
 struct PaintPage {
@@ -88,6 +91,7 @@ struct PaintModel {
     font: Raw,
     page_font: Raw,
     items: Vec<PaintItem>,
+    emoji: RefCell<emoji::EmojiRenderer>,
     page: Option<PaintPage>,
     width: i32,
     height: i32,
@@ -313,6 +317,7 @@ impl CandidateWindow {
                 font: ptr::null_mut(),
                 page_font: ptr::null_mut(),
                 items: Vec::new(),
+                emoji: RefCell::default(),
                 page: None,
                 width: 0,
                 height: 0,

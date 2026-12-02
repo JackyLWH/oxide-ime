@@ -1,6 +1,6 @@
 [package]
 name = "oxide-ime"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 publish = false
 
@@ -15,6 +15,14 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 unicode-normalization = "=0.1.25"
 unicode-segmentation = "1.13.3"
+windows = { version = "0.62.2", default-features = false, features = [
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+] }
+windows-numerics = "0.3.1"
 windows-sys = { version = "0.61.2", default-features = false, features = [
     "Win32_Foundation",
     "Win32_Globalization",

@@ -26,7 +26,7 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline
 
 安裝包包含四個發行元件、授權、assets/templates/ 的完整字庫範本及五張圖片資源。安裝程式核對範本清單後發佈到受保護的 C:\Program Files\OxideIME\templates。一般權限的 Maintenance 在首次初始化時將範本複製到使用者資料的 dictionaries/，並將原始 PNG 寫入 assets/。覆蓋安裝會更新圖片和安裝範本，使用者詞庫和設定會保留。
 
-公開安裝包使用預設建置，產物為 `outputs/OxideIme-Setup-v1.1.exe`。每次發佈從對應的 Git 標籤建置，並將版本相符的公開版上傳至 GitHub Releases。自用版可另外建置帶有 Discord 通知的安裝包，留在本機。
+公開安裝包使用預設建置，產物為 `outputs/OxideIme-Setup-v1.2.exe`。每次發佈從對應的 Git 標籤建置，並將版本相符的公開版上傳至 GitHub Releases。自用版可另外建置帶有 Discord 通知的安裝包，留在本機。
 
 ~~~powershell
 pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline -PrivateDiscord
@@ -42,7 +42,8 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline -PrivateDiscord
 - 同文堂的詞組表使用 `Documents/tongwentang/tools/dictionary.py build --output <work/新輸出檔案>`，從 OpenCC 詞組來源重建。可用該工具的 `check --dictionary <範本路徑>` 驗證。手改過的單字表與自訂 JSON 使用同文堂原檔。定期更新會以 OpenCC 官方 `STPhrases.txt` 和 `data/dictionaries/build/s2t-rules/` 的同文堂規則重建詞組。同文堂的指定選詞優先。其餘詞組如有兩個候選，採用 OpenCC 第一個候選，再套用同文堂的字形規則。三個或更多候選仍需在 `STPhrasesMultiOverrideHK.json` 指定選詞。這組更新僅發佈詞組 JSON。
 - 繁轉簡兩份 OpenCC TXT 可透過公用資料更新取得。
 - 常用字更新以粵典最新字頻佔 65%，國家教育研究院 112 年語料佔 35%。兩份來源分別以 Unicode 17.0 NFC 合併漢字，排除低於各自漢字總字頻 0.0005% 的字頻，再按保留總量標準化及加權。同分時按 Unicode 碼位排序。 [來源與檔案雜湊](../licenses/common-ranking-manifest.json)
-- 從 v1.0 升級後，啟用「常用字及字頻」並執行手動或定期公用資料更新，可替換符合已記錄 SHA-256 的原有排名。更新前及發佈時均會核對使用者排名的 SHA-256。首次安裝使用隨附的 v1.1 排名。
+- 「常用字及字頻」更新預設停用。使用者可在首次安裝或「定期更新設定」勾選啟用。手動及定期更新均依儲存的選項執行，覆蓋安裝會保留原有設定。
+- 從 v1.0 升級後，啟用「常用字及字頻」並執行手動或定期公用資料更新，可替換符合已記錄 SHA-256 的原有排名。更新前及發佈時均會核對使用者排名的 SHA-256。首次安裝使用隨附的排名。
 - 正式安裝在使用者資料目錄的 `.initialized` 保存 SHA-256。更新只替換符合基準的檔案。安裝程式以一般權限執行 `--initialize <更新選項> [--data-directory <目錄>]`。安裝結束碼 `10` 表示機器登錄失敗，`11` 表示機器登錄完成、帳戶資料須在登入時重試。
 
 ### 重建常用字排名

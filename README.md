@@ -1,10 +1,10 @@
 # Oxide IME
 
-Oxide IME v1.1 是以 Rust 和 Windows 原生 Text Services Framework（TSF）實作的輸入法，支援倉頡三代、速成、筆劃及粵拼。x64 Windows 可在 64 位元及 32 位元應用程式使用。字庫查詢、粵語同音搜尋、文字轉換、日期時間、剪貼簿候選及多行自訂詞條由本機處理。
+Oxide IME v1.2 是以 Rust 和 Windows 原生 Text Services Framework（TSF）實作的輸入法，支援倉頡三代、速成、筆劃及粵拼。x64 Windows 可在 64 位元及 32 位元應用程式使用。字庫查詢、粵語同音搜尋、文字轉換、日期時間、剪貼簿候選及多行自訂詞條由本機處理。
 
 ## 安裝
 
-從 GitHub Releases 下載並執行公開版安裝程式。程式安裝在 `C:\Program Files\OxideIME`，使用者資料預設放在 `%LOCALAPPDATA%\OxideIME`。首次安裝可另選資料位置、自動更新項目及選用字型。覆蓋安裝會保留詞庫及設定，並更新程式和使用說明圖片。 [下載最新公開版](https://github.com/JackyLWH/oxide-ime/releases/latest)
+從 GitHub Releases 下載並執行公開版安裝程式。程式安裝在 `C:\Program Files\OxideIME`，使用者資料預設放在 `%LOCALAPPDATA%\OxideIME`。首次安裝可另選資料位置、自動更新項目及選用字型。「常用字及字頻」更新預設停用，可在安裝時或「定期更新設定」啟用。覆蓋安裝會保留詞庫及設定，並更新程式和使用說明圖片。 [下載最新公開版](https://github.com/JackyLWH/oxide-ime/releases/latest)
 
 在「Windows 輸入法語言」選擇與 Windows 首選語言相符的香港或台灣繁體中文。首次安裝預選香港，覆蓋安裝預選上次安裝的語言。安裝程式會把所選 Oxide IME 項目加入目前使用者的鍵盤清單。
 

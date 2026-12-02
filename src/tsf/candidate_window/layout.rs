@@ -1,10 +1,12 @@
 //! 量度字型、安排候選及頁碼，並計算視窗位置。
 use std::ptr;
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::super::{
     font,
     gdi::{CreateFontW, DeleteObject, SelectObject},
 };
+use super::emoji::{has_emoji_presentation, EmojiRenderer};
 use super::placement::{fallback_rect, fit_to_monitor, fit_toast, monitor_work_area};
 use super::{
     wide, CandidateWindow, GetDeviceCaps, PaintItem, PaintPage, PaintRun, Raw, Rect, ReleaseDC,
@@ -31,25 +33,49 @@ impl Drop for CandidateFont {
     }
 }
 
-fn candidate_runs(text: &str, fonts: &[CandidateFont], fallback: Raw) -> Vec<PaintRun> {
+unsafe fn candidate_runs(
+    text: &str,
+    fonts: &[CandidateFont],
+    fallback: Raw,
+    emoji: &mut EmojiRenderer,
+    pixels: i32,
+) -> Vec<PaintRun> {
     let mut runs: Vec<PaintRun> = Vec::new();
-    for ch in text.chars() {
-        let selected = fonts
-            .iter()
-            .find(|face| font::supports(&face.cmap, ch))
-            .map_or(fallback, |face| face.handle);
-        if runs.last().is_none_or(|run| run.font != selected) {
-            runs.push(PaintRun {
-                text: Vec::new(),
-                font: selected,
-                width: 0,
-            });
+    for grapheme in text.graphemes(true) {
+        if has_emoji_presentation(grapheme) {
+            let units = grapheme.encode_utf16().collect::<Vec<_>>();
+            if let Some(layout) = emoji.layout(&units, pixels) {
+                runs.push(PaintRun {
+                    text: units,
+                    font: fallback,
+                    width: layout.width,
+                    emoji: Some(layout),
+                });
+                continue;
+            }
         }
-        let mut units = [0; 2];
-        runs.last_mut()
-            .expect("字型片段已建立")
-            .text
-            .extend_from_slice(ch.encode_utf16(&mut units));
+        for ch in grapheme.chars() {
+            let selected = fonts
+                .iter()
+                .find(|face| font::supports(&face.cmap, ch))
+                .map_or(fallback, |face| face.handle);
+            if runs
+                .last()
+                .is_none_or(|run| run.font != selected || run.emoji.is_some())
+            {
+                runs.push(PaintRun {
+                    text: Vec::new(),
+                    font: selected,
+                    width: 0,
+                    emoji: None,
+                });
+            }
+            let mut units = [0; 2];
+            runs.last_mut()
+                .expect("字型片段已建立")
+                .text
+                .extend_from_slice(ch.encode_utf16(&mut units));
+        }
     }
     for run in &mut runs {
         run.text.push(0);
@@ -74,6 +100,7 @@ impl CandidateWindow {
         let dpi = GetDeviceCaps(dc, LOGPIXELSY).max(1);
         self.ensure_styled_fonts(dc, dpi);
         let (_, fonts) = self.styled_fonts.as_ref().expect("字型已初始化");
+        let font_pixels = (PANEL_FONT_POINTS * dpi + 36) / 72;
         let scale = |n: i32| (n * dpi + 48) / 96;
         let margin = scale(12).max(1);
         let gap = scale(5).max(1);
@@ -112,9 +139,20 @@ impl CandidateWindow {
         let mut bottom = margin;
         let mut row_height = 0;
         for (value, selected) in items {
-            let mut runs = candidate_runs(value, fonts, self.model.font);
+            let mut runs = candidate_runs(
+                value,
+                fonts,
+                self.model.font,
+                self.model.emoji.get_mut(),
+                font_pixels,
+            );
             let (mut text_width, mut text_height) = (0, 0);
             for run in &mut runs {
+                if let Some(emoji) = &run.emoji {
+                    text_width += run.width;
+                    text_height = text_height.max(emoji.height);
+                    continue;
+                }
                 if !run.font.is_null() {
                     SelectObject(dc, run.font);
                 }

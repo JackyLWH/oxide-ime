@@ -5,6 +5,7 @@ use super::super::gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, DrawTextW, GdiFlush, SelectObject, SetBkMode,
     SetTextColor, Surface,
 };
+use super::emoji::paint_emoji;
 use super::{PaintModel, Point, Raw, Rect, Size};
 
 pub(super) const COLOR_BACKGROUND: u32 = 0x00ff_ffff;
@@ -127,7 +128,7 @@ unsafe fn paint_background(dc: Raw, model: &PaintModel) {
     DeleteObject(background);
 }
 
-unsafe fn paint_items(dc: Raw, model: &PaintModel, mask: bool) {
+unsafe fn paint_items(dc: Raw, model: &PaintModel, mask: bool, emoji_painted: bool) {
     let mut old_font = if model.font.is_null() {
         ptr::null_mut()
     } else {
@@ -145,6 +146,10 @@ unsafe fn paint_items(dc: Raw, model: &PaintModel, mask: bool) {
         );
         let mut x = item.rect.left + model.padding;
         for run in &item.runs {
+            if emoji_painted && run.emoji.is_some() {
+                x += run.width;
+                continue;
+            }
             if !run.font.is_null() {
                 let previous = SelectObject(dc, run.font);
                 if old_font.is_null() {
@@ -201,7 +206,8 @@ unsafe fn paint_page(dc: Raw, model: &PaintModel) {
 
 unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
     paint_background(dc, model);
-    paint_items(dc, model, false);
+    let emoji_painted = paint_emoji(dc, model);
+    paint_items(dc, model, false, emoji_painted);
     paint_page(dc, model);
 }
 
@@ -350,11 +356,12 @@ pub(super) unsafe fn render_surface(model: &PaintModel) -> Option<Surface> {
                 | (blue / samples);
         }
     }
-    // 候選、F4 及狀態浮標共用灰階字形，圓角及頁碼各自繪製。
+    // Emoji 先疊到最後尺寸，其餘文字沿用候選、F4 及狀態浮標的灰階字形。
+    let emoji_painted = paint_emoji(output.dc, model);
     source.bitmap.pixels_mut().fill(0);
-    paint_items(source.dc, model, true);
+    paint_items(source.dc, model, true, emoji_painted);
     GdiFlush();
-    composite_text(model, source.bitmap.pixels(), output_pixels);
+    composite_text(model, source.bitmap.pixels(), output.bitmap.pixels_mut());
     Some(output)
 }
 
