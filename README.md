@@ -1,6 +1,6 @@
 # Oxide IME
 
-Oxide IME v1.0 是以 Rust 和 Windows 原生 Text Services Framework（TSF）實作的輸入法，支援倉頡三代、速成、筆劃及粵拼。x64 Windows 可在 64 位元及 32 位元應用程式使用。字庫查詢、粵語同音搜尋、文字轉換、日期時間、剪貼簿候選及多行自訂詞條由本機處理。
+Oxide IME v1.1 是以 Rust 和 Windows 原生 Text Services Framework（TSF）實作的輸入法，支援倉頡三代、速成、筆劃及粵拼。x64 Windows 可在 64 位元及 32 位元應用程式使用。字庫查詢、粵語同音搜尋、文字轉換、日期時間、剪貼簿候選及多行自訂詞條由本機處理。
 
 ## 安裝
 

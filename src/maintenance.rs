@@ -33,6 +33,10 @@ pub(super) fn run() -> Result<(), String> {
             require_normal_user()?;
             crate::update::rebuild_jyutping(Path::new(csv), Path::new(words), Path::new(output))
         }
+        [command, counts, output] if command == "--rebuild-ranking" => {
+            require_normal_user()?;
+            update::rebuild_ranking(Path::new(counts), Path::new(output))
+        }
         [command, folder] if command == "--stage-cangjie" => {
             require_normal_user()?;
             crate::update::stage_cangjie(Path::new(folder))

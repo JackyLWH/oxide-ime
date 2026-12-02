@@ -576,7 +576,7 @@ mod tests {
         let data = crate::tests::fixture_dir("protected-build-inputs");
         let setting = data.join("setting");
         let dictionaries = data.join("dictionaries");
-        let name = public_data::CUHK_RANK;
+        let name = public_data::S2T_RULES[0];
         let input = dictionaries.join(name);
         fs::create_dir_all(input.parent().unwrap()).unwrap();
         fs::create_dir(&setting).unwrap();

@@ -1,46 +1,72 @@
 {
-  "description": "Frozen inputs for reproducible HK common-character ranking; original CUHK ranking is source data, not a Rime backup.",
-  "cifu_commit": "896ba8c84dddc43071cf3060ad05251b414a867e",
-  "suppchara_version": "1.8 (2022-09-06)",
-  "urls": [
-    "https://words.hk/faiman/analysis/charcount/",
-    "https://words.hk/faiman/analysis/charlist/",
-    "https://humanum.arts.cuhk.edu.hk/Lexis/chifreq/",
-    "https://github.com/gwinterstein/Cifu",
-    "https://github.com/ichitenfont/suppchara"
-  ],
-  "files": {
-    "Cifu-LICENSE": {
-      "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
-      "bytes": 35149
+  "description": "Oxide IME 常用字排名的資料來源及發佈快照",
+  "retrieved": "2026-12-02",
+  "unicode_version": "17.0.0",
+  "minimum_percent": 0.0005,
+  "sources": {
+    "wordshk": {
+      "source": "粵典 words.hk 語料庫單字使用頻率",
+      "weight_percent": 65,
+      "license": "公有領域",
+      "source_page": "https://words.hk/faiman/analysis/charcount/",
+      "files": {
+        "charcount.json": {
+          "url": "https://words.hk/faiman/analysis/charcount.json",
+          "sha256": "459c208b274ef500065eb779556fdceba5bf0da655e0106a39ddcc4d7e70818c",
+          "bytes": 69073
+        },
+        "charcount.csv": {
+          "url": "https://words.hk/faiman/analysis/charcount.csv",
+          "sha256": "eb60c5210e7b196f80ebefd1a37034b75eae57c4602fba4a97dc135429bcd7a4",
+          "bytes": 50204
+        }
+      },
+      "statistics": {
+        "han_characters": 5596,
+        "han_count": 2467731,
+        "minimum_count": 13,
+        "retained_characters": 3226,
+        "retained_count": 2458700
+      }
     },
-    "Cifu-README.md": {
-      "sha256": "d9842fbc6b666429073bad3b1f4d4a4578d8ead61e99fe075c1113a95ffa0165",
-      "bytes": 1584
-    },
-    "Cifu-v1.txt": {
-      "sha256": "0508704fe094baa0b99c188f8ae8fd1874cfb52fe6e246b50f695f6cf788729d",
-      "bytes": 7859479
-    },
-    "cuhk-rank.txt": {
-      "sha256": "d23234d344c9812499e0aadb9b1b1a9aa857992701f0c4550344dc3170f3bde0",
-      "bytes": 18508
-    },
-    "suppchara-license.md": {
-      "sha256": "012e8d69bb57215a984cdc80c072b319024fdf34dc0fce48f87b0f9310d9226e",
-      "bytes": 885
-    },
-    "suppchara.txt": {
-      "sha256": "511bed084da0acbf6d8660bbcaad3ab0c07d5cbf01eca60a7008f1fd911f86fc",
-      "bytes": 17463
-    },
-    "wordshk-charcount.json": {
-      "sha256": "c0bf3bfebcf77b152626d132208b9262cb103510a9fb30b246c4e6eafecadba3",
-      "bytes": 88206
-    },
-    "wordshk-charlist.json": {
-      "sha256": "3f911df6b21c0fc7141a1aed722784e8bfef2f9b77c08ea487027f9010d99a8a",
-      "bytes": 169603
+    "naer_112": {
+      "source": "吳鑑城、林韋均（2025）。解讀媒體字詞：新聞與社群媒體用語調查（112年）。國家教育研究院。附錄 1。",
+      "weight_percent": 35,
+      "source_page": "https://teric.naer.edu.tw/wSite/ct?ctNode=645&mp=teric&resCtNode=645&xItem=2068770",
+      "license_terms": "https://teric.naer.edu.tw/wSite/ct?ctNode=624&idPath=588_623_624&mp=teric_b&xItem=2000016",
+      "workbook": {
+        "url": "https://teric.naer.edu.tw/wSite/DoDownload?xmlId=2068770&fileName=1761555949158&format=xlsx",
+        "sheet": "112年語料字頻表",
+        "columns": [
+          "字",
+          "字頻"
+        ],
+        "sha256": "defbdea664d06456f7ffc7012b006fd28935e8f02a5673b0665e98aa6b6dcf24",
+        "bytes": 4079644
+      },
+      "snapshot": {
+        "path": "assets/naer-112-charcount.csv",
+        "extraction_script": "scripts/extract-naer-112-charcount.py",
+        "sha256": "621b4f4d03ef4d47bf454c5d4911d653629c5d375914fb6040771f6ce6975b14",
+        "bytes": 111169,
+        "rows": 14279
+      },
+      "statistics": {
+        "han_characters": 14279,
+        "han_count": 1528503259,
+        "minimum_count": 7643,
+        "retained_characters": 3178,
+        "retained_count": 1522910006
+      }
     }
+  },
+  "ranking": {
+    "paths": [
+      "assets/templates/common-rank.txt",
+      "data/dictionaries/common-rank.txt"
+    ],
+    "sha256": "40238c995aa7fd19b6c4d4ea7c90ea4dc8548297a9f20640c97e49370f4fe934",
+    "bytes": 14514,
+    "han_characters": 3628
   }
 }

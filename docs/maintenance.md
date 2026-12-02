@@ -26,7 +26,7 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline
 
 安裝包包含四個發行元件、授權、assets/templates/ 的完整字庫範本及五張圖片資源。安裝程式核對範本清單後發佈到受保護的 C:\Program Files\OxideIME\templates。一般權限的 Maintenance 在首次初始化時將範本複製到使用者資料的 dictionaries/，並將原始 PNG 寫入 assets/。覆蓋安裝會更新圖片和安裝範本，使用者詞庫和設定會保留。
 
-公開安裝包使用預設建置，產物為 `outputs/OxideIme-Setup-v1.0.exe`。每次發佈從對應的 Git 標籤建置，並將版本相符的公開版上傳至 GitHub Releases。自用版可另外建置帶有 Discord 通知的安裝包，留在本機。
+公開安裝包使用預設建置，產物為 `outputs/OxideIme-Setup-v1.1.exe`。每次發佈從對應的 Git 標籤建置，並將版本相符的公開版上傳至 GitHub Releases。自用版可另外建置帶有 Discord 通知的安裝包，留在本機。
 
 ~~~powershell
 pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline -PrivateDiscord
@@ -40,8 +40,20 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline -PrivateDiscord
 - 筆劃取自 Rime Stroke 的 stroke.dict.yaml。更新前驗證詞條及五類筆劃碼，保留整份碼表及原表次序。
 - 粵拼用 Maintenance 的 `--rebuild-jyutping <char.csv> <jyut6ping3.words.dict.yaml> <新輸出檔案>`。用同一批來源執行 `Documents/tools` 中的 CSV 轉換及補音工具，核對兩份輸出，再替換範本。使用者更新會下載 CanCLID 原始字音與 Rime Cantonese 詞庫，再執行同一套重建流程。
 - 同文堂的詞組表使用 `Documents/tongwentang/tools/dictionary.py build --output <work/新輸出檔案>`，從 OpenCC 詞組來源重建。可用該工具的 `check --dictionary <範本路徑>` 驗證。手改過的單字表與自訂 JSON 使用同文堂原檔。定期更新會以 OpenCC 官方 `STPhrases.txt` 和 `data/dictionaries/build/s2t-rules/` 的同文堂規則重建詞組。同文堂的指定選詞優先。其餘詞組如有兩個候選，採用 OpenCC 第一個候選，再套用同文堂的字形規則。三個或更多候選仍需在 `STPhrasesMultiOverrideHK.json` 指定選詞。這組更新僅發佈詞組 JSON。
-- 繁轉簡兩份 OpenCC TXT 及常用字排名可各按原有公用資料更新管道另行更新。常用字更新讀取 `data/dictionaries/build/cuhk-rank.txt`。發佈前確認範本是公用版本，並同步核對 `licenses/`。
+- 繁轉簡兩份 OpenCC TXT 可透過公用資料更新取得。
+- 常用字更新以粵典最新字頻佔 65%，國家教育研究院 112 年語料佔 35%。兩份來源分別以 Unicode 17.0 NFC 合併漢字，排除低於各自漢字總字頻 0.0005% 的字頻，再按保留總量標準化及加權。同分時按 Unicode 碼位排序。 [來源與檔案雜湊](../licenses/common-ranking-manifest.json)
+- 從 v1.0 升級後，啟用「常用字及字頻」並執行手動或定期公用資料更新，可替換符合已記錄 SHA-256 的原有排名。更新前及發佈時均會核對使用者排名的 SHA-256。首次安裝使用隨附的 v1.1 排名。
 - 正式安裝在使用者資料目錄的 `.initialized` 保存 SHA-256。更新只替換符合基準的檔案。安裝程式以一般權限執行 `--initialize <更新選項> [--data-directory <目錄>]`。安裝結束碼 `10` 表示機器登錄失敗，`11` 表示機器登錄完成、帳戶資料須在登入時重試。
+
+### 重建常用字排名
+
+先核對 [國家教育研究院附錄 1](https://teric.naer.edu.tw/wSite/DoDownload?xmlId=2068770&fileName=1761555949158&format=xlsx) 的 SHA-256。使用 `openpyxl` 執行下列開發工具，從工作表 `112年語料字頻表` 擷取原順序的 `字` 和 `字頻` 欄。核對輸出後存為 `assets/naer-112-charcount.csv`。
+
+~~~powershell
+python .\scripts\extract-naer-112-charcount.py .\work\naer-112.xlsx .\work\naer-112-charcount.csv
+~~~
+
+Maintenance 內嵌該 CSV。建置後以 [粵典字頻 JSON](https://words.hk/faiman/analysis/charcount.json) 執行 `--rebuild-ranking <charcount.json> <新輸出檔案>`，與更新器使用同一個重建流程。核對輸出後同步發佈至 `assets/templates/common-rank.txt` 與 `data/dictionaries/common-rank.txt`，並更新開發資料的 `data/.initialized` 及來源清單 SHA-256。
 
 ## PowerShell 腳本
 

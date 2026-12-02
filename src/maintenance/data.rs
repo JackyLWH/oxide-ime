@@ -327,7 +327,7 @@ mod tests {
                 );
             }
         }
-        let removed = dictionaries.join(crate::public_data::CUHK_RANK);
+        let removed = dictionaries.join(crate::public_data::S2T_RULES[0]);
         fs::remove_file(&removed).unwrap();
         initialise_at(&data, templates(), "ranking\n").unwrap();
         assert!(!removed.exists());

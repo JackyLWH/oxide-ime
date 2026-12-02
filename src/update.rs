@@ -297,6 +297,18 @@ pub(super) fn rebuild_jyutping(csv: &Path, words: &Path, destination: &Path) -> 
     .map_err(message)
 }
 
+pub(super) fn rebuild_ranking(source: &Path, destination: &Path) -> Result<(), String> {
+    let counts =
+        crate::project_files::read_text_bounded(source, public_data::MAX_BYTES).map_err(message)?;
+    let contents = ranking::build(&counts)?;
+    crate::project_files::write_staged(
+        destination,
+        contents.as_bytes(),
+        crate::project_files::publish_new,
+    )
+    .map_err(message)
+}
+
 fn cangjie_yaml(source: &str, sha: &str) -> Result<String, String> {
     let mut lines = source.trim_start_matches('\u{feff}').lines();
     if lines.next() != Some("encode=UTF-8") {
@@ -538,10 +550,7 @@ fn update_enabled_groups(
             ],
             s2t,
         ),
-        (
-            &[public_data::RANKING, public_data::CUHK_RANK],
-            ranking::update,
-        ),
+        (&[public_data::RANKING], ranking::update),
     ];
     let data = crate::project_files::user_data(root)
         .map_err(|error| UpdateError::new("無法取得資料目錄，請確認資料目錄設定", error))?;
@@ -697,13 +706,16 @@ mod tests {
         let data = root.join("data");
         let setting = data.join("setting");
         fs::create_dir_all(&setting).unwrap();
-        // 缺少字頻重建輸入，更新會在發出任何網絡請求前報告使用者變更。
+        // 字頻更新仍須在發出任何網絡請求前檢查原有排名。
         fs::write(data.join(".initialized"), r#"{"format":1,"sha256":{}}"#).unwrap();
         fs::write(setting.join("update-policy.txt"), "\u{feff}ranking\r\n").unwrap();
         fs::write(setting.join("update-interval.txt"), "\u{feff}0\r\n").unwrap();
         let report = run(&root, |_| {}).unwrap();
         assert!(report.failed());
-        assert!(report.popup_summary().contains(public_data::CUHK_RANK));
+        assert!(matches!(
+            &report.0.last().unwrap().status,
+            GroupStatus::Changed(names) if names == &[public_data::RANKING]
+        ));
         assert!(report
             .popup_summary()
             .contains("常用字及字頻　已取消此組更新"));
