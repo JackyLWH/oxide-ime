@@ -8,7 +8,7 @@ use crate::public_data::{BUILD_TEMPLATES, MAX_BYTES, TEMPLATE_NAMES};
 use crate::update::settings::{DEFAULT_PERIOD, GROUPS, INTERVAL, POLICY};
 use crate::{project_files, update};
 
-pub(super) const DEFAULT_POLICY: &str = "cangjie,stroke,jyutping,opencc,s2t,ranking";
+pub(super) const DEFAULT_POLICY: &str = "cangjie,stroke,jyutping,opencc,s2t";
 pub(super) const REPORT: &str = "last-update.txt";
 const BASELINE: &str = ".initialized";
 const RESET: &str = "setting/.dictionary-reset";
@@ -276,7 +276,7 @@ mod tests {
     }
 
     #[test]
-    fn fresh_initialisation_uses_the_private_root_and_thirty_day_defaults() {
+    fn fresh_initialisation_uses_the_private_root_and_disables_ranking_updates() {
         let root = crate::tests::fixture_dir("fresh-data-structure");
         let data = root.join("private");
         let policy = DEFAULT_POLICY.replace(',', "\n") + "\n";
@@ -291,7 +291,11 @@ mod tests {
         assert_eq!(names, [".initialized", "assets", "dictionaries", "setting"]);
         assert_eq!(
             fs::read(data.join("setting").join(POLICY)).unwrap(),
-            b"cangjie\nstroke\njyutping\nopencc\ns2t\nranking\n"
+            b"cangjie\nstroke\njyutping\nopencc\ns2t\n"
+        );
+        assert_eq!(
+            fs::read(data.join("dictionaries").join(crate::public_data::RANKING)).unwrap(),
+            fs::read(templates().join(crate::public_data::RANKING)).unwrap()
         );
         assert_eq!(
             fs::read(data.join("setting").join(INTERVAL)).unwrap(),
@@ -314,7 +318,7 @@ mod tests {
         let private = dictionaries.join(crate::public_data::CUSTOM);
         fs::write(&private, "私人詞條").unwrap();
         assert_eq!(
-            initialise_at(&data, templates(), "opencc\n").unwrap(),
+            initialise_at(&data, templates(), "opencc\nranking\n").unwrap(),
             [crate::public_data::CUSTOM]
         );
         assert_eq!(fs::read_to_string(private).unwrap(), "私人詞條");
@@ -329,11 +333,11 @@ mod tests {
         }
         let removed = dictionaries.join(crate::public_data::S2T_RULES[0]);
         fs::remove_file(&removed).unwrap();
-        initialise_at(&data, templates(), "ranking\n").unwrap();
+        initialise_at(&data, templates(), "opencc\n").unwrap();
         assert!(!removed.exists());
         assert_eq!(
             fs::read(data.join("setting").join(POLICY)).unwrap(),
-            b"opencc\n"
+            b"opencc\nranking\n"
         );
         crate::tests::remove_fixture(&root);
     }

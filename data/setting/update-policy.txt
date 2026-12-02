@@ -3,4 +3,3 @@ stroke
 jyutping
 opencc
 s2t
-ranking

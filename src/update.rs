@@ -701,6 +701,18 @@ mod tests {
     }
 
     #[test]
+    fn manual_development_update_skips_ranking_updates_without_a_saved_policy() {
+        let root = crate::tests::fixture_dir("default-manual-update");
+        let data = root.join("data");
+        fs::create_dir_all(data.join("setting")).unwrap();
+        // 空基準讓其他已選組別在下載前停下。
+        fs::write(data.join(".initialized"), r#"{"format":1,"sha256":{}}"#).unwrap();
+        let report = run(&root, |_| {}).unwrap();
+        assert!(report.popup_summary().contains("常用字及字頻　已停用更新"));
+        crate::tests::remove_fixture(&root);
+    }
+
+    #[test]
     fn manually_checks_a_bom_policy_when_the_interval_is_disabled() {
         let root = crate::tests::fixture_dir("audit-manual-bom");
         let data = root.join("data");

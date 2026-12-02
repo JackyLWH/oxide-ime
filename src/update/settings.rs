@@ -19,7 +19,7 @@ pub(crate) struct Policy {
 impl Policy {
     pub(crate) fn default_for(installed: bool) -> Self {
         Self {
-            selected: [installed, true, true, true, true, true],
+            selected: [installed, true, true, true, true, false],
             valid: true,
         }
     }

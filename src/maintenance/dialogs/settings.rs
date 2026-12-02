@@ -638,6 +638,25 @@ mod tests {
     }
 
     #[test]
+    fn without_a_saved_policy_the_dialog_disables_ranking_updates() {
+        let setting = crate::tests::fixture_dir("default-update-settings");
+        assert_eq!(
+            selected_updates(&setting, true).unwrap(),
+            [true, true, true, true, true, false]
+        );
+        assert_eq!(
+            selected_updates(&setting, false).unwrap(),
+            [false, true, true, true, true, false]
+        );
+        save_updates(&setting, &["ranking"], 0).unwrap();
+        assert_eq!(
+            selected_updates(&setting, true).unwrap(),
+            [false, false, false, false, false, true]
+        );
+        crate::tests::remove_fixture(&setting);
+    }
+
+    #[test]
     fn failed_policy_write_restores_the_old_interval() {
         let setting = crate::tests::fixture_dir("update-settings");
         fs::create_dir(setting.join(POLICY)).unwrap();
