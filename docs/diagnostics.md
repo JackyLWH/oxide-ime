@@ -201,6 +201,8 @@ v1.0 以標準 TSF 完成多行寫入與插入點定位。部分含段落節點�
 
 以同一個 `zs` 詞條在 Chrome 及 Edge 比對文件模型及 DOM。ProseMirror 替換選取範圍時，候選原文、句號、換行及後方文字均正確，插入點實測為 872，預期為 878。一般文字欄及原生富文字欄的插入點正確。x64 和 x86 隔離 XAML 宿主亦通過原文、句號、換行、後文及插入點檢查。
 
+v1.2 在 Chrome 158 實測以滑鼠由左右兩個方向拖選單段文字，以及用 Ctrl+A 選取全文。組字時會暫時取代所選文字，空格確認後上屏，Esc 會還原原文。跨段拖選後按 Esc 仍可能多出空白段落，有格式的選區也可能在還原時失去格式。TSF 在該瀏覽器只取得原選區的純文字，還原時無法重建 ProseMirror 的段落及格式。本版沿用行內組字。
+
 介面參考可查閱 [Microsoft TSF 的插入旗標](https://learn.microsoft.com/en-us/windows/win32/tsf/tf-ias--constants)、[Chromium 的 TSF 文字儲存實作](https://chromium.googlesource.com/chromium/src/+/HEAD/ui/base/ime/win/tsf_text_store.cc) 及 [ProseMirror 的 DOM 變更處理](https://github.com/ProseMirror/prosemirror-view/blob/master/src/domchange.ts)。
 
 ## 剪貼簿長文
