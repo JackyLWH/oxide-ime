@@ -22,7 +22,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
 };
 
-use crate::public_data::{BUILD_TEMPLATES, MAX_BYTES, TEMPLATE_NAMES};
+use crate::public_data::{template_names, MAX_BYTES};
 use crate::win32::{wide, wide_os};
 use crate::{project_files, update};
 
@@ -278,7 +278,7 @@ fn read_templates(source: &Path, expected: &str) -> Result<Vec<(String, Vec<u8>)
     }
     let files: BTreeMap<String, String> =
         serde_json::from_slice(&manifest).map_err(|error| error.to_string())?;
-    for name in TEMPLATE_NAMES.iter().copied().chain(BUILD_TEMPLATES) {
+    for name in template_names() {
         if !files.contains_key(name) {
             return Err(format!("範本清單缺少 {name}"));
         }
@@ -396,7 +396,7 @@ mod tests {
         let source = fixture.join("source");
         let output = fixture.join("output");
         let mut manifest = BTreeMap::new();
-        for name in TEMPLATE_NAMES.iter().copied().chain(BUILD_TEMPLATES) {
+        for name in template_names() {
             let path = source.join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, name).unwrap();

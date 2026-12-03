@@ -13,9 +13,10 @@ use std::process::{Child, Command};
 use std::{ffi::OsString, path::Path};
 
 use crate::diagnostics::{self, Level};
+use crate::project_files::{self, Binary};
 use crate::tsf::registration::{self as profile, InputLanguage};
 use crate::win32::hidden_command;
-use crate::{broker, project_files, update};
+use crate::{broker, update};
 
 const RELEASE: &str = diagnostics::RELEASE.trim_ascii();
 
@@ -171,7 +172,7 @@ fn initialise(
 }
 
 fn broker_command(root: &Path) -> Command {
-    hidden_command(project_files::binaries(root).join(format!("oxide_ime_broker_{RELEASE}.exe")))
+    hidden_command(Binary::Broker.path(&project_files::binaries(root), RELEASE))
 }
 
 fn spawn_self(arguments: &[&str]) -> Result<Child, String> {

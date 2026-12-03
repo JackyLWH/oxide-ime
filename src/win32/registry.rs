@@ -3,60 +3,24 @@ use super::{wide, wide_os};
 use std::ffi::{c_void, OsStr, OsString};
 use std::os::windows::ffi::OsStringExt;
 use std::ptr;
-use windows_sys::Win32::System::Registry::{
-    RegEnumKeyExW, RegEnumValueW, RegOpenCurrentUser, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE,
-    KEY_SET_VALUE,
+pub(crate) use windows_sys::Win32::System::Registry::{
+    HKEY_CURRENT_USER as HKCU, HKEY_LOCAL_MACHINE as HKLM,
 };
-use windows_sys::Win32::{Foundation::ERROR_NO_MORE_ITEMS, Storage::FileSystem::DELETE};
+use windows_sys::Win32::{
+    Foundation::{
+        ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS,
+        ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
+    },
+    Storage::FileSystem::DELETE,
+    System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW,
+        RegEnumValueW, RegGetValueW, RegOpenCurrentUser, RegOpenKeyExW, RegSetValueExW, HKEY,
+        KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD, REG_SZ,
+        RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    },
+};
 
-type Raw = *mut c_void;
-pub(crate) const HKCU: Raw = 0x8000_0001u32 as i32 as isize as Raw;
-pub(crate) const HKLM: Raw = 0x8000_0002u32 as i32 as isize as Raw;
-
-#[link(name = "advapi32")]
-extern "system" {
-    fn RegCreateKeyExW(
-        parent: Raw,
-        path: *const u16,
-        reserved: u32,
-        class: *mut u16,
-        options: u32,
-        access: u32,
-        security: Raw,
-        key: *mut Raw,
-        disposition: *mut u32,
-    ) -> i32;
-    fn RegCloseKey(key: Raw) -> i32;
-    fn RegOpenKeyExW(
-        parent: Raw,
-        path: *const u16,
-        options: u32,
-        access: u32,
-        key: *mut Raw,
-    ) -> i32;
-    fn RegDeleteValueW(key: Raw, name: *const u16) -> i32;
-    pub(crate) fn RegGetValueW(
-        key: Raw,
-        subkey: *const u16,
-        name: *const u16,
-        flags: u32,
-        kind: *mut u32,
-        data: Raw,
-        size: *mut u32,
-    ) -> i32;
-    fn RegSetValueExW(
-        key: Raw,
-        name: *const u16,
-        reserved: u32,
-        kind: u32,
-        data: *const u8,
-        size: u32,
-    ) -> i32;
-    pub(crate) fn RegDeleteKeyExW(key: Raw, subkey: *const u16, access: u32, reserved: u32) -> i32;
-    pub(crate) fn RegDeleteTreeW(key: Raw, subkey: *const u16) -> i32;
-}
-
-pub(crate) struct Key(pub(crate) Raw);
+pub(crate) struct Key(pub(crate) HKEY);
 
 // HKEY 可跨執行緒使用。Key 獨佔一次 RegCloseKey；服務端以 Mutex 協調模式讀寫。
 unsafe impl Send for Key {}
@@ -68,24 +32,24 @@ impl Drop for Key {
 }
 
 impl Key {
-    pub(crate) unsafe fn open(parent: Raw, path: &str, access: u32) -> Result<Self, i32> {
+    pub(crate) unsafe fn open(parent: HKEY, path: &str, access: u32) -> Result<Self, i32> {
         let mut key = ptr::null_mut();
-        let rc = RegOpenKeyExW(parent, wide(path).as_ptr(), 0, access, &mut key);
-        if rc == 0 {
-            Ok(Self(key))
-        } else {
-            Err(rc)
+        match RegOpenKeyExW(parent, wide(path).as_ptr(), 0, access, &mut key) {
+            ERROR_SUCCESS => Ok(Self(key)),
+            code => Err(code as i32),
         }
     }
 
     pub(crate) unsafe fn open_optional(
-        parent: Raw,
+        parent: HKEY,
         path: &str,
         access: u32,
     ) -> Result<Option<Self>, i32> {
         match Self::open(parent, path, access) {
             Ok(key) => Ok(Some(key)),
-            Err(2 | 3) => Ok(None),
+            Err(code) if matches!(code as u32, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => {
+                Ok(None)
+            }
             Err(code) => Err(code),
         }
     }
@@ -93,20 +57,22 @@ impl Key {
     pub(crate) fn current_user(access: u32) -> Result<Self, i32> {
         let mut key = ptr::null_mut();
         match unsafe { RegOpenCurrentUser(access, &mut key) } {
-            0 => Ok(Self(key)),
+            ERROR_SUCCESS => Ok(Self(key)),
             code => Err(code as i32),
         }
     }
 
-    pub(crate) unsafe fn remove_tree(parent: Raw, path: &str, view: u32) -> Result<(), i32> {
-        let (container, name) = path.rsplit_once('\\').ok_or(87)?;
+    pub(crate) unsafe fn remove_tree(parent: HKEY, path: &str, view: u32) -> Result<(), i32> {
+        let (container, name) = path
+            .rsplit_once('\\')
+            .ok_or(ERROR_INVALID_PARAMETER as i32)?;
         let access = view | DELETE | KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE | KEY_SET_VALUE;
         let Some(key) = Self::open_optional(parent, container, access)? else {
             return Ok(());
         };
         match RegDeleteTreeW(key.0, wide(name).as_ptr()) {
-            0 | 2 | 3 => Ok(()),
-            code => Err(code),
+            ERROR_SUCCESS | ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(()),
+            code => Err(code as i32),
         }
     }
 
@@ -143,37 +109,45 @@ impl Key {
     pub(crate) fn string(&self, name: Option<&str>) -> Result<Option<OsString>, i32> {
         let name = name.map(wide);
         let name = name.as_ref().map_or(ptr::null(), |name| name.as_ptr());
-        let read = |buffer: Raw, size: &mut u32| unsafe {
-            RegGetValueW(self.0, ptr::null(), name, 2, ptr::null_mut(), buffer, size)
+        let read = |buffer: *mut c_void, size: &mut u32| unsafe {
+            RegGetValueW(
+                self.0,
+                ptr::null(),
+                name,
+                RRF_RT_REG_SZ,
+                ptr::null_mut(),
+                buffer,
+                size,
+            )
         };
         let mut size = 0;
         match read(ptr::null_mut(), &mut size) {
-            2 => return Ok(None), // ERROR_FILE_NOT_FOUND
-            0 => (),
-            rc => return Err(rc),
+            ERROR_FILE_NOT_FOUND => return Ok(None),
+            ERROR_SUCCESS => (),
+            code => return Err(code as i32),
         }
         // Windows 可表示的執行檔路徑，另留位置給零結尾及 Run 項目的參數。
         if size > (32_768 + 32) * 2 {
-            return Err(234); // ERROR_MORE_DATA
+            return Err(ERROR_MORE_DATA as i32);
         }
         let mut buffer = vec![0u16; (size as usize).div_ceil(2).max(1)];
         match read(buffer.as_mut_ptr().cast(), &mut size) {
-            0 => {
+            ERROR_SUCCESS => {
                 let end = buffer
                     .iter()
                     .position(|unit| *unit == 0)
                     .unwrap_or(buffer.len());
                 Ok(Some(OsString::from_wide(&buffer[..end])))
             }
-            2 => Ok(None),
-            rc => Err(rc),
+            ERROR_FILE_NOT_FOUND => Ok(None),
+            code => Err(code as i32),
         }
     }
 
     pub(crate) fn remove_value(&self, name: &str) -> Result<(), i32> {
         match unsafe { RegDeleteValueW(self.0, wide(name).as_ptr()) } {
-            0 | 2 => Ok(()),
-            rc => Err(rc),
+            ERROR_SUCCESS | ERROR_FILE_NOT_FOUND => Ok(()),
+            code => Err(code as i32),
         }
     }
 
@@ -187,12 +161,12 @@ impl Key {
                 self.0,
                 wide(name).as_ptr(),
                 0,
-                4,
+                REG_DWORD,
                 (&value as *const u32).cast(),
                 4,
             )
         };
-        if rc == 0 {
+        if rc == ERROR_SUCCESS {
             Ok(())
         } else {
             Err(format!("無法寫入登錄設定（{rc}）"))
@@ -211,20 +185,20 @@ impl Key {
                 self.0,
                 name.as_ref().map_or(ptr::null(), |name| name.as_ptr()),
                 0,
-                1,
+                REG_SZ,
                 value.as_ptr().cast(),
                 (value.len() * 2) as u32,
             )
         };
-        if rc == 0 {
+        if rc == ERROR_SUCCESS {
             Ok(())
         } else {
-            Err(rc)
+            Err(rc as i32)
         }
     }
 
     pub(crate) unsafe fn create(
-        parent: Raw,
+        parent: HKEY,
         path: &str,
         options: u32,
         access: u32,
@@ -235,17 +209,17 @@ impl Key {
             parent,
             wide(path).as_ptr(),
             0,
-            ptr::null_mut(),
+            ptr::null(),
             options,
             access,
-            ptr::null_mut(),
+            ptr::null(),
             &mut key,
             &mut disposition,
         );
-        if rc == 0 {
+        if rc == ERROR_SUCCESS {
             Ok((Self(key), disposition))
         } else {
-            Err(rc)
+            Err(rc as i32)
         }
     }
 }
@@ -259,7 +233,7 @@ fn enum_names(
     for index in 0.. {
         let mut len = capacity as u32;
         match read(index, buffer.as_mut_ptr(), &mut len) {
-            0 => names.push(String::from_utf16_lossy(&buffer[..len as usize])),
+            ERROR_SUCCESS => names.push(String::from_utf16_lossy(&buffer[..len as usize])),
             ERROR_NO_MORE_ITEMS => return Ok(names),
             code => return Err(code as i32),
         }
@@ -268,17 +242,17 @@ fn enum_names(
 }
 
 /// subkey 可為空指標，或指向有效、以 NUL 結束的 UTF-16 路徑。
-pub(crate) unsafe fn read_dword(key: Raw, subkey: *const u16, name: &str) -> Option<u32> {
+pub(crate) unsafe fn read_dword(key: HKEY, subkey: *const u16, name: &str) -> Option<u32> {
     let mut value = 0u32;
     let mut size = 4;
     let rc = RegGetValueW(
         key,
         subkey,
         wide(name).as_ptr(),
-        0x10,
+        RRF_RT_REG_DWORD,
         ptr::null_mut(),
         (&mut value as *mut u32).cast(),
         &mut size,
     );
-    (rc == 0 && size == 4).then_some(value)
+    (rc == ERROR_SUCCESS && size == 4).then_some(value)
 }

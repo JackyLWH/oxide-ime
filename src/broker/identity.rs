@@ -1,5 +1,5 @@
 //! 核對字庫管道的服務程序與客戶端身分。
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
@@ -26,7 +26,7 @@ use super::pipe::{
     last_error, own_handle, server_process, sid_string, token_information, verify_server_session,
     LocalMemory, Raw,
 };
-use crate::project_files;
+use crate::project_files::{self, Binary};
 use crate::win32::wide;
 
 const QUERY_ACCESS: u32 = PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE;
@@ -109,17 +109,7 @@ fn running(process: &OwnedHandle) -> bool {
 }
 
 fn trusted_image(image: &Path, directory: &Path) -> bool {
-    let Some(name) = image.file_name().and_then(OsStr::to_str) else {
-        return false;
-    };
-    let name = name.to_ascii_lowercase();
-    let Some(release) = name
-        .strip_prefix("oxide_ime_broker_")
-        .and_then(|name| name.strip_suffix(".exe"))
-    else {
-        return false;
-    };
-    project_files::valid_release(release)
+    Binary::Broker.matches(image)
         && image
             .parent()
             .is_some_and(|parent| same_directory(parent, directory))

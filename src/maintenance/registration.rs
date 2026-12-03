@@ -9,8 +9,7 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{
-    LocalFree, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, ERROR_PATH_NOT_FOUND,
-    INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    LocalFree, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::{
     Authorization::{
@@ -35,13 +34,14 @@ use windows_sys::Win32::System::{
 };
 
 use super::{events, fonts, profile, setup, uninstall, windows, RELEASE};
+use crate::broker;
+use crate::project_files::{self, Binary};
 use crate::tsf::registration::{InputLanguage, CLASS_KEY, SERVER_KEY, TIP_KEY};
 use crate::win32::{
     hidden_command,
     registry::{Key, HKLM},
     wide,
 };
-use crate::{broker, project_files};
 
 const RUN_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
 const RUN_NAME: &str = "OxideIme";
@@ -49,42 +49,6 @@ const VIEW_64: u32 = 0x0100;
 const VIEW_32: u32 = 0x0200;
 const QUERY: u32 = 0x0001;
 const SET: u32 = 0x0002;
-
-#[derive(Clone, Copy)]
-enum Binary {
-    Dll64,
-    Dll32,
-    Broker,
-    Maintenance,
-}
-
-impl Binary {
-    fn parts(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Dll64 => ("oxide_ime_", ".dll"),
-            Self::Dll32 => ("oxide_ime_", "_x86.dll"),
-            Self::Broker => ("oxide_ime_broker_", ".exe"),
-            Self::Maintenance => ("oxide_ime_maintenance_", ".exe"),
-        }
-    }
-
-    fn matches(self, path: &Path) -> bool {
-        let (prefix, suffix) = self.parts();
-        path.file_name()
-            .and_then(OsStr::to_str)
-            .and_then(|name| {
-                let name = name.to_ascii_lowercase();
-                let version = name.strip_prefix(prefix)?.strip_suffix(suffix)?;
-                Some(windows::valid_release(version))
-            })
-            .unwrap_or(false)
-    }
-
-    fn current(self, bin: &Path) -> PathBuf {
-        let (prefix, suffix) = self.parts();
-        bin.join(format!("{prefix}{RELEASE}{suffix}"))
-    }
-}
 
 fn owned(bin: &Path, path: &Path, binary: Binary) -> bool {
     path.is_absolute()
@@ -111,13 +75,8 @@ fn ordinary(path: &Path, directory: bool) -> Result<(), String> {
 }
 
 fn existing_key(view: u32, name: &str, access: u32) -> Result<Option<Key>, String> {
-    match unsafe { Key::open(HKLM, name, view | access) } {
-        Ok(key) => Ok(Some(key)),
-        Err(code) if [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND].contains(&(code as u32)) => {
-            Ok(None)
-        }
-        Err(code) => Err(format!("無法開啟 Windows 登錄 {name}（{code}）")),
-    }
+    unsafe { Key::open_optional(HKLM, name, view | access) }
+        .map_err(|code| format!("無法開啟 Windows 登錄 {name}（{code}）"))
 }
 
 fn read(view: u32, path: &str, name: Option<&str>) -> Result<Option<OsString>, String> {
@@ -523,8 +482,8 @@ fn register(
     manifest: &Path,
     old: &Existing,
 ) -> Result<(), String> {
-    let dll64 = Binary::Dll64.current(bin);
-    let dll32 = Binary::Dll32.current(bin);
+    let dll64 = Binary::Dll64.path(bin, RELEASE);
+    let dll32 = Binary::Dll32.path(bin, RELEASE);
     ordinary(&dll64, false)?;
     ordinary(&dll32, false)?;
     if installed {

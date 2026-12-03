@@ -4,7 +4,7 @@ use std::io;
 use std::path::Path;
 
 use super::{session, setup, windows};
-use crate::public_data::{BUILD_TEMPLATES, MAX_BYTES, TEMPLATE_NAMES};
+use crate::public_data::{template_names, MAX_BYTES};
 use crate::update::settings::{DEFAULT_PERIOD, GROUPS, INTERVAL, POLICY};
 use crate::{project_files, update};
 
@@ -117,7 +117,7 @@ fn copy_assets(destination: &Path, source: &Path) -> Result<(), String> {
 
 fn seed_dictionaries(dictionaries: &Path, templates: &Path) -> Result<Vec<String>, String> {
     let mut notices = Vec::new();
-    for name in TEMPLATE_NAMES.iter().copied().chain(BUILD_TEMPLATES) {
+    for name in template_names() {
         let bytes = project_files::read_bounded(&templates.join(name), MAX_BYTES)
             .map_err(|error| format!("無法讀取字庫範本 {name}（{error}）"))?;
         let path = dictionaries.join(name);
@@ -322,7 +322,7 @@ mod tests {
             [crate::public_data::CUSTOM]
         );
         assert_eq!(fs::read_to_string(private).unwrap(), "私人詞條");
-        for name in TEMPLATE_NAMES.iter().copied().chain(BUILD_TEMPLATES) {
+        for name in template_names() {
             if name != crate::public_data::CUSTOM {
                 assert_eq!(
                     fs::read(dictionaries.join(name)).unwrap(),
@@ -384,7 +384,7 @@ mod tests {
         assert!(!root.join("dictionaries/other").exists());
         let baseline: serde_json::Value =
             serde_json::from_slice(&fs::read(root.join(BASELINE)).unwrap()).unwrap();
-        for name in TEMPLATE_NAMES.iter().copied().chain(BUILD_TEMPLATES) {
+        for name in template_names() {
             let actual =
                 update::digest(&fs::read(root.join("dictionaries").join(name)).unwrap()).unwrap();
             assert_eq!(baseline["sha256"][name], actual, "{name}");

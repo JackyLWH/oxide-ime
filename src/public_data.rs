@@ -20,11 +20,14 @@ pub(crate) const S2T_RULES: [&str; 3] = [
     "build/s2t-rules/uncommon-fonts.json",
     "build/s2t-rules/exclusions.json",
 ];
-pub(crate) const BUILD_TEMPLATES: [&str; 3] = S2T_RULES;
-pub(crate) const TEMPLATE_NAMES: &[&str] = &[
+pub(crate) const DICTIONARY_NAMES: &[&str] = &[
     S2T[0], S2T[1], S2T[2], CHARACTERS, PHRASES, CANGJIE, CUSTOM, STROKE, JYUTPING, FUZZY, RANKING,
 ];
 pub(crate) const MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+pub(crate) fn template_names() -> impl Iterator<Item = &'static str> {
+    DICTIONARY_NAMES.iter().copied().chain(S2T_RULES)
+}
 
 pub(crate) const INITIAL_CHARACTERS: &str =
     include_str!("../assets/templates/t2s/TSCharacters.txt");

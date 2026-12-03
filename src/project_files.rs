@@ -1,4 +1,8 @@
 //! 已安裝的 DLL、字庫服務及資料目錄共用的路徑規則。
+mod binary;
+
+pub(crate) use binary::Binary;
+
 use crate::win32::{registry, wide, wide_os};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
@@ -21,7 +25,10 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_RENAME_INFO,
     FILE_SHARE_DELETE, FILE_SHARE_READ, MOVEFILE_WRITE_THROUGH, SYNCHRONIZE,
 };
-use windows_sys::Win32::System::Threading::OpenMutexW;
+use windows_sys::Win32::System::{
+    Registry::{RegGetValueW, RRF_RT_REG_SZ},
+    Threading::OpenMutexW,
+};
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_Downloads, FOLDERID_Fonts, FOLDERID_LocalAppData, FOLDERID_ProgramFilesX64,
     SHGetKnownFolderPath,
@@ -77,21 +84,6 @@ pub(crate) fn installed(root: &Path) -> bool {
     root.join("bin").is_dir()
 }
 
-pub(crate) fn valid_release(release: &str) -> bool {
-    let Some(version) = release.strip_prefix('v') else {
-        return false;
-    };
-    let mut parts = version.split('.');
-    let major = parts.next().unwrap_or("");
-    let minor = parts.next().unwrap_or("");
-    let numeric = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    !major.starts_with('0')
-        && numeric(major)
-        && numeric(minor)
-        && parts.next().is_none_or(numeric)
-        && parts.next().is_none()
-}
-
 pub(crate) fn binaries(root: &Path) -> PathBuf {
     root.join(if installed(root) { "bin" } else { "outputs" })
 }
@@ -106,14 +98,14 @@ pub(crate) fn maintenance(root: &Path) -> PathBuf {
         };
         if let Ok(Some(server)) = key.and_then(|key| key.string(None)) {
             if let Some(active) = registered_release(Path::new(&server), &bin) {
-                let executable = bin.join(format!("oxide_ime_maintenance_{active}.exe"));
+                let executable = Binary::Maintenance.path(&bin, active);
                 if executable.is_file() {
                     return executable;
                 }
             }
         }
     }
-    bin.join(format!("oxide_ime_maintenance_{release}.exe"))
+    Binary::Maintenance.path(&bin, release)
 }
 
 fn registered_release<'a>(dll: &'a Path, bin: &Path) -> Option<&'a str> {
@@ -124,12 +116,7 @@ fn registered_release<'a>(dll: &'a Path, bin: &Path) -> Option<&'a str> {
     {
         return None;
     }
-    let version = dll
-        .file_name()?
-        .to_str()?
-        .strip_prefix("oxide_ime_")?
-        .strip_suffix(".dll")?;
-    valid_release(version).then_some(version)
+    Binary::Dll64.release(dll.file_name()?.to_str()?)
 }
 
 pub(crate) const DATA_KEY: &str = r"Software\OxideIME";
@@ -207,11 +194,11 @@ fn configured_data_directory() -> Option<PathBuf> {
     let mut path = vec![0u16; 32768];
     let mut size = (path.len() * 2) as u32;
     let result = unsafe {
-        registry::RegGetValueW(
+        RegGetValueW(
             registry::HKCU,
             key.as_ptr(),
             name.as_ptr(),
-            2, // RRF_RT_REG_SZ
+            RRF_RT_REG_SZ,
             std::ptr::null_mut(),
             path.as_mut_ptr().cast(),
             &mut size,

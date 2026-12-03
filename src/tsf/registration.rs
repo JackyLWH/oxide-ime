@@ -3,13 +3,16 @@ mod user_languages;
 pub(crate) use user_languages::USER_LANGUAGES;
 
 use crate::win32::{
-    registry::{self, Key, HKCU, HKLM},
+    registry::{Key, HKCU, HKLM},
     wide, wide_os,
 };
 use std::{ffi::OsStr, mem::MaybeUninit, ptr};
 use windows_sys::Win32::{
     Foundation::{FreeLibrary, GetLastError},
-    System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32},
+    System::{
+        LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32},
+        Registry::{RegDeleteKeyExW, RegDeleteTreeW, KEY_WOW64_32KEY},
+    },
 };
 
 use super::ffi::{self, CategoryMgrVtbl, ComPtr, HResult, ProfileMgrVtbl, Raw, ThreadManagerVtbl};
@@ -357,10 +360,10 @@ unsafe fn register_class_only(path: &str) -> Result<(), HResult> {
     if result.is_err() {
         drop(class);
         if class_disposition == 1 {
-            let _ = registry::RegDeleteTreeW(HKLM, wide(CLASS_KEY).as_ptr());
+            let _ = RegDeleteTreeW(HKLM, wide(CLASS_KEY).as_ptr());
         } else if server_created {
             let server = wide(&format!(r"{CLASS_KEY}\InprocServer32"));
-            let _ = registry::RegDeleteKeyExW(HKLM, server.as_ptr(), 0x200, 0);
+            let _ = RegDeleteKeyExW(HKLM, server.as_ptr(), KEY_WOW64_32KEY, 0);
         }
     }
     result
@@ -486,7 +489,7 @@ unsafe fn register_inner(path: &str) -> Result<(), HResult> {
             let _ = unregister_profile(profile_mgr.as_raw(), language);
         }
         drop(class);
-        let _ = registry::RegDeleteTreeW(HKLM, wide(CLASS_KEY).as_ptr());
+        let _ = RegDeleteTreeW(HKLM, wide(CLASS_KEY).as_ptr());
     }
     result
 }

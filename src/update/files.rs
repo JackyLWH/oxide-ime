@@ -14,7 +14,7 @@ use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
 use crate::maintenance::data as dictionary_reset;
 #[cfg(test)]
 use crate::public_data::TEMPLATES;
-use crate::public_data::{BUILD_TEMPLATES, CANGJIE, MAX_BYTES, TEMPLATE_NAMES};
+use crate::public_data::{template_names, CANGJIE, DICTIONARY_NAMES, MAX_BYTES};
 use crate::tsf::ffi::Raw;
 use crate::win32::wide;
 
@@ -112,7 +112,7 @@ pub(crate) fn initial_baseline_bytes(dictionaries: &Path) -> Result<Vec<u8>, Str
         format: 1,
         sha256: BTreeMap::new(),
     };
-    for name in TEMPLATE_NAMES.iter().copied().chain(BUILD_TEMPLATES) {
+    for name in template_names() {
         let bytes = read_table(&dictionaries.join(name))
             .map_err(|error| format!("無法讀取字庫範本 {name}（{error}）"))?;
         baseline.sha256.insert(name.to_owned(), digest(&bytes)?);
@@ -198,7 +198,7 @@ fn recover_locked(data: &Path, setting: &Path) -> Result<(), String> {
     let dictionaries = data.join("dictionaries");
     let marker = setting.join(PENDING);
     let Some(pending) = Publication::read(&dictionaries, &marker, |name| {
-        TEMPLATE_NAMES.contains(&name)
+        DICTIONARY_NAMES.contains(&name)
     })?
     else {
         return Ok(());
@@ -435,7 +435,7 @@ mod tests {
         fs::create_dir(&dictionaries).unwrap();
         let path = dictionaries.join(public_data::JYUTPING);
         let mut baseline = initial_baseline().unwrap();
-        for name in BUILD_TEMPLATES {
+        for name in crate::public_data::S2T_RULES {
             baseline
                 .sha256
                 .insert(name.to_owned(), digest(b"original").unwrap());

@@ -8,11 +8,16 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{
+    ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
-use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, FILE_ATTRIBUTE_REPARSE_POINT};
+use windows_sys::Win32::Storage::FileSystem::{
+    MoveFileExW, ReplaceFileW, FILE_ATTRIBUTE_REPARSE_POINT, MOVEFILE_DELAY_UNTIL_REBOOT,
+};
 use windows_sys::Win32::System::{
-    Environment::ExpandEnvironmentStringsW, Threading::GetExitCodeProcess,
+    Environment::ExpandEnvironmentStringsW,
+    Threading::{CreateMutexW, GetExitCodeProcess, ReleaseMutex, WaitForSingleObject},
 };
 use windows_sys::Win32::UI::Shell::{
     ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
@@ -21,6 +26,7 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
 use crate::{
+    project_files::{publish_new, Binary},
     tsf::ffi::Raw,
     win32::{wide, wide_os},
 };
@@ -28,10 +34,6 @@ use crate::{
 #[link(name = "kernel32")]
 extern "system" {
     fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
-    fn CreateMutexW(attributes: Raw, initial_owner: i32, name: *const u16) -> Raw;
-    fn WaitForSingleObject(handle: Raw, milliseconds: u32) -> u32;
-    fn ReleaseMutex(handle: Raw) -> i32;
-    fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
 }
 
 pub(super) fn system_directory() -> Result<PathBuf, String> {
@@ -143,14 +145,14 @@ impl Lock {
             r"Local\OxideIme.{operation}.{}",
             crate::broker::current_logon_sid()?
         );
-        let raw = unsafe { CreateMutexW(ptr::null_mut(), 0, wide(&name).as_ptr()) };
+        let raw = unsafe { CreateMutexW(ptr::null(), 0, wide(&name).as_ptr()) };
         if raw.is_null() {
             return Err(io::Error::last_os_error().to_string());
         }
         let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
         match unsafe { WaitForSingleObject(handle.as_raw_handle(), timeout_ms) } {
-            0 | 0x80 => Ok(Some(Self { handle })),
-            0x102 => Ok(None),
+            WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Some(Self { handle })),
+            WAIT_TIMEOUT => Ok(None),
             _ => Err(io::Error::last_os_error().to_string()),
         }
     }
@@ -159,16 +161,6 @@ impl Lock {
 impl Drop for Lock {
     fn drop(&mut self) {
         unsafe { ReleaseMutex(self.handle.as_raw_handle()) };
-    }
-}
-
-pub(super) fn publish_initial(stage: &Path, destination: &Path) -> io::Result<()> {
-    let from = wide_os(stage.as_os_str());
-    let to = wide_os(destination.as_os_str());
-    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 8) } != 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
     }
 }
 
@@ -191,7 +183,7 @@ pub(super) fn replace_setting(stage: &Path, destination: &Path) -> io::Result<()
     }
     let error = io::Error::last_os_error();
     if error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) {
-        publish_initial(stage, destination)
+        publish_new(stage, destination)
     } else {
         Err(error)
     }
@@ -230,27 +222,9 @@ impl Drop for ManifestFile {
     }
 }
 
-fn binary_release(name: &str) -> Option<&str> {
-    let release = name
-        .strip_prefix("oxide_ime_broker_")
-        .and_then(|name| name.strip_suffix(".exe"))
-        .or_else(|| {
-            name.strip_prefix("oxide_ime_maintenance_")
-                .and_then(|name| name.strip_suffix(".exe"))
-        })
-        .or_else(|| {
-            let version = name.strip_prefix("oxide_ime_")?.strip_suffix(".dll")?;
-            Some(version.strip_suffix("_x86").unwrap_or(version))
-        })?;
-    valid_release(release).then_some(release)
-}
-
-pub(super) use crate::project_files::valid_release;
-
 pub(super) fn clean_binaries(root: &Path, current: &str) -> Result<bool, String> {
     clean_binary_group(root, current, |path| {
         let path = wide_os(path.as_os_str());
-        const MOVEFILE_DELAY_UNTIL_REBOOT: u32 = 4;
         if unsafe { MoveFileExW(path.as_ptr(), ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT) } != 0 {
             Ok(())
         } else {
@@ -268,7 +242,10 @@ fn clean_binary_group(
     for entry in fs::read_dir(root.join("bin")).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
         let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-        if binary_release(&name).is_none_or(|release| release == current) {
+        let release = Binary::ALL
+            .into_iter()
+            .find_map(|binary| binary.release(&name));
+        if release.is_none_or(|release| release == current) {
             continue;
         }
         let path = entry.path();
@@ -305,8 +282,10 @@ mod tests {
             "oxide_ime_v1.0.dll",
             "oxide_ime_v1.0_x86.dll",
             "oxide_ime_broker_v1.0.exe",
-            "oxide_ime_maintenance_v1.0.exe",
+            "OXIDE_IME_MAINTENANCE_V1.0.EXE",
             "oxide_ime_v1.1.dll",
+            "oxide_ime_v01.0.dll",
+            "oxide_ime_v1.0_x86.dll.bak",
             "unrelated_v1.0.dll",
         ] {
             fs::write(bin.join(file), b"fixture").unwrap();
@@ -317,7 +296,15 @@ mod tests {
             .map(|file| file.unwrap().file_name().into_string().unwrap())
             .collect::<Vec<_>>();
         files.sort();
-        assert_eq!(files, ["oxide_ime_v1.1.dll", "unrelated_v1.0.dll"]);
+        assert_eq!(
+            files,
+            [
+                "oxide_ime_v01.0.dll",
+                "oxide_ime_v1.0_x86.dll.bak",
+                "oxide_ime_v1.1.dll",
+                "unrelated_v1.0.dll",
+            ]
+        );
         crate::tests::remove_fixture(&root);
     }
 
