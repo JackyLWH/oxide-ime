@@ -55,16 +55,15 @@ fn about(root: &Path, directory: &Path) -> Result<(), String> {
     .map(|_| ())
 }
 
-fn export(data_dir: &Path) -> Result<(), String> {
+fn export() -> Result<(), String> {
     require_normal_user()?;
-    let folder = data_dir.join("logs");
-    fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    let folder = project_files::downloads_folder().ok();
     let time = LocalTime::now();
     let filename = format!(
         "OxideIme-{:04}{:02}{:02}-{:02}{:02}{:02}.jsonl",
         time.year, time.month, time.day, time.hour, time.minute, time.second,
     );
-    if let Some(file) = picker::save_log(&folder, &filename)? {
+    if let Some(file) = picker::save_log(folder.as_deref(), &filename)? {
         let mut contents = Vec::new();
         let count = events::write_jsonl(&mut contents, 168, 10_000)
             .map_err(|error| format!("無法讀取 Oxide IME 日誌（{error}）"))?;
@@ -76,6 +75,9 @@ fn export(data_dir: &Path) -> Result<(), String> {
 }
 
 pub(super) fn run(root: &Path, action: &str) -> Result<(), String> {
+    if action == "ExportLogs" {
+        return export();
+    }
     let directory = project_files::user_data(root)?;
     let setting = directory.join("setting");
     let installed = project_files::installed(root);
@@ -120,7 +122,6 @@ pub(super) fn run(root: &Path, action: &str) -> Result<(), String> {
             }
             Ok(())
         }
-        "ExportLogs" => export(&directory),
         "ClearLogs" => {
             if windows::confirm_dialog(
                 "確定清空事件檢視器的 Oxide IME 操作及詳細日誌？清空後無法復原。",

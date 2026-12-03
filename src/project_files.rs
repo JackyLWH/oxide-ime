@@ -13,6 +13,7 @@ use std::{
     fs,
     io::{self, Read, Write},
 };
+use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, GENERIC_READ};
 use windows_sys::Win32::Storage::FileSystem::{
     FileIdInfo, FileRenameInfo, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
@@ -21,8 +22,11 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_DELETE, FILE_SHARE_READ, MOVEFILE_WRITE_THROUGH, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::Threading::OpenMutexW;
+use windows_sys::Win32::UI::Shell::{
+    FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_ProgramFilesX64, SHGetKnownFolderPath,
+};
 
-use crate::tsf::ffi::{self, Guid, HResult, Raw};
+use crate::tsf::ffi::{self, HResult, Raw};
 use crate::tsf::MODULE;
 
 pub(crate) fn dll_path() -> Result<String, HResult> {
@@ -127,40 +131,28 @@ fn registered_release<'a>(dll: &'a Path, bin: &Path) -> Option<&'a str> {
     valid_release(version).then_some(version)
 }
 
-const DATA_KEY: &str = r"Software\OxideIME";
-const LOCAL_APP_DATA: Guid = Guid::new(
-    0xf1b32785,
-    0x6fba,
-    0x4fcf,
-    [0x9d, 0x55, 0x7b, 0x8e, 0x7f, 0x15, 0x70, 0x91],
-);
-const PROGRAM_FILES_X64: Guid = Guid::new(
-    0x6d809377,
-    0x6af0,
-    0x444b,
-    [0x89, 0x57, 0xa3, 0x77, 0x3f, 0x02, 0x20, 0x0e],
-);
-#[link(name = "shell32")]
-extern "system" {
-    fn SHGetKnownFolderPath(
-        folder: *const Guid,
-        flags: u32,
-        token: Raw,
-        path: *mut *mut u16,
-    ) -> HResult;
-}
-
+pub(crate) const DATA_KEY: &str = r"Software\OxideIME";
+pub(crate) const NOTO_COLOR_EMOJI: &str = "NotoColorEmoji-2.057.ttf";
 #[link(name = "ole32")]
 extern "system" {
     fn CoTaskMemFree(memory: Raw);
 }
 
 pub(crate) fn user_root() -> Result<PathBuf, String> {
-    known_folder(&LOCAL_APP_DATA).map(|folder| folder.join("OxideIME"))
+    user_root_for(std::ptr::null_mut())
+}
+
+pub(crate) fn user_root_for(token: Raw) -> Result<PathBuf, String> {
+    known_folder(&FOLDERID_LocalAppData, token).map(|folder| folder.join("OxideIME"))
+}
+
+pub(crate) fn downloads_folder() -> Result<PathBuf, String> {
+    known_folder(&FOLDERID_Downloads, std::ptr::null_mut())
 }
 
 pub(crate) fn install_root() -> Result<PathBuf, String> {
-    known_folder(&PROGRAM_FILES_X64).map(|folder| folder.join("OxideIME"))
+    known_folder(&FOLDERID_ProgramFilesX64, std::ptr::null_mut())
+        .map(|folder| folder.join("OxideIME"))
 }
 
 pub(crate) fn installation_in_progress() -> Result<bool, String> {
@@ -180,11 +172,12 @@ pub(crate) fn installation_in_progress() -> Result<bool, String> {
     }
 }
 
-fn known_folder(folder: &Guid) -> Result<PathBuf, String> {
+fn known_folder(folder: &GUID, token: Raw) -> Result<PathBuf, String> {
     unsafe {
         let mut path = std::ptr::null_mut();
-        let hr = SHGetKnownFolderPath(folder, 0, std::ptr::null_mut(), &mut path);
+        let hr = SHGetKnownFolderPath(folder, 0, token, &mut path);
         if hr < 0 || path.is_null() {
+            CoTaskMemFree(path.cast());
             return Err(format!("找不到 Windows 資料夾（0x{:08X}）", hr as u32));
         }
         let len = (0..).take_while(|index| *path.add(*index) != 0).count();

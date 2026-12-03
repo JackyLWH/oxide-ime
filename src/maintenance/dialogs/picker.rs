@@ -149,14 +149,17 @@ fn check(hr: HResult) -> Result<(), String> {
 
 enum Selection<'a> {
     Executable,
-    Log { folder: &'a Path, filename: &'a str },
+    Log {
+        folder: Option<&'a Path>,
+        filename: &'a str,
+    },
 }
 
 pub(super) fn executable(owner: HWND) -> Result<Option<PathBuf>, String> {
     choose(owner, Selection::Executable)
 }
 
-pub(super) fn save_log(folder: &Path, filename: &str) -> Result<Option<PathBuf>, String> {
+pub(super) fn save_log(folder: Option<&Path>, filename: &str) -> Result<Option<PathBuf>, String> {
     choose(ptr::null_mut(), Selection::Log { folder, filename })
 }
 
@@ -177,7 +180,7 @@ fn choose(owner: HWND, selection: Selection<'_>) -> Result<Option<PathBuf>, Stri
             &SAVE_DIALOG,
             FOS_PATHMUSTEXIST | FOS_OVERWRITEPROMPT,
             "匯出 Oxide IME 日誌",
-            Some(*folder),
+            *folder,
             Some(("JSON Lines 日誌 (*.jsonl)", "*.jsonl")),
         ),
     };

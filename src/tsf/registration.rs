@@ -1,4 +1,7 @@
 //! 透過 Windows COM、TSF 與登錄 API 註冊；失敗時回復新建的項目。
+mod user_languages;
+pub(crate) use user_languages::USER_LANGUAGES;
+
 use crate::win32::{
     registry::{self, Key, HKCU, HKLM},
     wide, wide_os,
@@ -13,12 +16,14 @@ use super::ffi::{self, CategoryMgrVtbl, ComPtr, HResult, ProfileMgrVtbl, Raw, Th
 use super::{CLSID, PROFILE};
 use crate::project_files;
 
-const CLASS_KEY: &str = r"SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}";
+pub(crate) const CLASS_KEY: &str = r"SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}";
+pub(crate) const TIP_KEY: &str =
+    r"SOFTWARE\Microsoft\CTF\TIP\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}";
 pub(crate) const SERVER_KEY: &str =
     r"SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}\InprocServer32";
 const LANGUAGE_VALUE: &str = "InputLanguage";
-const CLSID_TEXT: &str = "{4BD0700E-5DD1-4310-A9D2-F3D579D54730}";
-const PROFILE_TEXT: &str = "{21A75529-20A1-4CF2-B7D8-1BB94267E1C9}";
+pub(crate) const CLSID_TEXT: &str = "{4BD0700E-5DD1-4310-A9D2-F3D579D54730}";
+pub(crate) const PROFILE_TEXT: &str = "{21A75529-20A1-4CF2-B7D8-1BB94267E1C9}";
 const INPUT_PROCESSOR: u32 = 1;
 const DESCRIPTION: &str = crate::PRODUCT_NAME;
 const KEY_WRITE_VIEW: u32 = 0x20006
@@ -53,14 +58,16 @@ impl InputLanguage {
 
     pub(crate) fn profile_key(self) -> String {
         let langid = self as u16;
-        format!(
-            r"SOFTWARE\Microsoft\CTF\TIP\{CLSID_TEXT}\LanguageProfile\0x{langid:08x}\{PROFILE_TEXT}"
-        )
+        format!(r"{TIP_KEY}\LanguageProfile\0x{langid:08x}\{PROFILE_TEXT}")
     }
 
     fn input_tip(self) -> String {
+        format!("0x{}", self.tip_value())
+    }
+
+    fn tip_value(self) -> String {
         let langid = self as u16;
-        format!("0x{langid:04x}:{CLSID_TEXT}{PROFILE_TEXT}")
+        format!("{langid:04X}:{CLSID_TEXT}{PROFILE_TEXT}")
     }
 
     fn other(self) -> Self {
@@ -188,13 +195,22 @@ pub(crate) fn enable_profile_for_user(language: InputLanguage) -> Result<(), HRe
             Some(function) => {
                 let install: unsafe extern "system" fn(*const u16, u32) -> i32 =
                     std::mem::transmute(function);
-                let update = |language: InputLanguage, flags| {
-                    (install(wide(&language.input_tip()).as_ptr(), flags) != 0)
+                let update = |tip: &str, flags| {
+                    (install(wide(tip).as_ptr(), flags) != 0)
                         .then_some(())
                         .ok_or(ffi::E_FAIL)
                 };
                 // 先啟用新設定檔，再移除目前用戶所選的另一個 Oxide 項目。
                 (|| {
+                    let hong_kong = (language == InputLanguage::HongKong)
+                        .then(user_languages::HongKongPreferences::prepare)
+                        .transpose()?;
+                    let selected_tip = language.input_tip();
+                    let previous_tip = previous.input_tip();
+                    let install_list = hong_kong.as_ref().map_or_else(
+                        || selected_tip.clone(),
+                        |preferences| preferences.install_list(),
+                    );
                     let verify = |language, expected| {
                         user_enabled(language).and_then(|enabled| {
                             if enabled == expected {
@@ -204,24 +220,35 @@ pub(crate) fn enable_profile_for_user(language: InputLanguage) -> Result<(), HRe
                             }
                         })
                     };
-                    if let Err(hr) = update(language, 0).and_then(|()| verify(language, true)) {
+                    let mut disabled_previous = false;
+                    let result = (|| {
+                        update(&install_list, 0)?;
+                        verify(language, true)?;
+                        if let Some(preferences) = &hong_kong {
+                            preferences.verify()?;
+                        }
+                        if previous_enabled {
+                            disabled_previous = true;
+                            update(&previous_tip, DISABLE_LAYOUT)?;
+                            verify(previous, false)?;
+                        }
+                        if let Some(preferences) = &hong_kong {
+                            preferences.remove_other_mappings()?;
+                        }
+                        Ok(())
+                    })();
+                    if result.is_err() {
                         if !new_was_enabled {
-                            let _ = update(language, DISABLE_LAYOUT);
+                            let _ = update(&selected_tip, DISABLE_LAYOUT);
                         }
-                        return Err(hr);
-                    }
-                    if previous_enabled {
-                        let removed =
-                            update(previous, DISABLE_LAYOUT).and_then(|()| verify(previous, false));
-                        if let Err(hr) = removed {
-                            let _ = update(previous, 0);
-                            if !new_was_enabled {
-                                let _ = update(language, DISABLE_LAYOUT);
-                            }
-                            return Err(hr);
+                        if let Some(preferences) = &hong_kong {
+                            preferences.restore();
+                        }
+                        if disabled_previous {
+                            let _ = update(&previous_tip, 0);
                         }
                     }
-                    Ok(())
+                    result
                 })()
             }
             None => Err(win32_error(GetLastError() as i32)),
@@ -494,11 +521,7 @@ pub(crate) unsafe fn unregister_owned_view(x86: bool) -> Result<(), HResult> {
 }
 
 unsafe fn remove_com_server(parent: Raw, class: &str, view: u32) -> Result<(), HResult> {
-    let server = wide(&format!(r"{class}\InprocServer32"));
-    match registry::RegDeleteKeyExW(parent, server.as_ptr(), view, 0) {
-        0 | 2 | 3 => Ok(()),
-        code => Err(win32_error(code)),
-    }
+    Key::remove_tree(parent, class, view).map_err(win32_error)
 }
 
 /// 已安裝舊版時，只更新指定支援類別，不重建既有設定檔。
@@ -546,10 +569,7 @@ unsafe fn unregister_inner() -> Result<(), HResult> {
             }
         }
     }
-    match registry::RegDeleteTreeW(HKLM, wide(CLASS_KEY).as_ptr()) {
-        0 | 2 | 3 => Ok(()),
-        code => Err(win32_error(code)),
-    }
+    remove_com_server(HKLM, CLASS_KEY, 0x0100)
 }
 
 #[repr(C)]
@@ -599,10 +619,7 @@ mod tests {
             remove_com_server(HKCU, &class, 0x0200).unwrap();
             remove_com_server(HKCU, &class, 0x0200).unwrap();
             assert!(matches!(Key::open(HKCU, &server, 0x0201), Err(2 | 3)));
-            assert_eq!(
-                registry::RegDeleteKeyExW(HKCU, wide(&class).as_ptr(), 0x0200, 0),
-                0
-            );
+            assert!(matches!(Key::open(HKCU, &class, 0x0201), Err(2 | 3)));
         }
     }
 

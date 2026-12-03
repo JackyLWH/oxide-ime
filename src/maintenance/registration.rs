@@ -34,8 +34,8 @@ use windows_sys::Win32::System::{
     },
 };
 
-use super::{events, profile, setup, windows, RELEASE};
-use crate::tsf::registration::{InputLanguage, SERVER_KEY};
+use super::{events, profile, setup, uninstall, windows, RELEASE};
+use crate::tsf::registration::{InputLanguage, CLASS_KEY, SERVER_KEY, TIP_KEY};
 use crate::win32::{
     hidden_command,
     registry::{Key, HKLM},
@@ -402,7 +402,6 @@ pub(super) fn prepare_install() -> Result<(), String> {
 struct Existing {
     dll64: Option<PathBuf>,
     dll32: Option<PathBuf>,
-    run: Option<OsString>,
     profiles: Vec<(InputLanguage, Option<OsString>)>,
     resource: Option<PathBuf>,
 }
@@ -455,7 +454,6 @@ impl Existing {
         Ok(Self {
             dll64,
             dll32,
-            run,
             profiles,
             resource,
         })
@@ -531,6 +529,9 @@ fn register(
     ordinary(&dll32, false)?;
     if installed {
         grant_read(bin, true, false)?;
+        let emoji = bin.join(project_files::NOTO_COLOR_EMOJI);
+        ordinary(&emoji, false)?;
+        grant_read(&emoji, false, false)?;
     } else {
         grant_read(exe, false, true)?;
     }
@@ -595,6 +596,32 @@ pub(super) fn manage(
     action: &OsStr,
     sources: Option<(&Path, &str)>,
 ) -> Result<(), String> {
+    if action == "--unregister" {
+        return uninstall(root, false);
+    }
+    let (exe, bin, installed) = maintenance_paths(root)?;
+    let old = Existing::read(&bin, installed)?;
+    let manifest = windows::ManifestFile::create()?;
+    let commit = || register(&bin, &exe, installed, manifest.path(), &old);
+    if let Some((source, hash)) = sources {
+        if !installed {
+            return Err("只有正式安裝可發佈共用重建來源".into());
+        }
+        setup::with_templates(root, source, hash, commit)?;
+    } else {
+        commit()?;
+    }
+    if installed {
+        match windows::clean_binaries(root, RELEASE) {
+            Ok(true) => println!("OXIDE_IME_RESTART_REQUIRED"),
+            Ok(false) => (),
+            Err(error) => eprintln!("已提交新版本，無法清理部分舊版程式。{error}"),
+        }
+    }
+    Ok(())
+}
+
+fn maintenance_paths(root: &Path) -> Result<(PathBuf, PathBuf, bool), String> {
     if !broker::is_elevated()? {
         return Err("這項操作需要管理員權限".into());
     }
@@ -614,62 +641,90 @@ pub(super) fn manage(
         return Err("維護程式不在本安裝的程式目錄。".into());
     }
 
-    let old = Existing::read(&bin, installed)?;
-    if action == "--register" {
-        let manifest = windows::ManifestFile::create()?;
-        let commit = || register(&bin, &exe, installed, manifest.path(), &old);
-        if let Some((source, hash)) = sources {
-            if !installed {
-                return Err("只有正式安裝可發佈共用重建來源".into());
-            }
-            setup::with_templates(root, source, hash, commit)?;
-        } else {
-            commit()?;
-        }
-        if installed {
-            match windows::clean_binaries(root, RELEASE) {
-                Ok(true) => println!("OXIDE_IME_RESTART_REQUIRED"),
-                Ok(false) => (),
-                Err(error) => eprintln!("已提交新版本，無法清理部分舊版程式。{error}"),
-            }
-        }
-        Ok(())
-    } else {
-        unregister(root, &bin, installed, &old)
-    }
+    Ok((exe, bin, installed))
 }
 
-fn unregister(root: &Path, bin: &Path, installed: bool, old: &Existing) -> Result<(), String> {
-    let mut errors = Vec::new();
-    let mut attempt = |result| {
-        if let Err(error) = result {
-            errors.push(error);
+pub(super) fn uninstall(root: &Path, delete_data: bool) -> Result<(), String> {
+    let (_, bin, installed) = maintenance_paths(root)?;
+    let mut errors = uninstall::Errors::default();
+    if !installed {
+        let old = Existing::read(&bin, false)?;
+        for (view, server) in [(VIEW_32, old.dll32), (VIEW_64, old.dll64)] {
+            if server.is_some() {
+                errors.record(unregister_server(view));
+            }
         }
+        errors.record(stop_owned(&bin));
+        if old.resource.is_some() {
+            errors.record(remove_event_manifest());
+        }
+        return errors.finish();
+    }
+    let ours = |value: &OsStr| {
+        value
+            .to_str()
+            .and_then(run_path)
+            .is_some_and(|path| owned(&bin, path, Binary::Maintenance))
     };
-    if old.dll32.is_some() {
-        attempt(unregister_server(VIEW_32));
+    // 安裝閘門維持到卸載結束，先停止寫入資料的背景程序。
+    for binary in [Binary::Maintenance, Binary::Broker] {
+        errors.record(stop_binary(&bin, binary));
     }
-    if old.dll64.is_some() {
-        attempt(unregister_server(VIEW_64));
+    let owned_views = [(VIEW_64, Binary::Dll64), (VIEW_32, Binary::Dll32)].map(|(view, binary)| {
+        match read(view, SERVER_KEY, None) {
+            Ok(None) => true,
+            Ok(Some(value)) if owned(&bin, Path::new(&value), binary) => true,
+            Ok(Some(_)) => {
+                errors.record(Err(format!(
+                    "已保留由另一套 Oxide IME 使用的 COM 登錄（{view:#06x}）。"
+                )));
+                false
+            }
+            Err(error) => {
+                errors.record(Err(error));
+                false
+            }
+        }
+    });
+    let clean_tsf = owned_views == [true; 2];
+    errors.record(uninstall::current_user(root, delete_data, clean_tsf, ours));
+    for (view, key, cleanup) in [
+        (VIEW_32, CLASS_KEY, owned_views[1]),
+        (VIEW_64, TIP_KEY, clean_tsf),
+    ] {
+        if cleanup {
+            errors.record(existing_key(view, key, QUERY).and_then(|entry| {
+                if entry.is_some() {
+                    unregister_server(view)
+                } else {
+                    Ok(())
+                }
+            }));
+        }
     }
-    if old.run.is_some() {
-        attempt(delete(VIEW_64, RUN_KEY, RUN_NAME));
+    uninstall::machine(&mut errors, owned_views, ours);
+    match events::resource_path() {
+        Ok(Some(path)) if !owned(&bin, &path, Binary::Maintenance) => {
+            errors.record(Err("已保留由另一套 Oxide IME 使用的事件通道。".into()));
+        }
+        Ok(resource) => {
+            if resource.is_some() {
+                errors.record(remove_event_manifest());
+            }
+            uninstall::event_registrations(&mut errors);
+        }
+        Err(error) => {
+            errors.record(Err(format!("未能查詢 Oxide IME 事件供應者（{error}）")));
+            errors.record(remove_event_manifest());
+            uninstall::event_registrations(&mut errors);
+        }
     }
-    attempt(stop_owned(bin));
-    if old.resource.is_some() {
-        attempt(
-            windows::ManifestFile::create()
-                .and_then(|manifest| events::remove_manifest(manifest.path())),
-        );
-    }
-    if installed {
-        attempt(setup::unregister_templates(root));
-    }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors.join("。"))
-    }
+    errors.record(setup::unregister_templates(root));
+    errors.finish()
+}
+
+fn remove_event_manifest() -> Result<(), String> {
+    windows::ManifestFile::create().and_then(|manifest| events::remove_manifest(manifest.path()))
 }
 
 #[cfg(test)]

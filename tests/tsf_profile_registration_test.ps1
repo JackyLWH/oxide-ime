@@ -41,10 +41,18 @@ try {
             if ($key.GetValue('IconFile') -ne $dlls.Registry64) { throw "$languageId 圖示指向錯誤版本。" }
         } finally { $key.Dispose() }
     }
-    $inputTips = @((Get-WinUserLanguageList).InputMethodTips)
-    if (('{0}:{1}{2}' -f $selected,$id,$profile) -notin $inputTips -or
-        ('{0}:{1}{2}' -f $other,$id,$profile) -in $inputTips) {
+    $languages = Get-WinUserLanguageList
+    $selectedTip = '{0}:{1}{2}' -f $selected,$id,$profile
+    $otherTip = '{0}:{1}{2}' -f $other,$id,$profile
+    if ($selectedTip -notin $languages.InputMethodTips -or $otherTip -in $languages.InputMethodTips) {
         throw '使用者的 Windows 鍵盤清單應只包含所選的 Oxide 語言。'
+    }
+    if ($Language -eq 'hk') {
+        $mappedTags = @($languages | Where-Object { $selectedTip -in $_.InputMethodTips } |
+            ForEach-Object LanguageTag)
+        if ($mappedTags.Count -ne 1 -or $mappedTags[0] -notin 'zh-Hant-HK', 'zh-HK') {
+            throw 'Oxide 0C04 必須列在 Windows 香港繁體中文的鍵盤清單。'
+        }
     }
     "PASS: $Language 及其圖示、x64／x86 登記、目前使用者鍵盤清單。"
 } finally {

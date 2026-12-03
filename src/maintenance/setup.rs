@@ -379,10 +379,11 @@ fn with_cleanup(error: String, cleanup: Result<(), String>) -> String {
 }
 
 pub(super) fn unregister_templates(root: &Path) -> Result<(), String> {
+    let mut errors = super::uninstall::Errors::default();
     for dir in ["templates", STAGE, BACKUP, ASSETS] {
-        remove_protected(&root.join(dir))?;
+        errors.record(remove_protected(&root.join(dir)));
     }
-    Ok(())
+    errors.finish()
 }
 
 #[cfg(test)]

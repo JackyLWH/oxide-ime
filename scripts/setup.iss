@@ -3,6 +3,9 @@
 #define DLLx86 "oxide_ime_" + Release + "_x86.dll"
 #define Broker "oxide_ime_broker_" + Release + ".exe"
 #define Maintenance "oxide_ime_maintenance_" + Release + ".exe"
+#define EmojiFontSource Assets + "\fonts\NotoColorEmoji_WindowsCompatible.ttf"
+#define EmojiFont "NotoColorEmoji-2.057.ttf"
+#define EmojiFontHash GetSHA256OfFile(EmojiFontSource)
 #define DLLHash GetSHA256OfFile(Binaries + "\" + DLL)
 #define DLLx86Hash GetSHA256OfFile(Binaries + "\" + DLLx86)
 #define BrokerHash GetSHA256OfFile(Binaries + "\" + Broker)
@@ -47,6 +50,7 @@ Source: "{#Binaries}\{#DLL}"; DestDir: "{app}\bin"; Flags: ignoreversion uninsre
 Source: "{#Binaries}\{#DLLx86}"; DestDir: "{app}\bin"; Flags: ignoreversion uninsrestartdelete; Check: CopyBinary(1)
 Source: "{#Binaries}\{#Broker}"; DestDir: "{app}\bin"; Flags: ignoreversion uninsrestartdelete; Check: CopyBinary(2)
 Source: "{#Binaries}\{#Maintenance}"; DestDir: "{app}\bin"; Flags: ignoreversion uninsrestartdelete; Check: CopyBinary(3)
+Source: "{#EmojiFontSource}"; DestDir: "{app}\bin"; DestName: "{#EmojiFont}"; Flags: ignoreversion uninsrestartdelete; Check: CopyEmojiFont
 Source: "{#Licenses}\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs
 Source: "{#Assets}\templates\*"; DestDir: "{tmp}\oxide-seed"; Flags: ignoreversion recursesubdirs deleteafterinstall
 Source: "{#TemplateManifest}"; DestDir: "{tmp}\oxide-seed"; DestName: ".oxide-package.json"; Flags: ignoreversion deleteafterinstall
@@ -404,6 +408,12 @@ begin
     (CompareText(Binaries[Index].PackageHash, Binaries[Index].OriginalHash) <> 0);
 end;
 
+function CopyEmojiFont: Boolean;
+begin
+  Result := not ExistingRelease or
+    (CompareText(BinaryHash(ExpandConstant('{app}\bin\{#EmojiFont}')), '{#EmojiFontHash}') <> 0);
+end;
+
 procedure ClearBackups;
 var
   I: Integer;
@@ -707,11 +717,32 @@ begin
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Args: String;
 begin
   if CurUninstallStep = usUninstall then begin
     BeginRuntimeOperation;
-    ManageInstall(ExpandConstant('{app}\bin\{#Maintenance}'), '--unregister');
+    Args := '--unregister';
+    if not UninstallSilent then
+      if SuppressibleMsgBox(
+        '要一併刪除目前桌面帳戶嘅 Oxide IME 使用者資料嗎？' + #13#10 + #13#10 +
+        '將刪除資料目錄內嘅 dictionaries、setting、assets、logs 同 .initialized，' +
+        '包括自訂詞庫及設定。其他同層項目會保留。',
+        mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then
+        Args := Args + ' --remove-user-data';
+    try
+      ManageInstall(ExpandConstant('{app}\bin\{#Maintenance}'), Args);
+    except
+      Log(GetExceptionMessage);
+      SuppressibleMsgBox('部分 Oxide IME 清理工作未完成。安裝檔案仍會繼續移除。' + #13#10 +
+        GetExceptionMessage, mbError, MB_OK, IDOK);
+    end;
   end;
+end;
+
+function UninstallNeedRestart: Boolean;
+begin
+  Result := not UninstallSilent;
 end;
 
 procedure DeinitializeUninstall;

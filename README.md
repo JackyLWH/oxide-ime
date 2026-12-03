@@ -14,6 +14,10 @@ Oxide IME v1.2 是以 Rust 和 Windows 原生 Text Services Framework（TSF）�
 
 四種輸入方案共用 `dictionaries/custom.dict.yaml` 的字碼。候選依序顯示普通字庫完整匹配、自訂詞庫完整匹配、普通字庫預測匹配、自訂詞庫預測匹配。特殊指令跟隨自訂詞庫的排序。剪貼簿原文與簡轉繁候選在倉頡、速成及筆劃用 `zv` 查詢，在粵拼用 `zc` 查詢。倉頡普通候選每頁兩項，速成、筆劃、粵拼及 Z／X 同音候選每頁九項。按空格立即上屏目前選取的候選，亦可用主鍵盤上排數字選取當頁候選。
 
+選取文字後開始組字，字根會取代選區。按 Esc 會清走字根，原先的選取文字維持已刪除。候選框以隨附的 Noto Color Emoji 顯示彩色 Emoji。
+
+解除安裝時預設保留使用者資料。選擇一併刪除會移除目前資料目錄的 `dictionaries`、`setting`、`assets`、`logs` 同 `.initialized`。其他同層項目會保留。卸載後可依 Windows 提示重開機，完成仍在使用中的程式檔案清理。
+
 ## 開發
 
 版本由 [release-version.txt](release-version.txt) 指定。請使用 Windows Rust MSVC 工具鏈、Windows SDK 及 Inno Setup。建置指令、重建資料來源和回歸測試見 [開發及維護](docs/maintenance.md)。事件記錄和相容性調查見 [事件記錄及問題排查](docs/diagnostics.md)。

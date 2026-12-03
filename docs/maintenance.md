@@ -80,7 +80,11 @@ Maintenance 內嵌該 CSV。建置後以 [粵典字頻 JSON](https://words.hk/fa
 
 正式版的登入維護程序會在字庫程序退出後重啟字庫服務。連線時用 Windows 回報的程序身分驗證其工作階段及程式位置。執行開發登錄時，請使用可信且權限受控的專案目錄。只需測試輸入流程時，可用下列隔離宿主測試。
 
-安裝程式登記香港與台灣的 TSF 設定檔，並為安裝的使用者啟用所選項目。Windows 可繼續管理自己的預設鍵盤。自動安裝可用 `/INPUTLANGUAGE=hk` 或 `/INPUTLANGUAGE=tw` 明確選擇。安裝後可用 `tests/tsf_profile_registration_test.ps1 -Language hk` 核對登記與鍵盤清單，台灣則用 `-Language tw`。
+安裝程式登記香港與台灣的 TSF 設定檔，並為安裝的使用者啟用所選項目。選擇香港時，會補上缺少的香港語言，並確認 `0C04` 列在該語言的鍵盤清單。Windows 合併顯示繁中語言時，以香港作為該組的名稱，保留使用者原有鍵盤。自動安裝可用 `/INPUTLANGUAGE=hk` 或 `/INPUTLANGUAGE=tw` 選擇。安裝後可用 `tests/tsf_profile_registration_test.ps1 -Language hk` 核對，台灣則用 `-Language tw`。
+
+安裝包附帶 Noto Color Emoji 2.057，字型放在程式的 `bin/`，由輸入法的候選框私下載入。原始檔取自 Noto Emoji 上游的 WindowsCompatible 版本，發行建置會核對 SHA-256。 [原始字型](https://github.com/googlefonts/noto-emoji/blob/e20cbc2bbec1926686be9f9bee7d1d2cfa1fea0e/fonts/NotoColorEmoji_WindowsCompatible.ttf) · [字型授權](../licenses/Noto-Color-Emoji-OFL-1.1.txt)
+
+解除安裝時，Maintenance 會先停止字庫及登入維護程序，並使用桌面登入帳戶的 `DataDirectory` 定位可選的資料清理。資料路徑或上層含有 junction 等重新解析點時會保留該資料路徑。指定同層項目若是連結，只移除連結。Maintenance 亦會移除專屬 COM、TSF 登錄、鍵盤項目、登入啟動及事件通道。個別錯誤會寫入卸載紀錄。
 
 ## 驗證
 

@@ -1,9 +1,12 @@
 use super::paint::{render_surface, COLOR_BACKGROUND, COLOR_BORDER, COLOR_HIGHLIGHT};
 use super::placement::fit_to_monitor;
 use super::*;
+use crate::dictionary::Dictionary;
+use crate::engine::{Edit, Key, Session};
 use crate::tsf::font;
-use crate::tsf::gdi::GdiFlush;
+use crate::tsf::gdi::{GdiFlush, Surface};
 use crate::win32::GetCurrentThreadId;
+use std::sync::Arc;
 #[repr(C)]
 struct Message {
     window: Raw,
@@ -63,7 +66,9 @@ unsafe fn capture_if_requested(window: &CandidateWindow, name: &str) {
     if requested != "1" && requested != name {
         return;
     }
-    UpdateWindow(window.window);
+    if !window.window.is_null() {
+        UpdateWindow(window.window);
+    }
     let width = window.model.width as u32;
     let height = window.model.height as u32;
     let stride = (width * 3 + 3) & !3;
@@ -89,8 +94,11 @@ unsafe fn capture_if_requested(window: &CandidateWindow, name: &str) {
             bytes[index + 2] = (((color >> 16) & 255) + background) as u8;
         }
     }
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("work");
-    std::fs::write(root.join(name), bytes).unwrap();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("work")
+        .join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
 }
 #[test]
 fn accessible_label_contains_the_page_without_an_arrow() {
@@ -107,6 +115,85 @@ fn accessible_label_contains_the_page_without_an_arrow() {
     let items = candidate_items(&views);
     assert_eq!(candidate_label(&items, 0), "1. 日   2. 長詞…   第 1 頁");
     assert_eq!(candidate_label(&items, 12), "1. 日   2. 長詞…   第 13 頁");
+}
+
+#[test]
+fn candidate_window_renders_emoji_and_flags_in_color() {
+    let terms = ["中ABC🇹🇼日", "🇯🇵🇺🇸 👍🏽 👩🏽‍💻"];
+    let table = format!("...\n{}\ta\n{}\ta\n", terms[0], terms[1]);
+    let dictionary =
+        Dictionary::parse([("base", "...\n乙\tb\n"), ("custom", table.as_str())]).unwrap();
+    let mut session = Session::new(Arc::new(dictionary));
+    session.ascii_mode = false;
+    session.handle(Key::Letter('a'));
+    let mut views = session.candidates();
+    for view in &mut views {
+        view.selected = false;
+    }
+    unsafe {
+        let dc = Surface::new(1, 1).expect("無法建立測試 DC");
+        let mut window = CandidateWindow::new();
+        window.anchor = Some(Rect {
+            left: 10,
+            top: 10,
+            right: 11,
+            bottom: 30,
+        });
+        let items = candidate_items(&views);
+        window
+            .layout(&items, WindowContent::Candidates(0), dc.dc)
+            .expect("無法排列候選");
+        capture_if_requested(&window, "maintenance-cleanup/emoji/candidates.bmp");
+        let model = &window.model;
+        let surface = render_surface(model).expect("無法繪製彩色候選");
+        let pixels = surface.bitmap.pixels();
+        let mut emoji = Vec::new();
+        for (item, (text, _)) in model.items.iter().zip(items) {
+            let mut x = item.rect.left + model.padding;
+            let mut displayed = Vec::new();
+            for run in &item.runs {
+                let units = &run.text[..run.text.len() - 1];
+                if run.emoji.is_some() {
+                    let colors = pixels
+                        .chunks_exact(model.width as usize)
+                        .skip(item.rect.top as usize)
+                        .take((item.rect.bottom - item.rect.top) as usize)
+                        .flat_map(|row| row[x as usize..(x + run.width) as usize].iter())
+                        .map(|pixel| ((pixel >> 16) & 255, (pixel >> 8) & 255, pixel & 255))
+                        .collect::<Vec<_>>();
+                    emoji.push((String::from_utf16(units).unwrap(), colors));
+                }
+                displayed.extend_from_slice(units);
+                x += run.width;
+            }
+            assert_eq!(String::from_utf16(&displayed).unwrap(), text);
+        }
+        assert_eq!(
+            emoji
+                .iter()
+                .map(|(text, _)| text.as_str())
+                .collect::<Vec<_>>(),
+            ["🇹🇼", "🇯🇵", "🇺🇸", "👍🏽", "👩🏽‍💻"]
+        );
+        for (text, colors) in &emoji {
+            assert!(
+                colors
+                    .iter()
+                    .any(|&(r, g, b)| r.max(g).max(b) - r.min(g).min(b) >= 40),
+                "{text} 應顯示彩色字形"
+            );
+        }
+        let flag = &emoji[0].1;
+        assert!(flag.iter().any(|&(r, g, b)| r > g + 60 && r > b + 60));
+        assert!(flag.iter().any(|&(r, g, b)| b > r + 60 && b > g + 60));
+    }
+    for (index, term) in terms.into_iter().enumerate() {
+        assert_eq!(
+            session.handle(Key::SelectCandidate(index)).edit,
+            Edit::CommitCandidate(term.into())
+        );
+        session.handle(Key::Letter('a'));
+    }
 }
 
 #[test]

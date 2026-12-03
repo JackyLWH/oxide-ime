@@ -3,6 +3,11 @@ use super::{wide, wide_os};
 use std::ffi::{c_void, OsStr, OsString};
 use std::os::windows::ffi::OsStringExt;
 use std::ptr;
+use windows_sys::Win32::System::Registry::{
+    RegEnumKeyExW, RegEnumValueW, RegOpenCurrentUser, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE,
+    KEY_SET_VALUE,
+};
+use windows_sys::Win32::{Foundation::ERROR_NO_MORE_ITEMS, Storage::FileSystem::DELETE};
 
 type Raw = *mut c_void;
 pub(crate) const HKCU: Raw = 0x8000_0001u32 as i32 as isize as Raw;
@@ -71,6 +76,68 @@ impl Key {
         } else {
             Err(rc)
         }
+    }
+
+    pub(crate) unsafe fn open_optional(
+        parent: Raw,
+        path: &str,
+        access: u32,
+    ) -> Result<Option<Self>, i32> {
+        match Self::open(parent, path, access) {
+            Ok(key) => Ok(Some(key)),
+            Err(2 | 3) => Ok(None),
+            Err(code) => Err(code),
+        }
+    }
+
+    pub(crate) fn current_user(access: u32) -> Result<Self, i32> {
+        let mut key = ptr::null_mut();
+        match unsafe { RegOpenCurrentUser(access, &mut key) } {
+            0 => Ok(Self(key)),
+            code => Err(code as i32),
+        }
+    }
+
+    pub(crate) unsafe fn remove_tree(parent: Raw, path: &str, view: u32) -> Result<(), i32> {
+        let (container, name) = path.rsplit_once('\\').ok_or(87)?;
+        let access = view | DELETE | KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE | KEY_SET_VALUE;
+        let Some(key) = Self::open_optional(parent, container, access)? else {
+            return Ok(());
+        };
+        match RegDeleteTreeW(key.0, wide(name).as_ptr()) {
+            0 | 2 | 3 => Ok(()),
+            code => Err(code),
+        }
+    }
+
+    pub(crate) fn subkeys(&self) -> Result<Vec<String>, i32> {
+        enum_names(256, |index, buffer, len| unsafe {
+            RegEnumKeyExW(
+                self.0,
+                index,
+                buffer,
+                len,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        })
+    }
+
+    pub(crate) fn value_names(&self) -> Result<Vec<String>, i32> {
+        enum_names(16_384, |index, buffer, len| unsafe {
+            RegEnumValueW(
+                self.0,
+                index,
+                buffer,
+                len,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        })
     }
 
     pub(crate) fn string(&self, name: Option<&str>) -> Result<Option<OsString>, i32> {
@@ -181,6 +248,23 @@ impl Key {
             Err(rc)
         }
     }
+}
+
+fn enum_names(
+    capacity: usize,
+    mut read: impl FnMut(u32, *mut u16, &mut u32) -> u32,
+) -> Result<Vec<String>, i32> {
+    let mut names = Vec::new();
+    let mut buffer = vec![0; capacity];
+    for index in 0.. {
+        let mut len = capacity as u32;
+        match read(index, buffer.as_mut_ptr(), &mut len) {
+            0 => names.push(String::from_utf16_lossy(&buffer[..len as usize])),
+            ERROR_NO_MORE_ITEMS => return Ok(names),
+            code => return Err(code as i32),
+        }
+    }
+    unreachable!()
 }
 
 /// subkey 可為空指標，或指向有效、以 NUL 結束的 UTF-16 路徑。

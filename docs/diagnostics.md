@@ -13,7 +13,7 @@ stage49 起使用以上通道。已儲存的舊版事件仍可在事件檢視器
 
 ## 讀取及重現
 
-在開發專案根目錄開啟 PowerShell。每行輸出一筆 JSON，較新的事件在前。開發測試的記錄可寫入 `work/diagnostics/`。正式安裝後可從工作列的 **中／英 → 匯出日誌…** 取得相同的記錄。
+在開發專案根目錄開啟 PowerShell。每行輸出一筆 JSON，較新的事件在前。開發測試的記錄可寫入 `work/diagnostics/`。正式安裝後可從工作列的 **中／英 → 匯出日誌…** 取得相同的記錄。存檔視窗起初會開到目前帳戶的 Windows「下載」資料夾，可自行選擇其他位置或檔名。
 
 ```powershell
 .\scripts\diagnostics.ps1 -Hours 2 -Limit 300
@@ -32,6 +32,20 @@ stage49 起使用以上通道。已儲存的舊版事件仍可在事件檢視器
 若工作列的「中／英」與實際輸入不同，可對照 `tsf/mode_change`、`language_bar/mode_notify` 和 `language_bar/mode_refresh`。stage51 將中英變更透過 TSF 全域通知交予其他執行緒。各指示器以字庫服務的共用狀態更新工作列。詳見 [Microsoft TSF Compartments](https://learn.microsoft.com/en-us/windows/win32/tsf/compartments)。
 
 本機一般 AppContainer 可以寫入事件。更受限的 LPAC 測試宿主在註冊 ETW 時收到 Windows 錯誤 5。這類宿主可用詳細通道中的字庫服務事件及 `client_pid` 追查查詢。
+
+## Notepad++ 複製選取文字後首鍵直接上屏
+
+在發生問題的電腦開啟 Notepad++ 暫存分頁，以合成文字 `OXIDE-TEST` 建立選取範圍，保持 Oxide 倉頡中文模式。在 [採證腳本](../scripts/diagnostics/OxideIme-Npp-CopyTrace.ps1) 同一資料夾開啟 PowerShell 並執行下列指令。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\OxideIme-Npp-CopyTrace.ps1
+```
+
+顯示「採證開始」後切回 Notepad++，對選取的測試文字按 `Ctrl+C`，照平常速度按一次 `f`。觀察首鍵結果後，在複製後五秒內再按一次 `f`。回 PowerShell 輸入測試結果，交回同一資料夾產生的 `OxideIme-Npp-CopyTrace-*.jsonl`。
+
+採證預設 45 秒。`editor_focus` 和 `editor_end` 標示 Notepad++ 編輯區在前景的區間。`copy_shortcut`、`first_probe` 和 `second_probe` 是約定操作的取樣標記。已安裝支援此採證的 Oxide DLL 時，`npp_test_key_down` 和 `npp_key_down` 記錄通過輸入範圍檢查的兩種 TSF 按下回呼。`eaten` 為 TSF 是否攔截該次操作，`ctrl` 為 TSF 看到的 Ctrl 狀態。同一 `message_ms` 可配對兩種回呼，並與外部標記的 `observed_ms` 核對。`composing_before` 和 `composing_after` 代表 TSF 組字狀態，`ascii_before` 和 `ascii_after` 為 Oxide 的中英模式，值 `-1` 代表工作階段不存在。
+
+`decision` 依次為交給引擎（0）、處理中（1）、缺少文件脈絡（2）、脈絡失焦（3）、Shift（4）、無輸入工作階段（5）、未對應操作（6）、引擎放行（7）及等待宿主編輯（8）。可對照同一執行緒的 `preedit` 請求及工作階段結果。`absent_or_unsupported` 表示本次沒有詳細按鍵回呼。已裝舊版、輸入範圍檢查提前放行或 TSF 未發出相符回呼，都可能出現此狀態。外部按鍵標記透過取樣取得，應同時看操作者的觀察結果。 [GetAsyncKeyState 文件](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getasynckeystate)
 
 ## 組字時出現 0x8000FFFF
 
@@ -201,7 +215,7 @@ v1.0 以標準 TSF 完成多行寫入與插入點定位。部分含段落節點�
 
 以同一個 `zs` 詞條在 Chrome 及 Edge 比對文件模型及 DOM。ProseMirror 替換選取範圍時，候選原文、句號、換行及後方文字均正確，插入點實測為 872，預期為 878。一般文字欄及原生富文字欄的插入點正確。x64 和 x86 隔離 XAML 宿主亦通過原文、句號、換行、後文及插入點檢查。
 
-v1.2 在 Chrome 158 實測以滑鼠由左右兩個方向拖選單段文字，以及用 Ctrl+A 選取全文。組字時會暫時取代所選文字，空格確認後上屏，Esc 會還原原文。跨段拖選後按 Esc 仍可能多出空白段落，有格式的選區也可能在還原時失去格式。TSF 在該瀏覽器只取得原選區的純文字，還原時無法重建 ProseMirror 的段落及格式。本版沿用行內組字。
+先前在 Chrome 158 實測以滑鼠由左右兩個方向拖選單段文字，以及用 Ctrl+A 選取全文。組字會取代選區，空格確認後上屏。現行版本按 Esc 會清走字根，原先選取的文字維持已刪除。
 
 介面參考可查閱 [Microsoft TSF 的插入旗標](https://learn.microsoft.com/en-us/windows/win32/tsf/tf-ias--constants)、[Chromium 的 TSF 文字儲存實作](https://chromium.googlesource.com/chromium/src/+/HEAD/ui/base/ime/win/tsf_text_store.cc) 及 [ProseMirror 的 DOM 變更處理](https://github.com/ProseMirror/prosemirror-view/blob/master/src/domchange.ts)。
 

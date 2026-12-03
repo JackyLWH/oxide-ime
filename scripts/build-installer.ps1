@@ -11,6 +11,11 @@ $setupName = [IO.Path]::GetFileNameWithoutExtension($release.Setup)
 $work = Join-Path $release.Project "work\installer-$setupName"
 $licenses = Join-Path $release.Project 'licenses'
 $assets = Join-Path $release.Project 'assets'
+$emojiFont = Join-Path $assets 'fonts\NotoColorEmoji_WindowsCompatible.ttf'
+if ((Get-FileHash -LiteralPath $emojiFont -Algorithm SHA256).Hash -cne
+    '2C7EDE2F5438F9C1DA098778BD681535933A345334008BB03FC51119F6B1CD72') {
+    throw 'Noto Color Emoji 檔案與上游發行的雜湊不符。'
+}
 $templates = Join-Path $assets 'templates'
 $dictionary = Join-Path $templates 'cangjie3.dict.yaml'
 $header = Get-Content -LiteralPath $dictionary -TotalCount 1

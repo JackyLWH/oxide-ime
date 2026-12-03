@@ -5,6 +5,7 @@ pub(crate) mod events;
 mod registration;
 mod session;
 mod setup;
+mod uninstall;
 mod windows;
 
 use std::process::{Child, Command};
@@ -77,6 +78,9 @@ pub(super) fn run() -> Result<(), String> {
                 .any(|arg| command == arg) =>
         {
             registration::manage(&root, command, None)
+        }
+        [command, option] if command == "--unregister" && option == "--remove-user-data" => {
+            registration::uninstall(&root, true)
         }
         [command, sources, hashes] if command == "--register" => {
             let hashes = hashes.to_str().ok_or("無效的範本清單雜湊")?;
