@@ -57,7 +57,7 @@ Source: "{#Assets}\help\筆劃操作.png"; DestDir: "{app}\.setup-assets"; Flags
 Source: "{#Assets}\help\粵拼操作.png"; DestDir: "{app}\.setup-assets"; Flags: ignoreversion
 Source: "{tmp}\texgyretermes-regular.otf"; DestDir: "{autofonts}"; FontInstall: "TeXGyreTermes-Regular (OpenType)"; Flags: external skipifsourcedoesntexist onlyifdoesntexist uninsneveruninstall fontisnttruetype; Check: InstallTermes
 Source: "{tmp}\TW-Kai.ttf"; DestDir: "{autofonts}"; FontInstall: "全字庫正楷體"; Flags: external skipifsourcedoesntexist onlyifdoesntexist uninsneveruninstall; Check: InstallKai
-Source: "{tmp}\NotoColorEmoji_WindowsCompatible.ttf"; DestDir: "{autofonts}"; FontInstall: "Noto Color Emoji"; Flags: external skipifsourcedoesntexist onlyifdoesntexist uninsneveruninstall; Check: InstallNoto
+Source: "{tmp}\{code:NotoFontFile}"; DestDir: "{autofonts}"; FontInstall: "Noto Color Emoji"; Flags: external skipifsourcedoesntexist onlyifdoesntexist uninsneveruninstall; Check: InstallNoto
 
 [UninstallDelete]
 Type: dirifempty; Name: "{app}"
@@ -76,8 +76,11 @@ const
   KaiUrl = 'https://data.cns11643.gov.tw/opendata/Fonts_Kai.zip';
   KaiHash = 'c602f1518f496252184ffd38f3cc8dc0a2d50fef4815e9340edda71dd501920f';
   NotoFamily = 'Noto Color Emoji';
-  NotoUrl = 'https://raw.githubusercontent.com/googlefonts/noto-emoji/e20cbc2bbec1926686be9f9bee7d1d2cfa1fea0e/2D/fonts/NotoColorEmoji_WindowsCompatible.ttf';
-  NotoHash = '2c7ede2f5438f9c1da098778bd681535933a345334008bb03fc51119f6b1cd72';
+  NotoDownloadBase = 'https://raw.githubusercontent.com/googlefonts/noto-emoji/e20cbc2bbec1926686be9f9bee7d1d2cfa1fea0e/2D/fonts/';
+  NotoVectorFile = 'Noto-COLRv1.ttf';
+  NotoBitmapFile = 'NotoColorEmoji_WindowsCompatible.ttf';
+  NotoVectorHash = 'b8e25ea68db82f9e4d0aee921f4420be2be39887bd5c893a2ad98710531f9d0c';
+  NotoBitmapHash = '2c7ede2f5438f9c1da098778bd681535933a345334008bb03fc51119f6b1cd72';
   DeferredInitializationText = '已登錄 Oxide IME。請以平常使用輸入法的帳戶登出後再登入。系統會按該帳戶原有設定或首次使用的預設值初始化資料。';
   ProfileEnableErrorText = '未能完成 Windows 輸入法語言設定。可到 Windows 繁體中文語言選項確認 Oxide IME。';
 
@@ -253,6 +256,17 @@ begin
   Result := KaiReady;
 end;
 
+function NotoFontFile(Param: String): String;
+var
+  Version: TWindowsVersion;
+begin
+  GetWindowsVersionEx(Version);
+  if (Version.Major > 10) or ((Version.Major = 10) and (Version.Build >= 26100)) then
+    Result := NotoVectorFile
+  else
+    Result := NotoBitmapFile;
+end;
+
 function InstallNoto: Boolean;
 begin
   Result := NotoReady;
@@ -285,7 +299,7 @@ end;
 
 procedure RequestFonts;
 var
-  FontPath: String;
+  FontPath, NotoFile, NotoHash: String;
 begin
   if TermesIndex >= 0 then
     if FontsPage.Values[TermesIndex] and not HasTermes then
@@ -315,8 +329,12 @@ begin
       end;
     end;
   if NotoIndex >= 0 then
-    if FontsPage.Values[NotoIndex] and not FontExists(NotoFamily) then
-      NotoReady := DownloadFont(NotoFamily, 'Google Fonts', NotoUrl, 'NotoColorEmoji_WindowsCompatible.ttf', NotoHash);
+    if FontsPage.Values[NotoIndex] and not FontExists(NotoFamily) then begin
+      NotoFile := NotoFontFile('');
+      if NotoFile = NotoVectorFile then NotoHash := NotoVectorHash
+      else NotoHash := NotoBitmapHash;
+      NotoReady := DownloadFont(NotoFamily, 'Google Fonts', NotoDownloadBase + NotoFile, NotoFile, NotoHash);
+    end;
 end;
 
 function SelectedUpdates: String;

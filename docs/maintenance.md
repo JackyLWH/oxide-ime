@@ -82,7 +82,9 @@ Maintenance 內嵌該 CSV。建置後以 [粵典字頻 JSON](https://words.hk/fa
 
 安裝程式登記香港與台灣的 TSF 設定檔，並為安裝的使用者啟用所選項目。選擇香港時，會補上缺少的香港語言，並確認 `0C04` 列在該語言的鍵盤清單。Windows 合併顯示繁中語言時，以香港作為該組的名稱，保留使用者原有鍵盤。自動安裝可用 `/INPUTLANGUAGE=hk` 或 `/INPUTLANGUAGE=tw` 選擇。安裝後可用 `tests/tsf_profile_registration_test.ps1 -Language hk` 核對，台灣則用 `-Language tw`。
 
-勾選 Noto Color Emoji 時，安裝程式從上游下載 2.057 Windows 相容版，核對 SHA-256 後登記為 Windows 字型。下載失敗時可繼續安裝。靜默安裝略過選用字型。候選框由 DirectWrite 查閱 Windows 已安裝字型，有 Noto Color Emoji 時優先使用，否則使用 Segoe UI Emoji。解除安裝 Oxide IME 時會保留系統字型。 [原始字型](https://github.com/googlefonts/noto-emoji/blob/e20cbc2bbec1926686be9f9bee7d1d2cfa1fea0e/2D/fonts/NotoColorEmoji_WindowsCompatible.ttf) · [字型授權](../licenses/Noto-Color-Emoji-OFL-1.1.txt)
+勾選 Noto Color Emoji 時，Windows 11 24H2 起下載 2.057 COLRv1 向量版，較早版本下載同版號的 Windows 相容點陣版。安裝程式核對 SHA-256 後登記為 Windows 字型。有同名字型時會略過。下載失敗時可繼續安裝，靜默安裝會略過選用字型。 [向量版](https://github.com/googlefonts/noto-emoji/blob/e20cbc2bbec1926686be9f9bee7d1d2cfa1fea0e/2D/fonts/Noto-COLRv1.ttf) · [點陣版](https://github.com/googlefonts/noto-emoji/blob/e20cbc2bbec1926686be9f9bee7d1d2cfa1fea0e/2D/fonts/NotoColorEmoji_WindowsCompatible.ttf) · [字型授權](../licenses/Noto-Color-Emoji-OFL-1.1.txt)
+
+候選框用 DirectWrite 及 Direct2D 以實際顯示尺寸繪製彩色 Emoji。Emoji 字號為 19 pt，一般文字沿用 17 pt。系統沒有 Noto Color Emoji，或目前繪圖介面無法處理已安裝的向量版時，會使用 Segoe UI Emoji。解除安裝 Oxide IME 時會保留系統字型。
 
 解除安裝時，Maintenance 會先停止字庫及登入維護程序，並使用桌面登入帳戶的 `DataDirectory` 定位可選的資料清理。資料路徑或上層含有 junction 等重新解析點時會保留該資料路徑。指定同層項目若是連結，只移除連結。Maintenance 亦會移除專屬 COM、TSF 登錄、鍵盤項目、登入啟動及事件通道。個別錯誤會寫入卸載紀錄。
 

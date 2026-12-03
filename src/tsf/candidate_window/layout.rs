@@ -21,6 +21,7 @@ extern "system" {
 }
 
 pub(super) const PANEL_FONT_POINTS: i32 = 17;
+const EMOJI_FONT_POINTS: i32 = 19;
 
 pub(super) struct CandidateFont {
     pub(super) handle: Raw,
@@ -100,7 +101,7 @@ impl CandidateWindow {
         let dpi = GetDeviceCaps(dc, LOGPIXELSY).max(1);
         self.ensure_styled_fonts(dc, dpi);
         let (_, fonts) = self.styled_fonts.as_ref().expect("字型已初始化");
-        let font_pixels = (PANEL_FONT_POINTS * dpi + 36) / 72;
+        let emoji_pixels = (EMOJI_FONT_POINTS * dpi + 36) / 72;
         let scale = |n: i32| (n * dpi + 48) / 96;
         let margin = scale(12).max(1);
         let gap = scale(5).max(1);
@@ -144,7 +145,7 @@ impl CandidateWindow {
                 fonts,
                 self.model.font,
                 self.model.emoji.get_mut(),
-                font_pixels,
+                emoji_pixels,
             );
             let (mut text_width, mut text_height) = (0, 0);
             for run in &mut runs {

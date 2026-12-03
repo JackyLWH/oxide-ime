@@ -2,22 +2,22 @@
 use std::sync::LazyLock;
 
 use fancy_regex::Regex;
-use windows::core::{w, BOOL, PCWSTR};
+use windows::core::{w, Interface, BOOL, PCWSTR};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1SolidColorBrush,
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+    D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1DeviceContext7, ID2D1Factory,
+    ID2D1SolidColorBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat,
+    DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteFontFace, IDWriteTextFormat,
     IDWriteTextLayout, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
-    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_METRICS,
-    DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_PAINT_FEATURE_LEVEL_COLR_V1,
+    DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::HDC;
@@ -56,7 +56,35 @@ struct EmojiFormat {
     format: IDWriteTextFormat,
 }
 
-unsafe fn installed_noto_collection(factory: &IDWriteFactory) -> Option<IDWriteFontCollection> {
+unsafe fn needs_colrv1(face: &IDWriteFontFace) -> windows::core::Result<bool> {
+    let (mut data, mut size, mut context, mut exists) = (
+        std::ptr::null_mut(),
+        0,
+        std::ptr::null_mut(),
+        BOOL::default(),
+    );
+    face.TryGetFontTable(
+        u32::from_le_bytes(*b"COLR"),
+        &mut data,
+        &mut size,
+        &mut context,
+        &mut exists,
+    )?;
+    if !exists.as_bool() {
+        return Ok(false);
+    }
+    // COLR v1 可以附帶 v0 字形。只有沒有 v0 字形的版本才必須用新版繪圖介面。
+    let required = size >= 4
+        && !data.is_null()
+        && std::slice::from_raw_parts(data.cast::<u8>(), 4) == [0, 1, 0, 0];
+    face.ReleaseFontTable(context);
+    Ok(required)
+}
+
+unsafe fn installed_noto_collection(
+    factory: &IDWriteFactory,
+    supports_colrv1: bool,
+) -> Option<IDWriteFontCollection> {
     let mut fonts = None;
     factory.GetSystemFontCollection(&mut fonts, false).ok()?;
     let fonts = fonts?;
@@ -65,11 +93,30 @@ unsafe fn installed_noto_collection(factory: &IDWriteFactory) -> Option<IDWriteF
     fonts
         .FindFamilyName(NOTO_FAMILY, &mut index, &mut installed)
         .ok()?;
-    installed.as_bool().then_some(fonts)
+    if !installed.as_bool() {
+        return None;
+    }
+    if !supports_colrv1 {
+        let face = fonts
+            .GetFontFamily(index)
+            .ok()?
+            .GetFirstMatchingFont(
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+            )
+            .ok()?
+            .CreateFontFace()
+            .ok()?;
+        if needs_colrv1(&face).ok()? {
+            return None;
+        }
+    }
+    Some(fonts)
 }
 
 impl EmojiFormat {
-    unsafe fn new(pixels: i32) -> windows::core::Result<Self> {
+    unsafe fn new(pixels: i32, supports_colrv1: bool) -> windows::core::Result<Self> {
         let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         let create_format = |family, collection: Option<&IDWriteFontCollection>| {
             factory.CreateTextFormat(
@@ -82,7 +129,7 @@ impl EmojiFormat {
                 w!("zh-TW"),
             )
         };
-        let noto_format = installed_noto_collection(&factory)
+        let noto_format = installed_noto_collection(&factory, supports_colrv1)
             .and_then(|collection| create_format(NOTO_FAMILY, Some(&collection)).ok());
         let format = match noto_format {
             Some(format) => format,
@@ -140,6 +187,14 @@ impl EmojiTarget {
         })
     }
 
+    fn supports_colrv1(&self) -> bool {
+        self.target
+            .cast::<ID2D1DeviceContext7>()
+            .is_ok_and(|context| {
+                unsafe { context.GetPaintFeatureLevel() }.0 >= DWRITE_PAINT_FEATURE_LEVEL_COLR_V1.0
+            })
+    }
+
     unsafe fn draw(&self, surface: &Surface, model: &PaintModel) -> windows::core::Result<()> {
         self.target.BindDC(
             HDC(surface.dc),
@@ -192,7 +247,14 @@ impl EmojiRenderer {
             .as_ref()
             .is_none_or(|format| format.pixels != pixels)
         {
-            self.format = EmojiFormat::new(pixels).ok();
+            if self.target.is_none() {
+                self.target = EmojiTarget::new().ok();
+            }
+            let supports_colrv1 = self
+                .target
+                .as_ref()
+                .is_some_and(EmojiTarget::supports_colrv1);
+            self.format = EmojiFormat::new(pixels, supports_colrv1).ok();
         }
         let format = self.format.as_ref()?;
         let layout = format

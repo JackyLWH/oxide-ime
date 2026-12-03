@@ -8,7 +8,7 @@ Oxide IME v1.2 是以 Rust 和 Windows 原生 Text Services Framework（TSF）�
 
 在「Windows 輸入法語言」選擇與 Windows 首選語言相符的香港或台灣繁體中文。首次安裝預選香港，覆蓋安裝預選上次安裝的語言。安裝程式會把所選 Oxide IME 項目加入目前使用者的鍵盤清單。
 
-「選用字型」會列出尚未安裝的 TeX Gyre Termes、TW-Kai 及 Noto Color Emoji。勾選後會下載並安裝。候選框優先使用已安裝的 Noto Color Emoji，缺少時使用 Windows 內建的 Segoe UI Emoji。旗幟能否彩色顯示取決於字型的支援。
+「選用字型」會列出尚未安裝的 TeX Gyre Termes、TW-Kai 及 Noto Color Emoji。勾選後會下載並安裝。Windows 11 24H2 起下載 Noto 向量版，較早版本下載 Windows 相容點陣版。候選框優先使用可繪製的 Noto Color Emoji，否則使用 Windows 內建的 Segoe UI Emoji。旗幟能否彩色顯示取決於字型支援。
 
 在輸入區按 **Win+Space** 選 Oxide IME。操作說明可從工作列 **中／英** 右鍵選單的「使用說明」離線查看。相同選單亦提供程式及字庫更新、定期更新設定、完整重置字庫與日誌功能。
 

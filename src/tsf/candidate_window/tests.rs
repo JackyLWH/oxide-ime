@@ -150,6 +150,8 @@ fn candidate_window_uses_installed_emoji_fonts() {
         };
         let expected_units: Vec<u16> = expected_family.encode_utf16().chain([0]).collect();
         let dc = Surface::new(1, 1).expect("無法建立測試 DC");
+        let dpi = GetDeviceCaps(dc.dc, LOGPIXELSY).max(1);
+        let minimum_emoji_pixels = (19 * dpi + 36) / 72;
         let mut window = CandidateWindow::new();
         window.anchor = Some(Rect {
             left: 10,
@@ -172,6 +174,12 @@ fn candidate_window_uses_installed_emoji_fonts() {
             for run in &item.runs {
                 let units = &run.text[..run.text.len() - 1];
                 if let Some(layout) = &run.emoji {
+                    let mut size = 0.0;
+                    layout.layout.GetFontSize(0, &mut size, None).unwrap();
+                    assert!(
+                        size >= minimum_emoji_pixels as f32,
+                        "Emoji 須有足夠畫素顯示細節，實際為 {size} px"
+                    );
                     let mut family = [0; 32];
                     layout
                         .layout
