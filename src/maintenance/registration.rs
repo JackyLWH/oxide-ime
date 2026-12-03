@@ -34,7 +34,7 @@ use windows_sys::Win32::System::{
     },
 };
 
-use super::{events, profile, setup, uninstall, windows, RELEASE};
+use super::{events, fonts, profile, setup, uninstall, windows, RELEASE};
 use crate::tsf::registration::{InputLanguage, CLASS_KEY, SERVER_KEY, TIP_KEY};
 use crate::win32::{
     hidden_command,
@@ -588,14 +588,7 @@ fn register(
     })
 }
 
-pub(super) fn manage(
-    root: &Path,
-    action: &OsStr,
-    sources: Option<(&Path, &str)>,
-) -> Result<(), String> {
-    if action == "--unregister" {
-        return uninstall(root, false);
-    }
+pub(super) fn install(root: &Path, sources: Option<(&Path, &str)>) -> Result<(), String> {
     let (exe, bin, installed) = maintenance_paths(root)?;
     let old = Existing::read(&bin, installed)?;
     let manifest = windows::ManifestFile::create()?;
@@ -641,7 +634,14 @@ fn maintenance_paths(root: &Path) -> Result<(PathBuf, PathBuf, bool), String> {
     Ok((exe, bin, installed))
 }
 
-pub(super) fn uninstall(root: &Path, delete_data: bool) -> Result<(), String> {
+pub(super) fn install_font(root: &Path, source: &Path, hash: &str) -> Result<(), String> {
+    if !maintenance_paths(root)?.2 || !project_files::installation_in_progress()? {
+        return Err("選用字體須由正式安裝程式安裝。".into());
+    }
+    fonts::install(source, hash)
+}
+
+pub(super) fn uninstall(root: &Path, delete_data: bool, remove_fonts: bool) -> Result<(), String> {
     let (_, bin, installed) = maintenance_paths(root)?;
     let mut errors = uninstall::Errors::default();
     if !installed {
@@ -698,6 +698,9 @@ pub(super) fn uninstall(root: &Path, delete_data: bool) -> Result<(), String> {
                 }
             }));
         }
+    }
+    if remove_fonts {
+        errors.record(fonts::remove_owned());
     }
     uninstall::machine(&mut errors, owned_views, ours);
     match events::resource_path() {

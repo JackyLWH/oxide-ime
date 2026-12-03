@@ -18,7 +18,7 @@ Oxide IME v1.2 是以 Rust 和 Windows 原生 Text Services Framework（TSF）�
 
 選取文字後開始組字，字根會取代選區。按 Esc 會清走字根，原先的選取文字維持已刪除。
 
-解除安裝時預設保留使用者資料。選擇一併刪除會移除目前資料目錄的 `dictionaries`、`setting`、`assets`、`logs` 同 `.initialized`。其他同層項目會保留。卸載後可依 Windows 提示重開機，完成仍在使用中的程式檔案清理。
+解除安裝時可以獨立選擇「移除由 Oxide IME 安裝的字體」及刪除使用者資料。字體選項預設勾選，只移除有安裝紀錄且未被替換的字體。自行安裝及舊版未留下紀錄的字體會保留。使用者資料預設保留。選擇刪除資料會移除目前資料目錄的 `dictionaries`、`setting`、`assets`、`logs` 同 `.initialized`。其他同層項目會保留。卸載後可依 Windows 提示重開機，完成仍在使用中的程式檔案清理。
 
 ## 開發
 

@@ -2,6 +2,7 @@
 pub(crate) mod data;
 mod dialogs;
 pub(crate) mod events;
+mod fonts;
 mod registration;
 mod session;
 mod setup;
@@ -72,19 +73,27 @@ pub(super) fn run() -> Result<(), String> {
                 optional_language(arguments)?,
             )
         }
-        [command]
-            if ["--register", "--unregister"]
+        [command] if command == "--register" => registration::install(&root, None),
+        [command, options @ ..] if command == "--unregister" => {
+            if options
                 .iter()
-                .any(|arg| command == arg) =>
-        {
-            registration::manage(&root, command, None)
+                .any(|option| option != "--remove-user-data" && option != "--remove-fonts")
+            {
+                return Err("無效的卸載選項".into());
+            }
+            registration::uninstall(
+                &root,
+                options.iter().any(|option| option == "--remove-user-data"),
+                options.iter().any(|option| option == "--remove-fonts"),
+            )
         }
-        [command, option] if command == "--unregister" && option == "--remove-user-data" => {
-            registration::uninstall(&root, true)
+        [command, source, hash] if command == "--install-font" => {
+            let hash = hash.to_str().ok_or("無效的字體雜湊")?;
+            registration::install_font(&root, Path::new(source), hash)
         }
         [command, sources, hashes] if command == "--register" => {
             let hashes = hashes.to_str().ok_or("無效的範本清單雜湊")?;
-            registration::manage(&root, command, Some((Path::new(sources), hashes)))
+            registration::install(&root, Some((Path::new(sources), hashes)))
         }
         [command, action] if command == "--action" => {
             let result = match action.to_str() {

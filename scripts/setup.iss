@@ -55,9 +55,6 @@ Source: "{#Assets}\help\通用操作.png"; DestDir: "{app}\.setup-assets"; Flags
 Source: "{#Assets}\help\倉頡／速成操作.png"; DestDir: "{app}\.setup-assets"; Flags: ignoreversion
 Source: "{#Assets}\help\筆劃操作.png"; DestDir: "{app}\.setup-assets"; Flags: ignoreversion
 Source: "{#Assets}\help\粵拼操作.png"; DestDir: "{app}\.setup-assets"; Flags: ignoreversion
-Source: "{tmp}\texgyretermes-regular.otf"; DestDir: "{autofonts}"; FontInstall: "TeXGyreTermes-Regular (OpenType)"; Flags: external skipifsourcedoesntexist onlyifdoesntexist uninsneveruninstall fontisnttruetype; Check: InstallTermes
-Source: "{tmp}\TW-Kai.ttf"; DestDir: "{autofonts}"; FontInstall: "全字庫正楷體"; Flags: external skipifsourcedoesntexist onlyifdoesntexist uninsneveruninstall; Check: InstallKai
-Source: "{tmp}\{code:NotoFontFile}"; DestDir: "{autofonts}"; FontInstall: "Noto Color Emoji"; Flags: external skipifsourcedoesntexist onlyifdoesntexist uninsneveruninstall; Check: InstallNoto
 
 [UninstallDelete]
 Type: dirifempty; Name: "{app}"
@@ -97,12 +94,13 @@ var
   Keys: TArrayOfString;
   TermesIndex, KaiIndex, NotoIndex: Integer;
   TermesReady, KaiReady, NotoReady: Boolean;
-  InstallError, BackupDir, CustomDirectory, PreviousMaintenance: String;
+  InstallError, BackupDir, CustomDirectory, PreviousMaintenance, KaiFileHash: String;
   BackupAttempt: Integer;
   InstallGate: THandle;
   Binaries: array[0..3] of TBinaryFile;
   Upgrade, RestartForCleanup, ExistingRelease, DeferredInitialization, ProfileEnableFailed: Boolean;
   BinaryInstallStarted, BinaryInstallCommitted, RuntimeStopped: Boolean;
+  RemoveUserData, RemoveFonts: Boolean;
 
 function MoveFileEx(const ExistingFile, NewFile: String; Flags: Cardinal): Boolean;
   external 'MoveFileExW@kernel32.dll stdcall';
@@ -246,17 +244,7 @@ begin
   CustomDirectory := ExpandFileName(Folder);
 end;
 
-function InstallTermes: Boolean;
-begin
-  Result := TermesReady;
-end;
-
-function InstallKai: Boolean;
-begin
-  Result := KaiReady;
-end;
-
-function NotoFontFile(Param: String): String;
+function NotoFontFile: String;
 var
   Version: TWindowsVersion;
 begin
@@ -267,9 +255,10 @@ begin
     Result := NotoBitmapFile;
 end;
 
-function InstallNoto: Boolean;
+function NotoFontHash: String;
 begin
-  Result := NotoReady;
+  if NotoFontFile = NotoVectorFile then Result := NotoVectorHash
+  else Result := NotoBitmapHash;
 end;
 
 function DownloadProgress(const Url, FileName: String; const Progress, Total: Int64): Boolean;
@@ -299,8 +288,12 @@ end;
 
 procedure RequestFonts;
 var
-  FontPath, NotoFile, NotoHash: String;
+  FontPath: String;
 begin
+  TermesReady := False;
+  KaiReady := False;
+  NotoReady := False;
+  KaiFileHash := '';
   if TermesIndex >= 0 then
     if FontsPage.Values[TermesIndex] and not HasTermes then
       TermesReady := DownloadFont('TeX Gyre Termes', 'CTAN', TermesUrl, 'texgyretermes-regular.otf', TermesHash);
@@ -318,6 +311,7 @@ begin
             FontPath := ExpandConstant('{tmp}\kai\TW-Kai-98_1.ttf');
           if not CopyFile(FontPath, ExpandConstant('{tmp}\TW-Kai.ttf'), True) then
             RaiseException('找不到全字庫正楷主字型。');
+          KaiFileHash := GetSHA256OfFile(ExpandConstant('{tmp}\TW-Kai.ttf'));
           KaiReady := True;
         except
           Log(GetExceptionMessage);
@@ -329,12 +323,8 @@ begin
       end;
     end;
   if NotoIndex >= 0 then
-    if FontsPage.Values[NotoIndex] and not FontExists(NotoFamily) then begin
-      NotoFile := NotoFontFile('');
-      if NotoFile = NotoVectorFile then NotoHash := NotoVectorHash
-      else NotoHash := NotoBitmapHash;
-      NotoReady := DownloadFont(NotoFamily, 'Google Fonts', NotoDownloadBase + NotoFile, NotoFile, NotoHash);
-    end;
+    if FontsPage.Values[NotoIndex] and not FontExists(NotoFamily) then
+      NotoReady := DownloadFont(NotoFamily, 'Google Fonts', NotoDownloadBase + NotoFontFile, NotoFontFile, NotoFontHash);
 end;
 
 function SelectedUpdates: String;
@@ -384,6 +374,16 @@ begin
   end;
   if Code <> 0 then
     RaiseException('輸入法安裝操作未完成。' + #13#10 + ErrorText);
+end;
+
+procedure InstallDownloadedFont(const Exe, Name, FileName, Hash: String);
+begin
+  try
+    ManageInstall(Exe, '--install-font ' + QuotedDirectory(ExpandConstant('{tmp}\') + FileName) + ' ' + Hash);
+  except
+    Log(GetExceptionMessage);
+    SuppressibleMsgBox(Name + ' 未能安裝，會使用後備字體。', mbInformation, MB_OK, IDOK);
+  end;
 end;
 
 procedure StartSession(const Exe: String);
@@ -669,6 +669,12 @@ begin
     end;
     BinaryInstallCommitted := True;
     ClearBackups;
+    if TermesReady and not HasTermes then
+      InstallDownloadedFont(Exe, 'TeX Gyre Termes', 'texgyretermes-regular.otf', TermesHash);
+    if KaiReady and not HasKai then
+      InstallDownloadedFont(Exe, 'TW-Kai 全字庫正楷體', 'TW-Kai.ttf', KaiFileHash);
+    if NotoReady and not FontExists(NotoFamily) then
+      InstallDownloadedFont(Exe, NotoFamily, NotoFontFile, NotoFontHash);
     InitArgs := '--initialize ' + SelectedUpdates;
     if CustomDirectory <> '' then
       InitArgs := InitArgs + ' --data-directory ' + QuotedDirectory(CustomDirectory);
@@ -744,6 +750,73 @@ begin
   end;
 end;
 
+function UninstallCheckbox(Form: TSetupForm; const Caption, Detail: String;
+  Top: Integer; Checked: Boolean): TNewCheckBox;
+var
+  LabelText: TNewStaticText;
+begin
+  Result := TNewCheckBox.Create(Form);
+  Result.Parent := Form;
+  Result.Caption := Caption;
+  Result.SetBounds(ScaleX(18), ScaleY(Top), Form.ClientWidth - ScaleX(36), ScaleY(22));
+  Result.Checked := Checked;
+
+  LabelText := TNewStaticText.Create(Form);
+  LabelText.Parent := Form;
+  LabelText.AutoSize := False;
+  LabelText.WordWrap := True;
+  LabelText.Caption := Detail;
+  LabelText.SetBounds(ScaleX(38), ScaleY(Top + 23), Form.ClientWidth - ScaleX(56), ScaleY(33));
+end;
+
+function InitializeUninstall: Boolean;
+var
+  Form: TSetupForm;
+  FontChoice, DataChoice: TNewCheckBox;
+  NextButton, CancelButton: TNewButton;
+  W, Y: Integer;
+begin
+  RemoveFonts := True;
+  RemoveUserData := False;
+  Result := True;
+  if UninstallSilent then exit;
+
+  Form := CreateCustomForm(390, 163, True, True);
+  try
+    Form.Caption := 'Oxide IME 卸載選項';
+    FontChoice := UninstallCheckbox(Form, '移除由 Oxide IME 安裝的字體',
+      '只會移除有安裝紀錄而且未被替換嘅字體。', 13, RemoveFonts);
+    DataChoice := UninstallCheckbox(Form, '刪除目前桌面帳戶嘅使用者資料',
+      '包括自訂詞庫、設定、圖像同日誌。資料目錄內嘅其他項目會保留。', 65, RemoveUserData);
+
+    NextButton := TNewButton.Create(Form);
+    NextButton.Parent := Form;
+    NextButton.Caption := '繼續';
+    NextButton.ModalResult := mrOk;
+    NextButton.Default := True;
+
+    CancelButton := TNewButton.Create(Form);
+    CancelButton.Parent := Form;
+    CancelButton.Caption := '取消';
+    CancelButton.ModalResult := mrCancel;
+    CancelButton.Cancel := True;
+
+    W := Form.CalculateButtonWidth([NextButton.Caption, CancelButton.Caption]);
+    Y := Form.ClientHeight - ScaleY(38);
+    CancelButton.SetBounds(Form.ClientWidth - ScaleX(18) - W, Y, W, ScaleY(25));
+    NextButton.SetBounds(CancelButton.Left - ScaleX(8) - W, Y, W, ScaleY(25));
+    Form.ActiveControl := FontChoice;
+    Form.FlipAndCenterIfNeeded(True, nil, False);
+    Result := Form.ShowModal = mrOk;
+    if Result then begin
+      RemoveFonts := FontChoice.Checked;
+      RemoveUserData := DataChoice.Checked;
+    end;
+  finally
+    Form.Free;
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Args: String;
@@ -751,13 +824,8 @@ begin
   if CurUninstallStep = usUninstall then begin
     BeginRuntimeOperation;
     Args := '--unregister';
-    if not UninstallSilent then
-      if SuppressibleMsgBox(
-        '要一併刪除目前桌面帳戶嘅 Oxide IME 使用者資料嗎？' + #13#10 + #13#10 +
-        '將刪除資料目錄內嘅 dictionaries、setting、assets、logs 同 .initialized，' +
-        '包括自訂詞庫及設定。其他同層項目會保留。',
-        mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then
-        Args := Args + ' --remove-user-data';
+    if RemoveUserData then Args := Args + ' --remove-user-data';
+    if RemoveFonts then Args := Args + ' --remove-fonts';
     try
       ManageInstall(ExpandConstant('{app}\bin\{#Maintenance}'), Args);
     except

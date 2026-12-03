@@ -23,7 +23,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Threading::OpenMutexW;
 use windows_sys::Win32::UI::Shell::{
-    FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_ProgramFilesX64, SHGetKnownFolderPath,
+    FOLDERID_Downloads, FOLDERID_Fonts, FOLDERID_LocalAppData, FOLDERID_ProgramFilesX64,
+    SHGetKnownFolderPath,
 };
 
 use crate::tsf::ffi::{self, HResult, Raw};
@@ -149,6 +150,10 @@ pub(crate) fn downloads_folder() -> Result<PathBuf, String> {
     known_folder(&FOLDERID_Downloads, std::ptr::null_mut())
 }
 
+pub(crate) fn fonts_folder() -> Result<PathBuf, String> {
+    known_folder(&FOLDERID_Fonts, std::ptr::null_mut())
+}
+
 pub(crate) fn install_root() -> Result<PathBuf, String> {
     known_folder(&FOLDERID_ProgramFilesX64, std::ptr::null_mut())
         .map(|folder| folder.join("OxideIME"))
@@ -271,11 +276,11 @@ impl FileStamp {
 }
 
 /// 從同一個目錄發佈檔案，避免讀取者看見未寫完的內容。
-pub(crate) fn write_staged(
+pub(crate) fn write_staged<T>(
     destination: &Path,
     contents: &[u8],
-    publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
-) -> io::Result<()> {
+    publish: impl FnOnce(&Path, &Path) -> io::Result<T>,
+) -> io::Result<T> {
     static NEXT_STAGE: AtomicU32 = AtomicU32::new(0);
     let (stage, mut file) = loop {
         let sequence = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
@@ -426,7 +431,7 @@ mod tests {
         fs::write(&destination, b"original").unwrap();
         assert!(write_staged(&destination, b"other", |stage, _| {
             assert_eq!(fs::read(stage).unwrap(), b"other");
-            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+            Err::<(), _>(io::Error::from(io::ErrorKind::PermissionDenied))
         })
         .is_err());
         assert_eq!(fs::read(&destination).unwrap(), b"original");

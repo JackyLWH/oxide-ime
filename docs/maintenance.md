@@ -84,7 +84,9 @@ Maintenance 內嵌該 CSV。建置後以 [粵典字頻 JSON](https://words.hk/fa
 
 勾選 Noto Color Emoji 時，Windows 11 24H2 起下載 2.057 COLRv1 向量版，較早版本下載同版號的 Windows 相容點陣版。安裝程式核對 SHA-256 後登記為 Windows 字型。有同名字型時會略過。下載失敗時可繼續安裝，靜默安裝會略過選用字型。 [向量版](https://github.com/googlefonts/noto-emoji/blob/e20cbc2bbec1926686be9f9bee7d1d2cfa1fea0e/2D/fonts/Noto-COLRv1.ttf) · [點陣版](https://github.com/googlefonts/noto-emoji/blob/e20cbc2bbec1926686be9f9bee7d1d2cfa1fea0e/2D/fonts/NotoColorEmoji_WindowsCompatible.ttf) · [字型授權](../licenses/Noto-Color-Emoji-OFL-1.1.txt)
 
-候選框用 DirectWrite 及 Direct2D 以實際顯示尺寸繪製彩色 Emoji。Emoji 字號為 19 pt，一般文字沿用 17 pt。系統沒有 Noto Color Emoji，或目前繪圖介面無法處理已安裝的向量版時，會使用 Segoe UI Emoji。解除安裝 Oxide IME 時會保留系統字型。
+候選框用 DirectWrite 及 Direct2D 以實際顯示尺寸繪製彩色 Emoji。Emoji 字號為 19 pt，一般文字沿用 17 pt。系統沒有 Noto Color Emoji，或目前繪圖介面無法處理已安裝的向量版時，會使用 Segoe UI Emoji。
+
+Maintenance 發佈新字體時會保留所有同名現有檔案及登錄。代裝完成後，`HKLM\SOFTWARE\OxideIME\InstalledFonts` 保存檔案識別碼、變更時間、SHA-256 及 Windows 登錄檔名。覆蓋安裝沿用原紀錄。卸載時預設勾選「移除由 Oxide IME 安裝的字體」，並以相同預設處理靜默卸載。核對紀錄及登錄後才卸載字體資源，刪除前再次核對檔案。已替換、共用登錄、無有效紀錄或目前無法安全刪除的字體會保留。
 
 解除安裝時，Maintenance 會先停止字庫及登入維護程序，並使用桌面登入帳戶的 `DataDirectory` 定位可選的資料清理。資料路徑或上層含有 junction 等重新解析點時會保留該資料路徑。指定同層項目若是連結，只移除連結。Maintenance 亦會移除專屬 COM、TSF 登錄、鍵盤項目、登入啟動及事件通道。個別錯誤會寫入卸載紀錄。
 
