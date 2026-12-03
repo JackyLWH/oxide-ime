@@ -35,6 +35,8 @@ stage49 起使用以上通道。已儲存的舊版事件仍可在事件檢視器
 
 ## Notepad++ 複製選取文字後首鍵直接上屏
 
+實機採證顯示首鍵直接上屏時，記錄沒有該鍵的組字回呼。第二鍵在相同編輯區和中文模式下即時完成同步組字。開啟再關閉工作列的「觸控鍵盤」後，首鍵恢復正常。微軟已將複製後首鍵意外上屏的症狀定位到 Windows 觸控鍵盤，並記錄可能在再次登入後復發。經常使用觸控鍵盤時，可在每次登入後開關一次。很少使用時，微軟亦提供清除當前帳戶兩個觸控鍵盤設定值後重新登入的做法。 [Microsoft Windows 支援說明](https://jpwinsup.github.io/blog/2025/07/15/UserInterfaceAndApps/LanguageSupport_IME/first_key_finalized_after_copy/)
+
 在發生問題的電腦開啟 Notepad++ 暫存分頁，以合成文字 `OXIDE-TEST` 建立選取範圍，保持 Oxide 倉頡中文模式。在 [採證腳本](../scripts/diagnostics/OxideIme-Npp-CopyTrace.ps1) 同一資料夾開啟 PowerShell 並執行下列指令。
 
 ```powershell
@@ -43,7 +45,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\OxideIme-Npp-CopyTrace
 
 顯示「採證開始」後切回 Notepad++，對選取的測試文字按 `Ctrl+C`，照平常速度按一次 `f`。觀察首鍵結果後，在複製後五秒內再按一次 `f`。回 PowerShell 輸入測試結果，交回同一資料夾產生的 `OxideIme-Npp-CopyTrace-*.jsonl`。
 
-採證預設 45 秒。`editor_focus` 和 `editor_end` 標示 Notepad++ 編輯區在前景的區間。`copy_shortcut`、`first_probe` 和 `second_probe` 是約定操作的取樣標記。已安裝支援此採證的 Oxide DLL 時，`npp_test_key_down` 和 `npp_key_down` 記錄通過輸入範圍檢查的兩種 TSF 按下回呼。`eaten` 為 TSF 是否攔截該次操作，`ctrl` 為 TSF 看到的 Ctrl 狀態。同一 `message_ms` 可配對兩種回呼，並與外部標記的 `observed_ms` 核對。`composing_before` 和 `composing_after` 代表 TSF 組字狀態，`ascii_before` 和 `ascii_after` 為 Oxide 的中英模式，值 `-1` 代表工作階段不存在。
+採證預設 45 秒。`editor_focus` 和 `editor_end` 標示 Notepad++ 編輯區在前景的區間。`copy_shortcut`、`first_probe` 和 `second_probe` 是約定操作的取樣標記。已安裝支援此採證的 Oxide DLL 時，`npp_test_key_down` 和 `npp_key_down` 記錄通過輸入範圍檢查的兩種 TSF 按下回呼。`eaten` 為 TSF 是否攔截該次操作，`ctrl` 為 TSF 看到的 Ctrl 狀態。對照事件的 UTC 時間、PID、TID 和 `probe` 辨認同一按鍵。`message_ms` 來自執行緒最近取出的訊息，可和外部標記的 `observed_ms` 一併參考。`composing_before` 和 `composing_after` 代表 TSF 組字狀態，`ascii_before` 和 `ascii_after` 為 Oxide 的中英模式，值 `-1` 代表工作階段不存在。 [GetMessageTime 文件](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getmessagetime)
 
 `decision` 依次為交給引擎（0）、處理中（1）、缺少文件脈絡（2）、脈絡失焦（3）、Shift（4）、無輸入工作階段（5）、未對應操作（6）、引擎放行（7）及等待宿主編輯（8）。可對照同一執行緒的 `preedit` 請求及工作階段結果。`absent_or_unsupported` 表示本次沒有詳細按鍵回呼。已裝舊版、輸入範圍檢查提前放行或 TSF 未發出相符回呼，都可能出現此狀態。外部按鍵標記透過取樣取得，應同時看操作者的觀察結果。 [GetAsyncKeyState 文件](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getasynckeystate)
 
