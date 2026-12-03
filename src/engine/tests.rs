@@ -512,7 +512,7 @@ fn backspace_escape_and_ascii_transition_preserve_raw_case() {
     assert!(!session.handle(Key::Letter('x')).handled);
     session.handle(Key::ToggleMode);
     session.handle(Key::Letter('a'));
-    assert_eq!(session.handle(Key::Escape).edit, Edit::Cancel);
+    assert_eq!(session.handle(Key::Escape).edit, Edit::Discard);
     assert!(!session.is_composing());
 }
 

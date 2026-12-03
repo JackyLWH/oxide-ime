@@ -124,7 +124,7 @@ impl Session {
                     InputMode::Stroke => InputMode::Jyutping,
                     InputMode::Jyutping => InputMode::Cangjie,
                 };
-                return self.cancel_composition();
+                return self.cancel_composition(Edit::Cancel);
             }
         }
         if self.is_composing()

@@ -70,6 +70,7 @@ pub(crate) enum Edit {
     ConfirmMultilineCaret,
     Insert(String),
     Cancel,
+    Discard,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -541,7 +542,7 @@ impl Session {
             Key::Letter(ch) | Key::Numpad(ch) => self.append_key(ch),
             Key::Backspace => {
                 if self.raw.is_empty() {
-                    return self.cancel_composition();
+                    return self.cancel_composition(Edit::Cancel);
                 }
                 self.raw.pop();
                 self.homophone_frames.pop();
@@ -553,7 +554,7 @@ impl Session {
                     Outcome::handled(Edit::Cancel)
                 }
             }
-            Key::Escape => self.cancel_composition(),
+            Key::Escape => self.cancel_composition(Edit::Discard),
             Key::Enter => {
                 let raw = self.raw_text();
                 self.reset_preedit();
@@ -726,9 +727,9 @@ impl Session {
         }
     }
 
-    fn cancel_composition(&mut self) -> Outcome {
+    fn cancel_composition(&mut self, edit: Edit) -> Outcome {
         let edit = if self.is_composing() {
-            Edit::Cancel
+            edit
         } else {
             Edit::None
         };

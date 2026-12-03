@@ -943,16 +943,16 @@ def main():
     if store.content() != "日" + completion:
         raise RuntimeError("覆蓋選取文字的組字不正確")
     press(0x1b)
-    if store.content() != "曰" + completion:
-        raise RuntimeError("取消組字未還原選取文字")
+    if store.content() != completion:
+        raise RuntimeError("Esc 未清除組字，或還原了原選取文字")
     if stage >= 18 and ReadDisplayAttribute(context).get(client.value)[0] != 0:
-        raise RuntimeError("取消組字後，還原文字不應保留組字底線")
+        raise RuntimeError("Esc 後不應保留組字底線")
     store.start = store.end = len(store.text)
     checked("OnSelectionChange", call(store.sink, 4, []))
 
     press(0x41)
     toggle()
-    if store.content() != "曰" + completion + "a" or key_event(4, 0x41) != 0:
+    if store.content() != completion + "a" or key_event(4, 0x41) != 0:
         raise RuntimeError("切換英文時未提交原碼或未放行英文字母")
     toggle()
 
@@ -1073,14 +1073,18 @@ def main():
                 checked("Restore isolated test document", call(store.sink, 4, []))
             print("PASS: 多行上屏保留拒絕前的原文與宿主的新選取，正常上屏可取代原選取。", flush=True)
         store.start, store.end = surrogate, surrogate + 2
+        before_escape = store.text[:]
         checked("OnSelectionChange", call(store.sink, 4, []))
         press(0x41)
+        before, after = before_escape[:surrogate], before_escape[surrogate + 2:]
+        if store.text != before + [ord("日")] + after:
+            raise RuntimeError("字根沒有取代原選取範圍")
         press(0x1b)
-        if store.content() != full_text:
-            raise RuntimeError("取消組字時未完整還原非 BMP 字元")
+        if store.text != before + after:
+            raise RuntimeError("Esc 應清除字根，並保留原選取範圍以外的內容")
         store.start = store.end = len(store.text)
         checked("OnSelectionChange", call(store.sink, 4, []))
-        print("非 BMP 字元：取消組字後完整還原。", flush=True)
+        print("非 BMP 字元：字根取代原選取範圍，Esc 僅清除字根。", flush=True)
 
     # 應用程式可終止目前 composition；之後的輸入必須重新開始。
     prefix = store.content()

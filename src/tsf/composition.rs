@@ -985,6 +985,13 @@ pub(crate) unsafe fn apply(
             )
         }
         Edit::PrepareMultiline => prepare_multiline(state, context, cookie, &is_current),
+        Edit::Discard => {
+            drop((*state).multiline.take());
+            if !(*state).is_active() {
+                return Ok(None);
+            }
+            rewrite_and_finish(state, context, cookie, &[], None, &is_current)
+        }
         Edit::Cancel => {
             drop((*state).multiline.take());
             let Some(original) = (*state)

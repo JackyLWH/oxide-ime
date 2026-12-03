@@ -387,6 +387,7 @@ unsafe fn submit(
         Some(Edit::InsertMultiline(_)) => "insert_multiline",
         Some(Edit::ConfirmMultilineCaret) => "confirm_multiline_caret",
         Some(Edit::Cancel) => "cancel",
+        Some(Edit::Discard) => "discard",
         None => "cancel_external",
     };
     let access = if reading_scope || text == Some(&Edit::Inspect) {
