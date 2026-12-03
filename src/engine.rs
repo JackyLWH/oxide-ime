@@ -8,16 +8,15 @@ pub(crate) use options::SwitchView;
 use options::{Switch, SWITCHES};
 
 use crate::commands::{self, Command, CommandProvider};
-use crate::dictionary::{stroke_key, Dictionaries, Dictionary, DictionaryMatch, InputMode};
+use crate::dictionary::{
+    cangjie_roots, stroke_code_for_key, stroke_root, Dictionaries, Dictionary, DictionaryMatch,
+    InputMode,
+};
 use crate::punctuation::{self, Mapping};
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
 const PREVIEW_LIMIT: usize = 20;
-const RADICALS: [char; 26] = [
-    '日', '月', '金', '木', '水', '火', '土', '竹', '戈', '十', '大', '中', '一', '弓', '人', '心',
-    '手', '口', '尸', '廿', '山', '女', '田', '難', '卜', '重',
-];
 
 /// 候選框只取得縮略文字；實際提交仍使用未截斷的字串。
 pub(crate) fn preview(text: &str, mode: InputMode) -> String {
@@ -484,7 +483,7 @@ impl Session {
             return true;
         }
         match key {
-            Key::Numpad(ch) => self.stroke_input() && stroke_key(ch).is_some(),
+            Key::Numpad(ch) => self.stroke_input() && stroke_code_for_key(ch).is_some(),
             Key::Letter(ch) => ch.is_ascii_alphabetic() && (!self.ascii_mode || self.full_shape),
             Key::Symbol(ch) => {
                 punctuation::mapping(ch, self.ascii_mode, self.full_shape, self.ascii_punct)
@@ -516,7 +515,7 @@ impl Session {
             Key::ToggleMode => self.toggle_ascii(),
             Key::ToggleSimplification => unreachable!(),
             Key::Menu => unreachable!(),
-            Key::Numpad(ch) if !self.stroke_input() || stroke_key(ch).is_none() => {
+            Key::Numpad(ch) if !self.stroke_input() || stroke_code_for_key(ch).is_none() => {
                 Outcome::handled(Edit::None)
             }
             Key::Letter(ch) | Key::Numpad(ch) => self.append_key(ch),
@@ -743,28 +742,15 @@ impl Session {
             let strokes: Option<String> = self
                 .raw
                 .chars()
-                .map(|key| stroke_key(key).map(|(_, display)| display))
+                .map(|key| stroke_code_for_key(key).map(stroke_root))
                 .collect();
             return format!("{prefix}{}", strokes.as_deref().unwrap_or(&self.raw));
         }
         if self.matches.is_empty() && self.raw.len() > 6 {
             return format!("{prefix}{}", self.raw);
         }
-        format!("{prefix}{}", radicals(&self.raw))
+        format!("{prefix}{}", cangjie_roots(&self.raw))
     }
-}
-
-fn radicals(code: &str) -> String {
-    code.bytes()
-        .map(|ch| {
-            let ch = ch.to_ascii_lowercase();
-            if ch.is_ascii_lowercase() {
-                RADICALS[(ch - b'a') as usize]
-            } else {
-                ch as char
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]

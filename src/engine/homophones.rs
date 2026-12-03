@@ -2,7 +2,9 @@
 use std::{borrow::Cow, collections::HashSet, sync::Arc};
 
 use super::{preview, Match, Session};
-use crate::dictionary::{allowed_text, decode_dictionary_text, stroke_key, InputMode};
+use crate::dictionary::{
+    allowed_text, cangjie_roots, decode_dictionary_text, stroke_code_for_key, InputMode,
+};
 
 pub(super) struct HomophoneAnchor {
     pub(super) source: Arc<str>,
@@ -69,7 +71,10 @@ impl Session {
                 let key = ch.to_ascii_lowercase();
                 // 單獨輸入 xz 時照倉頡碼查字。尾 z 與同音搜尋重疊時優先查同音。
                 let ordinary_stroke = self.input_mode == InputMode::Stroke
-                    && self.raw.chars().all(|key| stroke_key(key).is_some());
+                    && self
+                        .raw
+                        .chars()
+                        .all(|key| stroke_code_for_key(key).is_some());
                 let ordinary_code = !self.raw.eq_ignore_ascii_case("x")
                     && self
                         .raw
@@ -129,7 +134,7 @@ impl Session {
         let roots = if mode == InputMode::Stroke {
             reverse
         } else {
-            super::radicals(&reverse)
+            cangjie_roots(&reverse)
         };
         let anchor = previous.anchor.as_deref();
         Some(Arc::new(HomophoneAnchor {

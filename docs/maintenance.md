@@ -3,7 +3,7 @@
 | 位置 | 內容 |
 | --- | --- |
 | `src/engine.rs`、`src/engine/` | 組字狀態、候選查詢及 F4 選項。Z／X 回查及選取歷史在 `homophones.rs`，讀音索引在 `src/homophone.rs`。 |
-| `src/dictionary.rs`、`src/dictionary/` | 碼表載入、索引、候選排序及字庫快取。 |
+| `src/dictionary.rs`、`src/dictionary/` | 碼表載入、索引、候選排序及字庫快取。`mode.rs` 維護輸入方案、筆劃按鍵，以及倉頡、速成和筆劃的字根對照。 |
 | `src/tsf/` | DLL 的 COM 匯出、Windows 輸入服務及原生介面。 |
 | `src/tsf/service/` | 輸入服務的焦點、按鍵、組字和候選呈現。`keys/dispatch.rs` 接收按鍵回呼，`input.rs` 處理組字編輯及重試。 |
 | `src/broker/` | 字庫服務的命名管道、通訊協議、客戶端及工作階段狀態。 |

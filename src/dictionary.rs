@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-pub(crate) use mode::{stroke_key, InputMode};
+pub(crate) use mode::{cangjie_roots, stroke_code_for_key, stroke_root, InputMode};
 pub(crate) use store::{Dictionaries, DictionaryStore, JyutpingMatches};
 
 pub(crate) const DICTIONARY_FILES: [&str; 2] = [CANGJIE, CUSTOM];
@@ -310,10 +310,7 @@ impl Dictionary {
                 );
             }
             InputMode::Stroke => {
-                let strokes: Option<String> = prefix
-                    .chars()
-                    .map(|key| stroke_key(key).map(|(code, _)| code))
-                    .collect();
+                let strokes: Option<String> = prefix.chars().map(stroke_code_for_key).collect();
                 if let Some(strokes) = strokes {
                     self.append_ordered(
                         &mut ordered,
@@ -532,7 +529,7 @@ impl Dictionary {
                     result.push(' ');
                 }
                 if show_strokes {
-                    result.extend(code.chars().map(mode::stroke_root));
+                    result.extend(code.chars().map(stroke_root));
                 } else {
                     result.push_str(&code);
                 }

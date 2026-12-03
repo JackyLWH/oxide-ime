@@ -1,6 +1,6 @@
 //! 查詢字庫並展開動態指令，保留每次組字的候選快照。
 use super::{preview, Command, Match, Session};
-use crate::dictionary::{stroke_key, DictionaryMatch, InputMode, JyutpingMatches};
+use crate::dictionary::{stroke_code_for_key, DictionaryMatch, InputMode, JyutpingMatches};
 use std::{borrow::Cow, sync::Arc};
 
 impl Session {
@@ -120,7 +120,7 @@ impl Session {
             );
             return self.local_matches(entries, raw);
         }
-        if mode == InputMode::Stroke && raw.chars().all(|key| stroke_key(key).is_some()) {
+        if mode == InputMode::Stroke && raw.chars().all(|key| stroke_code_for_key(key).is_some()) {
             // 只有公開筆劃鍵的輸入不用展開動態指令。保留少量預覽，其餘逐頁取得。
             if let Ok(strokes) =
                 crate::broker::lookup_stroke_pages(raw, self.limit_chars, self.simplification)

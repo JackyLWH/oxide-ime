@@ -1,4 +1,4 @@
-//! 碼表種類及筆劃按鍵對應。
+//! 輸入方案、查碼規則及字根對照。
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
@@ -38,8 +38,28 @@ impl InputMode {
     }
 }
 
-pub(crate) fn stroke_key(key: char) -> Option<(char, char)> {
-    let code = match key.to_ascii_lowercase() {
+const CANGJIE_ROOTS: [char; 26] = [
+    '日', '月', '金', '木', '水', '火', '土', '竹', '戈', '十', '大', '中', '一', '弓', '人', '心',
+    '手', '口', '尸', '廿', '山', '女', '田', '難', '卜', '重',
+];
+
+/// 倉頡與速成共用字根，回查多組字碼時保留分隔空格。
+pub(crate) fn cangjie_roots(code: &str) -> String {
+    code.bytes()
+        .map(|ch| {
+            let ch = ch.to_ascii_lowercase();
+            if ch.is_ascii_lowercase() {
+                CANGJIE_ROOTS[(ch - b'a') as usize]
+            } else {
+                ch as char
+            }
+        })
+        .collect()
+}
+
+/// 英文字母及小鍵盤按鍵轉為 Rime 筆劃碼。
+pub(crate) fn stroke_code_for_key(key: char) -> Option<char> {
+    Some(match key.to_ascii_lowercase() {
         'u' | '7' => 'h',
         'i' | '8' => 's',
         'o' | '9' => 'p',
@@ -47,11 +67,10 @@ pub(crate) fn stroke_key(key: char) -> Option<(char, char)> {
         'k' | '5' => 'z',
         'l' | '6' => '*',
         _ => return None,
-    };
-    Some((code, stroke_root(code)))
+    })
 }
 
-pub(super) fn stroke_root(code: char) -> char {
+pub(crate) fn stroke_root(code: char) -> char {
     match code {
         'h' => '一',
         's' => '丨',

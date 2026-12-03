@@ -19,7 +19,9 @@ use super::protocol::{
     MAX_PREFIX, MODERN_MODES, RAW_STROKE_KEYS, STROKE_PAGE_SIZE,
 };
 use crate::diagnostics::{self, Level, WarningLimit};
-use crate::dictionary::{Dictionary, DictionaryMatch, DictionaryStore, InputMode};
+use crate::dictionary::{
+    stroke_code_for_key, Dictionary, DictionaryMatch, DictionaryStore, InputMode,
+};
 use crate::engine::preview;
 use crate::project_files;
 use crate::simplify::{self, Converter};
@@ -424,10 +426,7 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
         }
         StrokePageLookup if flags <= 3 && InputMode::Stroke.accepts_lookup(&payload) => {
             let code = std::str::from_utf8(&payload).map_err(|_| "查字編碼無效")?;
-            if !code
-                .chars()
-                .all(|key| crate::dictionary::stroke_key(key).is_some())
-            {
+            if !code.chars().all(|key| stroke_code_for_key(key).is_some()) {
                 return Err("分頁查詢只接受筆劃鍵".into());
             }
             state.lookup(
