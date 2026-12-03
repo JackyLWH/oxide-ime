@@ -56,9 +56,6 @@ Source: "{#Assets}\help\倉頡／速成操作.png"; DestDir: "{app}\.setup-asset
 Source: "{#Assets}\help\筆劃操作.png"; DestDir: "{app}\.setup-assets"; Flags: ignoreversion
 Source: "{#Assets}\help\粵拼操作.png"; DestDir: "{app}\.setup-assets"; Flags: ignoreversion
 
-[UninstallDelete]
-Type: dirifempty; Name: "{app}"
-
 [Messages]
 FinishedLabel=已完成安裝，並將 Oxide IME 加入目前使用者的 Windows 鍵盤清單。重新開啟要輸入的程式，按 Win+Space 選 Oxide IME。
 
@@ -105,6 +102,9 @@ var
 
 function MoveFileEx(const ExistingFile, NewFile: String; Flags: Cardinal): Boolean;
   external 'MoveFileExW@kernel32.dll stdcall';
+
+function GetFileAttributes(const Path: String): Cardinal;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
 
 function CreateInstallMutex(Attributes: NativeUInt; InitialOwner: Integer; const Name: String): THandle;
   external 'CreateMutexW@kernel32.dll stdcall';
@@ -776,7 +776,7 @@ begin
   LabelText.SetBounds(ScaleX(38), ScaleY(Top + 23), Form.ClientWidth - ScaleX(56), ScaleY(33));
 end;
 
-function InitializeUninstall: Boolean;
+function ChooseUninstallOptions: Boolean;
 var
   Form: TSetupForm;
   FontChoice, DataChoice: TNewCheckBox;
@@ -824,11 +824,36 @@ begin
   end;
 end;
 
+function IsPlainDirectory(const Path: String): Boolean;
+var
+  Attributes: Cardinal;
+begin
+  Attributes := GetFileAttributes(Path);
+  { 只處理一般目錄，避免跟隨 junction 或符號連結。 }
+  Result := (Attributes <> $FFFFFFFF) and ((Attributes and $410) = $10);
+end;
+
+procedure RemoveInstallDirectory(const Path: String);
+begin
+  if not IsPlainDirectory(Path) then exit;
+  if RemoveDir(Path) then exit;
+  try
+    { Windows 重開機時只會刪除已清空的目錄。 }
+    RestartReplace(Path, '');
+    Log('已排程於重新開機後移除空目錄 ' + Path);
+  except
+    Log(GetExceptionMessage);
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Args: String;
+  Args, AppDir: String;
 begin
-  if CurUninstallStep = usUninstall then begin
+  if CurUninstallStep = usAppMutexCheck then begin
+    { Inno 已完成卸載確認，目前尚未開始清理。 }
+    if not ChooseUninstallOptions then Abort;
+  end else if CurUninstallStep = usUninstall then begin
     BeginRuntimeOperation;
     Args := '--unregister';
     if RemoveUserData then Args := Args + ' --remove-user-data';
@@ -839,6 +864,13 @@ begin
       Log(GetExceptionMessage);
       SuppressibleMsgBox('部分 Oxide IME 清理工作未完成。安裝檔案仍會繼續移除。' + #13#10 +
         GetExceptionMessage, mbError, MB_OK, IDOK);
+    end;
+  end else if CurUninstallStep = usPostUninstall then begin
+    AppDir := ExpandConstant('{app}');
+    if IsPlainDirectory(AppDir) then begin
+      { 在檔案的重開機清理登記之後，依子目錄到父目錄的順序處理。 }
+      RemoveInstallDirectory(AppDir + '\bin');
+      RemoveInstallDirectory(AppDir);
     end;
   end;
 end;
