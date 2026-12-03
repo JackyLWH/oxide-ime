@@ -74,7 +74,7 @@ Maintenance 內嵌該 CSV。建置後以 [粵典字頻 JSON](https://words.hk/fa
 
 原本的獨立 LoL 復原執行檔、安裝管理腳本和公用更新排程腳本已由 Maintenance 接管。Inno Setup 執行受保護的 Maintenance 做 x64／x86 註冊及清理。使用者資料初始化和背景更新由登入者以一般權限執行。自訂資料路徑用 `HKCU\Software\OxideIME\DataDirectory` 定位。從開發目錄執行時，讀取的詞庫、更新設定和套用的公用更新都位於專案的 `data/`。
 
-使用者資料包含 assets/、dictionaries/、setting/ 及 .initialized。事件記錄位於 Windows 事件檢視器，匯出時預設寫入 logs/。完整重置字庫時使用受保護範本替換 dictionaries/，重建 SHA-256 基準，並重新啟動字庫服務。
+使用者資料包含 assets/、dictionaries/、setting/ 及 .initialized。事件記錄位於 Windows 事件檢視器，匯出視窗預設開到目前帳戶的「下載」資料夾。完整重置字庫時使用受保護範本替換 dictionaries/，重建 SHA-256 基準，並重新啟動字庫服務。
 
 正式安裝和維護使用 Rust 與 Windows API。正式程式以系統的 `regsvr32.exe` 載入兩種位元架構的 TSF DLL，並以 `wevtutil.exe` 註冊事件資訊清單，或從一般權限視窗提升權限管理事件通道。PowerShell 腳本保留在開發目錄。
 
@@ -82,7 +82,7 @@ Maintenance 內嵌該 CSV。建置後以 [粵典字頻 JSON](https://words.hk/fa
 
 安裝程式登記香港與台灣的 TSF 設定檔，並為安裝的使用者啟用所選項目。選擇香港時，會補上缺少的香港語言，並確認 `0C04` 列在該語言的鍵盤清單。Windows 合併顯示繁中語言時，以香港作為該組的名稱，保留使用者原有鍵盤。自動安裝可用 `/INPUTLANGUAGE=hk` 或 `/INPUTLANGUAGE=tw` 選擇。安裝後可用 `tests/tsf_profile_registration_test.ps1 -Language hk` 核對，台灣則用 `-Language tw`。
 
-安裝包附帶 Noto Color Emoji 2.057，字型放在程式的 `bin/`，由輸入法的候選框私下載入。原始檔取自 Noto Emoji 上游的 WindowsCompatible 版本，發行建置會核對 SHA-256。 [原始字型](https://github.com/googlefonts/noto-emoji/blob/e20cbc2bbec1926686be9f9bee7d1d2cfa1fea0e/fonts/NotoColorEmoji_WindowsCompatible.ttf) · [字型授權](../licenses/Noto-Color-Emoji-OFL-1.1.txt)
+勾選 Noto Color Emoji 時，安裝程式從上游下載 2.057 Windows 相容版，核對 SHA-256 後登記為 Windows 字型。下載失敗時可繼續安裝。靜默安裝略過選用字型。候選框由 DirectWrite 查閱 Windows 已安裝字型，有 Noto Color Emoji 時優先使用，否則使用 Segoe UI Emoji。解除安裝 Oxide IME 時會保留系統字型。 [原始字型](https://github.com/googlefonts/noto-emoji/blob/e20cbc2bbec1926686be9f9bee7d1d2cfa1fea0e/2D/fonts/NotoColorEmoji_WindowsCompatible.ttf) · [字型授權](../licenses/Noto-Color-Emoji-OFL-1.1.txt)
 
 解除安裝時，Maintenance 會先停止字庫及登入維護程序，並使用桌面登入帳戶的 `DataDirectory` 定位可選的資料清理。資料路徑或上層含有 junction 等重新解析點時會保留該資料路徑。指定同層項目若是連結，只移除連結。Maintenance 亦會移除專屬 COM、TSF 登錄、鍵盤項目、登入啟動及事件通道。個別錯誤會寫入卸載紀錄。
 

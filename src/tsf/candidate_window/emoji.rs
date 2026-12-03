@@ -1,9 +1,8 @@
-//! 候選視窗的 Unicode emoji 分流及 Noto Color Emoji 繪製。
-use std::path::PathBuf;
+//! 候選視窗的 Unicode Emoji 分流及彩色字形繪製。
 use std::sync::LazyLock;
 
 use fancy_regex::Regex;
-use windows::core::{w, Interface, PCWSTR};
+use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
@@ -15,20 +14,20 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteFactory5, IDWriteFontCollection,
-    IDWriteFontCollection1, IDWriteTextFormat, IDWriteTextLayout, DWRITE_FACTORY_TYPE_SHARED,
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat,
+    IDWriteTextLayout, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
+    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_METRICS,
+    DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::HDC;
 use windows_numerics::Vector2;
 use windows_sys::Win32::Graphics::Gdi::{AlphaBlend, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION};
 
-use crate::{project_files, win32::wide_os};
-
 use super::super::gdi::Surface;
 use super::{PaintModel, Raw};
+
+const NOTO_FAMILY: PCWSTR = w!("Noto Color Emoji");
 
 pub(super) fn has_emoji_presentation(grapheme: &str) -> bool {
     static EMOJI: LazyLock<Regex> = LazyLock::new(|| {
@@ -46,7 +45,7 @@ pub(super) fn has_emoji_presentation(grapheme: &str) -> bool {
 }
 
 pub(super) struct EmojiLayout {
-    layout: IDWriteTextLayout,
+    pub(super) layout: IDWriteTextLayout,
     pub(super) width: i32,
     pub(super) height: i32,
 }
@@ -57,29 +56,16 @@ struct EmojiFormat {
     format: IDWriteTextFormat,
 }
 
-fn noto_font_path() -> Option<PathBuf> {
-    #[cfg(not(test))]
-    let root = project_files::runtime_root()?;
-    #[cfg(test)]
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    Some(if project_files::installed(root) {
-        root.join("bin").join(project_files::NOTO_COLOR_EMOJI)
-    } else {
-        root.join("assets/fonts/NotoColorEmoji_WindowsCompatible.ttf")
-    })
-}
-
-unsafe fn noto_font_collection(factory: &IDWriteFactory) -> Option<IDWriteFontCollection1> {
-    let path = noto_font_path()?;
-    let path = wide_os(path.as_os_str());
-    let factory: IDWriteFactory5 = factory.cast().ok()?;
-    let file = factory
-        .CreateFontFileReference(PCWSTR(path.as_ptr()), None)
+unsafe fn installed_noto_collection(factory: &IDWriteFactory) -> Option<IDWriteFontCollection> {
+    let mut fonts = None;
+    factory.GetSystemFontCollection(&mut fonts, false).ok()?;
+    let fonts = fonts?;
+    let mut index = 0;
+    let mut installed = BOOL::default();
+    fonts
+        .FindFamilyName(NOTO_FAMILY, &mut index, &mut installed)
         .ok()?;
-    let builder = factory.CreateFontSetBuilder().ok()?;
-    builder.AddFontFile(&file).ok()?;
-    let set = builder.CreateFontSet().ok()?;
-    factory.CreateFontCollectionFromFontSet(&set).ok()
+    installed.as_bool().then_some(fonts)
 }
 
 impl EmojiFormat {
@@ -96,9 +82,9 @@ impl EmojiFormat {
                 w!("zh-TW"),
             )
         };
-        let custom_format = noto_font_collection(&factory)
-            .and_then(|collection| create_format(w!("Noto Color Emoji"), Some(&collection)).ok());
-        let format = match custom_format {
+        let noto_format = installed_noto_collection(&factory)
+            .and_then(|collection| create_format(NOTO_FAMILY, Some(&collection)).ok());
+        let format = match noto_format {
             Some(format) => format,
             None => create_format(w!("Segoe UI Emoji"), None)?,
         };

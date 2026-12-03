@@ -7,6 +7,10 @@ use crate::tsf::font;
 use crate::tsf::gdi::{GdiFlush, Surface};
 use crate::win32::GetCurrentThreadId;
 use std::sync::Arc;
+use windows::core::{w, BOOL};
+use windows::Win32::Graphics::DirectWrite::{
+    DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED,
+};
 #[repr(C)]
 struct Message {
     window: Raw,
@@ -118,7 +122,7 @@ fn accessible_label_contains_the_page_without_an_arrow() {
 }
 
 #[test]
-fn candidate_window_renders_emoji_and_flags_in_color() {
+fn candidate_window_uses_installed_emoji_fonts() {
     let terms = ["中ABC🇹🇼日", "🇯🇵🇺🇸 👍🏽 👩🏽‍💻"];
     let table = format!("...\n{}\ta\n{}\ta\n", terms[0], terms[1]);
     let dictionary =
@@ -131,6 +135,20 @@ fn candidate_window_renders_emoji_and_flags_in_color() {
         view.selected = false;
     }
     unsafe {
+        let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
+        let mut fonts = None;
+        factory.GetSystemFontCollection(&mut fonts, true).unwrap();
+        let mut noto_installed = BOOL::default();
+        fonts
+            .unwrap()
+            .FindFamilyName(w!("Noto Color Emoji"), &mut 0, &mut noto_installed)
+            .unwrap();
+        let expected_family = if noto_installed.as_bool() {
+            "Noto Color Emoji"
+        } else {
+            "Segoe UI Emoji"
+        };
+        let expected_units: Vec<u16> = expected_family.encode_utf16().chain([0]).collect();
         let dc = Surface::new(1, 1).expect("無法建立測試 DC");
         let mut window = CandidateWindow::new();
         window.anchor = Some(Rect {
@@ -153,7 +171,17 @@ fn candidate_window_renders_emoji_and_flags_in_color() {
             let mut displayed = Vec::new();
             for run in &item.runs {
                 let units = &run.text[..run.text.len() - 1];
-                if run.emoji.is_some() {
+                if let Some(layout) = &run.emoji {
+                    let mut family = [0; 32];
+                    layout
+                        .layout
+                        .GetFontFamilyName(0, &mut family, None)
+                        .unwrap();
+                    assert_eq!(
+                        &family[..expected_units.len()],
+                        expected_units.as_slice(),
+                        "候選應使用 {expected_family}"
+                    );
                     let colors = pixels
                         .chunks_exact(model.width as usize)
                         .skip(item.rect.top as usize)
@@ -175,7 +203,9 @@ fn candidate_window_renders_emoji_and_flags_in_color() {
                 .collect::<Vec<_>>(),
             ["🇹🇼", "🇯🇵", "🇺🇸", "👍🏽", "👩🏽‍💻"]
         );
-        for (text, colors) in &emoji {
+        // Segoe UI Emoji 在部分 Windows 版本以地區字母顯示旗幟。
+        let first_color = if noto_installed.as_bool() { 0 } else { 3 };
+        for (text, colors) in &emoji[first_color..] {
             assert!(
                 colors
                     .iter()
@@ -183,9 +213,11 @@ fn candidate_window_renders_emoji_and_flags_in_color() {
                 "{text} 應顯示彩色字形"
             );
         }
-        let flag = &emoji[0].1;
-        assert!(flag.iter().any(|&(r, g, b)| r > g + 60 && r > b + 60));
-        assert!(flag.iter().any(|&(r, g, b)| b > r + 60 && b > g + 60));
+        if noto_installed.as_bool() {
+            let flag = &emoji[0].1;
+            assert!(flag.iter().any(|&(r, g, b)| r > g + 60 && r > b + 60));
+            assert!(flag.iter().any(|&(r, g, b)| b > r + 60 && b > g + 60));
+        }
     }
     for (index, term) in terms.into_iter().enumerate() {
         assert_eq!(

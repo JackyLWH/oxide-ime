@@ -132,7 +132,6 @@ fn registered_release<'a>(dll: &'a Path, bin: &Path) -> Option<&'a str> {
 }
 
 pub(crate) const DATA_KEY: &str = r"Software\OxideIME";
-pub(crate) const NOTO_COLOR_EMOJI: &str = "NotoColorEmoji-2.057.ttf";
 #[link(name = "ole32")]
 extern "system" {
     fn CoTaskMemFree(memory: Raw);

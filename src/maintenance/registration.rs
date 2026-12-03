@@ -529,9 +529,6 @@ fn register(
     ordinary(&dll32, false)?;
     if installed {
         grant_read(bin, true, false)?;
-        let emoji = bin.join(project_files::NOTO_COLOR_EMOJI);
-        ordinary(&emoji, false)?;
-        grant_read(&emoji, false, false)?;
     } else {
         grant_read(exe, false, true)?;
     }
