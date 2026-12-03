@@ -1,4 +1,5 @@
 //! Windows TSF 的 COM 介面、文字服務和原生顯示。
+pub(crate) use candidate_window::supports_colrv1;
 mod candidate_window;
 mod com;
 mod composition;

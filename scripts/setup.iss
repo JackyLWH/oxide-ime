@@ -100,6 +100,7 @@ var
   Binaries: array[0..3] of TBinaryFile;
   Upgrade, RestartForCleanup, ExistingRelease, DeferredInitialization, ProfileEnableFailed: Boolean;
   BinaryInstallStarted, BinaryInstallCommitted, RuntimeStopped: Boolean;
+  UseNotoVector: Boolean;
   RemoveUserData, RemoveFonts: Boolean;
 
 function MoveFileEx(const ExistingFile, NewFile: String; Flags: Cardinal): Boolean;
@@ -245,11 +246,8 @@ begin
 end;
 
 function NotoFontFile: String;
-var
-  Version: TWindowsVersion;
 begin
-  GetWindowsVersionEx(Version);
-  if (Version.Major > 10) or ((Version.Major = 10) and (Version.Build >= 26100)) then
+  if UseNotoVector then
     Result := NotoVectorFile
   else
     Result := NotoBitmapFile;
@@ -286,9 +284,11 @@ begin
   end;
 end;
 
-procedure RequestFonts;
+procedure RequestFonts(const MaintenanceExe: String);
 var
   FontPath: String;
+  Code: Integer;
+  Output: TExecOutput;
 begin
   TermesReady := False;
   KaiReady := False;
@@ -323,8 +323,15 @@ begin
       end;
     end;
   if NotoIndex >= 0 then
-    if FontsPage.Values[NotoIndex] and not FontExists(NotoFamily) then
+    if FontsPage.Values[NotoIndex] and not FontExists(NotoFamily) then begin
+      UseNotoVector := False;
+      if ExecAndCaptureOutputWithNativeSysDir(MaintenanceExe, '--probe-colrv1',
+        ExtractFileDir(MaintenanceExe), SW_HIDE, ewWaitUntilTerminated, Code, Output) then
+        if (Code = 0) and (GetArrayLength(Output.StdOut) = 1) then
+          UseNotoVector := Output.StdOut[0] = 'OXIDE_IME_COLRV1';
+      Log('Noto Emoji download: ' + NotoFontFile);
       NotoReady := DownloadFont(NotoFamily, 'Google Fonts', NotoDownloadBase + NotoFontFile, NotoFontFile, NotoFontHash);
+    end;
 end;
 
 function SelectedUpdates: String;
@@ -625,13 +632,13 @@ begin
     end;
     ExistingRelease := ExistingRelease or (CompareText(ExtractFileName(PreviousMaintenance), '{#Maintenance}') = 0);
   end;
-  if not WizardSilent then RequestFonts;
   try
-    BeginRuntimeOperation;
     Path := ExpandConstant('{tmp}\{#Maintenance}');
     if not FileExists(Path) then ExtractTemporaryFile('{#Maintenance}');
     if CompareText(BinaryHash(Path), Binaries[3].PackageHash) <> 0 then
       RaiseException('安裝準備工具無法驗證。');
+    if not WizardSilent then RequestFonts(Path);
+    BeginRuntimeOperation;
     RuntimeStopped := True;
     ManageInstall(Path, '--prepare-install');
     PrepareBinaries(BinDir);

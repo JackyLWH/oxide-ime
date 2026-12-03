@@ -240,6 +240,10 @@ pub(super) struct EmojiRenderer {
     target: Option<EmojiTarget>,
 }
 
+pub(crate) fn supports_colrv1() -> bool {
+    unsafe { EmojiTarget::new() }.is_ok_and(|target| target.supports_colrv1())
+}
+
 impl EmojiRenderer {
     pub(super) unsafe fn layout(&mut self, text: &[u16], pixels: i32) -> Option<EmojiLayout> {
         if self

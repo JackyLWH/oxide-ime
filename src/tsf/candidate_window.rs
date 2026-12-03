@@ -2,6 +2,7 @@
 use crate::win32::wide;
 use crate::win32::{GetAncestor, GetFocus};
 mod emoji;
+pub(crate) use emoji::supports_colrv1;
 mod layout;
 mod paint;
 mod placement;

@@ -23,6 +23,12 @@ pub(super) fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let root = project_files::executable_root()?;
     match args.as_slice() {
+        [command] if command == "--probe-colrv1" => {
+            if crate::tsf::supports_colrv1() {
+                println!("OXIDE_IME_COLRV1");
+            }
+            Ok(())
+        }
         [command] if command == "--session" => session::run(&root),
         [command] if command == "--prepare-install" => registration::prepare_install(),
         [command] if command == "--update-public" => {
