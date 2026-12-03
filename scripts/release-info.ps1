@@ -3,7 +3,8 @@ function Get-ImeRelease([string]$Version, [switch]$PrivateDiscord) {
     $project = Split-Path -Parent $PSScriptRoot
     $outputs = Join-Path $project 'outputs'
     $binaries = if ($PrivateDiscord) { Join-Path $project 'work\private-discord\outputs' } else { $outputs }
-    $target = Join-Path $project $(if ($PrivateDiscord) { 'work\target-private-discord' } else { 'work\target-release' })
+    $targetName = if ($PrivateDiscord) { 'release-private' } else { 'release' }
+    $target = Join-Path $project "work\build\$targetName"
     $suffix = if ($PrivateDiscord) { '-Private' } else { '' }
     if (-not $Version) { $Version = [IO.File]::ReadAllText((Join-Path $project 'release-version.txt')).Trim() }
     if ($Version -cnotmatch '^v[1-9][0-9]*\.[0-9]+(?:\.[0-9]+)?$') {

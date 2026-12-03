@@ -349,8 +349,9 @@ def run_child(kernel, sid, executable, script, dll, private, pipe_name, fixture,
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("dll", nargs="?", default=ROOT / "work/target/release/oxide_ime.dll")
-    parser.add_argument("broker", nargs="?", default=ROOT / "work/target/release/oxide-ime-broker.exe")
+    binaries = ROOT / "work/build/integration-fixtures/release"
+    parser.add_argument("dll", nargs="?", default=binaries / "oxide_ime.dll")
+    parser.add_argument("broker", nargs="?", default=binaries / "oxide-ime-broker.exe")
     parser.add_argument("--lpac", action="store_true")
     parser.add_argument("--python-root", type=Path, default=Path(sys.base_prefix))
     parser.add_argument("--registered-dll", type=Path)

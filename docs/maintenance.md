@@ -6,13 +6,14 @@
 | `src/engine/` | 候選查詢、F4 選項與輸入引擎測試。 |
 | `src/tsf/` | DLL 的 COM 匯出、Windows 輸入服務及原生介面。 |
 | `src/maintenance/` | 登入及重啟協調、使用者資料初始化、原生維護視窗、事件日誌及 TSF 安裝管理。 |
+| `src/project_files.rs`、`src/project_files/` | 共用路徑、發行元件檔名及檔案讀寫。 |
 | `scripts/` | 開發建置、註冊及診斷腳本。`setup.iss` 管理安裝、升級及解除安裝。 |
 | `assets/` | 編譯用圖示、COM 匯出定義、維護視窗資源、事件資訊清單和初始字庫範本。四張說明原圖存於 `assets/help/`。重建來源位於 `assets/templates/build/`。 |
 | `data/` | 開發用資料，初始結構等同 `%LOCALAPPDATA%\OxideIME\`。 |
 | `tests/` | Windows、AppContainer 及 RIME 的隔離測試和樣本。 |
 | `licenses/` | 安裝程式加入 `C:\Program Files\OxideIME\licenses\` 的授權與來源說明。 |
 | `outputs/` | 正式發佈的 DLL、字庫服務、開發用維護程式及安裝包。 |
-| `work/` | 編譯快取、上游快照、回歸樣本及驗證原始輸出。診斷原始檔集中在 `work/diagnostics/`。 |
+| `work/` | 上游快照、回歸樣本及驗證原始輸出。編譯快取放在 `work/build/`，診斷原始檔放在 `work/diagnostics/`。 |
 | `backups/` | 已封存的安裝包及必要備份。 |
 
 ## 建置
@@ -33,6 +34,8 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline -PrivateDiscord
 ~~~
 
 自用安裝包檔名以 `-Private.exe` 結尾，使用獨立編譯快取。通知中的主機名稱預設取自 Windows 電腦名稱，自用建置前可設定 `OXIDE_IME_DISCORD_HOST` 環境變數更改顯示名稱。在自用版的 **中／英 → 輸入 Discord Webhook 網址…** 貼上完整網址。設定以 UTF-8 純文字儲存在資料目錄的 `setting/discord-webhook.txt`，留空並儲存會停用通知。通知僅包含新識別到的公開詞組和選詞結果。
+
+`work/build/` 內的 Cargo 快取與 Inno Setup 暫存清單可在建置結束後清理，下次執行建置指令時會重新產生。
 
 ## 重建字庫範本
 
@@ -117,8 +120,8 @@ python -B .\tests\tsf_uiless_activation_test.py $release.Dll
 AppContainer 驗證使用 `integration-fixtures` 組建。此測試功能產生合成剪貼簿和專用接口，僅供隔離測試。
 
 ~~~powershell
-cargo build --release --offline --features integration-fixtures --target-dir work/fixture-target
-python -B .\tests\appcontainer_test.py .\work\fixture-target\release\oxide_ime.dll .\work\fixture-target\release\oxide-ime-broker.exe
+cargo build --release --offline --features integration-fixtures --target-dir work/build/integration-fixtures
+python -B .\tests\appcontainer_test.py
 ~~~
 
 另可加 `--registered-dll` 核對目前 Windows 登記的相同版本。32 位元 LPAC 可用 x86 DLL、x64 Broker 及對應的 x86 Python 進行。正式安裝回歸涵蓋預設與自訂資料根目錄、Broker 執行中的覆蓋安裝、既有使用者資料及解除安裝。
