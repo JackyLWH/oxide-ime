@@ -60,6 +60,10 @@ impl KeyMessage {
         }
     }
 
+    pub(super) fn initial_press_time(self) -> Option<u32> {
+        (self.flags & PREVIOUSLY_DOWN == 0).then_some(self.time as u32)
+    }
+
     fn scancode(self) -> u8 {
         (self.flags >> 16) as u8
     }

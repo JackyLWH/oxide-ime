@@ -47,7 +47,7 @@ unsafe fn query(window: Raw, message: u32) -> isize {
     SendMessageW(window, message, 0, 0)
 }
 
-unsafe fn focused_editor() -> Option<Raw> {
+pub(super) unsafe fn focused_editor() -> Option<Raw> {
     let window = GetFocus();
     (!window.is_null()
         && GetWindowThreadProcessId(window, std::ptr::null_mut()) == GetCurrentThreadId()

@@ -5,6 +5,7 @@ mod input;
 mod keys;
 mod layout;
 mod mouse;
+mod npp_trace;
 mod presentation;
 mod scintilla;
 mod scope;
@@ -38,7 +39,7 @@ use focus::FocusState;
 use input::{
     cancel_pending, deliver_key_down, edits_host_text, host_edit_waits, initialize_modes,
     observe_key_down, observe_shift_up, reset_shift, resolve_shift_before, synchronize_modes,
-    window_event, DeferredInput, DeferredShiftTap,
+    window_event, DeferredInput, DeferredShiftTap, KeyDecision,
 };
 use keys::{shift_key, KeyMessage, ShiftTap};
 use mouse::remove_mouse_hook;
@@ -479,13 +480,20 @@ unsafe extern "system" fn on_test_key_down(
     if scope::bypass(service, context) {
         return ffi::S_OK;
     }
-    let handled = observe_key_down(service, context, message).is_some()
-        || host_edit_waits(service, context, key);
+    let probe = npp_trace::Probe::begin(service, message);
+    let (handled, decision) = match observe_key_down(service, context, message) {
+        Ok(_) => (true, KeyDecision::EngineAction),
+        Err(_) if host_edit_waits(service, context, key) => (true, KeyDecision::FinishHostEdit),
+        Err(reason) => (false, reason),
+    };
     if !handled && edits_host_text(key) {
         // 失鎖期間可能只截住長按的第一個 keydown，解鎖後交還原生 keyup。
         (*service).eaten_keys[key] = false;
     }
     *eaten = i32::from(handled);
+    if let Some(probe) = probe {
+        probe.finish(service, "npp_test_key_down", handled, decision);
+    }
     ffi::S_OK
 }
 
@@ -531,11 +539,15 @@ unsafe extern "system" fn on_key_down(
         return ffi::S_OK;
     }
     // 有些 TSF 宿主直接呼叫 OnKeyDown／OnKeyUp，不會先試探按鍵。
-    let handled = deliver_key_down(service, context, message);
+    let probe = npp_trace::Probe::begin(service, message);
+    let (handled, decision) = deliver_key_down(service, context, message);
     if key < 256 {
         (*service).eaten_keys[key] = handled;
     }
     *eaten = i32::from(handled);
+    if let Some(probe) = probe {
+        probe.finish(service, "npp_key_down", handled, decision);
+    }
     ffi::S_OK
 }
 

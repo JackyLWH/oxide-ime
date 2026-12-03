@@ -772,23 +772,40 @@ unsafe fn read_modes(service: *mut TextService, starting: bool) -> bool {
     ascii
 }
 
+#[derive(Clone, Copy)]
+#[repr(i64)]
+pub(super) enum KeyDecision {
+    EngineAction = 0,
+    Dispatching = 1,
+    NoContext = 2,
+    UnfocusedContext = 3,
+    Shift = 4,
+    NoSession = 5,
+    Unmapped = 6,
+    EngineDeclined = 7,
+    FinishHostEdit = 8,
+}
+
 pub(super) unsafe fn observe_key_down(
     service: *mut TextService,
     context: Raw,
     message: KeyMessage,
-) -> Option<Key> {
-    if (*service).dispatching || context.is_null() {
-        return None;
+) -> Result<Key, KeyDecision> {
+    if (*service).dispatching {
+        return Err(KeyDecision::Dispatching);
+    }
+    if context.is_null() {
+        return Err(KeyDecision::NoContext);
     }
     let mods = modifiers();
     resolve_shift_before(service, context, message, true);
     if !is_current_context(service, context) {
-        return None;
+        return Err(KeyDecision::UnfocusedContext);
     }
     let key = message.key;
     if shift_key(key) {
         (*service).shift_tap.press(message, mods);
-        return None;
+        return Err(KeyDecision::Shift);
     }
     (*service).shift_tap.cancel_tap();
     // 多數宿主先試探再執行同一按鍵，兩個回呼共用剛取得的模式。
@@ -798,23 +815,30 @@ pub(super) unsafe fn observe_key_down(
     {
         synchronize_modes(service);
     }
-    let session = effective_session(service, context)?;
+    let session = effective_session(service, context).ok_or(KeyDecision::NoSession)?;
     let action = translate_key(
         key,
         mods,
         session.is_composing(),
         session.menu_open,
         session.stroke_input(),
-    )?;
+    )
+    .ok_or(KeyDecision::Unmapped)?;
     if let Key::Select(row) = action {
         if let Some(choice) =
             CandidateUi::index_for_host_row(ptr::addr_of!((*service).candidate_ui), session, row)
         {
             let action = choice.map_or(Key::Block, Key::SelectCandidate);
-            return session.accepts(action).then_some(action);
+            return session
+                .accepts(action)
+                .then_some(action)
+                .ok_or(KeyDecision::EngineDeclined);
         }
     }
-    session.accepts(action).then_some(action)
+    session
+        .accepts(action)
+        .then_some(action)
+        .ok_or(KeyDecision::EngineDeclined)
 }
 
 unsafe fn effective_session<'a>(service: *const TextService, context: Raw) -> Option<&'a Session> {
@@ -832,12 +856,17 @@ pub(super) unsafe fn deliver_key_down(
     service: *mut TextService,
     context: Raw,
     message: KeyMessage,
-) -> bool {
+) -> (bool, KeyDecision) {
     match observe_key_down(service, context, message) {
-        Some(action) => perform_key(service, context, action).eaten(),
-        None => {
-            host_edit_waits(service, context, message.key) && before_host_edit(service, context)
-        }
+        Ok(action) => (
+            perform_key(service, context, action).eaten(),
+            KeyDecision::EngineAction,
+        ),
+        Err(_) if host_edit_waits(service, context, message.key) => (
+            before_host_edit(service, context),
+            KeyDecision::FinishHostEdit,
+        ),
+        Err(reason) => (false, reason),
     }
 }
 
