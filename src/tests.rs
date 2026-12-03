@@ -472,6 +472,54 @@ fn text_service_lifecycle_and_native_tsf_manager() {
             let _ = (sink_vtbl.on_test_key_down)(sink, context_ptr, 0x41, 0, &mut eaten);
             assert_eq!(eaten, 0, "應維持英文模式");
         }
+
+        // 原生訊息的合成 Shift 與實體 Shift 使用相同的 lParam。
+        let mut num_lock = [0; 256];
+        num_lock[0x90] = 1;
+        assert_ne!(SetKeyboardState(num_lock.as_ptr()), 0);
+        let send_key =
+            |callback: unsafe extern "system" fn(Raw, Raw, usize, isize, *mut i32) -> HResult,
+             key,
+             flags| {
+                let mut eaten = -1;
+                assert_eq!(
+                    callback(sink, context_ptr, key, flags, &mut eaten),
+                    ffi::S_OK
+                );
+                eaten
+            };
+        let test_down = sink_vtbl.on_test_key_down;
+        let test_up = sink_vtbl.on_test_key_up;
+        let release_flags = 0xc000_0000u32 as i32 as isize;
+        for shift_scan in [0x2a, 0x36] {
+            let shift_down = (shift_scan << 16) | 1;
+            let shift_up = shift_down | release_flags;
+            for (key, scan) in [(0x26, 0x48), (0x2e, 0x53)] {
+                for prior_chord in [false, true] {
+                    assert_eq!(send_key(test_down, 0x10, shift_down), 0);
+                    if prior_chord {
+                        assert_eq!(send_key(test_down, 0x25, 0x014b_0001), 0);
+                    }
+                    assert_eq!(send_key(test_up, 0x10, shift_up), 0, "合成放開應交還宿主");
+                    assert_eq!(send_key(test_down, key, (scan << 16) | 1), 0);
+                    assert_eq!(send_key(test_up, key, (scan << 16) | release_flags | 1), 0);
+                    assert_eq!(send_key(test_down, 0x10, shift_down), 0);
+                    assert_eq!(send_key(test_up, 0x10, shift_up), 0);
+                    assert_eq!(
+                        send_key(test_down, 0x41, 0x001e_0001),
+                        0,
+                        "數字鍵盤組合應維持英文模式"
+                    );
+                }
+            }
+        }
+        // 未出現合成序列時，在解讀下一個按鍵前完成實體 Shift 單按。
+        assert_eq!(send_key(sink_vtbl.on_key_down, 0x10, 0x0036_0001), 0);
+        assert_eq!(
+            send_key(sink_vtbl.on_key_up, 0x10, 0xc036_0001u32 as i32 as isize),
+            0
+        );
+        assert_eq!(send_key(test_down, 0x41, 0x001e_0001), 1);
         assert_eq!((proc_vtbl.deactivate)(processor), ffi::S_OK);
         assert!(manager.sink.is_null());
         assert_eq!(manager.refs.load(Ordering::SeqCst), 1);

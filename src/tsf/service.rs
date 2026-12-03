@@ -32,14 +32,15 @@ use super::MODULE;
 use super::OBJECTS;
 use crate::diagnostics::{self, Level};
 use crate::dictionary::{Dictionaries, DictionaryStore, InputMode};
-use crate::engine::{Key, Session};
+use crate::engine::Session;
 use crate::project_files;
 use focus::FocusState;
 use input::{
     cancel_pending, deliver_key_down, edits_host_text, host_edit_waits, initialize_modes,
-    observe_key_down, perform_key, synchronize_modes, window_event, DeferredInput,
+    observe_key_down, observe_shift_up, reset_shift, resolve_shift_before, synchronize_modes,
+    window_event, DeferredInput, DeferredShiftTap,
 };
-use keys::{modifiers, shift_key, ShiftTap};
+use keys::{shift_key, KeyMessage, ShiftTap};
 use mouse::remove_mouse_hook;
 use presentation::{
     candidate_clicked, mode_icon_clicked, toast_expired, toast_show, ui_abort, ui_finalize,
@@ -116,6 +117,7 @@ struct TextService {
     deferred: Option<DeferredInput>,
     dispatching: bool,
     shift_tap: ShiftTap,
+    deferred_shift: Option<DeferredShiftTap>,
     eaten_keys: [bool; 256],
 }
 
@@ -189,6 +191,7 @@ pub unsafe fn create(iid: *const Guid, out: *mut Raw) -> HResult {
         deferred: None,
         dispatching: false,
         shift_tap: ShiftTap::default(),
+        deferred_shift: None,
         eaten_keys: [false; 256],
     }));
     (*service)
@@ -410,7 +413,7 @@ unsafe extern "system" fn deactivate(this: Raw) -> HResult {
     (*service).mode_toast.reset();
     (*service).language_bar.detach();
     (*service).session = None;
-    (*service).shift_tap = ShiftTap::default();
+    reset_shift(service);
     (*service).eaten_keys.fill(false);
     let key_mgr = std::mem::replace(&mut (*service).key_mgr, ptr::null_mut());
     let client_id = std::mem::replace(&mut (*service).client_id, 0);
@@ -456,7 +459,7 @@ unsafe fn lose_focus(service: *mut TextService) {
     ToastUi::end(ptr::addr_of_mut!((*service).toast_ui));
     (*service).window.reset();
     (*service).mode_toast.reset();
-    (*service).shift_tap = ShiftTap::default();
+    reset_shift(service);
     (*service).eaten_keys.fill(false);
 }
 
@@ -472,10 +475,11 @@ unsafe extern "system" fn on_test_key_down(
     }
     *eaten = 0;
     let service = key_owner(this);
+    let message = KeyMessage::capture(key, flags);
     if scope::bypass(service, context) {
         return ffi::S_OK;
     }
-    let handled = observe_key_down(service, context, key, flags).is_some()
+    let handled = observe_key_down(service, context, message).is_some()
         || host_edit_waits(service, context, key);
     if !handled && edits_host_text(key) {
         // 失鎖期間可能只截住長按的第一個 keydown，解鎖後交還原生 keyup。
@@ -496,12 +500,14 @@ unsafe extern "system" fn on_test_key_up(
         return ffi::E_POINTER;
     }
     let service = key_owner(this);
+    let message = KeyMessage::capture(key, flags);
     *eaten = 0;
     if scope::bypass(service, context) {
         return ffi::S_OK;
     }
+    resolve_shift_before(service, context, message, false);
     *eaten = if shift_key(key) {
-        i32::from((*service).shift_tap.test_release(key, flags, modifiers()))
+        i32::from(observe_shift_up(service, context, message, true))
     } else {
         (key < 256 && (*service).eaten_keys[key]) as i32
     };
@@ -520,11 +526,12 @@ unsafe extern "system" fn on_key_down(
     }
     *eaten = 0;
     let service = key_owner(this);
+    let message = KeyMessage::capture(key, flags);
     if scope::bypass(service, context) {
         return ffi::S_OK;
     }
     // 有些 TSF 宿主直接呼叫 OnKeyDown／OnKeyUp，不會先試探按鍵。
-    let handled = deliver_key_down(service, context, key, flags);
+    let handled = deliver_key_down(service, context, message);
     if key < 256 {
         (*service).eaten_keys[key] = handled;
     }
@@ -543,14 +550,14 @@ unsafe extern "system" fn on_key_up(
         return ffi::E_POINTER;
     }
     let service = key_owner(this);
+    let message = KeyMessage::capture(key, flags);
     *eaten = 0;
     if scope::bypass(service, context) {
         return ffi::S_OK;
     }
+    resolve_shift_before(service, context, message, false);
     if shift_key(key) {
-        if (*service).shift_tap.release(key, flags, modifiers()) {
-            let _ = perform_key(service, context, Key::ToggleMode);
-        }
+        observe_shift_up(service, context, message, false);
         // Shift down 已交給應用程式，release 也必須交還，避免黏鍵。
     } else if key < 256 && (*service).eaten_keys[key] {
         (*service).eaten_keys[key] = false;

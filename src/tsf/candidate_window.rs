@@ -379,6 +379,14 @@ impl CandidateWindow {
         }
     }
 
+    pub(crate) fn start_event_timer(&mut self, kind: usize, interval: u32) {
+        unsafe {
+            if self.ensure_window() {
+                SetTimer(self.window, kind, interval, ptr::null_mut());
+            }
+        }
+    }
+
     pub(crate) fn cancel_event_timer(&self, kind: usize) {
         if self.has_window() {
             unsafe { KillTimer(self.window, kind) };

@@ -1,6 +1,7 @@
 //! 將 Windows 按鍵轉成輸入引擎辨識的操作。
 use super::ffi;
 use crate::engine::Key;
+use windows_sys::Win32::UI::WindowsAndMessaging::GetMessageTime;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Modifiers {
@@ -9,6 +10,7 @@ pub(super) struct Modifiers {
     alt: bool,
     win: bool,
     caps: bool,
+    num_lock: bool,
 }
 
 impl Modifiers {
@@ -29,6 +31,7 @@ pub(super) fn modifiers() -> Modifiers {
             alt: ffi::GetKeyState(0x12) < 0,
             win: ffi::GetKeyState(0x5b) < 0 || ffi::GetKeyState(0x5c) < 0,
             caps: ffi::GetKeyState(0x14) & 1 != 0,
+            num_lock: ffi::GetKeyState(0x90) & 1 != 0,
         }
     }
 }
@@ -37,21 +40,95 @@ pub(super) fn shift_key(key: usize) -> bool {
     matches!(key, 0x10 | 0xa0 | 0xa1)
 }
 
+const EXTENDED_OR_FAKE: isize = (1 << 24) | (1 << 25);
+const PREVIOUSLY_DOWN: isize = 1 << 30;
+const KEY_RELEASED: u32 = (1 << 30) | (1 << 31);
+
+#[derive(Clone, Copy)]
+pub(super) struct KeyMessage {
+    pub(super) key: usize,
+    flags: isize,
+    time: i32,
+}
+
+impl KeyMessage {
+    pub(super) fn capture(key: usize, flags: isize) -> Self {
+        Self {
+            key,
+            flags,
+            time: unsafe { GetMessageTime() },
+        }
+    }
+
+    fn scancode(self) -> u8 {
+        (self.flags >> 16) as u8
+    }
+
+    fn shift_side(self) -> Option<u8> {
+        if self.flags & EXTENDED_OR_FAKE != 0 {
+            None
+        } else if self.key == 0xa1 || self.scancode() == 0x36 {
+            Some(2)
+        } else {
+            Some(1)
+        }
+    }
+
+    fn is_native_shift_release(self) -> bool {
+        shift_key(self.key)
+            && self.flags & EXTENDED_OR_FAKE == 0
+            && self.flags as u32 & KEY_RELEASED == KEY_RELEASED
+            && matches!(self.scancode(), 0x2a | 0x36)
+    }
+
+    fn is_keypad_navigation(self) -> bool {
+        self.flags & EXTENDED_OR_FAKE == 0
+            && matches!(
+                (self.key, self.scancode()),
+                (0x2d, 0x52)
+                    | (0x23, 0x4f)
+                    | (0x28, 0x50)
+                    | (0x22, 0x51)
+                    | (0x25, 0x4b)
+                    | (0x0c, 0x4c)
+                    | (0x27, 0x4d)
+                    | (0x24, 0x47)
+                    | (0x26, 0x48)
+                    | (0x21, 0x49)
+                    | (0x2e, 0x53)
+            )
+    }
+}
+
+struct PendingShiftRelease {
+    sides: u8,
+    time: i32,
+    toggle: bool,
+}
+
 #[derive(Default)]
 pub(super) struct ShiftTap {
     down: u8,
     alone: bool,
+    pending: Option<PendingShiftRelease>,
+    suspended: u8,
 }
 
 impl ShiftTap {
-    pub(super) fn press(&mut self, key: usize, flags: isize, mods: Modifiers) {
-        let Some(side) = physical_shift_side(key, flags) else {
+    pub(super) fn press(&mut self, message: KeyMessage, mods: Modifiers) {
+        let Some(side) = message.shift_side() else {
             self.cancel_tap();
             return;
         };
-        if self.down & side == 0 {
-            const PREVIOUSLY_DOWN: isize = 1 << 30;
-            self.alone = self.down == 0 && flags & PREVIOUSLY_DOWN == 0 && mods.can_toggle_shift();
+        // 放開順序決定 Windows 在小鍵盤放開，或實體 Shift 放開前補回 Shift。
+        let restored = self.suspended & side != 0;
+        self.suspended &= !side;
+        if restored {
+            self.down |= side;
+            self.cancel_tap();
+        } else if self.down & side == 0 {
+            self.alone =
+                self.down == 0 && message.flags & PREVIOUSLY_DOWN == 0 && mods.can_toggle_shift();
             self.down |= side;
         }
     }
@@ -60,37 +137,65 @@ impl ShiftTap {
         self.alone = false;
     }
 
-    pub(super) fn test_release(&mut self, key: usize, flags: isize, mods: Modifiers) -> bool {
-        if self.wants_release(key, flags, mods) {
+    pub(super) fn test_release(&mut self, message: KeyMessage, mods: Modifiers) -> bool {
+        if self.wants_release(message, mods) {
             return true;
         }
         // TSF 可能不再送出未攔截按鍵的 OnKeyUp。
-        self.release(key, flags, mods)
+        self.release(message, mods)
     }
 
-    pub(super) fn release(&mut self, key: usize, flags: isize, mods: Modifiers) -> bool {
-        let toggle = self.wants_release(key, flags, mods);
-        if let Some(side) = physical_shift_side(key, flags) {
+    pub(super) fn release(&mut self, message: KeyMessage, mods: Modifiers) -> bool {
+        let toggle = self.wants_release(message, mods);
+        if let Some(side) = message.shift_side() {
             self.down &= !side;
+            self.suspended &= !side;
         }
         self.cancel_tap();
         toggle
     }
 
-    fn wants_release(&self, key: usize, flags: isize, mods: Modifiers) -> bool {
-        self.alone && physical_shift_side(key, flags) == Some(self.down) && mods.can_toggle_shift()
+    pub(super) fn defer_release(&mut self, message: KeyMessage, mods: Modifiers) -> Option<bool> {
+        if !mods.num_lock || !message.is_native_shift_release() {
+            return None;
+        }
+        let side = message.shift_side()?;
+        if self.down & side == 0 {
+            return None;
+        }
+        // Windows 放開 Shift 時會先送出相同的訊息，再送數字鍵盤的導航鍵。
+        let toggle = self.wants_release(message, mods);
+        let pending = self.pending.get_or_insert(PendingShiftRelease {
+            sides: 0,
+            time: message.time,
+            toggle,
+        });
+        pending.sides |= side;
+        Some(pending.toggle)
     }
-}
 
-fn physical_shift_side(key: usize, flags: isize) -> Option<u8> {
-    const EXTENDED_OR_FAKE: isize = (1 << 24) | (1 << 25);
-    // 小鍵盤導航會合成 Shift 放開和按下。左右實體 Shift 都沒有 E0 前綴。
-    if flags & EXTENDED_OR_FAKE != 0 {
-        None
-    } else if key == 0xa1 || (flags >> 16) & 0xff == 0x36 {
-        Some(2)
-    } else {
-        Some(1)
+    pub(super) fn before_message(&mut self, message: KeyMessage, down: bool) -> Option<bool> {
+        let same_time = self.pending.as_ref()?.time == message.time;
+        if same_time && !down && message.is_native_shift_release() {
+            // 保留同一訊息的第二個 TSF 回呼及雙 Shift 的相鄰放開。
+            return None;
+        }
+        self.finish_release(same_time && down && message.is_keypad_navigation())
+    }
+
+    pub(super) fn finish_release(&mut self, keypad: bool) -> Option<bool> {
+        let pending = self.pending.take()?;
+        self.down &= !pending.sides;
+        self.cancel_tap();
+        if keypad {
+            // 合成放開並未釋放實體 Shift，稍後補送的按下仍屬於同一按鍵。
+            self.suspended |= pending.sides;
+        }
+        Some(pending.toggle && !keypad)
+    }
+
+    fn wants_release(&self, message: KeyMessage, mods: Modifiers) -> bool {
+        self.alone && message.shift_side() == Some(self.down) && mods.can_toggle_shift()
     }
 }
 
@@ -150,6 +255,7 @@ pub(super) fn translate_key(
         alt,
         win,
         caps,
+        ..
     } = modifiers;
     // 繁簡快捷鍵在組字中也要先於其他組字按鍵限制處理。
     if ctrl && !shift && !alt && !win && key == 0xbf {
@@ -222,6 +328,43 @@ pub(super) fn translate_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn releasing_shift_before_the_keypad_key_does_not_toggle_mode() {
+        let mut tap = ShiftTap::default();
+        let mods = Modifiers {
+            num_lock: true,
+            ..Modifiers::default()
+        };
+        let shift_down = |time| KeyMessage {
+            key: 0x10,
+            flags: 0x002a_0001,
+            time,
+        };
+        let shift_up = |time| KeyMessage {
+            flags: 0xc02a_0001u32 as i32 as isize,
+            ..shift_down(time)
+        };
+        tap.press(shift_down(10), mods);
+        assert_eq!(tap.defer_release(shift_up(20), mods), Some(true));
+        assert_eq!(
+            tap.before_message(
+                KeyMessage {
+                    key: 0x2e,
+                    flags: 0x0053_0001,
+                    time: 20,
+                },
+                true,
+            ),
+            Some(false)
+        );
+        // 小鍵盤小數點仍按住時，放開實體 Shift 會先補送 Shift down。
+        tap.press(shift_down(30), mods);
+        assert_eq!(tap.defer_release(shift_up(30), mods), Some(false));
+        assert_eq!(tap.finish_release(false), Some(false));
+        tap.press(shift_down(40), mods);
+        assert_eq!(tap.defer_release(shift_up(50), mods), Some(true));
+    }
 
     fn translate_key(
         key: usize,
