@@ -1,4 +1,8 @@
+use std::collections::HashMap;
+use std::path::Path;
+
 use super::*;
+use crate::dictionary::{decode_dictionary_text, Ranking, DICTIONARY_FILES};
 
 #[test]
 fn preview_keeps_graphemes_and_counts_crlf_as_one_newline() {
@@ -86,37 +90,6 @@ fn audit_oversize_shortcut_does_not_hide_valid_shortcuts() {
     let terms: Vec<_> = matches.iter().map(|item| dict.text(*item, None)).collect();
     assert_eq!(terms, ["上限"]);
 }
-
-#[test]
-fn audit_homophone_history_shares_long_candidate_text() {
-    let text = "長".repeat(20_000) + r"\n末行";
-    let code = "reviewmessage";
-    let table = format!("...\n{text}\t{code}\n");
-    let mut session = Session::new(Arc::new(
-        Dictionary::parse([("test", table.as_str())]).unwrap(),
-    ));
-    session.ascii_mode = false;
-    for key in code.chars() {
-        session.handle(Key::Letter(key));
-    }
-    let stored: Vec<_> = session
-        .homophone_frames
-        .iter()
-        .filter_map(|frame| match &frame.selection {
-            Some(HomophoneSelection::Dictionary(source)) => Some(source),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(stored.len(), code.len() - 1);
-    assert!(stored.iter().all(|source| Arc::ptr_eq(stored[0], source)));
-    assert_eq!(
-        session.handle(Key::Space).edit,
-        Edit::Commit(format!("{}\n末行", "長".repeat(20_000)))
-    );
-}
-use crate::dictionary::{decode_dictionary_text, Ranking, DICTIONARY_FILES};
-use std::collections::HashMap;
-use std::path::Path;
 
 fn dictionary() -> Arc<Dictionary> {
     let base = "---\n...\n日\ta\n曰\ta\n昌\taa\n昍\taa\n明\tab\n𠀀\tac\n";

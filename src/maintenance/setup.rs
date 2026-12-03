@@ -1,6 +1,5 @@
 //! 安裝程式在 Program Files 發布受保護的完整字庫範本。
 use std::collections::BTreeMap;
-use std::ffi::c_void;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -8,7 +7,6 @@ use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
-use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::{
     Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SE_FILE_OBJECT,
@@ -23,7 +21,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 use crate::public_data::{template_names, MAX_BYTES};
-use crate::win32::{wide, wide_os};
+use crate::win32::{wide, wide_os, LocalMemory};
 use crate::{project_files, update};
 
 const ACL_TEXT: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;AU)";
@@ -31,14 +29,6 @@ const MANIFEST: &str = ".oxide-package.json";
 const STAGE: &str = "bin/.oxide-templates-stage";
 const BACKUP: &str = "bin/.oxide-templates-backup";
 const ASSETS: &str = ".setup-assets";
-
-struct LocalMemory(*mut c_void);
-
-impl Drop for LocalMemory {
-    fn drop(&mut self) {
-        unsafe { LocalFree(self.0) };
-    }
-}
 
 fn io_error(path: &Path, error: io::Error) -> String {
     format!("{}：{error}", path.display())

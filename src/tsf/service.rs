@@ -36,12 +36,14 @@ use crate::dictionary::{Dictionaries, DictionaryStore, InputMode};
 use crate::engine::Session;
 use crate::project_files;
 use focus::FocusState;
-use input::{
-    cancel_pending, deliver_key_down, edits_host_text, host_edit_waits, initialize_modes,
-    observe_key_down, observe_shift_up, reset_shift, resolve_shift_before, synchronize_modes,
-    window_event, DeferredInput, DeferredShiftTap, KeyDecision,
+use input::{cancel_pending, initialize_modes, synchronize_modes, window_event, DeferredInput};
+use keys::{
+    dispatch::{
+        on_key_down, on_key_up, on_preserved_key, on_test_key_down, on_test_key_up, reset_shift,
+        DeferredShiftTap,
+    },
+    ShiftTap,
 };
-use keys::{shift_key, KeyMessage, ShiftTap};
 use mouse::remove_mouse_hook;
 use presentation::{
     candidate_clicked, mode_icon_clicked, toast_expired, toast_show, ui_abort, ui_finalize,
@@ -462,133 +464,6 @@ unsafe fn lose_focus(service: *mut TextService) {
     (*service).mode_toast.reset();
     reset_shift(service);
     (*service).eaten_keys.fill(false);
-}
-
-unsafe extern "system" fn on_test_key_down(
-    this: Raw,
-    context: Raw,
-    key: usize,
-    flags: isize,
-    eaten: *mut i32,
-) -> HResult {
-    if eaten.is_null() {
-        return ffi::E_POINTER;
-    }
-    *eaten = 0;
-    let service = key_owner(this);
-    let message = KeyMessage::capture(key, flags);
-    if scope::bypass(service, context) {
-        return ffi::S_OK;
-    }
-    let probe = npp_trace::Probe::begin(service, message);
-    let (handled, decision) = match observe_key_down(service, context, message) {
-        Ok(_) => (true, KeyDecision::EngineAction),
-        Err(_) if host_edit_waits(service, context, key) => (true, KeyDecision::FinishHostEdit),
-        Err(reason) => (false, reason),
-    };
-    if !handled && edits_host_text(key) {
-        // 失鎖期間可能只截住長按的第一個 keydown，解鎖後交還原生 keyup。
-        (*service).eaten_keys[key] = false;
-    }
-    *eaten = i32::from(handled);
-    if let Some(probe) = probe {
-        probe.finish(service, "npp_test_key_down", handled, decision);
-    }
-    ffi::S_OK
-}
-
-unsafe extern "system" fn on_test_key_up(
-    this: Raw,
-    context: Raw,
-    key: usize,
-    flags: isize,
-    eaten: *mut i32,
-) -> HResult {
-    if eaten.is_null() {
-        return ffi::E_POINTER;
-    }
-    let service = key_owner(this);
-    let message = KeyMessage::capture(key, flags);
-    *eaten = 0;
-    if scope::bypass(service, context) {
-        return ffi::S_OK;
-    }
-    resolve_shift_before(service, context, message, false);
-    *eaten = if shift_key(key) {
-        i32::from(observe_shift_up(service, context, message, true))
-    } else {
-        (key < 256 && (*service).eaten_keys[key]) as i32
-    };
-    ffi::S_OK
-}
-
-unsafe extern "system" fn on_key_down(
-    this: Raw,
-    context: Raw,
-    key: usize,
-    flags: isize,
-    eaten: *mut i32,
-) -> HResult {
-    if eaten.is_null() {
-        return ffi::E_POINTER;
-    }
-    *eaten = 0;
-    let service = key_owner(this);
-    let message = KeyMessage::capture(key, flags);
-    if scope::bypass(service, context) {
-        return ffi::S_OK;
-    }
-    // 有些 TSF 宿主直接呼叫 OnKeyDown／OnKeyUp，不會先試探按鍵。
-    let probe = npp_trace::Probe::begin(service, message);
-    let (handled, decision) = deliver_key_down(service, context, message);
-    if key < 256 {
-        (*service).eaten_keys[key] = handled;
-    }
-    *eaten = i32::from(handled);
-    if let Some(probe) = probe {
-        probe.finish(service, "npp_key_down", handled, decision);
-    }
-    ffi::S_OK
-}
-
-unsafe extern "system" fn on_key_up(
-    this: Raw,
-    context: Raw,
-    key: usize,
-    flags: isize,
-    eaten: *mut i32,
-) -> HResult {
-    if eaten.is_null() {
-        return ffi::E_POINTER;
-    }
-    let service = key_owner(this);
-    let message = KeyMessage::capture(key, flags);
-    *eaten = 0;
-    if scope::bypass(service, context) {
-        return ffi::S_OK;
-    }
-    resolve_shift_before(service, context, message, false);
-    if shift_key(key) {
-        observe_shift_up(service, context, message, false);
-        // Shift down 已交給應用程式，release 也必須交還，避免黏鍵。
-    } else if key < 256 && (*service).eaten_keys[key] {
-        (*service).eaten_keys[key] = false;
-        *eaten = 1;
-    }
-    ffi::S_OK
-}
-
-unsafe extern "system" fn on_preserved_key(
-    _this: Raw,
-    _context: Raw,
-    _guid: *const Guid,
-    eaten: *mut i32,
-) -> HResult {
-    if eaten.is_null() {
-        return ffi::E_POINTER;
-    }
-    *eaten = 0;
-    ffi::S_OK
 }
 
 unsafe extern "system" fn on_composition_terminated(

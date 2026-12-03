@@ -5,6 +5,7 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
+use windows_sys::Win32::Foundation::{LocalFree, HLOCAL};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
@@ -12,6 +13,15 @@ pub(crate) use windows_sys::Win32::Foundation::GetLastError;
 pub(crate) use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 pub(crate) use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 pub(crate) use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, GetForegroundWindow};
+
+/// Windows API 傳回、須以 LocalFree 釋放的記憶體。
+pub(crate) struct LocalMemory(pub(crate) HLOCAL);
+
+impl Drop for LocalMemory {
+    fn drop(&mut self) {
+        unsafe { LocalFree(self.0) };
+    }
+}
 
 #[repr(C)]
 #[derive(Default)]

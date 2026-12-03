@@ -24,10 +24,10 @@ use windows_sys::Win32::System::Threading::{
 
 use super::pipe::{
     last_error, own_handle, server_process, sid_string, token_information, verify_server_session,
-    LocalMemory, Raw,
+    Raw,
 };
 use crate::project_files::{self, Binary};
-use crate::win32::wide;
+use crate::win32::{wide, LocalMemory};
 
 const QUERY_ACCESS: u32 = PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE;
 

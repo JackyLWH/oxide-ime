@@ -1,4 +1,5 @@
 //! 透過公開的 GitHub 發佈資料比較版本，由使用者在瀏覽器選擇下載。
+use super::download::{https_get, system_curl};
 use serde::Deserialize;
 
 const API: &str = "https://api.github.com/repos/JackyLWH/oxide-ime/releases/latest";
@@ -58,18 +59,8 @@ fn interpret(current: &str, response: Result<(u32, &str), String>) -> Result<Rel
 }
 
 pub(crate) fn check(current: &str) -> Result<ReleaseCheck, String> {
-    let output = crate::win32::hidden_command(super::system_curl()?)
+    let output = https_get(&system_curl()?)
         .args([
-            "--disable",
-            "--silent",
-            "--show-error",
-            "--location",
-            "--max-redirs",
-            "3",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
             "--connect-timeout",
             "8",
             "--max-time",

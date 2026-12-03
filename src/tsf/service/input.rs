@@ -12,8 +12,8 @@ use super::super::{
 use super::{
     dictionaries,
     edit::{self, request_edit, CommitContinuation, EditResult},
-    focus::{is_current_context, same_object, FocusStamp},
-    keys::{modifiers, shift_key, translate_key, KeyMessage, ShiftTap},
+    focus::{same_object, FocusStamp},
+    keys::{dispatch, modifiers},
     mouse::{install_mouse_hook, remove_mouse_hook},
     presentation::{show_mode_toast, update_window},
     TextService, DICTIONARY,
@@ -27,8 +27,6 @@ pub(super) const DISMISS_MENU: usize = 1;
 pub(super) const CANDIDATES_REFRESHED: &str = "候選已更新，請再選一次";
 const REPLAY_KEYS: usize = 2;
 const PREEDIT_CANCELLED: usize = 3;
-const FINISH_SHIFT_TAP: usize = 7;
-const SHIFT_TAP_WAIT_MS: u32 = 25;
 const MAX_DEFERRED_KEYS: usize = 64;
 const MODE_REFRESH: Duration = Duration::from_millis(25);
 const MODE_RETRY: Duration = Duration::from_millis(150);
@@ -39,12 +37,6 @@ pub(super) struct DeferredInput {
     focus: FocusStamp,
     waiting: Option<WaitingTransition>,
     ready: VecDeque<Transition>,
-}
-
-pub(super) struct DeferredShiftTap {
-    context: ComPtr,
-    focus: FocusStamp,
-    ready_at: Instant,
 }
 
 struct WaitingTransition {
@@ -595,7 +587,7 @@ pub(super) unsafe fn window_event(owner: Raw, kind: usize, token: isize) {
         super::layout::REFRESH_LAYOUT => super::layout::refresh(service, token as u32),
         super::focus::RECONCILE_DOCUMENT => super::focus::reconcile_document(service, token as u32),
         super::layout::INITIAL_LAYOUT_TIMEOUT => super::layout::worksheet_timeout(service),
-        FINISH_SHIFT_TAP => shift_timer(service),
+        dispatch::FINISH_SHIFT_TAP => dispatch::shift_timer(service),
         _ => {}
     }
 }
@@ -696,7 +688,7 @@ pub(super) unsafe fn host_edit_waits(
         })
 }
 
-unsafe fn before_host_edit(service: *mut TextService, context: Raw) -> bool {
+pub(super) unsafe fn before_host_edit(service: *mut TextService, context: Raw) -> bool {
     let _dispatch = DispatchGuard::enter(service);
     let focus = FocusStamp::capture(service);
     loop {
@@ -772,76 +764,10 @@ unsafe fn read_modes(service: *mut TextService, starting: bool) -> bool {
     ascii
 }
 
-#[derive(Clone, Copy)]
-#[repr(i64)]
-pub(super) enum KeyDecision {
-    EngineAction = 0,
-    Dispatching = 1,
-    NoContext = 2,
-    UnfocusedContext = 3,
-    Shift = 4,
-    NoSession = 5,
-    Unmapped = 6,
-    EngineDeclined = 7,
-    FinishHostEdit = 8,
-}
-
-pub(super) unsafe fn observe_key_down(
-    service: *mut TextService,
+pub(super) unsafe fn effective_session<'a>(
+    service: *const TextService,
     context: Raw,
-    message: KeyMessage,
-) -> Result<Key, KeyDecision> {
-    if (*service).dispatching {
-        return Err(KeyDecision::Dispatching);
-    }
-    if context.is_null() {
-        return Err(KeyDecision::NoContext);
-    }
-    let mods = modifiers();
-    resolve_shift_before(service, context, message, true);
-    if !is_current_context(service, context) {
-        return Err(KeyDecision::UnfocusedContext);
-    }
-    let key = message.key;
-    if shift_key(key) {
-        (*service).shift_tap.press(message, mods);
-        return Err(KeyDecision::Shift);
-    }
-    (*service).shift_tap.cancel_tap();
-    // 多數宿主先試探再執行同一按鍵，兩個回呼共用剛取得的模式。
-    if (*service)
-        .next_mode_check
-        .is_none_or(|next| Instant::now() >= next)
-    {
-        synchronize_modes(service);
-    }
-    let session = effective_session(service, context).ok_or(KeyDecision::NoSession)?;
-    let action = translate_key(
-        key,
-        mods,
-        session.is_composing(),
-        session.menu_open,
-        session.stroke_input(),
-    )
-    .ok_or(KeyDecision::Unmapped)?;
-    if let Key::Select(row) = action {
-        if let Some(choice) =
-            CandidateUi::index_for_host_row(ptr::addr_of!((*service).candidate_ui), session, row)
-        {
-            let action = choice.map_or(Key::Block, Key::SelectCandidate);
-            return session
-                .accepts(action)
-                .then_some(action)
-                .ok_or(KeyDecision::EngineDeclined);
-        }
-    }
-    session
-        .accepts(action)
-        .then_some(action)
-        .ok_or(KeyDecision::EngineDeclined)
-}
-
-unsafe fn effective_session<'a>(service: *const TextService, context: Raw) -> Option<&'a Session> {
+) -> Option<&'a Session> {
     (*service)
         .deferred
         .as_ref()
@@ -850,99 +776,6 @@ unsafe fn effective_session<'a>(service: *const TextService, context: Raw) -> Op
         })
         .and_then(projected_session)
         .or((*service).session.as_ref())
-}
-
-pub(super) unsafe fn deliver_key_down(
-    service: *mut TextService,
-    context: Raw,
-    message: KeyMessage,
-) -> (bool, KeyDecision) {
-    match observe_key_down(service, context, message) {
-        Ok(action) => (
-            perform_key(service, context, action).eaten(),
-            KeyDecision::EngineAction,
-        ),
-        Err(_) if host_edit_waits(service, context, message.key) => (
-            before_host_edit(service, context),
-            KeyDecision::FinishHostEdit,
-        ),
-        Err(reason) => (false, reason),
-    }
-}
-
-pub(super) unsafe fn observe_shift_up(
-    service: *mut TextService,
-    context: Raw,
-    message: KeyMessage,
-    test: bool,
-) -> bool {
-    let mods = modifiers();
-    if !context.is_null() {
-        if let Some(toggle) = (*service).shift_tap.defer_release(message, mods) {
-            if toggle && (*service).deferred_shift.is_none() {
-                (*service).deferred_shift = Some(DeferredShiftTap {
-                    focus: FocusStamp::capture(service),
-                    context: ComPtr::retain(context),
-                    ready_at: Instant::now() + Duration::from_millis(u64::from(SHIFT_TAP_WAIT_MS)),
-                });
-                // 先讓佇列中的鍵盤訊息到達。無法建立計時器時由下一鍵判斷。
-                (*service)
-                    .window
-                    .start_event_timer(FINISH_SHIFT_TAP, SHIFT_TAP_WAIT_MS);
-            }
-            return false;
-        }
-    }
-    if test {
-        return (*service).shift_tap.test_release(message, mods);
-    }
-    if (*service).shift_tap.release(message, mods) {
-        let _ = perform_key(service, context, Key::ToggleMode);
-    }
-    false
-}
-
-pub(super) unsafe fn resolve_shift_before(
-    service: *mut TextService,
-    context: Raw,
-    message: KeyMessage,
-    down: bool,
-) {
-    if let Some(toggle) = (*service).shift_tap.before_message(message, down) {
-        finish_shift_tap(service, toggle, Some(context));
-    }
-}
-
-unsafe fn shift_timer(service: *mut TextService) {
-    let Some(tap) = (*service).deferred_shift.as_ref() else {
-        (*service).window.cancel_event_timer(FINISH_SHIFT_TAP);
-        return;
-    };
-    if (*service).dispatching || Instant::now() < tap.ready_at {
-        return;
-    }
-    let toggle = (*service).shift_tap.finish_release(false).unwrap_or(false);
-    finish_shift_tap(service, toggle, None);
-}
-
-unsafe fn finish_shift_tap(service: *mut TextService, toggle: bool, next: Option<Raw>) {
-    let Some(tap) = (*service).deferred_shift.take() else {
-        return;
-    };
-    (*service).window.cancel_event_timer(FINISH_SHIFT_TAP);
-    let context = tap.context.as_raw();
-    if toggle
-        && next.is_none_or(|next| same_object(next, context))
-        && tap.focus.is_current(service, context)
-        && (next.is_some() || !super::scope::bypass(service, context))
-    {
-        let _ = perform_key(service, context, Key::ToggleMode);
-    }
-}
-
-pub(super) unsafe fn reset_shift(service: *mut TextService) {
-    (*service).shift_tap = ShiftTap::default();
-    finish_shift_tap(service, false, None);
 }
 
 fn projected_session(pending: &DeferredInput) -> Option<&Session> {

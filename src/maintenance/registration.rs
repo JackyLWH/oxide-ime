@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{
-    LocalFree, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::{
     Authorization::{
@@ -40,7 +40,7 @@ use crate::tsf::registration::{InputLanguage, CLASS_KEY, SERVER_KEY, TIP_KEY};
 use crate::win32::{
     hidden_command,
     registry::{Key, HKLM},
-    wide,
+    wide, LocalMemory,
 };
 
 const RUN_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
@@ -135,14 +135,6 @@ fn unregister_server(view: u32) -> Result<(), String> {
         let architecture = if x86 { "x86" } else { "x64" };
         format!("無法移除 {architecture} TSF 登錄（0x{:08X}）", hr as u32)
     })
-}
-
-struct LocalMemory(*mut std::ffi::c_void);
-
-impl Drop for LocalMemory {
-    fn drop(&mut self) {
-        unsafe { LocalFree(self.0) };
-    }
 }
 
 fn grant_read(path: &Path, directory: bool, event_service: bool) -> Result<(), String> {

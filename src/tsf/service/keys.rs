@@ -1,4 +1,6 @@
 //! 將 Windows 按鍵轉成輸入引擎辨識的操作。
+pub(super) mod dispatch;
+
 use super::ffi;
 use crate::engine::Key;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetMessageTime;

@@ -1,7 +1,6 @@
 //! Notepad++ 採證只記錄兩種約定操作的 TSF 處理狀態。
 use super::ffi::{self, Raw};
-use super::input::KeyDecision;
-use super::keys::KeyMessage;
+use super::keys::{dispatch::KeyDecision, KeyMessage};
 use super::{scintilla, TextService};
 use crate::diagnostics::{self, Level};
 use crate::win32::{wide, GetAncestor, GetFocus, GetForegroundWindow};

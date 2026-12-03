@@ -1,0 +1,313 @@
+//! TSF 按鍵回呼、宿主編輯判斷及 Shift 放開時序。
+use std::ptr;
+use std::time::{Duration, Instant};
+
+use super::{modifiers, shift_key, translate_key, KeyMessage, ShiftTap};
+use crate::engine::Key;
+use crate::tsf::ffi::{self, ComPtr, Guid, HResult, Raw};
+use crate::tsf::ui_element::CandidateUi;
+
+use super::super::{
+    focus::{is_current_context, same_object, FocusStamp},
+    input::{
+        before_host_edit, edits_host_text, effective_session, host_edit_waits, perform_key,
+        synchronize_modes,
+    },
+    key_owner, npp_trace, scope, TextService,
+};
+
+pub(in crate::tsf::service) const FINISH_SHIFT_TAP: usize = 7;
+const SHIFT_TAP_WAIT_MS: u32 = 25;
+
+pub(in crate::tsf::service) struct DeferredShiftTap {
+    context: ComPtr,
+    focus: FocusStamp,
+    ready_at: Instant,
+}
+
+pub(in crate::tsf::service) unsafe extern "system" fn on_test_key_down(
+    this: Raw,
+    context: Raw,
+    key: usize,
+    flags: isize,
+    eaten: *mut i32,
+) -> HResult {
+    if eaten.is_null() {
+        return ffi::E_POINTER;
+    }
+    *eaten = 0;
+    let service = key_owner(this);
+    let message = KeyMessage::capture(key, flags);
+    if scope::bypass(service, context) {
+        return ffi::S_OK;
+    }
+    let probe = npp_trace::Probe::begin(service, message);
+    let (handled, decision) = match observe_key_down(service, context, message) {
+        Ok(_) => (true, KeyDecision::EngineAction),
+        Err(_) if host_edit_waits(service, context, key) => (true, KeyDecision::FinishHostEdit),
+        Err(reason) => (false, reason),
+    };
+    if !handled && edits_host_text(key) {
+        // 失鎖期間可能只截住長按的第一個 keydown，解鎖後交還原生 keyup。
+        (*service).eaten_keys[key] = false;
+    }
+    *eaten = i32::from(handled);
+    if let Some(probe) = probe {
+        probe.finish(service, "npp_test_key_down", handled, decision);
+    }
+    ffi::S_OK
+}
+
+pub(in crate::tsf::service) unsafe extern "system" fn on_test_key_up(
+    this: Raw,
+    context: Raw,
+    key: usize,
+    flags: isize,
+    eaten: *mut i32,
+) -> HResult {
+    if eaten.is_null() {
+        return ffi::E_POINTER;
+    }
+    let service = key_owner(this);
+    let message = KeyMessage::capture(key, flags);
+    *eaten = 0;
+    if scope::bypass(service, context) {
+        return ffi::S_OK;
+    }
+    resolve_shift_before(service, context, message, false);
+    *eaten = if shift_key(key) {
+        i32::from(observe_shift_up(service, context, message, true))
+    } else {
+        (key < 256 && (*service).eaten_keys[key]) as i32
+    };
+    ffi::S_OK
+}
+
+pub(in crate::tsf::service) unsafe extern "system" fn on_key_down(
+    this: Raw,
+    context: Raw,
+    key: usize,
+    flags: isize,
+    eaten: *mut i32,
+) -> HResult {
+    if eaten.is_null() {
+        return ffi::E_POINTER;
+    }
+    *eaten = 0;
+    let service = key_owner(this);
+    let message = KeyMessage::capture(key, flags);
+    if scope::bypass(service, context) {
+        return ffi::S_OK;
+    }
+    // 有些 TSF 宿主直接呼叫 OnKeyDown／OnKeyUp，不會先試探按鍵。
+    let probe = npp_trace::Probe::begin(service, message);
+    let (handled, decision) = deliver_key_down(service, context, message);
+    if key < 256 {
+        (*service).eaten_keys[key] = handled;
+    }
+    *eaten = i32::from(handled);
+    if let Some(probe) = probe {
+        probe.finish(service, "npp_key_down", handled, decision);
+    }
+    ffi::S_OK
+}
+
+pub(in crate::tsf::service) unsafe extern "system" fn on_key_up(
+    this: Raw,
+    context: Raw,
+    key: usize,
+    flags: isize,
+    eaten: *mut i32,
+) -> HResult {
+    if eaten.is_null() {
+        return ffi::E_POINTER;
+    }
+    let service = key_owner(this);
+    let message = KeyMessage::capture(key, flags);
+    *eaten = 0;
+    if scope::bypass(service, context) {
+        return ffi::S_OK;
+    }
+    resolve_shift_before(service, context, message, false);
+    if shift_key(key) {
+        observe_shift_up(service, context, message, false);
+        // Shift down 已交給應用程式，release 也必須交還，避免黏鍵。
+    } else if key < 256 && (*service).eaten_keys[key] {
+        (*service).eaten_keys[key] = false;
+        *eaten = 1;
+    }
+    ffi::S_OK
+}
+
+pub(in crate::tsf::service) unsafe extern "system" fn on_preserved_key(
+    _this: Raw,
+    _context: Raw,
+    _guid: *const Guid,
+    eaten: *mut i32,
+) -> HResult {
+    if eaten.is_null() {
+        return ffi::E_POINTER;
+    }
+    *eaten = 0;
+    ffi::S_OK
+}
+
+#[derive(Clone, Copy)]
+#[repr(i64)]
+pub(in crate::tsf::service) enum KeyDecision {
+    EngineAction = 0,
+    Dispatching = 1,
+    NoContext = 2,
+    UnfocusedContext = 3,
+    Shift = 4,
+    NoSession = 5,
+    Unmapped = 6,
+    EngineDeclined = 7,
+    FinishHostEdit = 8,
+}
+
+unsafe fn observe_key_down(
+    service: *mut TextService,
+    context: Raw,
+    message: KeyMessage,
+) -> Result<Key, KeyDecision> {
+    if (*service).dispatching {
+        return Err(KeyDecision::Dispatching);
+    }
+    if context.is_null() {
+        return Err(KeyDecision::NoContext);
+    }
+    let mods = modifiers();
+    resolve_shift_before(service, context, message, true);
+    if !is_current_context(service, context) {
+        return Err(KeyDecision::UnfocusedContext);
+    }
+    let key = message.key;
+    if shift_key(key) {
+        (*service).shift_tap.press(message, mods);
+        return Err(KeyDecision::Shift);
+    }
+    (*service).shift_tap.cancel_tap();
+    // 多數宿主先試探再執行同一按鍵，兩個回呼共用剛取得的模式。
+    if (*service)
+        .next_mode_check
+        .is_none_or(|next| Instant::now() >= next)
+    {
+        synchronize_modes(service);
+    }
+    let session = effective_session(service, context).ok_or(KeyDecision::NoSession)?;
+    let action = translate_key(
+        key,
+        mods,
+        session.is_composing(),
+        session.menu_open,
+        session.stroke_input(),
+    )
+    .ok_or(KeyDecision::Unmapped)?;
+    let action = match action {
+        Key::Select(row) => {
+            CandidateUi::index_for_host_row(ptr::addr_of!((*service).candidate_ui), session, row)
+                .map_or(action, |choice| {
+                    choice.map_or(Key::Block, Key::SelectCandidate)
+                })
+        }
+        _ => action,
+    };
+    session
+        .accepts(action)
+        .then_some(action)
+        .ok_or(KeyDecision::EngineDeclined)
+}
+
+unsafe fn deliver_key_down(
+    service: *mut TextService,
+    context: Raw,
+    message: KeyMessage,
+) -> (bool, KeyDecision) {
+    match observe_key_down(service, context, message) {
+        Ok(action) => (
+            perform_key(service, context, action).eaten(),
+            KeyDecision::EngineAction,
+        ),
+        Err(_) if host_edit_waits(service, context, message.key) => (
+            before_host_edit(service, context),
+            KeyDecision::FinishHostEdit,
+        ),
+        Err(reason) => (false, reason),
+    }
+}
+
+unsafe fn observe_shift_up(
+    service: *mut TextService,
+    context: Raw,
+    message: KeyMessage,
+    test: bool,
+) -> bool {
+    let mods = modifiers();
+    if !context.is_null() {
+        if let Some(toggle) = (*service).shift_tap.defer_release(message, mods) {
+            if toggle && (*service).deferred_shift.is_none() {
+                (*service).deferred_shift = Some(DeferredShiftTap {
+                    focus: FocusStamp::capture(service),
+                    context: ComPtr::retain(context),
+                    ready_at: Instant::now() + Duration::from_millis(u64::from(SHIFT_TAP_WAIT_MS)),
+                });
+                // 先讓佇列中的鍵盤訊息到達。無法建立計時器時由下一鍵判斷。
+                (*service)
+                    .window
+                    .start_event_timer(FINISH_SHIFT_TAP, SHIFT_TAP_WAIT_MS);
+            }
+            return false;
+        }
+    }
+    if test {
+        return (*service).shift_tap.test_release(message, mods);
+    }
+    if (*service).shift_tap.release(message, mods) {
+        let _ = perform_key(service, context, Key::ToggleMode);
+    }
+    false
+}
+
+unsafe fn resolve_shift_before(
+    service: *mut TextService,
+    context: Raw,
+    message: KeyMessage,
+    down: bool,
+) {
+    if let Some(toggle) = (*service).shift_tap.before_message(message, down) {
+        finish_shift_tap(service, toggle, Some(context));
+    }
+}
+
+pub(in crate::tsf::service) unsafe fn shift_timer(service: *mut TextService) {
+    let Some(tap) = (*service).deferred_shift.as_ref() else {
+        (*service).window.cancel_event_timer(FINISH_SHIFT_TAP);
+        return;
+    };
+    if (*service).dispatching || Instant::now() < tap.ready_at {
+        return;
+    }
+    let toggle = (*service).shift_tap.finish_release(false).unwrap_or(false);
+    finish_shift_tap(service, toggle, None);
+}
+
+unsafe fn finish_shift_tap(service: *mut TextService, toggle: bool, next: Option<Raw>) {
+    let Some(tap) = (*service).deferred_shift.take() else {
+        return;
+    };
+    (*service).window.cancel_event_timer(FINISH_SHIFT_TAP);
+    let context = tap.context.as_raw();
+    if toggle
+        && next.is_none_or(|next| same_object(next, context))
+        && tap.focus.is_current(service, context)
+        && (next.is_some() || !scope::bypass(service, context))
+    {
+        let _ = perform_key(service, context, Key::ToggleMode);
+    }
+}
+
+pub(in crate::tsf::service) unsafe fn reset_shift(service: *mut TextService) {
+    (*service).shift_tap = ShiftTap::default();
+    finish_shift_tap(service, false, None);
+}

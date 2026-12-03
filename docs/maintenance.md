@@ -2,11 +2,15 @@
 
 | 位置 | 內容 |
 | --- | --- |
-| `src/` | 倉頡字庫、轉換和粵拼引擎，Windows TSF、候選窗、字庫服務及維護程式。 |
-| `src/engine/` | 候選查詢、F4 選項與輸入引擎測試。 |
+| `src/engine.rs`、`src/engine/` | 組字狀態、候選查詢及 F4 選項。Z／X 回查及選取歷史在 `homophones.rs`，讀音索引在 `src/homophone.rs`。 |
+| `src/dictionary.rs`、`src/dictionary/` | 碼表載入、索引、候選排序及字庫快取。 |
 | `src/tsf/` | DLL 的 COM 匯出、Windows 輸入服務及原生介面。 |
+| `src/tsf/service/` | 輸入服務的焦點、按鍵、組字和候選呈現。`keys/dispatch.rs` 接收按鍵回呼，`input.rs` 處理組字編輯及重試。 |
+| `src/broker/` | 字庫服務的命名管道、通訊協議、客戶端及工作階段狀態。 |
 | `src/maintenance/` | 登入及重啟協調、使用者資料初始化、原生維護視窗、事件日誌及 TSF 安裝管理。 |
+| `src/update/` | 公開資料下載、詞庫重建及驗證、檔案發佈與中斷復原、程式版本查詢。共用 HTTPS 選項在 `download.rs`。 |
 | `src/project_files.rs`、`src/project_files/` | 共用路徑、發行元件檔名及檔案讀寫。 |
+| `src/win32.rs`、`src/win32/` | 共用 Windows API、原生資源管理及登錄檔操作。 |
 | `scripts/` | 開發建置、註冊及診斷腳本。`setup.iss` 管理安裝、升級及解除安裝。 |
 | `assets/` | 編譯用圖示、COM 匯出定義、維護視窗資源、事件資訊清單和初始字庫範本。四張說明原圖存於 `assets/help/`。重建來源位於 `assets/templates/build/`。 |
 | `data/` | 開發用資料，初始結構等同 `%LOCALAPPDATA%\OxideIME\`。 |

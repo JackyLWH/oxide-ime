@@ -1,6 +1,7 @@
 //! 由維護程序以登入者權限同步已選擇的公開來源。
 #[cfg(feature = "private-discord")]
 pub(crate) mod discord;
+mod download;
 mod files;
 mod jyutping;
 mod ranking;
@@ -10,8 +11,7 @@ pub(crate) mod settings;
 
 use std::fs::{self, File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::path::Path;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::diagnostics::{self, Level};
@@ -19,7 +19,7 @@ use crate::dictionary::Dictionary;
 use crate::public_data;
 
 use crate::simplify::Converter;
-use crate::win32::hidden_command;
+use download::Download;
 pub(crate) use files::{digest, initial_baseline_bytes, publication_reader, write_atomic};
 
 const OPENCC: &str = "BYVoid/OpenCC";
@@ -78,117 +78,6 @@ impl From<&'static str> for UpdateError {
 impl From<UpdateError> for String {
     fn from(error: UpdateError) -> Self {
         error.detail
-    }
-}
-
-struct Download {
-    folder: PathBuf,
-    curl: PathBuf,
-}
-
-fn system_curl() -> Result<PathBuf, String> {
-    std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .map(|windows| windows.join("System32/curl.exe"))
-        .ok_or("找不到 Windows 目錄".into())
-}
-
-impl Download {
-    fn new(folder: &Path) -> Result<Self, String> {
-        Ok(Self {
-            folder: folder.to_owned(),
-            curl: system_curl()?,
-        })
-    }
-
-    fn get(&self, url: &str) -> Result<String, Failure> {
-        let path = self.folder.join(".download");
-        let result = (|| {
-            let output = hidden_command(&self.curl)
-                .args([
-                    "--disable",
-                    "--fail",
-                    "--silent",
-                    "--show-error",
-                    "--location",
-                    "--max-redirs",
-                    "3",
-                    "--proto",
-                    "=https",
-                    "--proto-redir",
-                    "=https",
-                    "--connect-timeout",
-                    "10",
-                    "--max-time",
-                    "45",
-                    "--retry",
-                    "2",
-                    "--retry-delay",
-                    "1",
-                    "--retry-max-time",
-                    "50",
-                    "--max-filesize",
-                ])
-                .arg(public_data::MAX_BYTES.to_string())
-                .arg("--output")
-                .arg(&path)
-                .args(["--user-agent", "OxideIme-PublicData/1", "--", url])
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .output()
-                .map_err(message)?;
-            if !output.status.success() {
-                diagnostics::event(
-                    Level::Warning,
-                    "update",
-                    "download_error",
-                    &[("curl_exit", i64::from(output.status.code().unwrap_or(-1)))],
-                );
-                return Err(format!(
-                    "{url}：{}",
-                    String::from_utf8_lossy(&output.stderr).trim()
-                ));
-            }
-            if fs::metadata(&path).map_err(message)?.len() > public_data::MAX_BYTES {
-                return Err(format!("{url} 超過公用資料大小上限"));
-            }
-            fs::read_to_string(&path)
-                .map(|text| text.replace("\r\n", "\n"))
-                .map_err(message)
-        })();
-        let _ = fs::remove_file(path);
-        result.map_err(Failure::Download)
-    }
-
-    fn latest(&self, repo: &'static str, branch: &str) -> Result<Revision<'_>, Failure> {
-        let url = format!("https://api.github.com/repos/{repo}/commits/{branch}");
-        let source = self.get(&url)?;
-        let json: serde_json::Value = serde_json::from_str(&source).map_err(message)?;
-        let sha = json["sha"]
-            .as_str()
-            .filter(|value| value.len() == 40 && value.bytes().all(|ch| ch.is_ascii_hexdigit()))
-            .ok_or_else(|| "GitHub 修訂編號無效".to_owned())?;
-        Ok(Revision {
-            download: self,
-            repo,
-            sha: sha.to_owned(),
-        })
-    }
-}
-
-struct Revision<'a> {
-    download: &'a Download,
-    repo: &'static str,
-    sha: String,
-}
-
-impl Revision<'_> {
-    fn file(&self, path: &str) -> Result<String, Failure> {
-        self.download.get(&format!(
-            "https://raw.githubusercontent.com/{}/{}/{path}",
-            self.repo, self.sha,
-        ))
     }
 }
 

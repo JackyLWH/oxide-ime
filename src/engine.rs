@@ -1,7 +1,9 @@
 //! 組字狀態、按鍵及候選，供原生 TSF 與隔離測試共用。
+mod homophones;
 mod lookup;
 mod options;
 
+use homophones::HomophoneFrame;
 pub(crate) use options::SwitchView;
 use options::{Switch, SWITCHES};
 
@@ -124,28 +126,6 @@ enum Match {
         comment: &'static str,
         command: Command,
     },
-}
-
-#[derive(Clone)]
-struct HomophoneAnchor {
-    source: Arc<str>,
-    roots: Arc<str>,
-    command_start: usize,
-}
-
-#[derive(Clone)]
-enum HomophoneSelection {
-    Dictionary(Arc<str>),
-    Original(Arc<str>),
-    RemotePreview(Arc<str>),
-}
-
-#[derive(Clone, Default)]
-struct HomophoneFrame {
-    anchor: Option<Arc<HomophoneAnchor>>,
-    tone_index: usize,
-    selected: usize,
-    selection: Option<HomophoneSelection>,
 }
 
 #[derive(Clone)]
@@ -756,11 +736,8 @@ impl Session {
         if self.raw.is_empty() {
             return prefix.to_owned();
         }
-        if let Some(anchor) = self.homophone_anchor() {
-            if !self.matches.is_empty() || self.raw.len() > 6 {
-                let suffix = self.raw[anchor.command_start..].to_ascii_lowercase();
-                return format!("{prefix}{}{suffix}", anchor.roots);
-            }
+        if let Some(preedit) = self.homophone_preedit(prefix) {
+            return preedit;
         }
         if self.input_mode == InputMode::Stroke {
             let strokes: Option<String> = self

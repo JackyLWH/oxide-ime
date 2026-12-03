@@ -1,5 +1,5 @@
 //! Windows 命名管道、工作階段與存取權杖。
-use crate::win32::{wide, GetLastError};
+use crate::win32::{wide, GetLastError, LocalMemory};
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -95,7 +95,6 @@ extern "system" {
     fn GetCurrentProcess() -> Raw;
     fn GetCurrentProcessId() -> u32;
     fn ProcessIdToSessionId(pid: u32, session: *mut u32) -> i32;
-    fn LocalFree(memory: Raw) -> Raw;
     fn SetLastError(error: u32);
     fn CreateEventW(
         attributes: *const SecurityAttributes,
@@ -175,13 +174,6 @@ pub(super) unsafe fn own_handle(raw: Raw) -> Result<OwnedHandle, String> {
         Err(last_error())
     } else {
         Ok(OwnedHandle::from_raw_handle(raw))
-    }
-}
-
-pub(super) struct LocalMemory(pub(super) Raw);
-impl Drop for LocalMemory {
-    fn drop(&mut self) {
-        unsafe { LocalFree(self.0) };
     }
 }
 
