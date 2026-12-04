@@ -1,4 +1,4 @@
-//! 速成及粵拼共用的本機組句。TSF 以原碼及候選範圍保存未上屏狀態。
+//! 倉頡、速成及粵拼共用的本機組句。TSF 以原碼及候選範圍保存未上屏狀態。
 #[cfg(test)]
 mod bench;
 mod lexicon;
@@ -18,9 +18,11 @@ use crate::{project_files, public_data};
 
 use lexicon::{Lexicon, Term};
 use model::{Bigram, LanguageModel, Mixed};
+use spelling::Spellings;
 
 pub(crate) const MAX_KEYS: usize = 72;
 pub(crate) const MAX_RESULTS: usize = 27;
+pub(crate) const CANGJIE_SINGLE_MAX: usize = 5;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Request {
@@ -48,7 +50,7 @@ pub(crate) struct Candidate {
 pub(crate) fn eligible(mode: InputMode, code: &str) -> bool {
     let minimum = match mode {
         InputMode::Quick => 3,
-        InputMode::Jyutping => 2,
+        InputMode::Cangjie | InputMode::Jyutping => 2,
         _ => return false,
     };
     (minimum..=MAX_KEYS).contains(&code.len())
@@ -116,8 +118,11 @@ impl Candidate {
 }
 
 pub(crate) struct Decoder {
-    quick: Lexicon,
+    shapes: Lexicon,
+    cangjie_codes: Spellings,
+    quick_codes: Spellings,
     jyutping: Lexicon,
+    jyutping_codes: Spellings,
     terms: Vec<Term>,
     ids: std::collections::HashMap<std::sync::Arc<str>, usize>,
     model: Option<Bigram>,
@@ -157,7 +162,11 @@ impl Decoder {
     ) -> Vec<Candidate> {
         let scoring = self.model.as_ref().map(|data| Mixed {
             data,
-            weight: if mode == InputMode::Quick { 0.25 } else { 0.5 },
+            weight: if mode == InputMode::Jyutping {
+                0.5
+            } else {
+                0.25
+            },
         });
         self.decode_with(
             mode,
@@ -216,6 +225,7 @@ pub(crate) mod tests {
             (InputMode::Jyutping, "ghfc", "恭喜發財"),
             (InputMode::Jyutping, "gungheifc", "恭喜發財"),
             (InputMode::Jyutping, "neixxhoux", "你好"),
+            (InputMode::Jyutping, "neixx'houx", "你好"),
         ] {
             let result = lookup(mode, code, false);
             let count = if code == "ofv" { MAX_RESULTS } else { 9 };

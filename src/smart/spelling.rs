@@ -1,4 +1,4 @@
-//! 速成首尾碼及粵拼音節的切分。碼段不跨越明示分隔符。
+//! 倉頡全碼、速成首尾碼及粵拼音節的切分。碼段不跨越明示分隔符。
 use std::collections::HashMap;
 
 use crate::homophone::{self, Fuzzy};
@@ -26,7 +26,7 @@ pub(super) struct Spellings {
 }
 
 impl Spellings {
-    pub(super) fn insert_quick(&mut self, code: &str, character: char) {
+    pub(super) fn insert_shape(&mut self, code: &str, character: char) {
         self.insert(code, character as u32, false, false, true);
     }
 

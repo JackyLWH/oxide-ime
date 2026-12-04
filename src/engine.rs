@@ -64,7 +64,7 @@ pub(crate) enum Key {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Edit {
     None,
-    CandidatesRefreshed,
+    CandidatesRefreshed(Option<String>),
     Inspect,
     Preedit(String),
     Commit(String),
@@ -404,8 +404,7 @@ impl Session {
         if index >= self.current_count() {
             return None;
         }
-        self.set_current_selection(index);
-        Some(self.selection_changed().edit)
+        Some(self.change_selection(index).edit)
     }
 
     pub(crate) fn candidates(&self) -> Vec<CandidateView> {
@@ -601,16 +600,10 @@ impl Session {
                 }
             }
             Key::SelectCandidate(_) | Key::FinalizeCandidate(_) => Outcome::handled(Edit::None),
-            Key::Previous => {
-                self.set_current_selection(self.current_selection().saturating_sub(1));
-                self.selection_changed()
-            }
-            Key::Next => {
-                self.set_current_selection(
-                    (self.current_selection() + 1).min(self.current_count().saturating_sub(1)),
-                );
-                self.selection_changed()
-            }
+            Key::Previous => self.change_selection(self.current_selection().saturating_sub(1)),
+            Key::Next => self.change_selection(
+                (self.current_selection() + 1).min(self.current_count().saturating_sub(1)),
+            ),
             Key::Symbol(ch) => {
                 if ch == '\'' && self.can_separate() {
                     self.append_key(ch)
@@ -633,12 +626,16 @@ impl Session {
         {
             return Outcome::handled(Edit::None);
         }
-        self.extend_smart_composition();
+        // 末尾的分隔符等候下一個字，沿用目前候選及選取位置。
+        let separator = ch == '\'';
+        self.extend_smart_composition(separator);
         if self.input_mode != InputMode::Jyutping {
             self.advance_homophone(ch);
         }
         self.raw.push(ch);
-        self.refresh();
+        if !separator {
+            self.refresh();
+        }
         Outcome::handled(Edit::Preedit(self.preedit()))
     }
 
@@ -679,8 +676,13 @@ impl Session {
         }
     }
 
-    fn selection_changed(&mut self) -> Outcome {
-        if self.picking_segment() || (self.raw.is_empty() && self.punctuation.is_some()) {
+    fn change_selection(&mut self, index: usize) -> Outcome {
+        let previous = self.smart_preedit();
+        self.set_current_selection(index);
+        if self.picking_segment()
+            || self.punctuation_candidates().is_some()
+            || previous != self.smart_preedit()
+        {
             Outcome::handled(Edit::Preedit(self.preedit()))
         } else if self
             .remote_strokes
@@ -740,8 +742,12 @@ impl Session {
 
     fn refresh_remote_selection(&mut self) -> Outcome {
         // 服務重啟或快照淘汰後重新查碼。由使用者確認新版排序再選一次。
+        let previous = self.preedit();
         self.refresh();
-        Outcome::handled(Edit::CandidatesRefreshed)
+        let preedit = self.preedit();
+        Outcome::handled(Edit::CandidatesRefreshed(
+            (previous != preedit).then_some(preedit),
+        ))
     }
 
     fn lookup_message(&self) -> &'static str {

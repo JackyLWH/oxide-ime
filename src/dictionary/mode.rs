@@ -11,6 +11,10 @@ pub(crate) enum InputMode {
 }
 
 impl InputMode {
+    pub(crate) fn supports_smart(self) -> bool {
+        matches!(self, Self::Cangjie | Self::Quick | Self::Jyutping)
+    }
+
     pub(crate) fn from_id(id: u8) -> Option<Self> {
         match id {
             0 => Some(Self::Cangjie),

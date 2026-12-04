@@ -167,14 +167,16 @@ impl Dictionary {
         Self::parse_tables(tables, InputMode::Cangjie, &[])
     }
 
-    pub(crate) fn quick_characters(&self) -> impl Iterator<Item = (char, [u8; 2])> + '_ {
+    pub(crate) fn shape_characters(&self) -> impl Iterator<Item = (char, &str, [u8; 2])> + '_ {
         self.entries.iter().filter_map(|entry| {
             if entry.custom || entry.command.is_some() {
                 return None;
             }
             let mut text = entry.text.chars();
             let character = text.next()?;
-            text.next().is_none().then(|| (character, entry.quick()))
+            text.next()
+                .is_none()
+                .then(|| (character, entry.code.as_str(), entry.quick()))
         })
     }
 

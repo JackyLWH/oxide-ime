@@ -54,7 +54,7 @@ pub(crate) struct SwitchView {
 
 impl Session {
     pub(super) fn switches(&self) -> &'static [Switch] {
-        if matches!(self.input_mode, InputMode::Quick | InputMode::Jyutping) {
+        if self.input_mode.supports_smart() {
             &SWITCHES
         } else {
             &SWITCHES[..SWITCHES.len() - 1]

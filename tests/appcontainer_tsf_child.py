@@ -435,9 +435,10 @@ def main():
         check("F4 menu list", hr)
         count = t.DWORD()
         check("F4 option count", t.call(candidates, 9, [c.POINTER(t.DWORD)], c.byref(count)))
-        if count.value != 7:
-            raise RuntimeError("沙盒 F4 應與一般宿主顯示同樣七項設定")
-        for index, expected in [(4, "模糊音　關"), (5, "預設模式　中"), (6, "輸入方案　倉頡")]:
+        if count.value != 8:
+            raise RuntimeError("沙盒 F4 應與一般宿主顯示同樣八項設定")
+        for index, expected in [(4, "模糊音　關"), (5, "預設模式　中"),
+                                (6, "輸入方案　倉頡"), (7, "智能組句　開")]:
             value = t.PTR()
             check("F4 saved state", t.call(candidates, 11, [t.DWORD, t.PPTR], index, c.byref(value)))
             actual = c.wstring_at(value, oleauto.SysStringLen(value))

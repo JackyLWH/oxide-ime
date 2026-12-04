@@ -843,7 +843,7 @@ pub(crate) unsafe fn apply(
         }
     }
     match edit {
-        Edit::None | Edit::CandidatesRefreshed => Ok(None),
+        Edit::None | Edit::CandidatesRefreshed(_) => Ok(None),
         Edit::Inspect => Ok(selection_range(context, cookie)
             .ok()
             .and_then(|range| caret_at_end(range.as_raw(), cookie))

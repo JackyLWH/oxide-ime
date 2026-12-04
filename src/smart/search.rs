@@ -106,16 +106,17 @@ impl Decoder {
             return Vec::new();
         }
         let code = &request.code;
-        let lexicon = match mode {
-            InputMode::Quick => &self.quick,
-            InputMode::Jyutping => &self.jyutping,
-            _ => return Vec::new(),
+        let (lexicon, spellings) = match mode {
+            InputMode::Cangjie => (&self.shapes, &self.cangjie_codes),
+            InputMode::Quick => (&self.shapes, &self.quick_codes),
+            InputMode::Jyutping => (&self.jyutping, &self.jyutping_codes),
+            InputMode::Stroke => return Vec::new(),
         };
         if code.ends_with('\'')
             || (mode == InputMode::Jyutping
                 && request.position.is_none()
                 && request.locked.is_empty()
-                && lexicon.spellings.is_full(code, use_fuzzy))
+                && spellings.is_full(code, use_fuzzy))
         {
             return Vec::new();
         }
@@ -126,7 +127,7 @@ impl Decoder {
                 if Instant::now() >= deadline || ch == b'\'' {
                     Vec::new()
                 } else {
-                    lexicon.spellings.hits(code, start, use_fuzzy)
+                    spellings.hits(code, start, use_fuzzy)
                 }
             })
             .collect();

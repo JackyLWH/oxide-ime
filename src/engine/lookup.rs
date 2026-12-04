@@ -25,10 +25,13 @@ impl Session {
     }
 
     pub(super) fn refresh(&mut self) {
-        let raw = self.raw.to_ascii_lowercase();
-        if !Command::ClipboardRaw
-            .code(self.input_mode)
-            .starts_with(&raw)
+        let code = self.raw.to_ascii_lowercase();
+        let raw = if self.smart_mode() {
+            code.strip_suffix('\'').unwrap_or(&code)
+        } else {
+            &code
+        };
+        if !Command::ClipboardRaw.code(self.input_mode).starts_with(raw)
             || raw.is_empty()
             || self.punctuation.is_some()
         {
@@ -38,14 +41,14 @@ impl Session {
         self.remote_strokes = None;
         self.matches = (if let Some(matches) = self.homophone_results() {
             matches
-        } else if let Some(matches) = self.lookup_smart(&raw) {
+        } else if let Some(matches) = self.lookup_smart(raw) {
             matches
         } else if raw.contains('\'') {
             Vec::new()
         } else if self.input_mode == InputMode::Jyutping {
-            self.lookup_jyutping_ordered(&raw).0
+            self.lookup_jyutping_ordered(raw).0
         } else {
-            self.lookup_dictionary(&raw)
+            self.lookup_dictionary(raw)
         })
         .into();
         self.selected = 0;
@@ -88,11 +91,11 @@ impl Session {
                 self.lookup_failed = true;
                 return (Vec::new(), 0);
             };
-            self.build_remote_phonetics(base, raw)
+            self.order_remote_matches(base, raw)
         }
     }
 
-    fn lookup_dictionary(&mut self, raw: &str) -> Vec<Match> {
+    pub(super) fn lookup_dictionary(&mut self, raw: &str) -> Vec<Match> {
         if raw.is_empty() {
             return Vec::new();
         }

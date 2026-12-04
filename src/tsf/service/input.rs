@@ -75,6 +75,17 @@ enum Work {
     Commit(CommitContinuation),
 }
 
+impl Work {
+    fn for_edit(edit: Edit) -> (Self, bool) {
+        match edit {
+            Edit::CandidatesRefreshed(preedit) => {
+                (Self::Edit(preedit.map_or(Edit::None, Edit::Preedit)), true)
+            }
+            edit => (Self::Edit(edit), false),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct KeyState {
     ascii: bool,
@@ -234,11 +245,18 @@ fn prepare_key(source: &Session, key: Key) -> Option<Transition> {
     if !next.is_composing() {
         next.refresh_converter();
     }
-    // 選字使用已顯示的快照，新組字再採用新版字庫。
+    // 選字、瀏覽及分隔沿用畫面上的候選，輸入下一個碼鍵才採用新版字庫。
     if !next.is_composing()
         || !matches!(
             key,
-            Key::Select(_) | Key::SelectCandidate(_) | Key::FinalizeCandidate(_) | Key::Space
+            Key::Select(_)
+                | Key::SelectCandidate(_)
+                | Key::FinalizeCandidate(_)
+                | Key::Space
+                | Key::Previous
+                | Key::Next
+                | Key::AdjustSegment(_)
+                | Key::Symbol('\'')
         )
     {
         if let Ok(Some(updated)) = dictionaries(next.input_mode) {
@@ -253,14 +271,18 @@ fn prepare_key(source: &Session, key: Key) -> Option<Transition> {
     }
     let previous = KeyState::of(&next);
     let outcome = next.handle(key);
-    outcome.handled.then(|| Transition {
-        key,
-        next,
-        previous,
-        refreshed: outcome.edit == Edit::CandidatesRefreshed,
-        commits_candidate: previous.composing
-            && matches!(outcome.edit, Edit::Commit(_) | Edit::CommitCandidate(_)),
-        work: Some(Work::Edit(outcome.edit)),
+    outcome.handled.then(|| {
+        let commits_candidate = previous.composing
+            && matches!(outcome.edit, Edit::Commit(_) | Edit::CommitCandidate(_));
+        let (work, refreshed) = Work::for_edit(outcome.edit);
+        Transition {
+            key,
+            next,
+            previous,
+            refreshed,
+            commits_candidate,
+            work: Some(work),
+        }
     })
 }
 
@@ -284,13 +306,14 @@ pub(super) unsafe fn perform_ui_selection(
     let Some(edit) = next.ui_set_selection(index) else {
         return false;
     };
+    let (work, refreshed) = Work::for_edit(edit);
     let transition = Transition {
         key: Key::SelectCandidate(index),
         next,
         previous,
-        refreshed: edit == Edit::CandidatesRefreshed,
+        refreshed,
         commits_candidate: false,
-        work: Some(Work::Edit(edit)),
+        work: Some(work),
     };
     // SetSelection 要同步回報結果。暫時取不到鎖時，由宿主重新選取，
     // 避免使用先前索引的 Finalize 先於這次選取。
@@ -319,7 +342,7 @@ unsafe fn run_transition_with_retry(
         Work::Edit(Edit::None) if transition.next.menu_open && !transition.previous.menu => {
             EditResult::Applied(request_edit(service, context, Edit::Inspect).flatten())
         }
-        Work::Edit(Edit::None | Edit::CandidatesRefreshed) => EditResult::Applied(None),
+        Work::Edit(Edit::None) => EditResult::Applied(None),
         Work::Edit(edit) => {
             let first_candidates = (matches!(edit, Edit::Preedit(_))
                 && CandidateUi::context(ptr::addr_of!((*service).candidate_ui)).is_null()

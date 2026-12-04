@@ -104,10 +104,10 @@ fn chinese() -> Session {
 }
 
 #[test]
-fn smart_composition_switch_is_visible_only_in_quick_and_jyutping() {
+fn smart_composition_switch_is_visible_in_three_supported_schemes() {
     let mut session = chinese();
     for (mode, expected) in [
-        (InputMode::Cangjie, None),
+        (InputMode::Cangjie, Some("開")),
         (InputMode::Quick, Some("開")),
         (InputMode::Stroke, None),
         (InputMode::Jyutping, Some("開")),
@@ -142,6 +142,174 @@ fn type_keys(session: &mut Session, keys: &str) {
             Key::Letter(ch)
         });
     }
+}
+
+#[test]
+fn smart_candidate_splits_display_without_inserting_separators_into_raw_code() {
+    smart::with_test_decoder(|| {
+        for (mode, code, target, expected) in [
+            (InputMode::Quick, "ofvd", "你好", "人火'女木"),
+            (InputMode::Jyutping, "sikfaan", "食飯", "sik'faan"),
+        ] {
+            let mut session = smart_session(mode);
+            type_keys(&mut session, code);
+            let index = (0..session.ui_count())
+                .find(|&index| session.ui_text(index).as_deref() == Some(target))
+                .expect("可按詞句選出預期切分");
+            session.ui_set_selection(index);
+            assert_eq!(session.preedit(), expected);
+            assert_eq!(session.handle(Key::Enter).edit, Edit::Commit(code.into()));
+        }
+    });
+}
+
+#[test]
+fn smart_separator_keeps_current_candidate_page_and_does_not_duplicate_quotes() {
+    smart::with_test_decoder(|| {
+        for (mode, first, second, commit, expected) in [
+            (InputMode::Quick, "of", "vd", "你好", "人火'女木"),
+            (InputMode::Jyutping, "sik", "faan", "食飯", "sik'faan"),
+        ] {
+            let mut session = smart_session(mode);
+            type_keys(&mut session, first);
+            assert!(session.current_count() > 0);
+            let selected = 1.min(session.current_count() - 1);
+            session.ui_set_selection(selected);
+            let candidates = session.candidates();
+            session.handle(Key::Symbol('\''));
+            assert_eq!(session.raw_text(), format!("{first}'"));
+            assert_eq!(session.candidates(), candidates);
+            assert_eq!(session.ui_selection(), Some(selected));
+            session.handle(Key::Backspace);
+            assert_eq!(session.raw_text(), first);
+            session.handle(Key::Symbol('\''));
+            type_keys(&mut session, second);
+            let index = (0..session.ui_count())
+                .find(|&index| session.ui_text(index).as_deref() == Some(commit))
+                .expect("指定分隔後仍能組句");
+            session.ui_set_selection(index);
+            assert_eq!(session.preedit(), expected);
+            assert_eq!(session.handle(Key::Space).edit, Edit::Commit(commit.into()));
+        }
+    });
+}
+
+#[test]
+fn smart_selection_notifies_tsf_when_the_displayed_boundaries_change() {
+    use crate::smart::{Candidate, Segment};
+    let mut session = smart_session(InputMode::Quick);
+    session.raw = "aba".into();
+    session.matches = [("明日", 2, "明", "日"), ("日月", 1, "日", "月")]
+        .map(|(text, split, left, right)| {
+            Match::Smart(Candidate {
+                text: text.into(),
+                parts: vec![
+                    Segment {
+                        start: 0,
+                        end: split,
+                        original: left.into(),
+                    },
+                    Segment {
+                        start: split,
+                        end: 3,
+                        original: right.into(),
+                    },
+                ],
+                direct: true,
+                prediction: false,
+            })
+        })
+        .into();
+    assert_eq!(session.preedit(), "日月'日");
+    assert_eq!(
+        session.handle(Key::Next).edit,
+        Edit::Preedit("日'月日".into())
+    );
+    assert_eq!(
+        session.ui_set_selection(0),
+        Some(Edit::Preedit("日月'日".into()))
+    );
+}
+
+#[test]
+fn smart_separator_preserves_the_current_local_choice() {
+    smart::with_test_decoder(|| {
+        let mut session = smart_session(InputMode::Quick);
+        type_keys(&mut session, "ofvd");
+        let sentence = (0..session.ui_count())
+            .find(|&index| session.ui_text(index).as_deref() == Some("你好"))
+            .unwrap();
+        session.ui_set_selection(sentence);
+        session.handle(Key::AdjustSegment(true));
+        assert!(session.picking_segment());
+        let index = (0..session.ui_count())
+            .find(|&index| session.ui_text(index).as_deref() == Some("她"))
+            .unwrap();
+        session.ui_set_selection(index);
+        let before = session.candidates();
+        session.handle(Key::Symbol('\''));
+        assert_eq!(session.raw_text(), "ofvd'");
+        assert!(session.picking_segment());
+        assert_eq!(session.ui_selection(), Some(index));
+        assert_eq!(session.candidates(), before);
+    });
+}
+
+#[test]
+fn smart_refresh_requests_a_preedit_update_if_the_old_candidate_had_no_boundaries() {
+    smart::with_test_decoder(|| {
+        let mut session = smart_session(InputMode::Quick);
+        type_keys(&mut session, "ofvd");
+        session.matches = vec![Match::Remote {
+            preview: Arc::from("舊候選"),
+            snapshot: 1,
+            index: 0,
+        }]
+        .into();
+        session.selected = 0;
+        assert_eq!(session.preedit(), "人火女木");
+        assert_eq!(
+            session.refresh_remote_selection().edit,
+            Edit::CandidatesRefreshed(Some("人火'女木".into()))
+        );
+    });
+}
+
+#[test]
+fn cangjie_smart_falls_back_on_short_misses_and_runs_alongside_long_predictions() {
+    smart::with_test_decoder(|| {
+        let dictionary = Dictionary::parse([(
+            "base",
+            "...\n你\tonf\n好\tvnd\n五\tonfba\n測\tonfvna\n長\tonfvnda\n",
+        )])
+        .unwrap();
+        let mut session = Session::new(Arc::new(dictionary));
+        session.ascii_mode = false;
+        for code in ["onf", "onfba", "onfvn"] {
+            session.reset_preedit();
+            type_keys(&mut session, code);
+            assert!(!session.matches.is_empty());
+            assert!(session
+                .matches
+                .iter()
+                .all(|item| matches!(item, Match::Local(_))));
+            assert!(!session.preedit().contains('\''));
+        }
+        session.reset_preedit();
+        type_keys(&mut session, "onfd");
+        assert!(session
+            .matches
+            .iter()
+            .any(|item| matches!(item, Match::Smart(_))));
+        assert!(session.preedit().contains('\''));
+        session.reset_preedit();
+        type_keys(&mut session, "onfvnd");
+        assert_eq!(session.ui_text(0).as_deref(), Some("你好"));
+        assert_eq!(session.preedit(), "人弓火'女弓木");
+        assert_eq!(session.page_size(), 2);
+        session.toggle_option(Switch::Smart);
+        assert_eq!(session.ui_text(0).as_deref(), Some("長"));
+    });
 }
 
 #[test]
@@ -738,11 +906,12 @@ fn f4_switches_filter_and_only_converts_in_simplified_mode() {
             "標點",
             "模糊音",
             "預設模式",
-            "輸入方案"
+            "輸入方案",
+            "智能組句",
         ]
     );
-    assert_eq!(session.ui_count(), 7);
-    assert!(session.ui_set_selection(7).is_none());
+    assert_eq!(session.ui_count(), 8);
+    assert!(session.ui_set_selection(8).is_none());
     assert_eq!(session.switch_items()[2].state, "半形");
     assert_eq!(session.switch_items()[3].state, ".,");
     assert_eq!(session.switch_items()[4].state, "開");

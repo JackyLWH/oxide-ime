@@ -15,7 +15,9 @@ const LIMIT: u8 = 1;
 const SIMPLIFIED: u8 = 2;
 const NO_FUZZY: u8 = 4;
 const JYUTPING: u8 = 8;
-const OPTIONS: u8 = LIMIT | SIMPLIFIED | NO_FUZZY | JYUTPING;
+const CANGJIE: u8 = 16;
+const MODE: u8 = JYUTPING | CANGJIE;
+const OPTIONS: u8 = LIMIT | SIMPLIFIED | NO_FUZZY | MODE;
 const RETRY: Duration = Duration::from_secs(30);
 
 pub(super) struct Options {
@@ -30,6 +32,7 @@ impl Options {
         let mode = match self.mode {
             InputMode::Quick => 0,
             InputMode::Jyutping => JYUTPING,
+            InputMode::Cangjie => CANGJIE,
             _ => return Err("智能組句方案無效".into()),
         };
         Ok(VERSION
@@ -44,10 +47,11 @@ impl Options {
             return Err("智能組句查詢版本無效".into());
         }
         Ok(Self {
-            mode: if flags & JYUTPING == 0 {
-                InputMode::Quick
-            } else {
-                InputMode::Jyutping
+            mode: match flags & MODE {
+                0 => InputMode::Quick,
+                JYUTPING => InputMode::Jyutping,
+                CANGJIE => InputMode::Cangjie,
+                _ => return Err("智能組句方案無效".into()),
             },
             use_fuzzy: flags & NO_FUZZY == 0,
             limit: flags & LIMIT != 0,
@@ -198,6 +202,10 @@ mod tests {
         assert_eq!(options.mode, InputMode::Jyutping);
         assert!(options.limit && options.simplified && !options.use_fuzzy);
         assert_eq!(options.flags().unwrap(), 0x8f);
+        let cangjie = Options::parse(0x90).unwrap();
+        assert_eq!(cangjie.mode, InputMode::Cangjie);
+        assert_eq!(cangjie.flags().unwrap(), 0x90);
+        assert!(Options::parse(0x98).is_err());
     }
 
     #[test]

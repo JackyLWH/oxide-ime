@@ -378,7 +378,7 @@ unsafe fn submit(
     let reading_scope = matches!(action, Action::ReadScope(..));
     let text = action.text().map(|(input, _)| &input.edit);
     let operation = match text {
-        Some(Edit::None | Edit::CandidatesRefreshed) => "none",
+        Some(Edit::None | Edit::CandidatesRefreshed(_)) => "none",
         Some(Edit::Inspect) => "inspect",
         Some(Edit::Preedit(_)) => "preedit",
         Some(Edit::Insert(_)) => "insert",

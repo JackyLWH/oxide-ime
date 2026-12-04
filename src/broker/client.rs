@@ -550,7 +550,7 @@ fn decode_smart_candidates(
         && mode.accepts_lookup(query.code.as_bytes())
     {
         Some(match mode {
-            InputMode::Quick => JyutpingMatches {
+            InputMode::Cangjie | InputMode::Quick => JyutpingMatches {
                 ordinary: Vec::new(),
                 custom: decode_candidates(base, count, 0)?,
                 ordinary_exact: 0,

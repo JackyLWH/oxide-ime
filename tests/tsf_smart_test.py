@@ -209,6 +209,11 @@ class TsfHost:
         assert text in items, f"首九項缺少 {text!r}：{items!r}"
         self.press(ord("1") + items.index(text))
 
+    def select(self, index):
+        with self.ui(CANDIDATE_BEHAVIOR) as candidates:
+            assert candidates
+            check("SetSelection", t.call(candidates, 15, [t.DWORD], index))
+
     def check_code(self, code, text):
         before = self.store.content()
         self.type_keys(code)
@@ -235,7 +240,7 @@ def exercise(dll, asset_mode, sample_count, appcontainer, peer):
             host.press(ESC)
             host.check_code("sik", "食")
         else:
-            check_inputs(host, asset_mode, sample_count)
+            check_inputs(host, asset_mode, sample_count, appcontainer)
     finally:
         host.close()
     if peer:
@@ -245,16 +250,21 @@ def exercise(dll, asset_mode, sample_count, appcontainer, peer):
               f"{'AppContainer' if appcontainer else '桌面 UIElement'}", flush=True)
 
 
-def check_inputs(host, asset_mode, sample_count):
-    host.menu("倉頡")
+def check_inputs(host, asset_mode, sample_count, appcontainer):
+    host.menu("倉頡", "開")
     host.press(ESC)
     host.check_code("onf", "你")
-    host.menu("倉頡")
+    check_pending_separator(host, "onf")
+    if asset_mode != "no-words":
+        check_displayed_split(host, "onfa", "你日", "人弓火'日")
+        check_displayed_split(host, "onfvnd", "你好", "人弓火'女弓木")
+    host.menu("倉頡", "開")
     host.press(ord("7"))  # 倉頡 → 速成
     host.press(F4)
     host.menu("速成", "開")
     host.press(ESC)
     host.check_code("of", "你")
+    check_pending_separator(host, "of")
     before = host.store.content()
     host.type_keys("ab")
     short_quick = host.previews()
@@ -267,6 +277,8 @@ def check_inputs(host, asset_mode, sample_count):
         assert "你好" not in host.previews(), "詞表移除後仍顯示智能組句"
         host.commit(before, "ofvd", ENTER)
     else:
+        check_displayed_split(host, "ofvd", "你好", "人火'女木")
+        check_displayed_split(host, "of'vd", "你好", "人火'女木")
         for code, text in SMART_CASES[:2]:
             host.check_code(code, text)
         host.type_keys("ofv")
@@ -324,7 +336,10 @@ def check_inputs(host, asset_mode, sample_count):
     host.menu("粵拼", "開")
     host.press(ESC)
     host.check_code("sik", "食")
+    check_pending_separator(host, "sik")
     if asset_mode != "no-words":
+        check_displayed_split(host, "sikfaan", "食飯", "sik'faan")
+        check_displayed_split(host, "neixx'houx", "你好", "neixx'houx")
         for code, text in SMART_CASES[2:]:
             host.check_code(code, text)
         before = host.store.content()
@@ -333,9 +348,60 @@ def check_inputs(host, asset_mode, sample_count):
         host.press(ESC)
         assert host.store.content() == before
         check_latency(host, sample_count, SMART_CASES[2:])
+    if not appcontainer:
+        check_separator_during_reload(host)
     host.menu("粵拼", "開")
     host.press(ord("8"))
     host.press(F4)
+
+
+def check_pending_separator(host, code):
+    before = host.store.content()
+    host.type_keys(code)
+    composing = host.store.content()
+    candidates = host.previews()
+    assert candidates
+    host.press(APOSTROPHE)
+    assert host.store.content() == composing + "'"
+    assert host.previews() == candidates
+    host.press(BACKSPACE)
+    assert host.store.content() == composing
+    host.press(ESC)
+    assert host.store.content() == before
+
+
+def check_displayed_split(host, code, text, preedit):
+    before = host.store.content()
+    host.type_keys(code)
+    items = host.previews(27)
+    assert text in items, f"{code!r} 缺少 {text!r}，收到 {items!r}"
+    host.select(items.index(text))
+    assert host.store.content() == before + preedit, host.store.content()[len(before):]
+    host.commit(before, text, SPACE)
+
+
+def check_separator_during_reload(host):
+    fixture = Path(host.dll._name).resolve().parent.parent
+    assert fixture.parent == (ROOT / "work/smart-tsf").resolve()
+    dictionary = fixture / "data/dictionaries/custom.dict.yaml"
+    original = dictionary.read_text(encoding="utf-8")
+    before = host.store.content()
+    host.type_keys("sik")
+    candidates = host.previews()
+    assert len(candidates) >= 2
+    host.select(1)
+    try:
+        extra = "熱載詞"
+        dictionary.write_text(original + f"{extra}\tsik\n", encoding="utf-8")
+        host.press(APOSTROPHE)
+        assert host.previews() == candidates, "單引號之前的候選被熱重載替換"
+        host.commit(before, candidates[1], SPACE)
+        host.type_keys("sik")
+        updated = host.previews(256)
+        assert extra in updated, f"下次組字未載入修改後的詞庫，共有 {len(updated)} 項"
+        host.press(ESC)
+    finally:
+        dictionary.write_text(original, encoding="utf-8")
 
 
 def check_private(host):
@@ -518,7 +584,8 @@ def stage_fixture(fixture, dll, broker, asset_mode):
     staged_dll = outputs / "oxide_ime_smart_tsf_fixture.dll"
     # 開發版測試目錄使用與正式執行檔名稱相同的 Broker 身分規則。
     version = (ROOT / "release-version.txt").read_text(encoding="utf-8").strip()
-    staged_broker = outputs / f"oxide_ime_broker_{version}.exe"
+    broker_name = broker.name if broker.name.startswith("oxide_ime_broker_v") else f"oxide_ime_broker_{version}.exe"
+    staged_broker = outputs / broker_name
     shutil.copy2(dll, staged_dll)
     shutil.copy2(broker, staged_broker)
     templates = ROOT / "assets/templates"

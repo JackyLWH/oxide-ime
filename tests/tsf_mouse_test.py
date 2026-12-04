@@ -787,14 +787,14 @@ def worker(dll_path, ui_less=False, regression=None):
         hr, behavior = t.query(element, t.guid("85fad185-58ce-497a-9460-355366b64b9a"))
         t.checked("Query settings behavior", hr)
         t.checked("Get setting count", t.call(behavior, 9, [c.POINTER(t.DWORD)], c.byref(count)))
-        if count.value != 7:
-            raise RuntimeError("宿主未收到七項 F4 設定")
+        if count.value != 8:
+            raise RuntimeError("宿主未收到八項 F4 設定")
         oleauto = c.WinDLL("oleaut32")
         oleauto.SysStringLen.argtypes = [t.PTR]
         oleauto.SysStringLen.restype = t.ULONG
         oleauto.SysFreeString.argtypes = [t.PTR]
         expected_settings = ("繁簡　繁", "字集　香港字", "字形　半形", "標點　.,",
-                             "模糊音　開", "預設模式　英", "輸入方案　倉頡")
+                             "模糊音　開", "預設模式　英", "輸入方案　倉頡", "智能組句　開")
         for index, expected in enumerate(expected_settings):
             value = t.PTR()
             t.checked("Get setting", t.call(behavior, 11, [t.DWORD, t.PPTR], index, c.byref(value)))

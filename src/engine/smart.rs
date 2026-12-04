@@ -18,7 +18,7 @@ pub(super) struct SmartComposition {
 
 impl Session {
     pub(crate) fn smart_scheme(&self) -> bool {
-        !self.ascii_mode && matches!(self.input_mode, InputMode::Quick | InputMode::Jyutping)
+        !self.ascii_mode && self.input_mode.supports_smart()
     }
 
     pub(crate) fn smart_mode(&self) -> bool {
@@ -70,30 +70,51 @@ impl Session {
             return None;
         }
         let adjusted = self.smart.position.is_some() || !self.smart.locked.is_empty();
+        let separated = raw.contains('\'');
+        let short_cangjie = self.input_mode == InputMode::Cangjie
+            && raw.len() <= smart::CANGJIE_SINGLE_MAX
+            && !separated
+            && !adjusted;
+        if short_cangjie {
+            let normal = self.lookup_dictionary(raw);
+            if !normal.is_empty() || self.lookup_failed {
+                return Some(normal);
+            }
+        }
         let request = Request {
             code: raw.to_owned(),
             locked: self.smart.locked.clone(),
             position: self.smart.position,
-            include_base: self.is_sandboxed() && !adjusted,
+            include_base: self.is_sandboxed() && !adjusted && !short_cangjie,
         };
         let response = request_smart(self, &request);
         let Ok(response) = response else {
-            if self.is_sandboxed() {
+            if short_cangjie {
+                return Some(Vec::new());
+            }
+            // 舊 Broker 不支援倉頡組句。仍可走原有查碼，取回長自訂碼。
+            let cangjie_base = self.input_mode == InputMode::Cangjie && !adjusted && !separated;
+            if self.is_sandboxed() && !cangjie_base {
                 self.lookup_failed = true;
                 return Some(Vec::new());
             }
             return adjusted.then(Vec::new);
         };
-        let (normal, exact) = if adjusted {
+        let (normal, exact) = if adjusted || short_cangjie {
             (Vec::new(), 0)
         } else if let Some(base) = response.base {
-            self.build_remote_phonetics(base, raw)
-        } else if self.is_sandboxed() || raw.contains('\'') {
+            self.order_remote_matches(base, raw)
+        } else if self.input_mode == InputMode::Cangjie && request.include_base && !separated {
+            // 普通候選可能超過組句回應上限。保留原查碼的完整列表及次序。
+            let normal = self.lookup_dictionary(raw);
+            let count = normal.len();
+            (normal, count)
+        } else if self.is_sandboxed() || separated {
             (Vec::new(), 0)
         } else if self.input_mode == InputMode::Jyutping {
             self.lookup_jyutping_ordered(raw)
         } else {
-            self.lookup_local_quick(raw)
+            self.lookup_local_shape(raw)
         };
         if response.candidates.is_empty() {
             return Some(normal);
@@ -127,20 +148,20 @@ impl Session {
         )
     }
 
-    fn lookup_local_quick(&mut self, raw: &str) -> (Vec<Match>, usize) {
+    fn lookup_local_shape(&mut self, raw: &str) -> (Vec<Match>, usize) {
         let Some(dictionaries) = &self.dictionaries else {
             return (Vec::new(), 0);
         };
         let dictionary = &dictionaries.cangjie;
         let entries = dictionary.lookup(
-            InputMode::Quick,
+            self.input_mode,
             raw,
             self.limit_chars,
             self.converter(),
             &dictionaries.ranking,
         );
-        let exact = entries
-            .partition_point(|&entry| dictionary.is_exact_code(InputMode::Quick, entry, raw));
+        let exact =
+            entries.partition_point(|&entry| dictionary.is_exact_code(self.input_mode, entry, raw));
         let mut entries = entries.into_iter();
         let mut candidates: Vec<_> = entries
             .by_ref()
@@ -152,36 +173,56 @@ impl Session {
         (candidates, exact)
     }
 
-    pub(super) fn smart_text(&self, input: &str) -> String {
-        if self.input_mode == InputMode::Quick {
-            cangjie_roots(input)
-        } else {
-            input.to_ascii_lowercase()
-        }
-    }
-
     pub(super) fn smart_preedit(&self) -> Option<String> {
+        let parts = match self.matches.get(self.selected) {
+            Some(Match::Smart(candidate)) => candidate.parts.as_slice(),
+            _ => &[],
+        };
         let focus = self.smart.position;
-        if focus.is_none() && self.smart.locked.is_empty() {
+        if focus.is_none() && self.smart.locked.is_empty() && parts.len() < 2 {
             return None;
         }
-        let active = focus.map(|start| {
-            let end = self
-                .matches
-                .get(self.selected)
-                .and_then(|item| match item {
-                    Match::Smart(candidate) => candidate.parts.last().map(|part| part.end),
-                    _ => None,
-                })
-                .unwrap_or(start + 1);
-            start..end
-        });
+        let active = focus.map(|start| start..parts.last().map_or(start + 1, |part| part.end));
+        let mut boundaries = [false; smart::MAX_KEYS + 1];
+        for part in parts {
+            boundaries[part.start] = true;
+        }
+        if let Some(active) = &active {
+            boundaries[active.end] = true;
+            for &start in &self.smart.navigation {
+                if !active.contains(&start) {
+                    boundaries[start] = true;
+                }
+            }
+        }
+        for part in &self.smart.locked {
+            boundaries[part.start] = true;
+            boundaries[part.end] = true;
+        }
+        let raw = self.raw.as_bytes();
+        let separate = |text: &mut String, index: usize| {
+            if index > 0 && boundaries[index] && raw[index - 1] != b'\'' && raw[index] != b'\'' {
+                text.push('\'');
+            }
+        };
+        let displayed = if self.input_mode == InputMode::Jyutping {
+            self.raw.to_ascii_lowercase()
+        } else {
+            cangjie_roots(&self.raw)
+        };
+        let code: Vec<_> = displayed.chars().collect();
         let mut text = String::new();
         let mut start = 0;
-        while start < self.raw.len() {
+        while start < code.len() {
+            separate(&mut text, start);
             if let Some(range) = active.as_ref().filter(|range| range.start == start) {
                 text.push('〔');
-                text.push_str(&self.smart_text(&self.raw[range.clone()]));
+                for (offset, &ch) in code[range.clone()].iter().enumerate() {
+                    if offset != 0 {
+                        separate(&mut text, start + offset);
+                    }
+                    text.push(ch);
+                }
                 text.push('〕');
                 start = range.end;
             } else if let Some(part) = self.smart.locked.iter().find(|part| part.start == start) {
@@ -191,7 +232,7 @@ impl Session {
                 }
                 start = part.end;
             } else {
-                text.push_str(&self.smart_text(&self.raw[start..start + 1]));
+                text.push(code[start]);
                 start += 1;
             }
         }
@@ -225,8 +266,10 @@ impl Session {
         self.smart.locked.retain(|part| part.end <= self.raw.len());
     }
 
-    pub(super) fn extend_smart_composition(&mut self) {
-        self.leave_local_choice();
+    pub(super) fn extend_smart_composition(&mut self, separator: bool) {
+        if !separator {
+            self.leave_local_choice();
+        }
         self.smart.last_lock = None;
     }
 
@@ -292,7 +335,7 @@ impl Session {
                 && (part.start, part.end) != (other.start, other.end)
         });
         if overlapping || part.original.chars().count() > 12 {
-            return Outcome::handled(Edit::CandidatesRefreshed);
+            return Outcome::handled(Edit::CandidatesRefreshed(None));
         }
         self.smart.last_lock = Some(part.start);
         if self
@@ -316,7 +359,7 @@ impl Session {
                 return self.commit_index(index);
             }
             *self = saved;
-            Outcome::handled(Edit::CandidatesRefreshed)
+            Outcome::handled(Edit::CandidatesRefreshed(None))
         } else {
             Outcome::handled(Edit::Preedit(self.preedit()))
         }
@@ -326,7 +369,7 @@ impl Session {
         self.smart.position.is_some()
     }
 
-    pub(super) fn build_remote_phonetics(
+    pub(super) fn order_remote_matches(
         &mut self,
         base: JyutpingMatches<crate::broker::RemoteCandidates>,
         raw: &str,

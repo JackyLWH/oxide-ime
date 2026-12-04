@@ -1,4 +1,4 @@
-//! 將公共詞條、速成首尾及粵拼詞音連接到共用詞號。
+//! 將公共詞條、倉頡全碼、速成首尾及粵拼詞音連接到共用詞號。
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -20,7 +20,6 @@ pub(super) struct Term {
 }
 
 pub(super) struct Lexicon {
-    pub spellings: Spellings,
     pub nodes: Vec<Node>,
 }
 
@@ -34,7 +33,6 @@ pub(super) struct Node {
 impl Lexicon {
     fn new() -> Self {
         Self {
-            spellings: Spellings::default(),
             nodes: vec![Node::default()],
         }
     }
@@ -58,7 +56,6 @@ impl Lexicon {
     }
 
     fn finish(&mut self, terms: &[Term]) {
-        self.spellings.finish();
         for node in &mut self.nodes {
             node.terms.sort_unstable_by(|&left, &right| {
                 terms[right]
@@ -80,23 +77,27 @@ impl Decoder {
         ranking: &Ranking,
     ) -> Result<Self, String> {
         let mut result = Self {
-            quick: Lexicon::new(),
+            shapes: Lexicon::new(),
+            cangjie_codes: Spellings::default(),
+            quick_codes: Spellings::default(),
             jyutping: Lexicon::new(),
+            jyutping_codes: Spellings::default(),
             terms: Vec::new(),
             ids: HashMap::new(),
             model,
         };
-        let mut has_quick = HashSet::new();
-        for (character, bytes) in dictionary.quick_characters() {
+        let mut shape_characters = HashSet::new();
+        for (character, full_code, bytes) in dictionary.shape_characters() {
             let length = if bytes[1] == 0 { 1 } else { 2 };
             let Ok(code) = std::str::from_utf8(&bytes[..length]) else {
                 continue;
             };
-            result.quick.spellings.insert_quick(code, character);
-            if has_quick.insert(character) {
+            result.cangjie_codes.insert_shape(full_code, character);
+            result.quick_codes.insert_shape(code, character);
+            if shape_characters.insert(character) {
                 let id = result.register_character(character, ranking);
                 result
-                    .quick
+                    .shapes
                     .insert([character as u32], id, result.terms[id].prior);
             }
         }
@@ -107,7 +108,7 @@ impl Decoder {
                 result.jyutping.insert([symbol], id, result.terms[id].prior);
             }
         }
-        let mut quick_words = HashSet::new();
+        let mut shape_words = HashSet::new();
         for (line_number, line) in words.lines().enumerate() {
             let Some((word, fields)) = line.split_once('\t') else {
                 return Err(format!("組句詞表第 {} 行缺少字詞", line_number + 1));
@@ -131,17 +132,22 @@ impl Decoder {
             let prior = (frequency as f32 + 1.0).log10().min(6.0) - 6.2;
             let id = result.register(word, prior);
             result.jyutping.insert(symbols, id, prior);
-            if quick_words.insert(id)
-                && word.chars().all(|character| has_quick.contains(&character))
+            if shape_words.insert(id)
+                && word
+                    .chars()
+                    .all(|character| shape_characters.contains(&character))
             {
-                result.quick.insert(word.chars().map(u32::from), id, prior);
+                result.shapes.insert(word.chars().map(u32::from), id, prior);
             }
         }
-        if quick_words.is_empty() {
+        if shape_words.is_empty() {
             return Err("組句詞表沒有可用詞條".into());
         }
-        result.jyutping.spellings = codes.spellings;
-        result.quick.finish(&result.terms);
+        result.jyutping_codes = codes.spellings;
+        result.cangjie_codes.finish();
+        result.quick_codes.finish();
+        result.jyutping_codes.finish();
+        result.shapes.finish(&result.terms);
         result.jyutping.finish(&result.terms);
         Ok(result)
     }
