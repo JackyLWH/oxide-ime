@@ -215,6 +215,7 @@ impl CandidateWindow {
         let margin = scale(12).max(1);
         let gap = scale(5).max(1);
         let padding = scale(2).max(1);
+        let reading_spacing = scale(3).max(1);
         let page = if let WindowContent::Candidates(page) = content {
             let text = wide(&(page + 1).to_string());
             let size = measure(dc, self.model.page_font, &text[..text.len() - 1]);
@@ -272,9 +273,10 @@ impl CandidateWindow {
                 }
                 let size = measure(dc, run.font, &run.text[..run.text.len() - 1]);
                 text_height = text_height.max(size.cy);
-                // 用漢字原有的字寬排版。過寬的讀音只在畫注音時縮窄。
                 run.width = size.cx;
                 if let Some(reading) = &mut run.reading {
+                    // 帶注音的漢字略加字距，長讀音依然在字格內縮窄。
+                    run.width += reading_spacing;
                     reading.width = measure(
                         dc,
                         self.model.reading_font,
@@ -457,7 +459,7 @@ impl CandidateWindow {
         }
         for (handle, points) in [
             (&mut self.model.page_font, 9),
-            (&mut self.model.reading_font, 7),
+            (&mut self.model.reading_font, 8),
         ] {
             if !handle.is_null() {
                 DeleteObject(*handle);

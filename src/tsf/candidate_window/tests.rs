@@ -774,21 +774,26 @@ fn candidate_window_shows_and_hides_without_activation() {
             item
         });
         window.update(&plain, 0, None);
-        let body_positions = |window: &CandidateWindow| {
+        let candidate_widths = |window: &CandidateWindow| {
             window
                 .model
                 .items
                 .iter()
-                .map(|item| (item.rect.left, item.rect.right))
+                .map(|item| item.rect.right - item.rect.left)
                 .collect::<Vec<_>>()
         };
-        let plain_positions = body_positions(&window);
+        let plain_widths = candidate_widths(&window);
         capture_if_requested(&window, "quick-prediction-jyutping-ruby/jyutping-plain.bmp");
         window.update(&ruby, 0, None);
+        let spacing = ((3 * font_dpi + 48) / 96).max(1);
         assert_eq!(
-            body_positions(&window),
-            plain_positions,
-            "注音不可拉闊漢字字距"
+            candidate_widths(&window),
+            plain_widths
+                .into_iter()
+                .zip([2, 2, 3])
+                .map(|(width, cells)| width + cells * spacing)
+                .collect::<Vec<_>>(),
+            "每個有注音的漢字應保留少量固定間距"
         );
         let first = &window.model.items[0];
         assert_eq!(first.runs.len(), 3, "編號及兩字各有自己的位置");
@@ -806,9 +811,20 @@ fn candidate_window_shows_and_hides_without_activation() {
         let latin = face(first.runs[0].font);
         assert_eq!(face(window.model.reading_font), latin);
         assert_eq!(face(window.model.page_font), latin);
+        let mut reading_font: LogFont = std::mem::zeroed();
+        let bytes = std::mem::size_of::<LogFont>() as i32;
+        assert_eq!(
+            GetObjectW(
+                window.model.reading_font,
+                bytes,
+                (&mut reading_font as *mut LogFont).cast(),
+            ),
+            bytes
+        );
+        assert_eq!(reading_font.height, -((8 * font_dpi + 36) / 72));
         println!("候選編號、注音及頁碼字型：{latin}");
         ReleaseDC(window.window, dc);
-        capture_if_requested(&window, "quick-prediction-jyutping-ruby/jyutping.bmp");
+        capture_if_requested(&window, "jyutping-annotation-spacing/current.bmp");
         let original = render_surface(&window.model).unwrap();
         let mut changed_tone = ruby.clone();
         changed_tone[1].readings[0] = Some(Arc::from("haang5"));
