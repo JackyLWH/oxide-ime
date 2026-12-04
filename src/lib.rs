@@ -15,6 +15,7 @@ mod project_files;
 mod public_data;
 mod punctuation;
 mod simplify;
+mod smart;
 mod tsf;
 mod update;
 mod win32;

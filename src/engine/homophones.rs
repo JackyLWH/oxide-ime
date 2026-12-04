@@ -42,14 +42,17 @@ impl Session {
     }
 
     fn remember_homophone_selection(&mut self) {
-        let selection = self.matches.get(self.selected).map(|item| match item {
-            Match::Local(item) => {
-                HomophoneSelection::Dictionary(self.local_dictionary().source(*item).clone())
-            }
-            Match::Remote { preview, .. } => HomophoneSelection::RemotePreview(preview.clone()),
-            Match::Homophone { original, .. } | Match::Generated { text: original, .. } => {
-                HomophoneSelection::Original(original.clone())
-            }
+        let selection = self.matches.get(self.selected).and_then(|item| {
+            Some(match item {
+                Match::Local(item) => {
+                    HomophoneSelection::Dictionary(self.local_dictionary().source(*item).clone())
+                }
+                Match::Remote { preview, .. } => HomophoneSelection::RemotePreview(preview.clone()),
+                Match::Homophone { original, .. } | Match::Generated { text: original, .. } => {
+                    HomophoneSelection::Original(original.clone())
+                }
+                Match::Smart(_) => return None,
+            })
         });
         if let Some(frame) = self.homophone_frames.last_mut() {
             frame.selected = self.selected;
@@ -114,6 +117,7 @@ impl Session {
                 Match::Homophone { original, .. } | Match::Generated { text: original, .. } => {
                     (original.clone(), None)
                 }
+                Match::Smart(_) => return None,
             }
         };
         if source.is_empty() || matches!(source.as_ref(), "「輸入錯誤」" | "「输入错误」")

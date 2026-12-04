@@ -325,13 +325,8 @@ pub(crate) fn reverse(
         .collect()
 }
 
-fn ranked_jyutping<'a>(
-    fuzzy: &'a Fuzzy,
-    code: &str,
-    use_fuzzy: bool,
-    ranking: &Ranking,
-) -> impl Iterator<Item = (bool, &'a Arc<str>)> {
-    let (stem, tone) = [
+fn typed_reading(code: &str) -> (&str, Option<u8>) {
+    [
         ("vv", b'4'),
         ("xx", b'5'),
         ("qq", b'6'),
@@ -341,7 +336,28 @@ fn ranked_jyutping<'a>(
     ]
     .into_iter()
     .find_map(|(suffix, tone)| code.strip_suffix(suffix).map(|stem| (stem, Some(tone))))
-    .unwrap_or((code, None));
+    .unwrap_or((code, None))
+}
+
+impl Fuzzy {
+    pub(crate) fn is_full_code(&self, code: &str, use_fuzzy: bool) -> bool {
+        let (stem, tone) = typed_reading(code);
+        self.aliases.get(stem).is_some_and(|entries| {
+            entries.iter().any(|entry| {
+                (use_fuzzy || entry.stem() == stem)
+                    && tone.is_none_or(|tone| entry.reading.as_bytes().last() == Some(&tone))
+            })
+        })
+    }
+}
+
+fn ranked_jyutping<'a>(
+    fuzzy: &'a Fuzzy,
+    code: &str,
+    use_fuzzy: bool,
+    ranking: &Ranking,
+) -> impl Iterator<Item = (bool, &'a Arc<str>)> {
+    let (stem, tone) = typed_reading(code);
     let mut entries = Vec::new();
     if !stem.is_empty() && stem.bytes().all(|byte| byte.is_ascii_lowercase()) {
         for (spelling, readings) in fuzzy

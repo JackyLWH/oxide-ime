@@ -5,12 +5,18 @@ mod modes;
 mod pipe;
 mod protocol;
 mod server;
+mod smart;
 
 pub(crate) use client::{
     check, convert_clipboard, homophones, jyutping, lookup, modes, resolve, resolve_original,
     reverse, reverse_match,
 };
-pub(crate) use client::{lookup_stroke_pages, RemoteCandidates, RemoteStrokePages};
+pub(crate) use client::{lookup_stroke_pages, smart_lookup, RemoteCandidates, RemoteStrokePages};
 pub(crate) use modes::{startup_modes, ModeAction, Modes};
 pub(crate) use pipe::{current_logon_sid, is_appcontainer, is_elevated};
 pub(crate) use server::serve;
+
+pub(crate) struct SmartResponse {
+    pub base: Option<crate::dictionary::JyutpingMatches<RemoteCandidates>>,
+    pub candidates: Vec<crate::smart::Candidate>,
+}

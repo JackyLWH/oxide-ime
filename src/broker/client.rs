@@ -7,12 +7,16 @@ use super::pipe::{client_pipe_name, open_client, pipe_name, read_all, write_all}
 use super::protocol::{
     decode_response, decode_single, read_u32, Operation, Status, EXTENDED_MODES,
     HOMOPHONE_NO_FUZZY, JYUTPING_MATCH_ORDER, JYUTPING_NO_FUZZY, LOOKUP_MODE_SHIFT, MAGIC,
-    MAX_BODY, MAX_COUNT, MAX_PREFIX, MODERN_MODES, RAW_STROKE_KEYS, STROKE_PAGE_SIZE, TIMEOUT,
+    MAX_BODY, MAX_COUNT, MAX_PREFIX, MAX_SMART_BASE, MAX_SMART_BODY, MAX_SMART_CANDIDATES,
+    MAX_SMART_REQUEST, MODERN_MODES, RAW_STROKE_KEYS, SMART_MODES, SMART_TIMEOUT, STROKE_PAGE_SIZE,
+    TIMEOUT,
 };
-use super::{ModeAction, Modes};
+use super::smart::Options as SmartOptions;
+use super::{ModeAction, Modes, SmartResponse};
 use crate::diagnostics::{self, Level, WarningLimit};
 use crate::dictionary::{InputMode, JyutpingMatches};
 use crate::project_files;
+use crate::smart::{Candidate, Request, MAX_RESULTS};
 
 fn request(
     name: &[u16],
@@ -31,11 +35,12 @@ fn request_from(
     expected_pid: Option<u32>,
 ) -> Result<(usize, Vec<u8>), String> {
     let timeout = match operation {
-        Operation::Modes if flags & !(EXTENDED_MODES | MODERN_MODES) == 0 => {
+        Operation::Modes if flags & !(EXTENDED_MODES | MODERN_MODES | SMART_MODES) == 0 => {
             Duration::from_millis(30)
         }
         Operation::Modes => Duration::from_millis(150),
         Operation::ConvertClipboard => Duration::from_secs(5),
+        Operation::SmartLookup => SMART_TIMEOUT,
         _ => TIMEOUT,
     };
     request_with_timeout(name, operation, flags, payload, expected_pid, timeout)
@@ -96,6 +101,7 @@ fn exchange(
     phase: &mut i64,
 ) -> Result<(usize, Vec<u8>), String> {
     let clipboard = operation == Operation::ConvertClipboard;
+    let smart = operation == Operation::SmartLookup;
     if payload.len() > MAX_BODY || (payload.len() > u16::MAX as usize && !clipboard) {
         return Err("查字要求過長".into());
     }
@@ -104,6 +110,9 @@ fn exchange(
     *phase = 5;
     // 核對 Windows 回報的程序身分後才傳送編碼或剪貼簿內容。
     let _peer = identity::verify_server(&pipe, expected_pid)?;
+    if smart && Instant::now() >= deadline {
+        return Err("智能組句查詢逾時".into());
+    }
     let extended = clipboard && payload.len() > u16::MAX as usize;
     let mut request = Vec::with_capacity(12 + if clipboard { 0 } else { payload.len() });
     request.extend_from_slice(MAGIC);
@@ -139,7 +148,7 @@ fn exchange(
     }
     let count = read_u32(&header[8..12]) as usize;
     let length = read_u32(&header[12..16]) as usize;
-    if length > MAX_BODY {
+    if length > if smart { MAX_SMART_BODY } else { MAX_BODY } {
         return Err("候選資料過長".into());
     }
     let mut body = vec![0; length];
@@ -411,12 +420,12 @@ fn mode_request(
     let (count, body) = request_from(
         name,
         Operation::Modes,
-        (action as u8) | MODERN_MODES,
+        (action as u8) | MODERN_MODES | SMART_MODES,
         &[],
         expected_pid,
     )?;
     match body.as_slice() {
-        [bits] if count == 0 && bits & 0x18 == 0 => Ok(Modes::from_bits(u32::from(*bits))),
+        [bits] if count == 0 && bits & 0x10 == 0 => Ok(Modes::from_bits(u32::from(*bits))),
         _ => Err("輸入模式狀態無效".into()),
     }
 }
@@ -491,6 +500,77 @@ fn decode_jyutping_candidates(
     })
 }
 
+pub(crate) fn smart_lookup(
+    mode: InputMode,
+    query: &Request,
+    use_fuzzy: bool,
+    limit: bool,
+    simplified: bool,
+) -> Result<SmartResponse, String> {
+    let flags = SmartOptions {
+        mode,
+        use_fuzzy,
+        limit,
+        simplified,
+    }
+    .flags()?;
+    if !query.valid(mode) {
+        return Err("智能組句編碼或範圍無效".into());
+    }
+    let payload = serde_json::to_vec(query).map_err(|_| "智能組句查詢格式無效")?;
+    if payload.len() > MAX_SMART_REQUEST {
+        return Err("智能組句查詢過長".into());
+    }
+    let (count, body) = request(client_pipe_name()?, Operation::SmartLookup, flags, &payload)?;
+    decode_smart_candidates(mode, query, &body, count)
+}
+
+fn decode_smart_candidates(
+    mode: InputMode,
+    query: &Request,
+    body: &[u8],
+    count: usize,
+) -> Result<SmartResponse, String> {
+    let (header, body) = body.split_at_checked(8).ok_or("智能組句資料不完整")?;
+    let base_size = read_u32(&header[..4]) as usize;
+    let custom_exact = read_u32(&header[4..]) as usize;
+    if base_size > MAX_SMART_BASE || count > MAX_COUNT || custom_exact > count {
+        return Err("智能組句普通候選資料無效".into());
+    }
+    let (base, json) = body
+        .split_at_checked(base_size)
+        .ok_or("智能組句資料不完整")?;
+    if json.len() > MAX_SMART_CANDIDATES {
+        return Err("智能組句資料過長".into());
+    }
+    let base = if base.is_empty() && count == 0 {
+        None
+    } else if query.include_base
+        && query.position.is_none()
+        && mode.accepts_lookup(query.code.as_bytes())
+    {
+        Some(match mode {
+            InputMode::Quick => JyutpingMatches {
+                ordinary: Vec::new(),
+                custom: decode_candidates(base, count, 0)?,
+                ordinary_exact: 0,
+                custom_exact,
+            },
+            InputMode::Jyutping if custom_exact == 0 => decode_jyutping_candidates(base, count)?,
+            _ => return Err("智能組句普通候選資料無效".into()),
+        })
+    } else {
+        return Err("智能組句普通候選資料無效".into());
+    };
+    let candidates: Vec<Candidate> =
+        serde_json::from_slice(json).map_err(|_| "智能組句資料無效")?;
+    if candidates.len() > MAX_RESULTS || candidates.iter().any(|candidate| !candidate.valid(query))
+    {
+        return Err("智能組句候選資料無效".into());
+    }
+    Ok(SmartResponse { base, candidates })
+}
+
 pub(crate) fn homophones(
     text: &str,
     tone: usize,
@@ -530,4 +610,49 @@ fn snapshot_text(
 pub(crate) fn check(expected_pid: Option<u32>) -> Result<(), String> {
     let name = pipe_name(&project_files::executable_root()?)?;
     mode_request(&name, ModeAction::Read, expected_pid).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smart_lookup_returns_quick_exact_matches_from_the_same_snapshot() {
+        let mut base = 40u64.to_le_bytes().to_vec();
+        super::super::protocol::add_text(&mut base, "私人詞條").unwrap();
+        super::super::protocol::add_text(&mut base, "預測").unwrap();
+        let mut body = (base.len() as u32).to_le_bytes().to_vec();
+        body.extend_from_slice(&1u32.to_le_bytes());
+        body.extend_from_slice(&base);
+        body.extend_from_slice(b"[]");
+        let request = Request {
+            code: "ofvd".into(),
+            locked: Vec::new(),
+            position: None,
+            include_base: true,
+        };
+        let response = decode_smart_candidates(InputMode::Quick, &request, &body, 2).unwrap();
+        let base = response.base.unwrap();
+        assert_eq!(base.custom.snapshot, 40);
+        assert_eq!(base.custom_exact, 1);
+        assert_eq!(&*base.custom.entries[0], "私人詞條");
+        body[4] = 3;
+        assert!(decode_smart_candidates(InputMode::Quick, &request, &body, 2).is_err());
+    }
+
+    #[test]
+    fn smart_lookup_rejects_candidates_outside_the_request() {
+        let mut body = vec![0; 8];
+        body.extend_from_slice(
+            r#"[{"text":"日","parts":[{"start":5,"end":6,"original":"日"}],"direct":false,"prediction":false}]"#
+                .as_bytes(),
+        );
+        let request = Request {
+            code: "ofvd".into(),
+            locked: Vec::new(),
+            position: None,
+            include_base: false,
+        };
+        assert!(decode_smart_candidates(InputMode::Quick, &request, &body, 0).is_err());
+    }
 }

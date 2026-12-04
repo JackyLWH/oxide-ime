@@ -214,9 +214,16 @@ impl EmojiTarget {
                 &self.dark
             };
             let mut x = item.rect.left + model.padding;
+            let mut line = 0;
             for run in &item.runs {
+                if line != run.line {
+                    line = run.line;
+                    x = item.rect.left + model.padding;
+                }
                 if let Some(emoji) = &run.emoji {
-                    let y = (item.rect.top + item.rect.bottom - emoji.height) / 2;
+                    let y = item.rect.top
+                        + line * item.line_height
+                        + (item.line_height - emoji.height) / 2;
                     self.target.DrawTextLayout(
                         Vector2 {
                             X: x as f32,

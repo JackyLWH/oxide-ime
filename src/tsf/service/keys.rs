@@ -300,6 +300,7 @@ pub(super) fn translate_key(
             0x31..=0x39 => Key::Select(key - 0x31),
             0x25 | 0x26 => Key::Previous,
             0x27 | 0x28 => Key::Next,
+            0xde => Key::Symbol('\''),
             _ => Key::Block,
         });
     }

@@ -121,12 +121,19 @@ impl Fuzzy {
         })
     }
 
-    pub(super) fn codes(&self, reading: &str) -> Cow<'_, [String]> {
+    pub(crate) fn codes(&self, reading: &str) -> Cow<'_, [String]> {
         if let Some(variants) = self.syllables.get(reading) {
             Cow::Borrowed(variants)
         } else {
             Cow::Owned(Self::derive_codes(&self.rules, reading).unwrap_or_default())
         }
+    }
+
+    pub(crate) fn canonical_characters(&self) -> impl Iterator<Item = (char, &str)> + '_ {
+        self.data
+            .canonical
+            .iter()
+            .filter_map(|entry| Some((entry.text.chars().next()?, entry.reading.as_ref())))
     }
 
     fn derive_codes(rules: &[Rule], reading: &str) -> Result<Vec<String>, String> {

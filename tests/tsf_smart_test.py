@@ -1,0 +1,715 @@
+"""在隔離字庫、真正的 Windows TSF 與可選 AppContainer 驗證智能組句。"""
+
+import argparse
+from contextlib import contextmanager
+import ctypes as c
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+import winreg
+import xml.etree.ElementTree as ET
+
+sys.dont_write_bytecode = True
+import appcontainer_test as sandbox
+import tsf_real_store_test as t
+
+
+ROOT = Path(__file__).resolve().parent.parent
+CANDIDATE_LIST = t.guid("ea1ea138-19df-11d7-a6d2-00065b84435c")
+CANDIDATE_BEHAVIOR = t.guid("85fad185-58ce-497a-9460-355366b64b9a")
+UI_MANAGER = t.guid("ea1ea135-19df-11d7-a6d2-00065b84435c")
+UI_SINK = t.guid("ea1ea136-19df-11d7-a6d2-00065b84435c")
+COM_SOURCE = t.guid("4ea48a35-60ae-446f-8fd6-e6a8d82459f7")
+ESC, ENTER, SPACE, BACKSPACE, LEFT, RIGHT, F4, APOSTROPHE = 0x1B, 13, 32, 8, 0x25, 0x27, 0x73, 0xDE
+PRIVATE_TEXT = "智能組句隔離測試私人長詞條應當完整提交\n測試尾行"
+SMART_CASES = (
+    ("ofvd", "你好"), ("a'b", "日月"), ("sikfaan", "食飯"),
+    ("ghfc", "恭喜發財"), ("gungheifc", "恭喜發財"), ("neixxhoux", "你好"),
+)
+
+
+def check(label, hr):
+    if hr < 0:
+        raise RuntimeError(f"{label}：{t.hr_text(hr)}")
+
+
+def interface(obj, iid):
+    hr, result = t.query(obj, iid)
+    check("QueryInterface", hr)
+    return result
+
+
+class TrackingUiSink(t.UiElementSink):
+    def __init__(self):
+        super().__init__()
+        self.active = {}
+        self.updated_at = 0
+
+    def begin(self, this, element_id, show):
+        self.active[element_id] = None
+        return super().begin(this, element_id, show)
+
+    def end(self, this, element_id):
+        self.active.pop(element_id, None)
+        return super().end(this, element_id)
+
+    def update(self, this, element_id):
+        self.updated_at = time.perf_counter_ns()
+        return super().update(this, element_id)
+
+
+class TsfHost:
+    def __init__(self, dll):
+        self.ole = ole = c.WinDLL("ole32")
+        ole.CoInitializeEx.argtypes = [t.PTR, t.DWORD]
+        ole.CoInitializeEx.restype = t.HR
+        ole.CoCreateInstance.argtypes = [c.POINTER(t.Guid), t.PTR, t.DWORD, c.POINTER(t.Guid), t.PPTR]
+        ole.CoCreateInstance.restype = t.HR
+        ole.CoRegisterClassObject.argtypes = [c.POINTER(t.Guid), t.PTR, t.DWORD, t.DWORD, c.POINTER(t.DWORD)]
+        ole.CoRevokeClassObject.argtypes = [t.DWORD]
+        check("CoInitializeEx", ole.CoInitializeEx(None, 2))
+        self.dll = c.WinDLL(str(dll))
+        self.dll.DllGetClassObject.argtypes = [c.POINTER(t.Guid), c.POINTER(t.Guid), t.PPTR]
+        self.dll.DllGetClassObject.restype = t.HR
+        self.factory, self.registration = t.PTR(), t.DWORD()
+        check("DllGetClassObject", self.dll.DllGetClassObject(c.byref(t.OUR_CLSID), c.byref(t.ICLASSFACTORY), c.byref(self.factory)))
+        self.proxy = t.FactoryProxy(self.factory)
+        check("CoRegisterClassObject", ole.CoRegisterClassObject(t.OUR_CLSID, self.proxy.ptr, 1, 1, c.byref(self.registration)))
+
+        create = t.create_com
+        self.manager = manager = create(ole, "529a9e6b-6587-4f23-ab9e-9c7d683e3c50", "3e90ade3-7594-4cb0-bb58-69628f5f458c")
+        client = t.DWORD()
+        check("ActivateEx", t.call(manager, 14, [c.POINTER(t.DWORD), t.DWORD], c.byref(client), 4))
+        self.ui_manager = interface(manager, UI_MANAGER)
+        self.ui_source = interface(self.ui_manager, COM_SOURCE)
+        self.ui_sink = TrackingUiSink()
+        self.ui_cookie = t.DWORD()
+        check("Advise UIElement sink", t.call(self.ui_source, 3, [c.POINTER(t.Guid), t.PTR, c.POINTER(t.DWORD)], UI_SINK, self.ui_sink.ptr, c.byref(self.ui_cookie)))
+        self.document, self.context = t.PTR(), t.PTR()
+        self.store = t.MemoryTextStore()
+        check("CreateDocumentMgr", t.call(manager, 5, [t.PPTR], c.byref(self.document)))
+        cookie = t.DWORD()
+        check("CreateContext", t.call(self.document, 3, [t.DWORD, t.DWORD, t.PTR, t.PPTR, c.POINTER(t.DWORD)],
+                                     client.value, 0, self.store.ptr, c.byref(self.context), c.byref(cookie)))
+        check("Push context", t.call(self.document, 4, [t.PTR], self.context))
+        check("Focus", t.call(manager, 8, [t.PTR], self.document))
+        self.profiles = create(ole, "33c53a50-f456-4884-b049-85fd643ecfed", "71c6e74c-0f28-11d8-a82a-00065b84435c")
+        t.activate_oxide_profile(self.profiles)
+        assert self.proxy.processor, "未啟用程序內的測試 DLL"
+        self.key_sink = interface(self.proxy.processor, t.IKEYEVENTSINK)
+        self.oleauto = c.WinDLL("oleaut32")
+        self.oleauto.SysStringLen.argtypes = [t.PTR]
+        self.oleauto.SysStringLen.restype = t.ULONG
+        self.oleauto.SysFreeString.argtypes = [t.PTR]
+
+    def close(self):
+        t.release(self.key_sink)
+        check("Clear focus", t.call(self.manager, 8, [t.PTR], None))
+        check("Pop", t.call(self.document, 5, [t.DWORD], 1))
+        t.release(self.context)
+        t.release(self.document)
+        check("Unadvise UIElement sink", t.call(self.ui_source, 4, [t.DWORD], self.ui_cookie.value))
+        t.release(self.ui_source)
+        t.release(self.ui_manager)
+        check("Deactivate", t.call(self.manager, 4, []))
+        t.release(self.proxy.processor)
+        t.release(self.manager)
+        t.release(self.profiles)
+        check("CoRevokeClassObject", self.ole.CoRevokeClassObject(self.registration.value))
+        t.release(self.factory)
+        self.ole.CoUninitialize()
+
+    def event(self, method, key):
+        eaten = t.LONG()
+        check(f"按鍵 {key:#x} 回呼 {method}", t.call(self.key_sink, method,
+              [t.PTR, c.c_size_t, c.c_ssize_t, c.POINTER(t.LONG)], self.context, key, 0, c.byref(eaten)))
+        return eaten.value
+
+    def press(self, key):
+        assert self.event(4, key) == 1, f"按鍵 {key:#x} 未通過 TSF 預判"
+        assert self.event(6, key) == 1, f"按鍵 {key:#x} 未被 TSF 處理"
+        if self.event(5, key):
+            self.event(7, key)
+
+    def type_keys(self, code):
+        for key in code:
+            self.press(APOSTROPHE if key == "'" else ord(key.upper()))
+
+    def ctrl_arrow(self, key):
+        user32 = c.WinDLL("user32", use_last_error=True)
+        keys = c.c_ubyte * 256
+        user32.GetKeyboardState.argtypes = [c.POINTER(c.c_ubyte)]
+        user32.SetKeyboardState.argtypes = [c.POINTER(c.c_ubyte)]
+        saved = keys()
+        if not user32.GetKeyboardState(saved):
+            raise c.WinError(c.get_last_error())
+        ctrl = keys.from_buffer_copy(saved)
+        ctrl[0x11] = 0x80
+        if not user32.SetKeyboardState(ctrl):
+            raise c.WinError(c.get_last_error())
+        try:
+            self.press(key)
+        finally:
+            user32.SetKeyboardState(saved)
+
+    @contextmanager
+    def ui(self, iid):
+        for element_id in reversed(self.ui_sink.active):
+            element = t.PTR()
+            check("GetUIElement", t.call(self.ui_manager, 6, [t.DWORD, t.PPTR], element_id, c.byref(element)))
+            try:
+                hr, candidates = t.query(element, iid)
+            finally:
+                t.release(element)
+            if hr != t.E_NOINTERFACE:
+                check("QueryInterface", hr)
+                try:
+                    yield candidates
+                finally:
+                    t.release(candidates)
+                return
+        yield None
+
+    def previews(self, maximum=9):
+        with self.ui(CANDIDATE_LIST) as candidates:
+            if not candidates:
+                return []
+            count = t.DWORD()
+            check("GetCount", t.call(candidates, 9, [c.POINTER(t.DWORD)], c.byref(count)))
+            result = []
+            for index in range(min(count.value, maximum)):
+                value = t.PTR()
+                check("GetString", t.call(candidates, 11, [t.DWORD, t.PPTR], index, c.byref(value)))
+                try:
+                    result.append(c.wstring_at(value, self.oleauto.SysStringLen(value)))
+                finally:
+                    self.oleauto.SysFreeString(value)
+            return result
+
+    def assert_commit(self, before, text, write_start):
+        assert self.store.content() == before + text, f"預期上屏 {text!r}，收到 {self.store.content()[len(before):]!r}"
+        assert self.store.wrote_payload_once(write_start, text), f"上屏作業未一次提交 {text!r}"
+        assert not self.previews(), "上屏後候選 UIElement 仍在顯示"
+
+    def commit(self, before, text, key):
+        write_start = self.store.write_count
+        self.press(key)
+        self.assert_commit(before, text, write_start)
+
+    def choose(self, text):
+        items = self.previews()
+        assert text in items, f"首九項缺少 {text!r}：{items!r}"
+        self.press(ord("1") + items.index(text))
+
+    def check_code(self, code, text):
+        before = self.store.content()
+        self.type_keys(code)
+        items = self.previews()
+        assert text in items, f"{code!r} 首九項缺少 {text!r}：{items!r}，組字內容 {self.store.content()!r}"
+        self.commit(before, text, ord("1") + items.index(text))
+
+    def menu(self, scheme, smart=None):
+        self.press(F4)
+        entries = self.previews()
+        assert len(entries) == (7 if smart is None else 8), entries
+        assert entries[6] == f"輸入方案　{scheme}", entries
+        if smart is not None:
+            assert entries[-1] == f"智能組句　{smart}", entries
+
+
+def exercise(dll, asset_mode, sample_count, appcontainer, peer):
+    if appcontainer:
+        assert_appcontainer(dll.parent.parent)
+    host = TsfHost(dll)
+    try:
+        if peer:
+            host.menu("粵拼", "關")
+            host.press(ESC)
+            host.check_code("sik", "食")
+        else:
+            check_inputs(host, asset_mode, sample_count)
+    finally:
+        host.close()
+    if peer:
+        print("PASS　第二個 TSF 宿主繼承粵拼及關閉智能組句的設定。", flush=True)
+    else:
+        print(f"PASS　Windows TSF {struct.calcsize('P') * 8} 位元，{asset_mode}，"
+              f"{'AppContainer' if appcontainer else '桌面 UIElement'}", flush=True)
+
+
+def check_inputs(host, asset_mode, sample_count):
+    host.menu("倉頡")
+    host.press(ESC)
+    host.check_code("onf", "你")
+    host.menu("倉頡")
+    host.press(ord("7"))  # 倉頡 → 速成
+    host.press(F4)
+    host.menu("速成", "開")
+    host.press(ESC)
+    host.check_code("of", "你")
+    before = host.store.content()
+    host.type_keys("ab")
+    short_quick = host.previews()
+    assert short_quick and short_quick[0], "速成兩鍵候選為空"
+    host.press(ESC)
+    assert host.store.content() == before
+
+    if asset_mode == "no-words":
+        host.type_keys("ofvd")
+        assert "你好" not in host.previews(), "詞表移除後仍顯示智能組句"
+        host.commit(before, "ofvd", ENTER)
+    else:
+        for code, text in SMART_CASES[:2]:
+            host.check_code(code, text)
+        host.type_keys("ofv")
+        assert "你好" in host.previews(27), "速成未提供最後一段的補全候選"
+        host.press(ESC)
+        check_local(host)
+        check_latency(host, sample_count, (("of", "你"), ("ofvd", "你好")))
+
+    before = host.store.content()
+    host.type_keys("ofvd")
+    host.menu("速成", "開")
+    host.press(ord("8"))
+    assert host.previews()[-1] == "智能組句　關"
+    host.press(F4)
+    disabled = host.previews()
+    assert "智能組句　關" not in disabled, "關閉智能組句後 F4 無法關閉選單"
+    assert "你好" not in disabled, "關閉後仍有整句候選"
+    host.menu("速成", "關")
+    host.press(ord("8"))
+    host.press(F4)
+    if asset_mode != "no-words":
+        assert "你好" in host.previews(), "重開後未按目前碼重算整句候選"
+    host.commit(before, "ofvd", ENTER)
+    check_private(host)
+
+    # 已輸入的分隔符在關閉智能組句後仍可隨原碼提交。
+    before = host.store.content()
+    host.type_keys("a'b")
+    host.menu("速成", "開")
+    host.press(ord("8"))
+    host.press(F4)
+    disabled = host.previews()
+    assert "智能組句　關" not in disabled and "日月" not in disabled
+    host.commit(before, "a'b", ENTER)
+
+    # 比對原有速成兩鍵候選順序，並驗證粵拼繼承同一個開關。
+    host.type_keys("ab")
+    assert host.previews() == short_quick
+    host.press(ESC)
+    host.menu("速成", "關")
+    host.press(ord("7"))  # 速成 → 筆劃
+    host.press(F4)
+    host.menu("筆劃")
+    host.press(ESC)
+    before = host.store.content()
+    for key in (0x68, 0x65, 0x67, 0x67):
+        host.press(key)
+    host.commit(before, "日", ord("1"))
+    host.menu("筆劃")
+    host.press(ord("7"))  # 筆劃 → 粵拼
+    host.press(F4)
+    host.menu("粵拼", "關")
+    host.press(ord("8"))
+    host.press(F4)
+    host.menu("粵拼", "開")
+    host.press(ESC)
+    host.check_code("sik", "食")
+    if asset_mode != "no-words":
+        for code, text in SMART_CASES[2:]:
+            host.check_code(code, text)
+        before = host.store.content()
+        host.type_keys("neivhoux")
+        assert "你好" not in host.previews(), "明示錯調仍出現你好"
+        host.press(ESC)
+        assert host.store.content() == before
+        check_latency(host, sample_count, SMART_CASES[2:])
+    host.menu("粵拼", "開")
+    host.press(ord("8"))
+    host.press(F4)
+
+
+def check_private(host):
+    before = host.store.content()
+    host.type_keys("mynote")
+    preview = host.previews()[0]
+    assert preview == PRIVATE_TEXT[:4] + "...", f"速成私人詞條縮略文字有誤：{preview!r}"
+    host.commit(before, PRIVATE_TEXT, ord("1"))
+
+
+def check_local(host):
+    before = host.store.content()
+    host.type_keys("ofvd")
+    whole = host.previews()
+    for _ in range(whole.index("你好")):
+        host.press(RIGHT)
+    host.ctrl_arrow(LEFT)
+    assert "好" in host.previews(), "Ctrl+左未顯示最後一段候選"
+    assert "〔" in host.store.content()[len(before):], "局部選字未在組字中標示修正範圍"
+    host.choose("好")
+    assert host.store.content() != before + "好", "局部數字選字提前上屏"
+    assert "你好" in host.previews(), "局部數字選字後未回到整句候選"
+    host.press(BACKSPACE)
+    assert host.previews() == whole, "退格未解除局部固定片段"
+    for _ in range(whole.index("你好")):
+        host.press(RIGHT)
+    host.ctrl_arrow(RIGHT)
+    items = host.previews()
+    assert "你" in items, "Ctrl+右未顯示首段候選"
+    with host.ui(CANDIDATE_BEHAVIOR) as candidates:
+        assert candidates
+        check("SetSelection", t.call(candidates, 15, [t.DWORD], items.index("你")))
+        write_start = host.store.write_count
+        check("Finalize", t.call(candidates, 16, []))
+    host.assert_commit(before, "你好", write_start)
+
+    before = host.store.content()
+    host.type_keys("ofvd")
+    for _ in range(host.previews().index("你好")):
+        host.press(RIGHT)
+    host.ctrl_arrow(LEFT)
+    items = host.previews()
+    for _ in range(items.index("好")):
+        host.press(RIGHT)
+    host.press(SPACE)
+    assert host.store.content() != before + "好", "局部空格選字提前上屏"
+    if host.previews()[0] == "你好":
+        host.commit(before, "你好", SPACE)
+    else:
+        host.commit(before, "你好", ord("1") + host.previews().index("你好"))
+
+
+def check_latency(host, count, cases):
+    if not count:
+        return
+    for code, expected in cases:
+        elapsed = []
+        missed = 0
+        for _ in range(count):
+            host.type_keys(code[:-1])
+            started = time.perf_counter_ns()
+            host.type_keys(code[-1])
+            assert host.ui_sink.updated_at >= started, f"{code!r} 最後一鍵未觸發候選更新"
+            elapsed.append((host.ui_sink.updated_at - started) / 1_000_000)
+            missed += expected not in host.previews()
+            host.press(ESC)
+        elapsed.sort()
+        stats = "，".join(f"P{p} {elapsed[math.ceil(len(elapsed) * p / 100) - 1]:.2f} ms" for p in (50, 95, 99))
+        print(f"暖機最後一鍵至 TSF UIElement 更新（{code}，{count} 筆）　{stats}，{missed} 筆未出現目標候選", flush=True)
+
+
+def assert_appcontainer(fixture):
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    advapi = c.WinDLL("advapi32", use_last_error=True)
+    kernel.GetCurrentProcess.restype = t.PTR
+    kernel.CloseHandle.argtypes = [t.PTR]
+    advapi.OpenProcessToken.argtypes = [t.PTR, t.DWORD, t.PPTR]
+    advapi.GetTokenInformation.argtypes = [t.PTR, t.DWORD, t.PTR, t.DWORD, c.POINTER(t.DWORD)]
+    token = t.PTR()
+    if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), 8, c.byref(token)):
+        raise c.WinError(c.get_last_error())
+    try:
+        value, used = t.DWORD(), t.DWORD()
+        if not advapi.GetTokenInformation(token, 29, c.byref(value), 4, c.byref(used)):
+            raise c.WinError(c.get_last_error())
+        assert value.value == 1, "宿主未以 AppContainer token 執行"
+    finally:
+        kernel.CloseHandle(token)
+    try:
+        (fixture / "data/dictionaries/custom.dict.yaml").read_bytes()
+    except PermissionError:
+        pass
+    else:
+        raise RuntimeError("AppContainer 可直接讀取私人測試詞表")
+
+
+def pipe_request(pipe, flags, operation, payload=b""):
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [c.c_wchar_p, t.DWORD, t.DWORD, t.PTR, t.DWORD, t.DWORD, t.PTR]
+    kernel.CreateFileW.restype = t.PTR
+    kernel.CloseHandle.argtypes = [t.PTR]
+    for transfer in (kernel.ReadFile, kernel.WriteFile):
+        transfer.argtypes = [t.PTR, t.PTR, t.DWORD, c.POINTER(t.DWORD), t.PTR]
+    handle = kernel.CreateFileW(pipe, 0x00120003, 0, None, 3, 0, None)
+    if handle == t.PTR(-1).value:
+        raise c.WinError(c.get_last_error())
+    try:
+        request = struct.pack("<4sBBH", b"RI01", flags, operation, len(payload)) + payload
+        written = t.DWORD()
+        if not kernel.WriteFile(handle, c.create_string_buffer(request), len(request), c.byref(written), None):
+            raise c.WinError(c.get_last_error())
+        assert written.value == len(request)
+
+        def read(length):
+            out = bytearray()
+            while len(out) < length:
+                buf = c.create_string_buffer(length - len(out))
+                received = t.DWORD()
+                if not kernel.ReadFile(handle, buf, len(buf), c.byref(received), None):
+                    raise c.WinError(c.get_last_error())
+                assert received.value, "字庫服務回應不完整"
+                out.extend(buf.raw[:received.value])
+            return bytes(out)
+
+        magic, status, _count, length = struct.unpack("<4sIII", read(16))
+        assert magic == b"RI01" and length <= 1024 * 1024
+        return status, read(length)
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def wait_for_broker(broker, pipe, asset_mode):
+    request = json.dumps({"code": "ofvd", "locked": [], "position": None, "include_base": False}).encode()
+    started = time.perf_counter()
+    while time.perf_counter() - started < 20:
+        if broker.poll() is not None:
+            raise RuntimeError(f"隔離字庫程序啟動失敗，結束碼 {broker.returncode}")
+        try:
+            status, body = pipe_request(pipe, 0x80, 15, request)
+        except OSError as error:
+            if error.winerror not in (2, 109, 231, 232):
+                raise
+        else:
+            if status == 0:
+                matches = json.loads(body[8 + struct.unpack_from("<I", body)[0]:])
+                if asset_mode == "no-words":
+                    assert not matches
+                    return
+                if any(item["text"] == "你好" for item in matches):
+                    elapsed = (time.perf_counter() - started) * 1000
+                    print(f"隔離字庫冷啟動至首次取得整句候選　{elapsed:.0f} ms", flush=True)
+                    return
+        time.sleep(.1)
+    raise TimeoutError("隔離字庫未能提供需要的智能組句候選")
+
+
+def report_broker_memory(server):
+    class Counters(c.Structure):
+        _fields_ = [("size", t.DWORD), ("faults", t.DWORD)] + [
+            (name, c.c_size_t) for name in (
+                "peak_working", "working", "peak_pool_paged", "pool_paged",
+                "peak_pool_nonpaged", "pool_nonpaged", "commit", "peak_commit", "private",
+            )
+        ]
+
+    counters = Counters()
+    counters.size = c.sizeof(counters)
+    get_memory = c.WinDLL("psapi", use_last_error=True).GetProcessMemoryInfo
+    get_memory.argtypes = [t.PTR, c.POINTER(Counters), t.DWORD]
+    get_memory.restype = c.c_int
+    if not get_memory(int(server._handle), c.byref(counters), counters.size):
+        raise c.WinError(c.get_last_error())
+    print(f"暖機 Broker　工作集 {counters.working / 1048576:.1f} MiB，"
+          f"私有認可 {counters.private / 1048576:.1f} MiB", flush=True)
+
+
+def stage_fixture(fixture, dll, broker, asset_mode):
+    outputs = fixture / "outputs"
+    outputs.mkdir()
+    staged_dll = outputs / "oxide_ime_smart_tsf_fixture.dll"
+    # 開發版測試目錄使用與正式執行檔名稱相同的 Broker 身分規則。
+    version = (ROOT / "release-version.txt").read_text(encoding="utf-8").strip()
+    staged_broker = outputs / f"oxide_ime_broker_{version}.exe"
+    shutil.copy2(dll, staged_dll)
+    shutil.copy2(broker, staged_broker)
+    templates = ROOT / "assets/templates"
+    dictionaries = fixture / "data/dictionaries"
+    dictionaries.mkdir(parents=True)
+    for name in ("cangjie3.dict.yaml", "stroke.dict.yaml", "jyut6ping3.chars.dict.csv.json", "common-rank.txt", "homophone.fuzzy.yaml"):
+        shutil.copy2(templates / name, dictionaries / name)
+    private_text = PRIVATE_TEXT.replace("\n", "\\n")
+    (dictionaries / "custom.dict.yaml").write_text(f"---\n...\n{private_text}\tmynote\n", encoding="utf-8")
+    settings = fixture / "data/setting"
+    settings.mkdir()
+    (settings / "startup-mode.txt").write_text("zh\n", encoding="utf-8")
+    if asset_mode != "no-words":
+        smart = fixture / "assets/templates/smart"
+        smart.mkdir(parents=True)
+        shutil.copy2(templates / "smart/words.tsv", smart)
+        if asset_mode == "all-assets":
+            shutil.copy2(templates / "smart/hk-bigram.bin", smart)
+    return staged_dll, staged_broker
+
+
+def run_appcontainer(fixture, args, python_root):
+    from msvcrt import get_osfhandle
+
+    kernel, userenv, advapi = sandbox.configure_api()
+    name = "OxideImeSmartTsfTest-" + uuid.uuid4().hex
+    sid = t.PTR()
+    check("CreateAppContainerProfile", userenv.CreateAppContainerProfile(name, name, "Oxide IME TSF fixture", None, 0, c.byref(sid)))
+    try:
+        runtime, tests = fixture / "runtime", fixture / "tests"
+        sandbox.prepare_runtime(runtime, python_root)
+        tests.mkdir()
+        for source in (Path(__file__), Path(t.__file__), Path(sandbox.__file__)):
+            shutil.copy2(source, tests)
+        sandbox.grant_read(runtime, True)
+        sandbox.grant_read(tests, True)
+        sandbox.grant_read(args[0])
+        with (fixture / "host.log").open("w+b") as output, open(os.devnull, "rb") as input_file:
+            inputs = [get_osfhandle(file.fileno()) for file in (input_file, output)]
+            for handle in inputs:
+                if not kernel.SetHandleInformation(handle, 1, 1):
+                    raise c.WinError(c.get_last_error())
+            executable = runtime / "python.exe"
+            arguments = [str(executable), "-X", "utf8", "-u", str(tests / Path(__file__).name), *map(str, args), "--appcontainer"]
+            pid, status = start_appcontainer(kernel, sid, executable, arguments, fixture, inputs)
+            output.seek(0)
+            print(output.read().decode("utf-8", errors="replace").replace("\r\n", "\n"), end="", flush=True)
+            if status:
+                raise RuntimeError(f"AppContainer 宿主結束碼 {status}")
+            return pid
+    finally:
+        advapi.FreeSid(sid)
+        check("DeleteAppContainerProfile", userenv.DeleteAppContainerProfile(name))
+
+
+def start_appcontainer(kernel, sid, executable, arguments, directory, std_handles):
+    size = c.c_size_t()
+    kernel.InitializeProcThreadAttributeList(None, 1, 0, c.byref(size))
+    attributes = c.create_string_buffer(size.value)
+    if not kernel.InitializeProcThreadAttributeList(attributes, 1, 0, c.byref(size)):
+        raise c.WinError(c.get_last_error())
+    process = sandbox.ProcessInformation()
+    try:
+        capabilities = sandbox.SecurityCapabilities(sid, None, 0, 0)
+        if not kernel.UpdateProcThreadAttribute(attributes, 0, 0x00020009, c.byref(capabilities), c.sizeof(capabilities), None, None):
+            raise c.WinError(c.get_last_error())
+        startup = sandbox.StartupInfoEx()
+        startup.base.size = c.sizeof(startup)
+        startup.base.flags = 0x100
+        startup.base.stdin, startup.base.stdout = std_handles
+        startup.base.stderr = startup.base.stdout
+        startup.attributes = c.cast(attributes, t.PTR)
+        command = c.create_unicode_buffer(subprocess.list2cmdline(arguments))
+        if not kernel.CreateProcessW(str(executable), command, None, None, True, 0x08080000, None,
+                                     str(directory), c.byref(startup.base), c.byref(process)):
+            raise c.WinError(c.get_last_error())
+        if kernel.WaitForSingleObject(process.process, 45_000) != 0:
+            raise TimeoutError("AppContainer TSF 宿主逾時")
+        result = t.DWORD()
+        if not kernel.GetExitCodeProcess(process.process, c.byref(result)):
+            raise c.WinError(c.get_last_error())
+        return process.pid, result.value
+    finally:
+        if process.process:
+            if kernel.WaitForSingleObject(process.process, 0) != 0:
+                kernel.TerminateProcess(process.process, 1)
+                kernel.WaitForSingleObject(process.process, 5_000)
+            kernel.CloseHandle(process.process)
+            kernel.CloseHandle(process.thread)
+        kernel.DeleteProcThreadAttributeList(attributes)
+
+
+def check_diagnostics(pids):
+    ns = {"e": "http://schemas.microsoft.com/win/2004/08/events/event"}
+    pid_filter = " or ".join(f"@ProcessID={pid}" for pid in pids)
+    query = f"*[System[Execution[{pid_filter}] and TimeCreated[timediff(@SystemTime) <= 120000]]]"
+    operations = []
+    forbidden = [entry for pair in SMART_CASES for entry in pair] + ["mynote", PRIVATE_TEXT[:4], "測試尾行"]
+    for name in ("Operational", "Diagnostic"):
+        command = ["wevtutil.exe", "qe", f"OxideIme/{name}", f"/q:{query}", "/f:xml", "/e:Events"]
+        result = subprocess.run(command, capture_output=True, timeout=10)
+        if result.returncode:
+            print(f"略過事件內容核對　無法讀取 OxideIme/{name}（{result.returncode}）", flush=True)
+            continue
+        root = ET.fromstring(result.stdout.strip())
+        for entry in root.findall("e:Event/e:EventData", ns):
+            fields = {node.get("Name"): node.text or "" for node in entry}
+            calls, details = fields["Operation"], json.loads(fields["Details"])
+            assert all(type(value) is int for value in details.values()), fields
+            payload = " ".join(fields.values())
+            assert not any(text in payload for text in forbidden), fields
+            operations.append(calls)
+    if "smart_lookup" in operations:
+        print(f"PASS　{len(operations)} 筆隔離程序事件的診斷欄位只含數值，未出現測試原碼或文字。", flush=True)
+    else:
+        print("未擷取到 smart_lookup 診斷事件。", flush=True)
+
+
+def cleanup_registry(pipe):
+    root = "Software\\RustIme\\" + pipe.rsplit("-", 1)[-1]
+    sessions = root + "\\Logons"
+    view = winreg.KEY_WOW64_64KEY
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sessions, 0, winreg.KEY_READ | view) as key:
+            names = [winreg.EnumKey(key, i) for i in range(winreg.QueryInfoKey(key)[0])]
+        for name in names:
+            winreg.DeleteKeyEx(winreg.HKEY_CURRENT_USER, sessions + "\\" + name, view)
+        winreg.DeleteKeyEx(winreg.HKEY_CURRENT_USER, sessions, view)
+    except FileNotFoundError:
+        pass
+    try:
+        winreg.DeleteKeyEx(winreg.HKEY_CURRENT_USER, root, view)
+    except FileNotFoundError:
+        pass
+
+
+def run_desktop(args):
+    command = [sys.executable, "-X", "utf8", "-u", str(Path(__file__).resolve()), *map(str, args)]
+    with subprocess.Popen(command) as host:
+        try:
+            if host.wait(timeout=45):
+                raise subprocess.CalledProcessError(host.returncode, command)
+            return host.pid
+        finally:
+            if host.poll() is None:
+                host.terminate()
+                host.wait(timeout=5)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("dll", type=Path)
+    parser.add_argument("broker", type=Path, nargs="?")
+    parser.add_argument("--asset-mode", choices=("all-assets", "no-words", "no-bigram"), default="all-assets")
+    parser.add_argument("--samples", type=int, default=40)
+    parser.add_argument("--appcontainer", action="store_true")
+    parser.add_argument("--python-root", type=Path, default=Path(sys.base_prefix))
+    parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--peer", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.child:
+        exercise(args.dll, args.asset_mode, args.samples, args.appcontainer, args.peer)
+        return
+    if args.samples < 0:
+        parser.error("--samples 必須大於或等於 0")
+    if not args.broker:
+        parser.error("請指定已建置的 Broker EXE")
+    kernel, _, _ = sandbox.configure_api()
+    work = ROOT / "work/smart-tsf"
+    work.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="fixture-", dir=work) as directory:
+        fixture = Path(directory).resolve()
+        dll, broker = stage_fixture(fixture, args.dll.resolve(strict=True), args.broker.resolve(strict=True), args.asset_mode)
+        pipe = sandbox.get_pipe_name(kernel, fixture)
+        server = subprocess.Popen([str(broker)], creationflags=subprocess.CREATE_NO_WINDOW)
+        try:
+            wait_for_broker(server, pipe, args.asset_mode)
+            child_args = [dll, "--child", "--asset-mode", args.asset_mode, "--samples", str(args.samples)]
+            if args.appcontainer:
+                pid = run_appcontainer(fixture, child_args, args.python_root)
+            else:
+                pid = run_desktop(child_args)
+            peer = run_desktop([*child_args, "--peer"])
+            report_broker_memory(server)
+            check_diagnostics((server.pid, pid, peer))
+        finally:
+            if server.poll() is None:
+                server.terminate()
+                server.wait(timeout=5)
+            cleanup_registry(pipe)
+
+
+if __name__ == "__main__":
+    main()

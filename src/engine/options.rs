@@ -2,7 +2,7 @@
 use super::{Edit, Key, Outcome, Session};
 use crate::dictionary::InputMode;
 
-pub(super) const SWITCHES: [Switch; 7] = [
+const SWITCHES: [Switch; 8] = [
     Switch::Simplification,
     Switch::LimitChars,
     Switch::FullShape,
@@ -10,6 +10,7 @@ pub(super) const SWITCHES: [Switch; 7] = [
     Switch::Fuzzy,
     Switch::StartupMode,
     Switch::InputMode,
+    Switch::Smart,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +22,7 @@ pub(crate) enum Switch {
     AsciiPunct,
     Fuzzy,
     InputMode,
+    Smart,
 }
 
 impl InputMode {
@@ -51,9 +53,18 @@ pub(crate) struct SwitchView {
 }
 
 impl Session {
+    pub(super) fn switches(&self) -> &'static [Switch] {
+        if matches!(self.input_mode, InputMode::Quick | InputMode::Jyutping) {
+            &SWITCHES
+        } else {
+            &SWITCHES[..SWITCHES.len() - 1]
+        }
+    }
+
     pub(crate) fn switch_items(&self) -> Vec<SwitchView> {
-        SWITCHES
-            .into_iter()
+        self.switches()
+            .iter()
+            .copied()
             .enumerate()
             .map(|(index, option)| {
                 let (name, state) = self.switch_labels(option);
@@ -82,6 +93,7 @@ impl Session {
             Switch::AsciiPunct => ("標點", if self.ascii_punct { ".," } else { "。，" }),
             Switch::Fuzzy => ("模糊音", if self.fuzzy_enabled { "開" } else { "關" }),
             Switch::InputMode => ("輸入方案", self.input_mode.label()),
+            Switch::Smart => ("智能組句", if self.smart_enabled { "開" } else { "關" }),
         }
     }
 
@@ -96,10 +108,12 @@ impl Session {
                 Outcome::handled(Edit::None)
             }
             Key::Next => {
-                self.menu_selected = (self.menu_selected + 1).min(SWITCHES.len() - 1);
+                self.menu_selected = (self.menu_selected + 1).min(self.switches().len() - 1);
                 Outcome::handled(Edit::None)
             }
-            Key::Select(index) | Key::SelectCandidate(index) if index < SWITCHES.len() => {
+            Key::Select(index) | Key::SelectCandidate(index) | Key::FinalizeCandidate(index)
+                if index < self.switches().len() =>
+            {
                 self.menu_selected = index;
                 self.toggle_option(SWITCHES[index])
             }
@@ -117,6 +131,10 @@ impl Session {
             Switch::FullShape => self.full_shape = !self.full_shape,
             Switch::AsciiPunct => self.ascii_punct = !self.ascii_punct,
             Switch::Fuzzy => self.fuzzy_enabled = !self.fuzzy_enabled,
+            Switch::Smart => {
+                self.smart_enabled = !self.smart_enabled;
+                self.clear_smart();
+            }
             Switch::InputMode => {
                 self.input_mode = match self.input_mode {
                     InputMode::Cangjie => InputMode::Quick,
@@ -130,7 +148,7 @@ impl Session {
         if self.is_composing()
             && matches!(
                 option,
-                Switch::LimitChars | Switch::Simplification | Switch::Fuzzy
+                Switch::LimitChars | Switch::Simplification | Switch::Fuzzy | Switch::Smart
             )
         {
             self.refresh();

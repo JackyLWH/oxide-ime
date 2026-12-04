@@ -104,6 +104,112 @@ fn chinese() -> Session {
 }
 
 #[test]
+fn smart_composition_switch_is_visible_only_in_quick_and_jyutping() {
+    let mut session = chinese();
+    for (mode, expected) in [
+        (InputMode::Cangjie, None),
+        (InputMode::Quick, Some("開")),
+        (InputMode::Stroke, None),
+        (InputMode::Jyutping, Some("開")),
+    ] {
+        session.input_mode = mode;
+        let items = session.switch_items();
+        let state = items
+            .iter()
+            .find(|item| item.name == "智能組句")
+            .map(|item| item.state);
+        assert_eq!(state, expected, "{mode:?}");
+    }
+}
+
+fn smart_session(mode: InputMode) -> Session {
+    let dict = Dictionary::parse([(
+        "base",
+        "...\n日\ta\n月\tb\n明\tab\n你\tonf\n好\tvnd\n她\tvpd\n",
+    )])
+    .unwrap();
+    let mut session = Session::new(Arc::new(dict));
+    session.ascii_mode = false;
+    session.input_mode = mode;
+    session
+}
+
+fn type_keys(session: &mut Session, keys: &str) {
+    for ch in keys.chars() {
+        session.handle(if ch == '\'' {
+            Key::Symbol(ch)
+        } else {
+            Key::Letter(ch)
+        });
+    }
+}
+
+#[test]
+fn smart_local_choice_preserves_uncommitted_text_until_confirmation() {
+    smart::with_test_decoder(|| {
+        let mut session = smart_session(InputMode::Quick);
+        type_keys(&mut session, "ofvd");
+        let find = |session: &Session, text: &str| {
+            (0..session.ui_count()).find(|&index| session.ui_text(index).as_deref() == Some(text))
+        };
+        let sentence = find(&session, "你好").expect("可選你好");
+        session.ui_set_selection(sentence);
+        let choice = session.handle(Key::AdjustSegment(true));
+        assert!(matches!(choice.edit, Edit::Preedit(ref text) if text.contains('〔')));
+        let different = find(&session, "她").expect("可修正單字");
+        let choice = session.handle(Key::SelectCandidate(different));
+        assert!(matches!(choice.edit, Edit::Preedit(ref text) if text.ends_with('她')));
+        let sentence = find(&session, "你她").expect("整句沿用已選字");
+        assert_eq!(
+            session.handle(Key::SelectCandidate(sentence)).edit,
+            Edit::Commit("你她".into())
+        );
+        assert!(!session.is_composing());
+    });
+}
+
+#[test]
+fn smart_can_undo_a_fixed_segment_and_preserves_raw_code_on_disable() {
+    smart::with_test_decoder(|| {
+        let mut session = smart_session(InputMode::Quick);
+        type_keys(&mut session, "a'b");
+        assert_eq!(session.ui_text(0).as_deref(), Some("日月"));
+        session.handle(Key::AdjustSegment(true));
+        assert!(matches!(session.handle(Key::Space).edit, Edit::Preedit(_)));
+        session.handle(Key::Backspace);
+        assert_eq!(session.raw_text(), "a'b");
+        assert_eq!(session.ui_text(0).as_deref(), Some("日月"));
+        session.toggle_option(Switch::Smart);
+        assert_eq!(session.handle(Key::Enter).edit, Edit::Commit("a'b".into()));
+        type_keys(&mut session, "ofvd");
+        assert!(session.matches.is_empty());
+    });
+}
+
+#[test]
+fn smart_can_reopen_a_locked_whole_word_to_choose_again() {
+    smart::with_test_decoder(|| {
+        let mut session = smart_session(InputMode::Jyutping);
+        type_keys(&mut session, "sikfaan");
+        let index_for = |session: &Session| {
+            (0..session.ui_count())
+                .find(|&index| session.ui_text(index).as_deref() == Some("食飯"))
+                .expect("食飯為可選候選")
+        };
+        session.ui_set_selection(index_for(&session));
+        session.handle(Key::AdjustSegment(false));
+        assert!(matches!(
+            session
+                .handle(Key::SelectCandidate(index_for(&session)))
+                .edit,
+            Edit::Preedit(_)
+        ));
+        assert!(session.handle(Key::AdjustSegment(false)).handled);
+        assert!(session.picking_segment());
+    });
+}
+
+#[test]
 fn original_order_completion_filter_and_paging() {
     let mut session = chinese();
     assert_eq!(

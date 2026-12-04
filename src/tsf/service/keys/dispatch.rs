@@ -196,14 +196,30 @@ unsafe fn observe_key_down(
         synchronize_modes(service);
     }
     let session = effective_session(service, context).ok_or(KeyDecision::NoSession)?;
-    let action = translate_key(
-        key,
-        mods,
-        session.is_composing(),
-        session.menu_open,
-        session.stroke_input(),
-    )
-    .ok_or(KeyDecision::Unmapped)?;
+    let action = if key == 0x73
+        && mods.plain()
+        && (session.menu_open || (session.smart_scheme() && session.is_composing()))
+    {
+        Key::Menu
+    } else if matches!(key, 0x25 | 0x27)
+        && mods.ctrl
+        && !mods.shift
+        && !mods.alt
+        && !mods.win
+        && !message.is_keypad_navigation()
+        && session.can_adjust_segment()
+    {
+        Key::AdjustSegment(key == 0x25)
+    } else {
+        translate_key(
+            key,
+            mods,
+            session.is_composing(),
+            session.menu_open,
+            session.stroke_input(),
+        )
+        .ok_or(KeyDecision::Unmapped)?
+    };
     let action = match action {
         Key::Select(row) => {
             CandidateUi::index_for_host_row(ptr::addr_of!((*service).candidate_ui), session, row)

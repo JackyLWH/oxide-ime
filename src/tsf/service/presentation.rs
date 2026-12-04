@@ -143,7 +143,7 @@ pub(super) unsafe fn ui_finalize(owner: Raw) -> bool {
     let context = current_context(service);
     !context.is_null()
         && !super::scope::bypass(service, context)
-        && perform_key(service, context, Key::SelectCandidate(index)).ui_accepted()
+        && perform_key(service, context, Key::FinalizeCandidate(index)).ui_accepted()
 }
 
 pub(super) unsafe fn ui_abort(owner: Raw) -> bool {

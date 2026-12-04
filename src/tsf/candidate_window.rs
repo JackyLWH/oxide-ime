@@ -71,6 +71,7 @@ struct PaintStruct {
 
 struct PaintItem {
     runs: Vec<PaintRun>,
+    line_height: i32,
     rect: Rect,
     selected: bool,
 }
@@ -79,6 +80,7 @@ struct PaintRun {
     text: Vec<u16>,
     font: Raw,
     width: i32,
+    line: i32,
     emoji: Option<emoji::EmojiLayout>,
 }
 

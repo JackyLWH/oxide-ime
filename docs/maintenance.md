@@ -129,3 +129,28 @@ python -B .\tests\appcontainer_test.py
 ~~~
 
 另可加 `--registered-dll` 核對目前 Windows 登記的相同版本。32 位元 LPAC 可用 x86 DLL、x64 Broker 及對應的 x86 Python 進行。正式安裝回歸涵蓋預設與自訂資料根目錄、Broker 執行中的覆蓋安裝、既有使用者資料及解除安裝。
+
+## 速成及粵拼智能組句
+
+速成與粵拼共用 `src/smart/` 的詞格搜尋及評分。速成從目前公用倉頡碼表導出首尾碼，粵拼沿用目前單字讀音、六聲鍵及模糊音規則。Broker 從開發目錄的 `assets/templates/smart/` 或正式安裝的 `templates/smart/` 讀取獨立模型資料。載入於背景完成。缺少搭配模型時可用詞頻組句，缺少詞表則回到原有查碼。
+
+兩種方案的 F4 第 8 項為「智能組句」，預設為開，跨程序同步。速成可用 `ofvd` 組「你好」，粵拼可用全拼 `sikfaan` 組「食飯」，或用簡拼 `ghfc`、混合拼法 `gungheifc` 組「恭喜發財」。組字中可用單引號 `'` 明確分段。按方向鍵移到要修正的整句候選，再按 `Ctrl+←／→` 進入局部選字。用空格、數字鍵或滑鼠固定片段，選取整句後一次上屏。剛固定片段時按 Backspace 可撤銷。按 Enter 可提交原碼。 [資料來源、授權及重建](../assets/templates/smart/SOURCES.md)
+
+使用隔離測試組建核對整句、聲調與 F4 開關。在正常負載下單獨執行有計時的宿主測試。
+
+~~~powershell
+cargo build --locked --offline --release --features integration-fixtures --target-dir work/build/smart-tests
+$build = 'work/build/smart-tests/release'
+python -B tests/tsf_smart_test.py "$build/oxide_ime.dll" "$build/oxide-ime-broker.exe"
+python -B tests/tsf_smart_test.py "$build/oxide_ime.dll" "$build/oxide-ime-broker.exe" --appcontainer --samples 0
+python -B tests/tsf_smart_test.py "$build/oxide_ime.dll" "$build/oxide-ime-broker.exe" --asset-mode no-bigram --samples 0
+python -B tests/tsf_smart_test.py "$build/oxide_ime.dll" "$build/oxide-ime-broker.exe" --asset-mode no-words --samples 0
+~~~
+
+公開語料基準使用已分割的香港粵語語料庫與繁體中文維基新聞。把上次研究產生的 `oral-dev.json`、`oral-test.json`、`written-dev.json` 及 `written-test.json` 放在同一目錄。準備腳本只讀取公開語料與公用字碼。
+
+~~~powershell
+python -B scripts/benchmark-smart-input.py work/v3.0/prediction-research work/smart-tests/cases.json
+$env:OXIDE_SMART_BENCHMARK = (Resolve-Path work/smart-tests/cases.json).Path
+cargo test --locked --offline --release --lib benchmark_held_out_sentences -- --ignored --nocapture
+~~~

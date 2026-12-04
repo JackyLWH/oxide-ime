@@ -8,6 +8,9 @@ impl Session {
         if let Match::Remote { preview, .. } = item {
             return preview.to_string();
         }
+        if let Match::Smart(candidate) = item {
+            return candidate.text.clone();
+        }
         let mut text = preview(&self.match_text(item), self.input_mode);
         let comment = match item {
             Match::Homophone { comment, .. } => comment.as_ref(),
@@ -33,10 +36,14 @@ impl Session {
         }
         self.lookup_failed = false;
         self.remote_strokes = None;
-        self.matches = (if self.input_mode == InputMode::Jyutping {
-            self.lookup_jyutping(&raw)
-        } else if let Some(matches) = self.homophone_results() {
+        self.matches = (if let Some(matches) = self.homophone_results() {
             matches
+        } else if let Some(matches) = self.lookup_smart(&raw) {
+            matches
+        } else if raw.contains('\'') {
+            Vec::new()
+        } else if self.input_mode == InputMode::Jyutping {
+            self.lookup_jyutping_ordered(&raw).0
         } else {
             self.lookup_dictionary(&raw)
         })
@@ -44,9 +51,9 @@ impl Session {
         self.selected = 0;
     }
 
-    fn lookup_jyutping(&mut self, raw: &str) -> Vec<Match> {
+    pub(super) fn lookup_jyutping_ordered(&mut self, raw: &str) -> (Vec<Match>, usize) {
         if raw.is_empty() {
-            return Vec::new();
+            return (Vec::new(), 0);
         }
         if let Some(dictionaries) = &self.dictionaries {
             let fuzzy = self
@@ -72,32 +79,16 @@ impl Session {
                 custom.into_iter().map(|item| self.local_match(item, raw)),
             )
         } else {
-            let Ok(JyutpingMatches {
-                ordinary,
-                custom,
-                ordinary_exact,
-                custom_exact,
-            }) = crate::broker::jyutping(
+            let Ok(base) = crate::broker::jyutping(
                 raw,
                 self.fuzzy_enabled,
                 self.limit_chars,
                 self.simplification,
-            )
-            else {
+            ) else {
                 self.lookup_failed = true;
-                return Vec::new();
+                return (Vec::new(), 0);
             };
-            let snapshot = custom.snapshot;
-            ordered_jyutping(
-                ordinary,
-                ordinary_exact,
-                custom_exact,
-                custom
-                    .entries
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, preview)| self.remote_match(snapshot, index, preview, raw)),
-            )
+            self.build_remote_phonetics(base, raw)
         }
     }
 
@@ -159,14 +150,14 @@ impl Session {
             .collect()
     }
 
-    fn local_match(&mut self, item: DictionaryMatch, raw: &str) -> Option<Match> {
+    pub(super) fn local_match(&mut self, item: DictionaryMatch, raw: &str) -> Option<Match> {
         match self.local_dictionary().command(item) {
             Some(command) => self.generated_command(command, raw),
             None => Some(Match::Local(item)),
         }
     }
 
-    fn remote_match(
+    pub(super) fn remote_match(
         &mut self,
         snapshot: u64,
         index: usize,
@@ -219,6 +210,7 @@ impl Session {
     pub(super) fn match_text<'a>(&'a self, entry: &'a Match) -> Cow<'a, str> {
         match entry {
             Match::Local(index) => self.local_dictionary().text(*index, self.converter()),
+            Match::Smart(candidate) => Cow::Borrowed(&candidate.text),
             Match::Remote { preview, .. } => Cow::Borrowed(preview),
             Match::Homophone { text, .. } => Cow::Borrowed(text),
             Match::Generated { text, .. } => Cow::Borrowed(text),
@@ -226,12 +218,12 @@ impl Session {
     }
 }
 
-fn ordered_jyutping(
+pub(super) fn ordered_jyutping(
     ordinary: Vec<Arc<str>>,
     ordinary_exact: usize,
     custom_exact: usize,
     mut custom: impl Iterator<Item = Option<Match>>,
-) -> Vec<Match> {
+) -> (Vec<Match>, usize) {
     let mut result = Vec::with_capacity(ordinary.len() + custom.size_hint().0);
     let empty_comment: Arc<str> = Arc::from("");
     let mut ordinary = ordinary.into_iter().map(|text| Match::Homophone {
@@ -241,7 +233,8 @@ fn ordered_jyutping(
     });
     result.extend(ordinary.by_ref().take(ordinary_exact));
     result.extend(custom.by_ref().take(custom_exact).flatten());
+    let exact = result.len();
     result.extend(ordinary);
     result.extend(custom.flatten());
-    result
+    (result, exact)
 }

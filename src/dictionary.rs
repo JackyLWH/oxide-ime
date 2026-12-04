@@ -167,6 +167,29 @@ impl Dictionary {
         Self::parse_tables(tables, InputMode::Cangjie, &[])
     }
 
+    pub(crate) fn quick_characters(&self) -> impl Iterator<Item = (char, [u8; 2])> + '_ {
+        self.entries.iter().filter_map(|entry| {
+            if entry.custom || entry.command.is_some() {
+                return None;
+            }
+            let mut text = entry.text.chars();
+            let character = text.next()?;
+            text.next().is_none().then(|| (character, entry.quick()))
+        })
+    }
+
+    pub(crate) fn is_exact_code(&self, mode: InputMode, item: DictionaryMatch, code: &str) -> bool {
+        let entry = &self.entries[item.entry];
+        match mode {
+            InputMode::Jyutping => entry.jyutping_shortcut() == code,
+            InputMode::Quick if !entry.custom && entry.command.is_none() => {
+                let keys = entry.quick();
+                code.as_bytes() == &keys[..if keys[1] == 0 { 1 } else { 2 }]
+            }
+            _ => entry.code == code,
+        }
+    }
+
     pub(crate) fn parse_stroke(source: &str, cangjie: &Self) -> Result<Self, String> {
         Self::parse_tables(
             [(crate::public_data::STROKE, source)],

@@ -16,15 +16,19 @@ use super::pipe::{
 use super::protocol::{
     add_text, read_u32, Operation, Status, EXTENDED_MODES, HOMOPHONE_NO_FUZZY,
     JYUTPING_MATCH_ORDER, JYUTPING_NO_FUZZY, LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY, MAX_COUNT,
-    MAX_PREFIX, MODERN_MODES, RAW_STROKE_KEYS, STROKE_PAGE_SIZE,
+    MAX_PREFIX, MAX_SMART_BASE, MAX_SMART_CANDIDATES, MAX_SMART_REQUEST, MODERN_MODES,
+    RAW_STROKE_KEYS, SMART_MODES, SMART_SERVER_TIMEOUT, STROKE_PAGE_SIZE,
 };
+use super::smart::{Cache as SmartCache, Options as SmartOptions, Sources as SmartSources};
 use crate::diagnostics::{self, Level, WarningLimit};
 use crate::dictionary::{
-    stroke_code_for_key, Dictionary, DictionaryMatch, DictionaryStore, InputMode,
+    stroke_code_for_key, Dictionaries, Dictionary, DictionaryMatch, DictionaryStore, InputMode,
 };
 use crate::engine::preview;
+use crate::homophone::Fuzzy;
 use crate::project_files;
 use crate::simplify::{self, Converter};
+use crate::smart::Request as SmartRequest;
 
 const MAX_CLIENTS: usize = 8;
 const MAX_CLIPBOARD_BYTES_IN_FLIGHT: usize = 2 * MAX_BODY;
@@ -63,10 +67,18 @@ struct Selection {
 }
 
 struct BrokerState {
-    dictionary: Mutex<DictionaryStore>,
+    dictionary: Arc<Mutex<DictionaryStore>>,
+    smart: SmartCache,
     snapshots: Mutex<VecDeque<Arc<Snapshot>>>,
     modes: Mutex<ModeStore>,
     clipboard_bytes: AtomicUsize,
+}
+
+struct LookupQuery<'a> {
+    code: &'a str,
+    flags: u8,
+    mode: InputMode,
+    operation: Operation,
 }
 
 struct ClipboardReservation<'a> {
@@ -154,12 +166,45 @@ impl BrokerState {
                 .unwrap_or_else(|error| error.into_inner());
             (store.dictionaries(mode)?, jyutping.then(|| store.fuzzy()))
         };
-        let dictionary = dictionaries.table(mode).ok_or("無法讀取筆劃字庫")?.clone();
+        let query = LookupQuery {
+            code,
+            flags,
+            mode,
+            operation,
+        };
         let converter = (flags & 2 != 0).then(simplify::current);
+        let (count, _) = self.lookup_snapshot(
+            client,
+            query,
+            &dictionaries,
+            fuzzy.as_deref(),
+            converter,
+            body,
+        )?;
+        Ok(count)
+    }
+
+    fn lookup_snapshot(
+        &self,
+        client: &Client,
+        query: LookupQuery<'_>,
+        dictionaries: &Dictionaries,
+        fuzzy: Option<&Fuzzy>,
+        converter: Option<Arc<Converter>>,
+        body: &mut Vec<u8>,
+    ) -> Result<(usize, usize), String> {
+        let LookupQuery {
+            code,
+            flags,
+            mode,
+            operation,
+        } = query;
+        let jyutping = fuzzy.is_some();
+        let dictionary = dictionaries.table(mode).ok_or("無法讀取筆劃字庫")?.clone();
         let limit = flags & 1 != 0;
         let (ordinary, match_order, mut matches) = if let Some(fuzzy) = fuzzy {
             let result = dictionaries.jyutping(
-                &fuzzy,
+                fuzzy,
                 code,
                 flags & JYUTPING_NO_FUZZY == 0,
                 limit,
@@ -185,7 +230,10 @@ impl BrokerState {
         };
         if !matches!(
             operation,
-            Operation::Lookup | Operation::LookupWithPadding | Operation::JyutpingLookup
+            Operation::Lookup
+                | Operation::LookupWithPadding
+                | Operation::JyutpingLookup
+                | Operation::SmartLookup
         ) {
             // 舊操作只回傳詞條。宿主需要命令標記才能在自己的程序內產生結果。
             matches.retain(|item| dictionary.command(*item).is_none());
@@ -195,6 +243,11 @@ impl BrokerState {
         if count + ordinary_count > MAX_COUNT {
             return Err("候選數量過多".into());
         }
+        let non_jyutping_exact = if operation == Operation::SmartLookup && !jyutping {
+            matches.partition_point(|&item| dictionary.is_exact_code(mode, item, code))
+        } else {
+            0
+        };
         let paged = operation == Operation::StrokePageLookup;
         let mut snapshot = Snapshot {
             token: 0,
@@ -252,7 +305,99 @@ impl BrokerState {
                 body.extend_from_slice(&(match_order.1 as u32).to_le_bytes());
             }
         }
-        Ok(page_end + ordinary_count)
+        Ok((page_end + ordinary_count, non_jyutping_exact))
+    }
+
+    fn smart_lookup(
+        &self,
+        client: &Client,
+        options: SmartOptions,
+        request: SmartRequest,
+        deadline: Instant,
+        body: &mut Vec<u8>,
+    ) -> Result<usize, String> {
+        let started = Instant::now();
+        let mode = options.mode;
+        let (tables, sources) = {
+            let mut store = self.dictionary.try_lock().map_err(|_| "字庫正在載入")?;
+            let tables = store.dictionaries(mode)?;
+            let sources = SmartSources::new(&tables, store.fuzzy());
+            (tables, sources)
+        };
+        let fuzzy = sources.fuzzy.clone();
+        let decoder = self.smart.get(sources);
+        if Instant::now() >= deadline {
+            return Err("智能組句查詢逾時".into());
+        }
+        let converter = options.simplified.then(simplify::current);
+        let mut base = Vec::new();
+        let (count, custom_exact) = if request.include_base
+            && request.position.is_none()
+            && mode.accepts_lookup(request.code.as_bytes())
+        {
+            let flags = u8::from(options.limit)
+                | (u8::from(!options.use_fuzzy) * JYUTPING_NO_FUZZY)
+                | JYUTPING_MATCH_ORDER;
+            let query = LookupQuery {
+                code: &request.code,
+                flags,
+                mode,
+                operation: Operation::SmartLookup,
+            };
+            let stats = self.lookup_snapshot(
+                client,
+                query,
+                &tables,
+                (mode == InputMode::Jyutping).then_some(fuzzy.as_ref()),
+                converter.clone(),
+                &mut base,
+            );
+            match stats {
+                Ok(stats) if base.len() <= MAX_SMART_BASE => stats,
+                _ => {
+                    base.clear();
+                    (0, 0)
+                }
+            }
+        } else {
+            (0, 0)
+        };
+        // 預留管道回應及序列化時間，逾時可立即回傳已取得的普通候選。
+        let search_deadline = deadline - Duration::from_millis(4);
+        let smart_candidates = decoder
+            .as_ref()
+            .filter(|_| Instant::now() < search_deadline)
+            .map_or_else(Vec::new, |decoder| {
+                decoder.decode(
+                    mode,
+                    &request,
+                    options.use_fuzzy,
+                    options.limit,
+                    converter.as_deref(),
+                    search_deadline,
+                )
+            });
+        let json = serde_json::to_vec(&smart_candidates).map_err(|_| "智能組句資料無效")?;
+        let json = if json.len() <= MAX_SMART_CANDIDATES {
+            json.as_slice()
+        } else {
+            b"[]"
+        };
+        body.extend_from_slice(&(base.len() as u32).to_le_bytes());
+        body.extend_from_slice(&(custom_exact as u32).to_le_bytes());
+        body.extend_from_slice(&base);
+        body.extend_from_slice(json);
+        diagnostics::event(
+            Level::Detail,
+            "broker",
+            "smart_lookup",
+            &[
+                ("warm", i64::from(decoder.is_some())),
+                ("count", smart_candidates.len() as i64),
+                ("elapsed_ms", diagnostics::millis(started.elapsed())),
+            ],
+        );
+        Ok(count)
     }
 
     fn snapshot(&self, client: &Client, token: u64) -> Result<Arc<Snapshot>, String> {
@@ -336,6 +481,9 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
     }
     let flags = header[4];
     let operation = Operation::try_from(header[5])?;
+    if operation == SmartLookup {
+        deadline = Instant::now() + SMART_SERVER_TIMEOUT;
+    }
     let sid = identity::client_appcontainer_sid(&pipe)?;
     let client = Client { process, sid };
     let mut length = u16::from_le_bytes([header[6], header[7]]) as usize;
@@ -352,13 +500,12 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
             return reply(&pipe, Status::Invalid, 0, &[], deadline);
         }
     }
-    if length
-        > if operation == ConvertClipboard {
-            MAX_BODY
-        } else {
-            MAX_PREFIX
-        }
-    {
+    let max_length = match operation {
+        ConvertClipboard => MAX_BODY,
+        SmartLookup => MAX_SMART_REQUEST,
+        _ => MAX_PREFIX,
+    };
+    if length > max_length {
         return reply(&pipe, Status::TooLarge, 0, &[], deadline);
     }
     let mut payload = Vec::new();
@@ -496,15 +643,19 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
             1
         }
         Modes if length == 0 => {
+            let smart = flags & (MODERN_MODES | SMART_MODES) == (MODERN_MODES | SMART_MODES);
+            let action =
+                ModeAction::try_from(flags & !(EXTENDED_MODES | MODERN_MODES | SMART_MODES))?;
+            if (flags & SMART_MODES != 0 || matches!(action, ModeAction::ToggleSmart)) && !smart {
+                return reply(&pipe, Status::Invalid, 0, &[], deadline);
+            }
             let value = state
                 .modes
                 .lock()
                 .unwrap_or_else(|err| err.into_inner())
-                .apply(ModeAction::try_from(
-                    flags & !(EXTENDED_MODES | MODERN_MODES),
-                )?)?;
+                .apply(action)?;
             body.push(if flags & MODERN_MODES != 0 {
-                value.bits() as u8
+                value.modern_bits(smart)
             } else {
                 value.legacy_bits(flags & EXTENDED_MODES != 0)
             });
@@ -523,6 +674,18 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
                 operation,
                 &mut body,
             )?
+        }
+        SmartLookup => {
+            let Ok(options) = SmartOptions::parse(flags) else {
+                return reply(&pipe, Status::Invalid, 0, &[], deadline);
+            };
+            let Ok(request) = options.decode_request(&payload) else {
+                return reply(&pipe, Status::Invalid, 0, &[], deadline);
+            };
+            match state.smart_lookup(&client, options, request, deadline, &mut body) {
+                Ok(count) => count,
+                Err(_) => return reply(&pipe, Status::Busy, 0, &[], deadline),
+            }
         }
         Jyutping | Homophones if length > 0 => {
             let input = std::str::from_utf8(&payload).map_err(|_| "字音查詢編碼無效")?;
@@ -599,10 +762,13 @@ pub(crate) fn serve(replace: bool) -> Result<(), String> {
     connect(&anchor, None)?;
     let stop = create_stop_event(&root)?;
     let id = project_id(&root);
+    let dictionary = Arc::new(Mutex::new(DictionaryStore::for_root(&root)?));
+    let modes = Mutex::new(ModeStore::new(id, &root)?);
     let state = Arc::new(BrokerState {
-        dictionary: Mutex::new(DictionaryStore::for_root(&root)?),
+        smart: SmartCache::start(root, dictionary.clone()),
+        dictionary,
         snapshots: Mutex::new(VecDeque::new()),
-        modes: Mutex::new(ModeStore::new(id, &root)?),
+        modes,
         clipboard_bytes: AtomicUsize::new(0),
     });
     diagnostics::event(Level::Info, "broker", "ready", &[]);

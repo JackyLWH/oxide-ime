@@ -50,6 +50,7 @@ unsafe fn candidate_runs(
                     text: units,
                     font: fallback,
                     width: layout.width,
+                    line: 0,
                     emoji: Some(layout),
                 });
                 continue;
@@ -68,6 +69,7 @@ unsafe fn candidate_runs(
                     text: Vec::new(),
                     font: selected,
                     width: 0,
+                    line: 0,
                     emoji: None,
                 });
             }
@@ -82,6 +84,59 @@ unsafe fn candidate_runs(
         run.text.push(0);
     }
     runs
+}
+
+unsafe fn wrap_runs(dc: Raw, runs: Vec<PaintRun>, limit: i32) -> (Vec<PaintRun>, i32, i32) {
+    let mut wrapped = Vec::<PaintRun>::new();
+    let (mut line, mut width, mut widest) = (0, 0, 0);
+    for mut run in runs {
+        if run.width <= limit || run.emoji.is_some() {
+            if width > 0 && width + run.width > limit {
+                line += 1;
+                width = 0;
+            }
+            run.line = line;
+            width += run.width;
+            widest = widest.max(width);
+            wrapped.push(run);
+            continue;
+        }
+        let text = String::from_utf16_lossy(&run.text[..run.text.len() - 1]);
+        if !run.font.is_null() {
+            SelectObject(dc, run.font);
+        }
+        for grapheme in text.graphemes(true) {
+            let units: Vec<_> = grapheme.encode_utf16().collect();
+            let mut size = Size::default();
+            GetTextExtentPoint32W(dc, units.as_ptr(), units.len() as i32, &mut size);
+            if width > 0 && width + size.cx > limit {
+                line += 1;
+                width = 0;
+            }
+            if let Some(row) = wrapped
+                .last_mut()
+                .filter(|row| row.line == line && row.font == run.font && row.emoji.is_none())
+            {
+                row.text.pop();
+                row.text.extend(units);
+                row.text.push(0);
+                row.width += size.cx;
+            } else {
+                let mut text = units;
+                text.push(0);
+                wrapped.push(PaintRun {
+                    text,
+                    font: run.font,
+                    width: size.cx,
+                    line,
+                    emoji: None,
+                });
+            }
+            width += size.cx;
+            widest = widest.max(width);
+        }
+    }
+    (wrapped, widest, line + 1)
 }
 
 impl CandidateWindow {
@@ -168,8 +223,15 @@ impl CandidateWindow {
                 text_height = text_height.max(size.cy);
                 run.width = size.cx;
             }
+            let horizontal_limit = (max_width - margin - trailing - padding * 2).max(1);
+            let (runs, text_width, lines) = if text_width > horizontal_limit {
+                wrap_runs(dc, runs, horizontal_limit)
+            } else {
+                (runs, text_width, 1)
+            };
             let item_width = (text_width + padding * 2).max(1);
-            let item_height = (text_height + padding * 2).max(scale(24));
+            let line_height = (text_height + padding * 2).max(scale(24));
+            let item_height = line_height * lines;
             // 先用盡當頁的橫向空間，再把其餘候選移至下一列。
             if !vertical && x > margin && x + item_width + trailing > max_width {
                 x = margin;
@@ -178,6 +240,7 @@ impl CandidateWindow {
             }
             paint_items.push(PaintItem {
                 runs,
+                line_height,
                 selected: *selected,
                 rect: Rect {
                     left: x,

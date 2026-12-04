@@ -8,12 +8,19 @@ pub(super) const MAX_COUNT: usize = 250_000;
 pub(super) const STROKE_PAGE_SIZE: usize = 9;
 pub(super) const LOOKUP_MODE_SHIFT: u8 = 2;
 pub(super) const RAW_STROKE_KEYS: u8 = 0x10;
+pub(super) const SMART_MODES: u8 = 0x20;
 pub(super) const MODERN_MODES: u8 = 0x40;
 pub(super) const EXTENDED_MODES: u8 = 0x80;
 pub(super) const HOMOPHONE_NO_FUZZY: u8 = 0x80;
 pub(super) const JYUTPING_NO_FUZZY: u8 = 4;
 pub(super) const JYUTPING_MATCH_ORDER: u8 = 8;
 pub(super) const TIMEOUT: Duration = Duration::from_millis(750);
+pub(super) const SMART_TIMEOUT: Duration = Duration::from_millis(31);
+pub(super) const SMART_SERVER_TIMEOUT: Duration = Duration::from_millis(26);
+pub(super) const MAX_SMART_REQUEST: usize = 16 * 1024;
+pub(super) const MAX_SMART_CANDIDATES: usize = 512 * 1024;
+pub(super) const MAX_SMART_BASE: usize = 2 * 1024 * 1024;
+pub(super) const MAX_SMART_BODY: usize = 8 + MAX_SMART_BASE + MAX_SMART_CANDIDATES;
 pub(super) const MAGIC: &[u8; 4] = b"RI01";
 
 #[derive(Clone, Copy)]
@@ -52,6 +59,7 @@ pub(super) enum Operation {
     StrokePage = 12,
     LookupWithPadding = 13,
     JyutpingLookup = 14,
+    SmartLookup = 15,
 }
 
 impl TryFrom<u8> for Operation {
@@ -72,6 +80,7 @@ impl TryFrom<u8> for Operation {
             12 => Self::StrokePage,
             13 => Self::LookupWithPadding,
             14 => Self::JyutpingLookup,
+            15 => Self::SmartLookup,
             _ => return Err("查字要求無效".into()),
         };
         Ok(operation)
@@ -137,6 +146,13 @@ pub(super) fn add_text(body: &mut Vec<u8>, text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smart_lookup_has_a_distinct_operation_number() {
+        let operation = Operation::try_from(15).expect("智能組句查詢操作");
+        assert_ne!(operation, Operation::Lookup);
+        assert_ne!(operation, Operation::JyutpingLookup);
+    }
 
     #[test]
     fn candidate_protocol_rejects_truncated_or_oversized_data() {

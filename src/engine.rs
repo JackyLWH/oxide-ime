@@ -2,10 +2,12 @@
 mod homophones;
 mod lookup;
 mod options;
+mod smart;
 
 use homophones::HomophoneFrame;
+use options::Switch;
 pub(crate) use options::SwitchView;
-use options::{Switch, SWITCHES};
+use smart::SmartComposition;
 
 use crate::commands::{self, Command, CommandProvider};
 use crate::dictionary::{
@@ -52,6 +54,8 @@ pub(crate) enum Key {
     Space,
     Select(usize),
     SelectCandidate(usize),
+    FinalizeCandidate(usize),
+    AdjustSegment(bool),
     Previous,
     Next,
     Block,
@@ -110,6 +114,7 @@ struct PunctuationState {
 
 enum Match {
     Local(DictionaryMatch),
+    Smart(crate::smart::Candidate),
     Remote {
         preview: Arc<str>,
         snapshot: u64,
@@ -141,6 +146,7 @@ pub(crate) struct Session {
     menu_selected: usize,
     pub startup_ascii: bool,
     pub fuzzy_enabled: bool,
+    pub smart_enabled: bool,
     fuzzy: Option<Arc<crate::homophone::Fuzzy>>,
     punctuation: Option<PunctuationState>,
     single_quote_close: bool,
@@ -153,6 +159,7 @@ pub(crate) struct Session {
     homophone_frames: Vec<HomophoneFrame>,
     command_provider: Arc<dyn CommandProvider>,
     clipboard_snapshot: Option<Option<Arc<commands::ClipboardSnapshot>>>,
+    smart: SmartComposition,
 }
 
 impl Session {
@@ -188,6 +195,7 @@ impl Session {
             menu_selected: 0,
             startup_ascii: true,
             fuzzy_enabled: true,
+            smart_enabled: true,
             fuzzy: None,
             punctuation: None,
             single_quote_close: false,
@@ -200,6 +208,7 @@ impl Session {
             homophone_frames: Vec::new(),
             command_provider: Arc::new(commands::WindowsCommands { sandboxed }),
             clipboard_snapshot: None,
+            smart: SmartComposition::default(),
         }
     }
 
@@ -264,11 +273,17 @@ impl Session {
         self.startup_ascii = modes.startup_ascii;
         if !self.is_composing() {
             self.input_mode = modes.input_mode;
+            self.menu_selected = self.menu_selected.min(self.switches().len() - 1);
         }
-        let changed =
-            self.simplification != modes.simplified || self.fuzzy_enabled != modes.fuzzy_enabled;
+        let changed = self.simplification != modes.simplified
+            || self.fuzzy_enabled != modes.fuzzy_enabled
+            || self.smart_enabled != modes.smart_enabled;
         self.simplification = modes.simplified;
         self.fuzzy_enabled = modes.fuzzy_enabled;
+        self.smart_enabled = modes.smart_enabled;
+        if !self.smart_enabled {
+            self.clear_smart();
+        }
         if changed && self.is_composing() {
             self.refresh();
         }
@@ -306,7 +321,7 @@ impl Session {
 
     pub(crate) fn ui_count(&self) -> usize {
         if self.menu_open {
-            SWITCHES.len()
+            self.switches().len()
         } else if self.shows_lookup_message() {
             1
         } else {
@@ -326,7 +341,7 @@ impl Session {
 
     pub(crate) fn ui_text(&self, index: usize) -> Option<String> {
         if self.menu_open {
-            let (name, state) = self.switch_labels(*SWITCHES.get(index)?);
+            let (name, state) = self.switch_labels(*self.switches().get(index)?);
             return Some(format!("{name}　{state}"));
         }
         if index == 0 && self.shows_lookup_message() {
@@ -351,9 +366,11 @@ impl Session {
             return false;
         }
         if self.menu_open {
-            return SWITCHES
-                .iter()
-                .all(|&switch| self.switch_labels(switch) == other.switch_labels(switch));
+            return self.switches() == other.switches()
+                && self
+                    .switches()
+                    .iter()
+                    .all(|&switch| self.switch_labels(switch) == other.switch_labels(switch));
         }
         let message = |session: &Self| {
             session
@@ -378,7 +395,7 @@ impl Session {
 
     pub(crate) fn ui_set_selection(&mut self, index: usize) -> Option<Edit> {
         if self.menu_open {
-            if index >= SWITCHES.len() {
+            if index >= self.switches().len() {
                 return None;
             }
             self.menu_selected = index;
@@ -442,6 +459,7 @@ impl Session {
             && self.is_composing()
             && (self.lookup_failed
                 || self.raw.len() <= 6
+                || self.raw.contains('\'')
                 || self.homophone_anchor().is_some()
                 || matches!(self.input_mode, InputMode::Stroke | InputMode::Jyutping))
     }
@@ -475,6 +493,9 @@ impl Session {
     }
 
     pub(crate) fn accepts(&self, key: Key) -> bool {
+        if let Key::AdjustSegment(_) = key {
+            return self.can_adjust_segment();
+        }
         if matches!(key, Key::ToggleMode | Key::ToggleSimplification | Key::Menu) || self.menu_open
         {
             return true;
@@ -519,14 +540,21 @@ impl Session {
                 Outcome::handled(Edit::None)
             }
             Key::Letter(ch) | Key::Numpad(ch) => self.append_key(ch),
+            Key::AdjustSegment(previous) => self.adjust_segment(previous),
             Key::Backspace => {
                 if self.raw.is_empty() {
                     return self.cancel_composition(Edit::Cancel);
                 }
-                self.raw.pop();
-                self.homophone_frames.pop();
+                let undone = self.undo_local_choice();
+                if !undone {
+                    self.raw.pop();
+                    self.homophone_frames.pop();
+                    self.retain_valid_locks();
+                }
                 self.refresh();
-                self.restore_homophone_selection();
+                if !undone {
+                    self.restore_homophone_selection();
+                }
                 if self.is_composing() {
                     Outcome::handled(Edit::Preedit(self.preedit()))
                 } else {
@@ -546,6 +574,8 @@ impl Session {
             Key::Space => {
                 if !self.is_composing() {
                     self.insert_symbol(' ')
+                } else if self.current_count() == 0 && self.has_locked_segments() {
+                    Outcome::handled(Edit::None)
                 } else if self.current_count() == 0 {
                     self.reset_preedit();
                     Outcome::handled(Edit::Cancel)
@@ -563,7 +593,14 @@ impl Session {
                 }
             }
             Key::SelectCandidate(index) if index < self.current_count() => self.commit_index(index),
-            Key::SelectCandidate(_) => Outcome::handled(Edit::None),
+            Key::FinalizeCandidate(index) if index < self.current_count() => {
+                if self.picking_segment() {
+                    self.pick_segment(index, true)
+                } else {
+                    self.commit_index(index)
+                }
+            }
+            Key::SelectCandidate(_) | Key::FinalizeCandidate(_) => Outcome::handled(Edit::None),
             Key::Previous => {
                 self.set_current_selection(self.current_selection().saturating_sub(1));
                 self.selection_changed()
@@ -575,7 +612,9 @@ impl Session {
                 self.selection_changed()
             }
             Key::Symbol(ch) => {
-                if self.is_composing() {
+                if ch == '\'' && self.can_separate() {
+                    self.append_key(ch)
+                } else if self.is_composing() {
                     Outcome::handled(Edit::None)
                 } else {
                     self.insert_symbol(ch)
@@ -589,9 +628,12 @@ impl Session {
         if self.ascii_mode {
             return self.insert_symbol(ch);
         }
-        if self.raw.len() >= crate::dictionary::MAX_CODE_LEN {
+        if self.raw.len() >= crate::dictionary::MAX_CODE_LEN
+            || (self.has_locked_segments() && self.raw.len() >= crate::smart::MAX_KEYS)
+        {
             return Outcome::handled(Edit::None);
         }
+        self.extend_smart_composition();
         if self.input_mode != InputMode::Jyutping {
             self.advance_homophone(ch);
         }
@@ -638,7 +680,7 @@ impl Session {
     }
 
     fn selection_changed(&mut self) -> Outcome {
-        if self.raw.is_empty() && self.punctuation.is_some() {
+        if self.picking_segment() || (self.raw.is_empty() && self.punctuation.is_some()) {
             Outcome::handled(Edit::Preedit(self.preedit()))
         } else if self
             .remote_strokes
@@ -652,6 +694,9 @@ impl Session {
     }
 
     fn commit_index(&mut self, index: usize) -> Outcome {
+        if self.picking_segment() {
+            return self.pick_segment(index, false);
+        }
         let mut text = self.selected_punctuation().to_owned();
         let mut batch_candidate = false;
         if let Some(punctuation) = self.punctuation_candidates() {
@@ -673,9 +718,10 @@ impl Session {
                 _ => false,
             };
             match item {
-                Match::Local(_) | Match::Homophone { .. } | Match::Generated { .. } => {
-                    text.push_str(&self.match_text(item))
-                }
+                Match::Local(_)
+                | Match::Smart(_)
+                | Match::Homophone { .. }
+                | Match::Generated { .. } => text.push_str(&self.match_text(item)),
                 Match::Remote {
                     snapshot, index, ..
                 } => match crate::broker::resolve(*snapshot, *index) {
@@ -725,10 +771,14 @@ impl Session {
         self.selected = 0;
         self.homophone_frames.clear();
         self.clipboard_snapshot = None;
+        self.clear_smart();
     }
 
     fn preedit(&self) -> String {
         let prefix = self.selected_punctuation();
+        if let Some(smart) = self.smart_preedit() {
+            return format!("{prefix}{smart}");
+        }
         if self.input_mode == InputMode::Jyutping {
             return format!("{prefix}{}", self.raw.to_ascii_lowercase());
         }

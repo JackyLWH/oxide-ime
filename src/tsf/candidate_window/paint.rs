@@ -145,7 +145,12 @@ unsafe fn paint_items(dc: Raw, model: &PaintModel, mask: bool, emoji_painted: bo
             },
         );
         let mut x = item.rect.left + model.padding;
+        let mut line = 0;
         for run in &item.runs {
+            if line != run.line {
+                line = run.line;
+                x = item.rect.left + model.padding;
+            }
             if emoji_painted && run.emoji.is_some() {
                 x += run.width;
                 continue;
@@ -156,11 +161,12 @@ unsafe fn paint_items(dc: Raw, model: &PaintModel, mask: bool, emoji_painted: bo
                     old_font = previous;
                 }
             }
+            let y = item.rect.top + line * item.line_height;
             let mut text_rect = Rect {
                 left: x,
-                top: item.rect.top,
+                top: y,
                 right: x + run.width,
-                bottom: item.rect.bottom,
+                bottom: y + item.line_height,
             };
             DrawTextW(
                 dc,

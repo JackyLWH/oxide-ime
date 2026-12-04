@@ -83,6 +83,7 @@ struct KeyState {
     input_mode: InputMode,
     menu: bool,
     fuzzy: bool,
+    smart: bool,
     composing: bool,
 }
 
@@ -95,6 +96,7 @@ impl KeyState {
             input_mode: session.input_mode,
             menu: session.menu_open,
             fuzzy: session.fuzzy_enabled,
+            smart: session.smart_enabled,
             composing: session.is_composing(),
         }
     }
@@ -233,7 +235,11 @@ fn prepare_key(source: &Session, key: Key) -> Option<Transition> {
         next.refresh_converter();
     }
     // 選字使用已顯示的快照，新組字再採用新版字庫。
-    if !next.is_composing() || !matches!(key, Key::Select(_) | Key::SelectCandidate(_) | Key::Space)
+    if !next.is_composing()
+        || !matches!(
+            key,
+            Key::Select(_) | Key::SelectCandidate(_) | Key::FinalizeCandidate(_) | Key::Space
+        )
     {
         if let Ok(Some(updated)) = dictionaries(next.input_mode) {
             next.update_dictionaries(updated);
@@ -482,6 +488,8 @@ unsafe fn complete_key(
         Some(ModeAction::for_input_mode(next.input_mode))
     } else if previous.fuzzy != next.fuzzy_enabled {
         Some(ModeAction::ToggleFuzzy)
+    } else if previous.smart != next.smart_enabled {
+        Some(ModeAction::ToggleSmart)
     } else {
         None
     };
@@ -503,6 +511,7 @@ unsafe fn complete_key(
                 ("simplified", i64::from(next.simplification)),
                 ("startup_ascii", i64::from(next.startup_ascii)),
                 ("fuzzy", i64::from(next.fuzzy_enabled)),
+                ("smart", i64::from(next.smart_enabled)),
                 ("input_mode", next.input_mode as i64),
                 ("shared", i64::from(shared)),
             ],

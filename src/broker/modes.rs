@@ -11,11 +11,12 @@ use super::pipe::{current_logon_sid, project_id, Raw};
 const ASCII: u32 = 1;
 const SIMPLIFIED: u32 = 2;
 const STARTUP_ASCII: u32 = 4;
+const SMART_DISABLED: u32 = 0x08;
 const INPUT_MODE_SHIFT: u32 = 5;
 const INPUT_MODE: u32 = 3 << INPUT_MODE_SHIFT;
 const FUZZY_DISABLED: u32 = 0x80;
 const LIVE: u32 = ASCII | SIMPLIFIED;
-const PREFERENCES: u32 = INPUT_MODE | FUZZY_DISABLED;
+const PREFERENCES: u32 = INPUT_MODE | FUZZY_DISABLED | SMART_DISABLED;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Modes {
@@ -24,6 +25,7 @@ pub(crate) struct Modes {
     pub startup_ascii: bool,
     pub input_mode: InputMode,
     pub fuzzy_enabled: bool,
+    pub smart_enabled: bool,
 }
 
 impl Modes {
@@ -35,6 +37,7 @@ impl Modes {
             input_mode: InputMode::from_id(((bits & INPUT_MODE) >> INPUT_MODE_SHIFT) as u8)
                 .unwrap_or_default(),
             fuzzy_enabled: bits & FUZZY_DISABLED == 0,
+            smart_enabled: bits & SMART_DISABLED == 0,
         }
     }
 
@@ -44,6 +47,16 @@ impl Modes {
             | (u32::from(self.startup_ascii) * STARTUP_ASCII)
             | ((self.input_mode as u32) << INPUT_MODE_SHIFT)
             | (u32::from(!self.fuzzy_enabled) * FUZZY_DISABLED)
+            | (u32::from(!self.smart_enabled) * SMART_DISABLED)
+    }
+
+    pub(super) fn modern_bits(self, with_smart: bool) -> u8 {
+        let bits = self.bits();
+        (if with_smart {
+            bits
+        } else {
+            bits & !SMART_DISABLED
+        }) as u8
     }
 
     pub(super) fn legacy_bits(self, extended: bool) -> u8 {
@@ -68,6 +81,7 @@ pub(crate) enum ModeAction {
     SetStroke = 9,
     SetJyutping = 10,
     ToggleFuzzy = 11,
+    ToggleSmart = 12,
 }
 
 impl ModeAction {
@@ -85,6 +99,7 @@ impl ModeAction {
             Self::ToggleAscii => current ^ ASCII,
             Self::ToggleSimplification => current ^ SIMPLIFIED,
             Self::ToggleFuzzy => current ^ FUZZY_DISABLED,
+            Self::ToggleSmart => current ^ SMART_DISABLED,
             Self::SetCangjie | Self::SetQuick | Self::SetStroke | Self::SetJyutping => {
                 let index = u32::from((self as u8) - (Self::SetCangjie as u8));
                 (current & !INPUT_MODE) | (index << INPUT_MODE_SHIFT)
@@ -110,6 +125,7 @@ impl TryFrom<u8> for ModeAction {
             9 => Ok(Self::SetStroke),
             10 => Ok(Self::SetJyutping),
             11 => Ok(Self::ToggleFuzzy),
+            12 => Ok(Self::ToggleSmart),
             _ => Err("輸入模式操作無效".into()),
         }
     }
@@ -239,6 +255,21 @@ impl ModeStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smart_defaults_on_and_uses_an_independent_saved_preference() {
+        let bits = SIMPLIFIED | FUZZY_DISABLED | (1 << INPUT_MODE_SHIFT);
+        assert!(Modes::from_bits(bits).smart_enabled);
+        let toggle = ModeAction::try_from(12).expect("智能組句切換操作");
+        let disabled = toggle.update_live(bits);
+        assert!(!Modes::from_bits(disabled).smart_enabled);
+        assert_eq!(disabled & PREFERENCES, (bits & PREFERENCES) | 0x08);
+        assert_eq!(Modes::from_bits(disabled).bits(), disabled);
+        assert_eq!(toggle.update_live(disabled), bits);
+        assert_eq!(Modes::from_bits(disabled).legacy_bits(true), 0x22);
+        assert_eq!(Modes::from_bits(disabled).modern_bits(false), 0xa2);
+        assert_eq!(Modes::from_bits(disabled).modern_bits(true), 0xaa);
+    }
 
     #[test]
     fn mode_bits_keep_the_fourth_scheme_across_ascii_toggles() {

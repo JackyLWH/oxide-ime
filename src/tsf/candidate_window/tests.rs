@@ -816,3 +816,29 @@ fn candidate_window_shows_and_hides_without_activation() {
         assert_ne!(DestroyWindow(host), 0);
     }
 }
+#[test]
+fn an_oversized_sentence_wraps_inside_its_candidate_item() {
+    unsafe {
+        let dc = Surface::new(1, 1).expect("測試 DC");
+        let mut window = CandidateWindow::new();
+        window.anchor = Some(Rect {
+            left: 10,
+            top: 10,
+            right: 11,
+            bottom: 30,
+        });
+        let original = format!("{}尾", "長句".repeat(100));
+        let items = vec![(original.clone(), true)];
+        window
+            .layout(&items, WindowContent::Candidates(0), dc.dc)
+            .expect("長句排列");
+        let item = &window.model.items[0];
+        assert!(item.runs.last().is_some_and(|run| run.line > 0));
+        let flattened: Vec<_> = item
+            .runs
+            .iter()
+            .flat_map(|run| run.text[..run.text.len() - 1].iter().copied())
+            .collect();
+        assert_eq!(String::from_utf16(&flattened).unwrap(), original);
+    }
+}
