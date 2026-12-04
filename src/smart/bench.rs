@@ -82,6 +82,7 @@ fn benchmark_held_out_sentences() {
             locked: Vec::new(),
             position: None,
             include_base: false,
+            include_readings: mode == InputMode::Jyutping,
         };
         let release = decoder.scoring(mode).unwrap();
         let production = [(
@@ -157,6 +158,7 @@ fn benchmark_held_out_sentences() {
             locked: Vec::new(),
             position: None,
             include_base: false,
+            include_readings: mode == InputMode::Jyutping,
         };
         let started = Instant::now();
         let candidates = decoder.decode(

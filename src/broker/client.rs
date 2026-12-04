@@ -5,18 +5,19 @@ use std::time::{Duration, Instant};
 use super::identity;
 use super::pipe::{client_pipe_name, open_client, pipe_name, read_all, write_all, TransferError};
 use super::protocol::{
-    decode_response, decode_single, encode_stroke_context, read_u32, Operation, Status,
-    HOMOPHONE_NO_FUZZY, INDEPENDENT_MODES, JYUTPING_MATCH_ORDER, JYUTPING_NO_FUZZY,
-    LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY, MAX_COUNT, MAX_PREFIX, MAX_SMART_BASE, MAX_SMART_BODY,
-    MAX_SMART_CANDIDATES, MAX_SMART_REQUEST, RAW_STROKE_KEYS, SMART_TIMEOUT, STROKE_PAGE_SIZE,
-    TIMEOUT,
+    decode_response, decode_single, encode_lookup_context, read_u32, split_texts, Operation,
+    Status, HOMOPHONE_NO_FUZZY, INDEPENDENT_MODES, JYUTPING_MATCH_ORDER, JYUTPING_NO_FUZZY,
+    JYUTPING_READINGS, LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY, MAX_COUNT, MAX_PREFIX, MAX_SMART_BASE,
+    MAX_SMART_BODY, MAX_SMART_CANDIDATES, MAX_SMART_REQUEST, RAW_STROKE_KEYS, SMART_TIMEOUT,
+    STROKE_PAGE_SIZE, TIMEOUT,
 };
 use super::smart::Options as SmartOptions;
 use super::{ModeAction, Modes, SmartResponse};
 use crate::diagnostics::{self, Level, WarningLimit};
 use crate::dictionary::{InputMode, JyutpingMatches};
+use crate::homophone::{valid_syllable, JyutpingCandidate};
 use crate::project_files;
-use crate::smart::{Decoded, Request, SearchLimit, StrokeHistory, MAX_RESULTS};
+use crate::smart::{CandidateContext, Decoded, Request, SearchLimit, MAX_RESULTS};
 
 enum RequestError {
     ResponseTimeout,
@@ -48,6 +49,26 @@ fn request(
     payload: &[u8],
 ) -> Result<(usize, Vec<u8>), String> {
     request_from(name, operation, flags, payload, None)
+}
+
+fn request_lookup_extension(
+    operation: Operation,
+    extended: (u8, &[u8]),
+    original: (u8, &[u8]),
+) -> Result<(usize, Vec<u8>), String> {
+    let name = client_pipe_name()?;
+    let attempt = |(flags, payload), timeout| {
+        request_with_timeout(name, operation, flags, payload, None, timeout)
+    };
+    let deadline = Instant::now() + TIMEOUT;
+    match attempt(extended, TIMEOUT) {
+        Err(RequestError::Failed(_)) if Instant::now() < deadline => {
+            // 覆蓋安裝期間，舊 Broker 仍可回傳沒有新資料的原候選。
+            attempt(original, deadline.saturating_duration_since(Instant::now()))
+        }
+        result => result,
+    }
+    .map_err(String::from)
 }
 
 fn request_from(
@@ -328,13 +349,13 @@ pub(crate) fn lookup_stroke_pages(
     code: &str,
     limit: bool,
     simplified: bool,
-    history: StrokeHistory,
+    history: CandidateContext,
 ) -> Result<RemoteStrokePages, String> {
     if code.len() > MAX_PREFIX || !InputMode::Stroke.accepts_lookup(code.as_bytes()) {
         return Err("查字編碼無效".into());
     }
     let (flags, payload) =
-        encode_stroke_context(u8::from(limit) | (u8::from(simplified) << 1), code, history);
+        encode_lookup_context(u8::from(limit) | (u8::from(simplified) << 1), code, history);
     let (count, body) = request(
         client_pipe_name()?,
         Operation::StrokePageLookup,
@@ -366,7 +387,7 @@ pub(crate) fn lookup(
     prefix: &str,
     limit: bool,
     simplified: bool,
-    history: StrokeHistory,
+    history: CandidateContext,
 ) -> Result<RemoteCandidates, String> {
     if prefix.len() > MAX_PREFIX {
         return Ok(RemoteCandidates {
@@ -378,12 +399,17 @@ pub(crate) fn lookup(
         return Err("查字編碼無效".into());
     }
     let flags = u8::from(limit) | (u8::from(simplified) << 1) | ((mode as u8) << LOOKUP_MODE_SHIFT);
-    let (flags, payload) = if mode == InputMode::Stroke {
-        encode_stroke_context(flags | RAW_STROKE_KEYS, prefix, history)
+    let original_flags = flags | (u8::from(mode == InputMode::Stroke) * RAW_STROKE_KEYS);
+    let (flags, payload) = encode_lookup_context(original_flags, prefix, history);
+    let (count, body) = if mode == InputMode::Quick && !history.is_empty() {
+        request_lookup_extension(
+            Operation::Lookup,
+            (flags, &payload),
+            (original_flags, prefix.as_bytes()),
+        )
     } else {
-        (flags, std::borrow::Cow::Borrowed(prefix.as_bytes()))
-    };
-    let (count, body) = request(client_pipe_name()?, Operation::Lookup, flags, &payload)?;
+        request(client_pipe_name()?, Operation::Lookup, flags, &payload)
+    }?;
     decode_candidates(&body, count, 0)
 }
 
@@ -488,11 +514,10 @@ pub(crate) fn jyutping(
         | (u8::from(simplified) << 1)
         | (u8::from(!use_fuzzy) * JYUTPING_NO_FUZZY)
         | JYUTPING_MATCH_ORDER;
-    let (count, body) = request(
-        client_pipe_name()?,
+    let (count, body) = request_lookup_extension(
         Operation::JyutpingLookup,
-        flags,
-        code.as_bytes(),
+        (flags | JYUTPING_READINGS, code.as_bytes()),
+        (flags, code.as_bytes()),
     )?;
     decode_jyutping_candidates(&body, count)
 }
@@ -516,9 +541,28 @@ fn decode_jyutping_candidates(
     let (private, ordinary) = body
         .split_at_checked(private_size)
         .ok_or("粵拼候選資料不完整")?;
-    let ordinary = decode_response(ordinary, ordinary_count)?
+    let (texts, readings) = split_texts(ordinary, ordinary_count)?;
+    let readings = if readings.is_empty() {
+        Vec::new()
+    } else {
+        decode_response(readings, ordinary_count)?
+    };
+    if readings
+        .iter()
+        .any(|reading| !reading.is_empty() && !valid_syllable(reading))
+    {
+        return Err("粵拼候選讀音無效".into());
+    }
+    let ordinary = texts
         .into_iter()
-        .map(Arc::from)
+        .enumerate()
+        .map(|(index, text)| JyutpingCandidate {
+            text: Arc::from(text),
+            reading: readings
+                .get(index)
+                .filter(|reading| !reading.is_empty())
+                .map(|&reading| Arc::from(reading)),
+        })
         .collect();
     Ok(JyutpingMatches {
         ordinary,
@@ -673,6 +717,7 @@ mod tests {
             locked: Vec::new(),
             position: None,
             include_base: false,
+            include_readings: false,
         };
         for (body, expected) in [
             (b"\"time\"".as_slice(), SearchLimit::Time),
@@ -701,6 +746,7 @@ mod tests {
             locked: Vec::new(),
             position: None,
             include_base: true,
+            include_readings: false,
         };
         let response = decode_smart_candidates(InputMode::Quick, &request, &body, 2).unwrap();
         let base = response.base.unwrap();
@@ -723,6 +769,7 @@ mod tests {
             locked: Vec::new(),
             position: None,
             include_base: false,
+            include_readings: false,
         };
         assert!(decode_smart_candidates(InputMode::Quick, &request, &body, 0).is_err());
     }

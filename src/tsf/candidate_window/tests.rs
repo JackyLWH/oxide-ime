@@ -4,7 +4,7 @@ use super::*;
 use crate::dictionary::Dictionary;
 use crate::engine::{Edit, Key, Session};
 use crate::tsf::font;
-use crate::tsf::gdi::{GdiFlush, Surface};
+use crate::tsf::gdi::{GdiFlush, SelectObject, Surface};
 use crate::win32::GetCurrentThreadId;
 use std::sync::Arc;
 use windows::core::{w, BOOL};
@@ -57,6 +57,7 @@ extern "system" {
 extern "system" {
     fn GetPixel(dc: Raw, x: i32, y: i32) -> u32;
     fn GetObjectW(object: Raw, size: i32, data: Raw) -> i32;
+    fn GetTextFaceW(dc: Raw, count: i32, face: *mut u16) -> i32;
 }
 #[link(name = "kernel32")]
 extern "system" {
@@ -110,10 +111,12 @@ fn accessible_label_contains_the_page_without_an_arrow() {
         CandidateView {
             text: "日".into(),
             selected: true,
+            readings: Vec::new(),
         },
         CandidateView {
             text: "長詞…".into(),
             selected: false,
+            readings: Vec::new(),
         },
     ];
     let items = candidate_items(&views);
@@ -168,7 +171,7 @@ fn candidate_window_uses_installed_emoji_fonts() {
         let surface = render_surface(model).expect("無法繪製彩色候選");
         let pixels = surface.bitmap.pixels();
         let mut emoji = Vec::new();
-        for (item, (text, _)) in model.items.iter().zip(items) {
+        for (item, panel) in model.items.iter().zip(items) {
             let mut x = item.rect.left + model.padding;
             let mut displayed = Vec::new();
             for run in &item.runs {
@@ -202,7 +205,7 @@ fn candidate_window_uses_installed_emoji_fonts() {
                 displayed.extend_from_slice(units);
                 x += run.width;
             }
-            assert_eq!(String::from_utf16(&displayed).unwrap(), text);
+            assert_eq!(String::from_utf16(&displayed).unwrap(), panel.label);
         }
         assert_eq!(
             emoji
@@ -373,10 +376,12 @@ fn candidate_window_shows_and_hides_without_activation() {
             CandidateView {
                 text: "日".into(),
                 selected: true,
+                readings: Vec::new(),
             },
             CandidateView {
                 text: "曰".into(),
                 selected: false,
+                readings: Vec::new(),
             },
         ];
         window.update(
@@ -530,6 +535,7 @@ fn candidate_window_shows_and_hides_without_activation() {
         let changed = [CandidateView {
             text: "較長的候選文字".into(),
             selected: true,
+            readings: Vec::new(),
         }];
         window.update(
             &changed,
@@ -557,6 +563,7 @@ fn candidate_window_shows_and_hides_without_activation() {
                 let sample = [CandidateView {
                     text: "「輸入錯誤」".into(),
                     selected,
+                    readings: Vec::new(),
                 }];
                 window.update(&sample, 0, None);
                 capture_if_requested(&window, name);
@@ -565,10 +572,12 @@ fn candidate_window_shows_and_hides_without_activation() {
                 CandidateView {
                     text: "你".into(),
                     selected: false,
+                    readings: Vec::new(),
                 },
                 CandidateView {
                     text: "氣".into(),
                     selected: true,
+                    readings: Vec::new(),
                 },
             ];
             window.update(&sample, 0, None);
@@ -635,6 +644,7 @@ fn candidate_window_shows_and_hides_without_activation() {
         let long = [CandidateView {
             text: crate::engine::preview(&original, crate::dictionary::InputMode::Cangjie),
             selected: true,
+            readings: Vec::new(),
         }];
         window.update(&long, 0, None);
         let len = GetWindowTextW(window.window, text.as_mut_ptr(), text.len() as i32);
@@ -699,6 +709,128 @@ fn candidate_window_shows_and_hides_without_activation() {
         SendMessageW(window.window, WM_LBUTTONDOWN, 0, position);
         assert_eq!(clicked.load(std::sync::atomic::Ordering::SeqCst), 2);
         capture_if_requested(&window, "stage18-options.bmp");
+        let mut session = Session::new(Arc::new(
+            Dictionary::parse([("test", "...\n日\ta\n")]).unwrap(),
+        ));
+        session.handle(Key::Menu);
+        let mut menu_size = None;
+        for expected in [8, 9, 8, 8] {
+            window.update_switches(&session.switch_items(), None);
+            let model = &window.model;
+            let size = (model.width, model.height);
+            assert_eq!(*menu_size.get_or_insert(size), size);
+            assert_eq!(model.items.len(), expected);
+            assert_eq!(model.clickable_count, expected);
+            for item in &model.items {
+                assert!(
+                    item.runs.iter().map(|run| run.width).sum::<i32>()
+                        <= item.rect.right - item.rect.left - model.padding * 2
+                );
+            }
+            if expected == 8 {
+                let last = model.items.last().unwrap().rect;
+                let position = ((last.bottom + model.padding * 2) as isize) << 16
+                    | (last.left + model.padding * 2) as isize;
+                clicked.store(0, std::sync::atomic::Ordering::SeqCst);
+                SendMessageW(window.window, WM_LBUTTONDOWN, 0, position);
+                assert_eq!(clicked.load(std::sync::atomic::Ordering::SeqCst), 0);
+            }
+            capture_if_requested(
+                &window,
+                if expected == 9 {
+                    "quick-prediction-jyutping-ruby/f4-9.bmp"
+                } else {
+                    "quick-prediction-jyutping-ruby/f4-8.bmp"
+                },
+            );
+            session.handle(Key::Select(6));
+        }
+
+        let ruby = [
+            CandidateView {
+                text: "銀行".into(),
+                selected: true,
+                readings: ["ngan4", "hong4"]
+                    .map(|reading| Some(Arc::from(reading)))
+                    .into(),
+            },
+            CandidateView {
+                text: "行路".into(),
+                selected: false,
+                readings: ["haang4", "lou6"]
+                    .map(|reading| Some(Arc::from(reading)))
+                    .into(),
+            },
+            CandidateView {
+                text: "廣東話".into(),
+                selected: false,
+                readings: ["gwong2", "dung1", "waa2"]
+                    .map(|reading| Some(Arc::from(reading)))
+                    .into(),
+            },
+        ];
+        let plain = ruby.clone().map(|mut item| {
+            item.readings.clear();
+            item
+        });
+        window.update(&plain, 0, None);
+        let body_positions = |window: &CandidateWindow| {
+            window
+                .model
+                .items
+                .iter()
+                .map(|item| (item.rect.left, item.rect.right))
+                .collect::<Vec<_>>()
+        };
+        let plain_positions = body_positions(&window);
+        capture_if_requested(&window, "quick-prediction-jyutping-ruby/jyutping-plain.bmp");
+        window.update(&ruby, 0, None);
+        assert_eq!(
+            body_positions(&window),
+            plain_positions,
+            "注音不可拉闊漢字字距"
+        );
+        let first = &window.model.items[0];
+        assert_eq!(first.runs.len(), 3, "編號及兩字各有自己的位置");
+        assert!(first.reading_height > 0);
+        assert!(first.runs[0].reading.is_none());
+        let dc = GetDC(window.window);
+        assert!(!dc.is_null());
+        let face = |font| {
+            let old = SelectObject(dc, font);
+            let mut units = [0; 64];
+            assert_ne!(GetTextFaceW(dc, units.len() as i32, units.as_mut_ptr()), 0);
+            SelectObject(dc, old);
+            String::from_utf16_lossy(&units[..units.iter().position(|&ch| ch == 0).unwrap()])
+        };
+        let latin = face(first.runs[0].font);
+        assert_eq!(face(window.model.reading_font), latin);
+        assert_eq!(face(window.model.page_font), latin);
+        println!("候選編號、注音及頁碼字型：{latin}");
+        ReleaseDC(window.window, dc);
+        capture_if_requested(&window, "quick-prediction-jyutping-ruby/jyutping.bmp");
+        let original = render_surface(&window.model).unwrap();
+        let mut changed_tone = ruby.clone();
+        changed_tone[1].readings[0] = Some(Arc::from("haang5"));
+        window.update(&changed_tone, 0, None);
+        let changed = render_surface(&window.model).unwrap();
+        assert!(
+            original.bitmap.pixels() != changed.bitmap.pixels(),
+            "收窄讀音後仍須畫出聲調數字"
+        );
+        window.update(&ruby, 0, None);
+        let second = &window.model.items[1];
+        let position = ((second.rect.top + second.reading_height / 2) as isize) << 16
+            | (second.rect.left + (second.rect.right - second.rect.left) / 2) as isize;
+        clicked.store(0, std::sync::atomic::Ordering::SeqCst);
+        SendMessageW(window.window, WM_LBUTTONDOWN, 0, position);
+        assert_eq!(clicked.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let len = GetWindowTextW(window.window, text.as_mut_ptr(), text.len() as i32);
+        assert_eq!(
+            String::from_utf16_lossy(&text[..len as usize]),
+            "1. 銀行   2. 行路   3. 廣東話   第 1 頁"
+        );
+
         window.show_toast(
             "中",
             Some(Rect {
@@ -714,7 +846,7 @@ fn candidate_window_shows_and_hides_without_activation() {
         assert!(window.model.corner_diameter > 0);
         assert_eq!(window.styled_fonts.as_ref().unwrap().0, font_dpi);
         capture_if_requested(&window, "stage18-toast.bmp");
-        let shared_text = [("中".into(), true)];
+        let shared_text = [PanelItem::plain("中".into(), true)];
         let anchor = Some(Rect {
             left: 100,
             top: 100,
@@ -724,18 +856,21 @@ fn candidate_window_shows_and_hides_without_activation() {
         let selected_pixels = |window: &CandidateWindow| {
             let model = &window.model;
             let surface = render_surface(model).unwrap();
-            let rect = model.items[0].rect;
+            let item = &model.items[0];
+            let rect = item.rect;
             let step = model.width as usize;
             let radius = (model.corner_diameter as usize).div_ceil(2);
-            let width = (model.items[0].runs[0].width + model.padding * 2) as usize;
+            let width = (item.runs[0].width + model.padding * 2) as usize;
             let left = rect.left as usize + radius;
             let right = rect.left as usize + width - radius;
+            // 選單列高較大，比對置中後的相同正文範圍。
+            let top = rect.top + (item.line_height - item.body_height) / 2;
             surface
                 .bitmap
                 .pixels()
                 .chunks_exact(step)
-                .skip(rect.top as usize + radius)
-                .take((rect.bottom - rect.top) as usize - radius * 2)
+                .skip(top as usize + radius)
+                .take(item.body_height as usize - radius * 2)
                 .flat_map(|row| row[left..right].iter().copied())
                 .collect::<Vec<_>>()
         };
@@ -828,7 +963,7 @@ fn an_oversized_sentence_wraps_inside_its_candidate_item() {
             bottom: 30,
         });
         let original = format!("{}尾", "長句".repeat(100));
-        let items = vec![(original.clone(), true)];
+        let items = [PanelItem::plain(original.clone(), true)];
         window
             .layout(&items, WindowContent::Candidates(0), dc.dc)
             .expect("長句排列");

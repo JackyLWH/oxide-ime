@@ -158,7 +158,7 @@ pub(super) unsafe fn cancel_pending(service: *mut TextService) {
     let target = (*service).composition.begin_cancel();
     (*service).composition.finish_multiline();
     let had_menu = (*service).session.as_mut().is_some_and(|session| {
-        session.clear_stroke_history();
+        session.clear_candidate_context();
         session.reset_preedit();
         session.close_menu()
     });
@@ -182,21 +182,21 @@ pub(super) unsafe fn cancel_from_click(service: *mut TextService) {
     cancel_pending(service);
 }
 
-pub(super) unsafe fn clear_stroke_history(service: *mut TextService) {
+pub(super) unsafe fn clear_candidate_context(service: *mut TextService) {
     if let Some(session) = (*service)
         .session
         .as_mut()
-        .filter(|session| session.has_stroke_history())
+        .filter(|session| session.has_candidate_context())
     {
-        session.clear_stroke_history();
+        session.clear_candidate_context();
         update_mouse_watch(service);
     }
     if let Some(pending) = (*service).deferred.as_mut() {
         if let Some(waiting) = &mut pending.waiting {
-            waiting.transition.next.clear_stroke_history();
+            waiting.transition.next.clear_candidate_context();
         }
         for transition in &mut pending.ready {
-            transition.next.clear_stroke_history();
+            transition.next.clear_candidate_context();
         }
     }
 }
@@ -266,10 +266,10 @@ pub(super) unsafe fn perform_key(service: *mut TextService, context: Raw, key: K
 
 fn prepare_key(source: &Session, key: Key, queued: bool) -> Option<Transition> {
     let mut next = source.clone();
-    let reprepare = queued && next.prediction.enabled(InputMode::Stroke);
+    let reprepare = queued && next.prediction.uses_context();
     if reprepare {
         // 等候編輯鎖的提交尚未上屏。此處只推進按鍵狀態，輪到執行時才採用實際前文。
-        next.clear_stroke_history();
+        next.clear_candidate_context();
     }
     if !next.is_composing() {
         next.refresh_converter();
@@ -475,7 +475,7 @@ unsafe fn resolve_transition(
             }
         }
         EditResult::Uncertain => {
-            transition.next.clear_stroke_history();
+            transition.next.clear_candidate_context();
             (*service).composition.finish_multiline();
             finish_transition(service, context, pending.focus, transition, None, false);
             if pending.has_focus(service) {
@@ -543,6 +543,8 @@ unsafe fn complete_key(
         Some(ModeAction::for_input_mode(next.input_mode))
     } else if previous.fuzzy != next.fuzzy_enabled {
         Some(ModeAction::ToggleFuzzy)
+    } else if previous.prediction.quick_candidates() != next.prediction.quick_candidates() {
+        Some(ModeAction::ToggleQuickPrediction)
     } else if previous.prediction != next.prediction {
         Some(ModeAction::for_prediction(next.input_mode))
     } else {
@@ -622,7 +624,7 @@ unsafe fn update_mouse_watch(service: *mut TextService) {
     let menu = session.is_some_and(|session| session.menu_open)
         && (*service).window.visible_rect().is_some();
     if menu
-        || session.is_some_and(Session::has_stroke_history)
+        || session.is_some_and(Session::has_candidate_context)
         || (*service).composition.is_active()
         || (*service).deferred.is_some()
     {

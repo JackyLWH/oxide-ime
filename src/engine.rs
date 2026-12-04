@@ -6,7 +6,7 @@ mod smart;
 
 use homophones::HomophoneFrame;
 use options::Switch;
-pub(crate) use options::SwitchView;
+pub(crate) use options::{SwitchView, SWITCH_ROWS};
 use smart::SmartComposition;
 
 use crate::broker::Prediction;
@@ -16,7 +16,7 @@ use crate::dictionary::{
     InputMode,
 };
 use crate::punctuation::{self, Mapping};
-use crate::smart::StrokeHistory;
+use crate::smart::CandidateContext;
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -105,6 +105,8 @@ impl Outcome {
 pub(crate) struct CandidateView {
     pub text: String,
     pub selected: bool,
+    /// 有讀音時按顯示文字逐字對齊，僅供候選視窗繪製。
+    pub readings: Vec<Option<Arc<str>>>,
 }
 
 #[derive(Clone)]
@@ -117,6 +119,7 @@ struct PunctuationState {
 enum Match {
     Local(DictionaryMatch),
     Smart(crate::smart::Candidate),
+    Jyutping(crate::homophone::JyutpingCandidate),
     Remote {
         preview: Arc<str>,
         snapshot: u64,
@@ -149,7 +152,7 @@ pub(crate) struct Session {
     pub startup_ascii: bool,
     pub fuzzy_enabled: bool,
     pub prediction: Prediction,
-    stroke_history: StrokeHistory,
+    candidate_context: CandidateContext,
     fuzzy: Option<Arc<crate::homophone::Fuzzy>>,
     punctuation: Option<PunctuationState>,
     single_quote_close: bool,
@@ -200,7 +203,7 @@ impl Session {
             startup_ascii: true,
             fuzzy_enabled: true,
             prediction: Prediction::default(),
-            stroke_history: StrokeHistory::default(),
+            candidate_context: CandidateContext::default(),
             fuzzy: None,
             punctuation: None,
             single_quote_close: false,
@@ -261,12 +264,12 @@ impl Session {
         !self.ascii_mode && self.input_mode == InputMode::Stroke
     }
 
-    pub(crate) fn has_stroke_history(&self) -> bool {
-        !self.stroke_history.is_empty()
+    pub(crate) fn has_candidate_context(&self) -> bool {
+        !self.candidate_context.is_empty()
     }
 
-    pub(crate) fn clear_stroke_history(&mut self) {
-        self.stroke_history = StrokeHistory::default();
+    pub(crate) fn clear_candidate_context(&mut self) {
+        self.candidate_context = CandidateContext::default();
     }
 
     pub(crate) fn needs_local_phonetics(&self, key: Key) -> bool {
@@ -292,12 +295,14 @@ impl Session {
         let changed = self.simplification != modes.simplified
             || self.fuzzy_enabled != modes.fuzzy_enabled
             || self.prediction.enabled(self.input_mode)
-                != modes.prediction.enabled(self.input_mode);
+                != modes.prediction.enabled(self.input_mode)
+            || self.prediction.context_enabled(self.input_mode)
+                != modes.prediction.context_enabled(self.input_mode);
         self.simplification = modes.simplified;
         self.fuzzy_enabled = modes.fuzzy_enabled;
         self.prediction = modes.prediction;
-        if !self.prediction.enabled(InputMode::Stroke) {
-            self.clear_stroke_history();
+        if !self.prediction.uses_context() {
+            self.clear_candidate_context();
         }
         if !self.smart_mode() {
             self.clear_smart();
@@ -384,10 +389,11 @@ impl Session {
             return false;
         }
         if self.menu_open {
-            return self
-                .switches()
-                .iter()
-                .all(|&switch| self.switch_labels(switch) == other.switch_labels(switch));
+            return self.switches() == other.switches()
+                && self
+                    .switches()
+                    .iter()
+                    .all(|&switch| self.switch_labels(switch) == other.switch_labels(switch));
         }
         let message = |session: &Self| {
             session
@@ -432,6 +438,7 @@ impl Session {
             return vec![CandidateView {
                 text: self.lookup_message().to_owned(),
                 selected: true,
+                readings: Vec::new(),
             }];
         }
         let size = self.page_size();
@@ -440,6 +447,7 @@ impl Session {
         (first..(first + size).min(self.current_count()))
             .filter_map(|index| {
                 self.candidate_text(index).map(|text| CandidateView {
+                    readings: self.candidate_readings(index, &text),
                     text,
                     selected: index == selected,
                 })
@@ -549,13 +557,13 @@ impl Session {
 
     pub(crate) fn handle(&mut self, key: Key) -> Outcome {
         let outcome = self.handle_key(key);
-        if self.prediction.enabled(InputMode::Stroke) {
+        if self.prediction.uses_context() {
             match &outcome.edit {
                 Edit::Commit(text) | Edit::CommitCandidate(text) | Edit::Insert(text) => {
-                    self.stroke_history.record(text);
+                    self.candidate_context.record(text);
                 }
-                Edit::Cancel | Edit::Discard => self.clear_stroke_history(),
-                _ if !outcome.handled || key == Key::ToggleMode => self.clear_stroke_history(),
+                Edit::Cancel | Edit::Discard => self.clear_candidate_context(),
+                _ if !outcome.handled || key == Key::ToggleMode => self.clear_candidate_context(),
                 _ => {}
             }
         }
@@ -765,6 +773,7 @@ impl Session {
             match item {
                 Match::Local(_)
                 | Match::Smart(_)
+                | Match::Jyutping(_)
                 | Match::Homophone { .. }
                 | Match::Generated { .. } => text.push_str(&self.match_text(item)),
                 Match::Remote {

@@ -223,7 +223,8 @@ impl EmojiTarget {
                 if let Some(emoji) = &run.emoji {
                     let y = item.rect.top
                         + line * item.line_height
-                        + (item.line_height - emoji.height) / 2;
+                        + item.reading_height
+                        + (item.line_height - item.reading_height - emoji.height) / 2;
                     self.target.DrawTextLayout(
                         Vector2 {
                             X: x as f32,

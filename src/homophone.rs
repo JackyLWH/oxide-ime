@@ -94,6 +94,11 @@ struct Reading {
     order: usize,
 }
 
+pub(crate) struct JyutpingCandidate {
+    pub text: Arc<str>,
+    pub reading: Option<Arc<str>>,
+}
+
 impl Reading {
     fn stem(&self) -> &str {
         &self.reading[..self.reading.len() - 1]
@@ -129,12 +134,12 @@ pub(crate) fn current() -> Arc<Data> {
 }
 
 pub(crate) fn valid_reading(code: &str) -> bool {
-    code.split(' ').all(|part| {
-        part.as_bytes().split_last().is_some_and(|(tone, stem)| {
-            (b'1'..=b'6').contains(tone)
-                && !stem.is_empty()
-                && stem.iter().all(u8::is_ascii_lowercase)
-        })
+    code.split(' ').all(valid_syllable)
+}
+
+pub(crate) fn valid_syllable(code: &str) -> bool {
+    code.as_bytes().split_last().is_some_and(|(tone, stem)| {
+        (b'1'..=b'6').contains(tone) && !stem.is_empty() && stem.iter().all(u8::is_ascii_lowercase)
     })
 }
 
@@ -321,7 +326,7 @@ pub(crate) fn reverse(
     ranking: &Ranking,
 ) -> Vec<(String, String)> {
     ranked_jyutping(fuzzy, code, use_fuzzy, ranking)
-        .map(|(_, text)| (text.to_string(), String::new()))
+        .map(|(_, entry)| (entry.text.to_string(), String::new()))
         .collect()
 }
 
@@ -356,7 +361,7 @@ fn ranked_jyutping<'a>(
     code: &str,
     use_fuzzy: bool,
     ranking: &Ranking,
-) -> impl Iterator<Item = (bool, &'a Arc<str>)> {
+) -> impl Iterator<Item = (bool, &'a Reading)> {
     let (stem, tone) = typed_reading(code);
     let mut entries = Vec::new();
     if !stem.is_empty() && stem.bytes().all(|byte| byte.is_ascii_lowercase()) {
@@ -384,7 +389,7 @@ fn ranked_jyutping<'a>(
         .into_iter()
         .filter_map(move |(prediction, _, _, entry)| {
             seen.insert(entry.text.as_ref())
-                .then_some((prediction, &entry.text))
+                .then_some((prediction, entry.as_ref()))
         })
 }
 
@@ -395,23 +400,27 @@ pub(crate) fn jyutping_candidates(
     ranking: &Ranking,
     limit_chars: bool,
     converter: Option<&Converter>,
-) -> (Vec<Arc<str>>, usize) {
+) -> (Vec<JyutpingCandidate>, usize) {
     let entries = ranked_jyutping(fuzzy, code, use_fuzzy, ranking)
-        .filter(|(_, text)| !limit_chars || allowed_text(text));
+        .filter(|(_, entry)| !limit_chars || allowed_text(&entry.text));
     let mut seen = HashSet::<Arc<str>>::new();
     let mut candidates = Vec::new();
     let mut exact = 0;
-    for (prediction, original) in entries {
+    for (prediction, entry) in entries {
+        let matched = |text| JyutpingCandidate {
+            text,
+            reading: Some(entry.reading.clone()),
+        };
         if let Some(converter) = converter {
-            for text in converter.candidate_forms(original) {
+            for text in converter.candidate_forms(&entry.text) {
                 if !seen.contains(text.as_ref()) {
                     let text: Arc<str> = Arc::from(text.as_ref());
                     seen.insert(text.clone());
-                    candidates.push(text);
+                    candidates.push(matched(text));
                 }
             }
         } else {
-            candidates.push(original.clone());
+            candidates.push(matched(entry.text.clone()));
         }
         if !prediction {
             exact = candidates.len();

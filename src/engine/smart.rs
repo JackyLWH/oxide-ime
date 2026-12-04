@@ -83,6 +83,7 @@ impl Session {
             locked: self.smart.locked.clone(),
             position: self.smart.position,
             include_base: self.is_sandboxed() && !adjusted && !short_cangjie,
+            include_readings: self.input_mode == InputMode::Jyutping,
         };
         let response = request_smart(self, &request);
         let Ok(response) = response else {
@@ -324,6 +325,12 @@ impl Session {
                 .iter()
                 .map(|part| part.original.as_str())
                 .collect(),
+            reading: candidate
+                .parts
+                .iter()
+                .map(|part| part.reading.as_deref())
+                .collect::<Option<Vec<_>>>()
+                .map(|readings| readings.join(" ")),
         };
         let saved = finish.then(|| self.clone());
         let insert_at = self

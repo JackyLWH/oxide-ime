@@ -1,12 +1,15 @@
 //! 候選框的雙緩衝繪圖和圓角平滑。
 use std::ptr;
+use windows_sys::Win32::Graphics::Gdi::{
+    RestoreDC, SaveDC, SetGraphicsMode, SetWorldTransform, GM_ADVANCED, XFORM,
+};
 
 use super::super::gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, DrawTextW, GdiFlush, SelectObject, SetBkMode,
     SetTextColor, Surface,
 };
 use super::emoji::paint_emoji;
-use super::{PaintModel, Point, Raw, Rect, Size};
+use super::{PaintModel, PaintReading, Point, Raw, Rect, Size};
 
 pub(super) const COLOR_BACKGROUND: u32 = 0x00ff_ffff;
 pub(super) const COLOR_BORDER: u32 = 0x00e2_e2e2;
@@ -15,6 +18,8 @@ const COLOR_TEXT: u32 = 0;
 const COLOR_PAGE: u32 = 0x0090_9090;
 const SRCCOPY: u32 = 0x00cc_0020;
 const SUPERSAMPLE: i32 = 3;
+const CENTER: u32 = 1; // DT_CENTER
+const TEXT_LINE: u32 = 0x0000_0020 | 0x0000_0004 | 0x0000_0800;
 
 #[repr(C)]
 struct BlendFunction {
@@ -128,6 +133,54 @@ unsafe fn paint_background(dc: Raw, model: &PaintModel) {
     DeleteObject(background);
 }
 
+unsafe fn paint_reading(dc: Raw, reading: &PaintReading, mut rect: Rect) {
+    let text = &reading.text[..reading.text.len() - 1];
+    let width = rect.right - rect.left;
+    if width <= 0 || reading.width <= 0 {
+        return;
+    }
+    let inner = (width - 2).max(1);
+    if reading.width > inner {
+        let saved = SaveDC(dc);
+        if saved != 0 {
+            let extent = reading.width + 1;
+            let transform = XFORM {
+                eM11: inner as f32 / extent as f32,
+                eM22: 1.0,
+                eDx: rect.left as f32 + (width - inner) as f32 / 2.0,
+                ..XFORM::default()
+            };
+            let scaled =
+                SetGraphicsMode(dc, GM_ADVANCED) != 0 && SetWorldTransform(dc, &transform) != 0;
+            if scaled {
+                let mut glyphs = Rect {
+                    left: 0,
+                    right: extent,
+                    ..rect
+                };
+                DrawTextW(
+                    dc,
+                    text.as_ptr(),
+                    text.len() as i32,
+                    &mut glyphs,
+                    TEXT_LINE | CENTER,
+                );
+            }
+            RestoreDC(dc, saved);
+            if scaled {
+                return;
+            }
+        }
+    }
+    DrawTextW(
+        dc,
+        text.as_ptr(),
+        text.len() as i32,
+        &mut rect,
+        TEXT_LINE | CENTER,
+    );
+}
+
 unsafe fn paint_items(dc: Raw, model: &PaintModel, mask: bool, emoji_painted: bool) {
     let mut old_font = if model.font.is_null() {
         ptr::null_mut()
@@ -155,25 +208,46 @@ unsafe fn paint_items(dc: Raw, model: &PaintModel, mask: bool, emoji_painted: bo
                 x += run.width;
                 continue;
             }
+            let y = item.rect.top + line * item.line_height;
+            let align = if let Some(reading) = &run.reading {
+                if !model.reading_font.is_null() {
+                    let previous = SelectObject(dc, model.reading_font);
+                    if old_font.is_null() {
+                        old_font = previous;
+                    }
+                }
+                let rect = Rect {
+                    left: x,
+                    top: y,
+                    right: x + run.width,
+                    bottom: y + item.reading_height,
+                };
+                paint_reading(dc, reading, rect);
+                CENTER
+            } else {
+                0
+            };
             if !run.font.is_null() {
                 let previous = SelectObject(dc, run.font);
                 if old_font.is_null() {
                     old_font = previous;
                 }
             }
-            let y = item.rect.top + line * item.line_height;
+            let body_top = y
+                + item.reading_height
+                + (item.line_height - item.reading_height - item.body_height) / 2;
             let mut text_rect = Rect {
                 left: x,
-                top: y,
+                top: body_top,
                 right: x + run.width,
-                bottom: y + item.line_height,
+                bottom: body_top + item.body_height,
             };
             DrawTextW(
                 dc,
                 run.text.as_ptr(),
                 (run.text.len() - 1) as i32,
                 &mut text_rect,
-                0x0000_0020 | 0x0000_0004 | 0x0000_0800,
+                TEXT_LINE | align,
             );
             x += run.width;
         }

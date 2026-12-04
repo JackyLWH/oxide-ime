@@ -222,13 +222,15 @@ class TsfHost:
         assert text in items, f"{code!r} 首九項缺少 {text!r}：{items!r}，組字內容 {self.store.content()!r}"
         self.commit(before, text, ord("1") + items.index(text))
 
-    def menu(self, scheme, state):
+    def menu(self, scheme, state, quick_prediction=None):
         self.press(F4)
-        entries = self.previews()
-        assert len(entries) == 8, entries
+        entries = self.previews(10)
+        assert len(entries) == (9 if scheme == "速成" else 8), entries
         assert entries[6] == f"輸入方案　{scheme}", entries
         label = "候選預測" if scheme == "筆劃" else "智能組句"
-        assert entries[-1] == f"{label}　{state}", entries
+        assert entries[7] == f"{label}　{state}", entries
+        if quick_prediction is not None:
+            assert entries[8] == f"候選預測　{quick_prediction}", entries
 
 
 def exercise(dll, asset_mode, sample_count, appcontainer, peer):
@@ -244,14 +246,14 @@ def exercise(dll, asset_mode, sample_count, appcontainer, peer):
                 host.press(F4)
                 host.press(ord("7"))
                 host.press(F4)
-                host.menu(scheme, state)
+                host.menu(scheme, state, "開" if scheme == "速成" else None)
                 host.press(ESC)
         else:
             check_inputs(host, asset_mode, sample_count, appcontainer)
     finally:
         host.close()
     if peer:
-        print("PASS　Broker 重啟後，第二個 TSF 宿主繼承四套各自獨立的設定。", flush=True)
+        print("PASS　Broker 重啟後，第二個 TSF 宿主繼承四種方案與速成候選預測的獨立設定。", flush=True)
     else:
         print(f"PASS　Windows TSF {struct.calcsize('P') * 8} 位元，{asset_mode}，"
               f"{'AppContainer' if appcontainer else '桌面 UIElement'}", flush=True)
@@ -272,7 +274,7 @@ def check_inputs(host, asset_mode, sample_count, appcontainer):
     host.menu("倉頡", "開")
     host.press(ord("7"))  # 倉頡 → 速成
     host.press(F4)
-    host.menu("速成", "開")
+    host.menu("速成", "開", "關")
     host.press(ESC)
     host.check_code("of", "你")
     check_pending_separator(host, "of")
@@ -304,7 +306,7 @@ def check_inputs(host, asset_mode, sample_count, appcontainer):
     host.type_keys("ofvd")
     host.menu("速成", "開")
     host.press(ord("8"))
-    assert host.previews()[-1] == "智能組句　關"
+    assert host.previews()[7] == "智能組句　關"
     host.press(F4)
     disabled = host.previews()
     assert "智能組句　關" not in disabled, "關閉智能組句後 F4 無法關閉選單"
@@ -332,6 +334,7 @@ def check_inputs(host, asset_mode, sample_count, appcontainer):
     host.type_keys("ab")
     assert host.previews() == short_quick
     host.press(ESC)
+    check_quick_prediction(host, asset_mode)
     host.menu("速成", "關")
     host.press(ord("7"))  # 速成 → 筆劃
     host.press(F4)
@@ -353,6 +356,9 @@ def check_inputs(host, asset_mode, sample_count, appcontainer):
         check_displayed_split(host, "sikfaan", "食飯", "sik'faan")
         check_displayed_split(host, "neixx'houx", "你好", "neixx'houx")
         for code, text in SMART_CASES[2:]:
+            host.check_code(code, text)
+        for code, text in (("nganvv'hongvv", "銀行"), ("anvv'hongvv", "銀行"),
+                           ("haangvv'louqq", "行路")):
             host.check_code(code, text)
         before = host.store.content()
         host.type_keys("neivhoux")
@@ -438,6 +444,46 @@ def check_stroke_prediction(host, asset_mode):
         assert candidates == baseline, (baseline, candidates)
     host.press(ESC)
     assert host.store.content() == before + "模", host.store.content()
+
+
+def check_quick_prediction(host, asset_mode):
+    def choices(after_context=False, native_space=False):
+        if after_context:
+            host.check_code("dk", "模")
+        if native_space:
+            assert host.event(4, SPACE) == 0
+        host.type_keys("qo")
+        candidates = host.previews()
+        host.press(ESC)
+        return candidates
+
+    baseline = choices(after_context=True)
+    assert "擬" in baseline, baseline
+    host.menu("速成", "關", "關")
+    host.press(ord("9"))
+    host.press(F4)
+    assert choices() == baseline
+    predicted = choices(after_context=True)
+    if asset_mode == "all-assets":
+        assert predicted.index("擬") < baseline.index("擬"), (baseline, predicted)
+        print(f"PASS　速成 qo 在「模」後將「擬」由第 {baseline.index('擬') + 1} 位"
+              f"推到第 {predicted.index('擬') + 1} 位。", flush=True)
+    else:
+        assert predicted == baseline
+    assert choices(after_context=True, native_space=True) == baseline
+
+    before = host.store.content()
+    host.type_keys("dk")
+    preedit = host.store.content()
+    host.store.defer_write_once = True
+    host.choose("模")
+    host.type_keys("qo")
+    assert host.store.content() == preedit
+    host.store.grant_deferred_write()
+    host.press(LEFT)
+    assert host.previews() == predicted, (predicted, host.previews())
+    host.press(ESC)
+    assert host.store.content() == before + "模"
 
 
 def check_pending_separator(host, code):
@@ -611,9 +657,9 @@ def pipe_request(pipe, flags, operation, payload=b""):
                 out.extend(buf.raw[:received.value])
             return bytes(out)
 
-        magic, status, _count, length = struct.unpack("<4sIII", read(16))
+        magic, status, count, length = struct.unpack("<4sIII", read(16))
         assert magic == b"RI01" and length <= 1024 * 1024
-        return status, read(length)
+        return status, count, read(length)
     finally:
         kernel.CloseHandle(handle)
 
@@ -625,7 +671,7 @@ def wait_for_broker(broker, pipe, asset_mode):
         if broker.poll() is not None:
             raise RuntimeError(f"隔離字庫程序啟動失敗，結束碼 {broker.returncode}")
         try:
-            status, body = pipe_request(pipe, 0x80, 15, request)
+            status, _, body = pipe_request(pipe, 0x80, 15, request)
         except OSError as error:
             if error.winerror not in (2, 109, 231, 232):
                 raise
@@ -640,6 +686,42 @@ def wait_for_broker(broker, pipe, asset_mode):
                     return
         time.sleep(.1)
     raise TimeoutError("隔離字庫未能提供需要的智能組句候選")
+
+
+def check_jyutping_readings(pipe, asset_mode):
+    def match_entries(body, count, annotated):
+        private_count, private_size = struct.unpack_from("<II", body)
+        assert not private_count
+        order = len(body) - 8
+        cursor = 8 + private_size
+        entries = []
+        for _ in range(count * (2 if annotated else 1)):
+            length = struct.unpack_from("<I", body, cursor)[0]
+            cursor += 4
+            entries.append(body[cursor:cursor + length].decode("utf-8"))
+            cursor += length
+        assert cursor == order
+        return entries[:count], entries[count:]
+
+    for code, reading in ((b"haangvv", "haang4"), (b"hongvv", "hong4")):
+        status, count, body = pipe_request(pipe, 0x18, 14, code)
+        assert status == 0
+        entries, readings = match_entries(body, count, True)
+        assert readings[entries.index("行")] == reading
+        status, old_count, legacy = pipe_request(pipe, 0x08, 14, code)
+        assert status == 0
+        assert match_entries(legacy, old_count, False)[0] == entries
+
+    if asset_mode != "no-words":
+        request = {"code": "nganvv'hongvv", "locked": [], "position": None,
+                   "include_base": False, "include_readings": True}
+        status, _, body = pipe_request(pipe, 0x88, 15, json.dumps(request).encode())
+        assert status == 0
+        base_size = struct.unpack_from("<I", body)[0]
+        rows = json.loads(body[8 + base_size:])
+        bank = next(item for item in rows if item["text"] == "銀行")
+        assert [part["reading"] for part in bank["parts"]] == ["ngan4", "hong4"]
+    print("PASS　Broker 候選保留實際粵拼讀音，舊客戶端仍只收原候選文字。", flush=True)
 
 
 def report_broker_memory(server):
@@ -849,6 +931,7 @@ def main():
         server = subprocess.Popen([str(broker)], creationflags=subprocess.CREATE_NO_WINDOW)
         try:
             wait_for_broker(server, pipe, args.asset_mode)
+            check_jyutping_readings(pipe, args.asset_mode)
             child_args = [dll, "--child", "--asset-mode", args.asset_mode, "--samples", str(args.samples)]
             if args.appcontainer:
                 pid = run_appcontainer(fixture, child_args, args.python_root)

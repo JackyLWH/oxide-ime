@@ -75,24 +75,27 @@ struct Word {
 }
 
 impl Word {
-    fn parts(self, code: &str, term: &Term) -> Vec<Segment> {
+    fn parts(self, code: &str, term: &Term, readings: &[&str]) -> Vec<Segment> {
         if self.path.length == 1 {
             return vec![Segment {
                 start: self.start,
                 end: self.path.end(),
                 original: term.text.to_string(),
+                reading: readings.first().map(|value| (*value).to_owned()),
             }];
         }
         let mut start = self.start;
         term.text
             .chars()
             .zip(&self.path.ends[..usize::from(self.path.length)])
-            .map(|(character, &end)| {
+            .enumerate()
+            .map(|(index, (character, &end))| {
                 let end = end as usize;
                 let part = Segment {
                     start,
                     end,
                     original: character.to_string(),
+                    reading: readings.get(index).map(|value| (*value).to_owned()),
                 };
                 start = after_separator(code, end);
                 part
@@ -115,6 +118,7 @@ struct Search<'a> {
     request: &'a Request,
     hits: Vec<Vec<Hit>>,
     limit: bool,
+    annotate: bool,
     budget: Budget,
 }
 
@@ -154,6 +158,7 @@ impl Decoder {
             request,
             hits: Vec::new(),
             limit,
+            annotate: mode == InputMode::Jyutping && request.include_readings,
             budget: Budget {
                 deadline,
                 remaining: WORK_LIMIT,
@@ -245,7 +250,7 @@ impl Search<'_> {
                 parts: item
                     .words
                     .into_iter()
-                    .flat_map(|word| word.parts(code, self.term(word)))
+                    .flat_map(|word| self.parts(word))
                     .collect(),
                 direct,
                 prediction: item.prediction,
@@ -283,6 +288,29 @@ fn prefer_complete_syllables(
 impl Search<'_> {
     fn term(&self, word: Word) -> &Term {
         &self.decoder.terms[word.term]
+    }
+
+    fn parts(&self, word: Word) -> Vec<Segment> {
+        let mut node = word.path.node;
+        if node == 0 {
+            // 已選片段保留原本命中的音節。合併的片段也可能包含多個字。
+            let locks = &self.request.locked;
+            let index = locks.partition_point(|part| part.start < word.start);
+            return vec![locks[index].clone()];
+        }
+        let code = &self.request.code;
+        let term = self.term(word);
+        if !self.annotate {
+            return word.parts(code, term, &[]);
+        }
+        let mut readings = [""; MAX_WORD];
+        let readings = &mut readings[..usize::from(word.path.length)];
+        for reading in readings.iter_mut().rev() {
+            let entry = &self.lexicon.nodes[node];
+            *reading = &self.decoder.jyutping_readings[entry.symbol as usize];
+            node = entry.parent as usize;
+        }
+        word.parts(code, term, readings)
     }
 
     fn word_score(&self, word: Word) -> f32 {
@@ -662,6 +690,7 @@ mod tests {
             locked: Vec::new(),
             position: None,
             include_base: false,
+            include_readings: false,
         };
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut preparation = Budget {
@@ -682,6 +711,7 @@ mod tests {
             request: &request,
             hits,
             limit: false,
+            annotate: false,
             budget: Budget {
                 deadline,
                 remaining: 6,

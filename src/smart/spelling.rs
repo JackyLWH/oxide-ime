@@ -118,6 +118,7 @@ impl Spellings {
 pub(super) struct JyutpingCodes {
     symbols: HashMap<String, u32>,
     pub spellings: Spellings,
+    pub readings: Vec<String>,
 }
 
 impl JyutpingCodes {
@@ -130,6 +131,7 @@ impl JyutpingCodes {
         }
         let symbol = self.symbols.len() as u32;
         self.symbols.insert(reading.into(), symbol);
+        self.readings.push(reading.into());
         let (tone, bytes) = reading.as_bytes().split_last()?;
         let correct = &reading[..bytes.len()];
         let suffix = ["v", "x", "q", "vv", "xx", "qq"][usize::from(tone - b'1')];

@@ -19,8 +19,12 @@ const CANGJIE_SMART: u32 = 0x100;
 const QUICK_SMART_DISABLED: u32 = 0x200;
 const JYUTPING_SMART_DISABLED: u32 = 0x400;
 const STROKE_PREDICTION: u32 = 0x800;
-const PREDICTION_FLAGS: u32 =
-    CANGJIE_SMART | QUICK_SMART_DISABLED | JYUTPING_SMART_DISABLED | STROKE_PREDICTION;
+const QUICK_PREDICTION: u32 = 0x1000;
+const PREDICTION_FLAGS: u32 = CANGJIE_SMART
+    | QUICK_SMART_DISABLED
+    | JYUTPING_SMART_DISABLED
+    | STROKE_PREDICTION
+    | QUICK_PREDICTION;
 const LIVE: u32 = ASCII | SIMPLIFIED;
 const PREFERENCES: u32 = INPUT_MODE | FUZZY_DISABLED | PREDICTION_FLAGS;
 
@@ -44,6 +48,26 @@ impl Prediction {
 
     pub(crate) fn toggle(&mut self, mode: InputMode) {
         self.0 ^= Self::flag(mode);
+    }
+
+    pub(crate) fn quick_candidates(self) -> bool {
+        self.0 & QUICK_PREDICTION != 0
+    }
+
+    pub(crate) fn toggle_quick_candidates(&mut self) {
+        self.0 ^= QUICK_PREDICTION;
+    }
+
+    pub(crate) fn uses_context(self) -> bool {
+        self.0 & (STROKE_PREDICTION | QUICK_PREDICTION) != 0
+    }
+
+    pub(crate) fn context_enabled(self, mode: InputMode) -> bool {
+        match mode {
+            InputMode::Quick => self.quick_candidates(),
+            InputMode::Stroke => self.enabled(mode),
+            _ => false,
+        }
     }
 }
 
@@ -128,6 +152,7 @@ pub(crate) enum ModeAction {
     ToggleQuickSmart = 13,
     ToggleStrokePrediction = 14,
     ToggleJyutpingSmart = 15,
+    ToggleQuickPrediction = 16,
 }
 
 impl ModeAction {
@@ -149,12 +174,13 @@ impl ModeAction {
         }
     }
 
-    pub(super) fn prediction_mode(self) -> Option<InputMode> {
+    pub(super) fn prediction_flag(self) -> Option<u32> {
         match self {
-            Self::ToggleCangjieSmart => Some(InputMode::Cangjie),
-            Self::ToggleQuickSmart => Some(InputMode::Quick),
-            Self::ToggleStrokePrediction => Some(InputMode::Stroke),
-            Self::ToggleJyutpingSmart => Some(InputMode::Jyutping),
+            Self::ToggleCangjieSmart => Some(CANGJIE_SMART),
+            Self::ToggleQuickSmart => Some(QUICK_SMART_DISABLED),
+            Self::ToggleStrokePrediction => Some(STROKE_PREDICTION),
+            Self::ToggleJyutpingSmart => Some(JYUTPING_SMART_DISABLED),
+            Self::ToggleQuickPrediction => Some(QUICK_PREDICTION),
             _ => None,
         }
     }
@@ -169,8 +195,8 @@ impl ModeAction {
                 (current & !INPUT_MODE) | (index << INPUT_MODE_SHIFT)
             }
             _ => self
-                .prediction_mode()
-                .map_or(current, |mode| current ^ Prediction::flag(mode)),
+                .prediction_flag()
+                .map_or(current, |flag| current ^ flag),
         }
     }
 }
@@ -195,6 +221,7 @@ impl TryFrom<u8> for ModeAction {
             13 => Ok(Self::ToggleQuickSmart),
             14 => Ok(Self::ToggleStrokePrediction),
             15 => Ok(Self::ToggleJyutpingSmart),
+            16 => Ok(Self::ToggleQuickPrediction),
             _ => Err("輸入模式操作無效".into()),
         }
     }
@@ -343,14 +370,17 @@ mod tests {
         assert!(state.enabled(InputMode::Quick));
         assert!(state.enabled(InputMode::Jyutping));
         assert!(!state.enabled(InputMode::Stroke));
+        assert!(!state.quick_candidates());
         let disabled = ModeAction::ToggleQuickSmart.update_live(bits);
         let mixed = ModeAction::ToggleStrokePrediction
             .update_live(ModeAction::ToggleCangjieSmart.update_live(disabled));
+        let mixed = ModeAction::ToggleQuickPrediction.update_live(mixed);
         let reloaded = Modes::from_bits(saved_preferences(mixed));
         assert!(reloaded.prediction.enabled(InputMode::Cangjie));
         assert!(!reloaded.prediction.enabled(InputMode::Quick));
         assert!(reloaded.prediction.enabled(InputMode::Jyutping));
         assert!(reloaded.prediction.enabled(InputMode::Stroke));
+        assert!(reloaded.prediction.quick_candidates());
         assert_eq!(Modes::from_bits(mixed).bits(), mixed);
         assert_eq!(Modes::from_bits(disabled).legacy_bits(true), 0x22);
         assert_eq!(Modes::from_bits(disabled).modern_bits(false), 0xa2);

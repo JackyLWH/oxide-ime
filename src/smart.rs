@@ -17,7 +17,7 @@ use crate::simplify::Converter;
 use crate::{project_files, public_data};
 
 use lexicon::{Lexicon, Term};
-pub(crate) use model::StrokeScores;
+pub(crate) use model::ContextScores;
 use model::{CharModel, Scoring};
 use spelling::Spellings;
 
@@ -25,9 +25,9 @@ pub(crate) const MAX_RESULTS: usize = 27;
 pub(crate) const CANGJIE_SINGLE_MAX: usize = 5;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct StrokeHistory([char; 2]);
+pub(crate) struct CandidateContext([char; 2]);
 
-impl StrokeHistory {
+impl CandidateContext {
     pub(crate) const MAX_BYTES: usize = 8;
 
     pub(crate) fn is_empty(self) -> bool {
@@ -78,6 +78,8 @@ pub(crate) struct Request {
     pub locked: Vec<Segment>,
     pub position: Option<usize>,
     pub include_base: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_readings: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +87,8 @@ pub(crate) struct Segment {
     pub start: usize,
     pub end: usize,
     pub original: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -154,6 +158,11 @@ impl Segment {
             && self.original.len() <= 48
             && self.original.chars().count() <= 12
             && !self.original.chars().any(char::is_control)
+            && self.reading.as_ref().is_none_or(|reading| {
+                reading.split(' ').count() == self.original.chars().count()
+                    && reading.split(' ').all(|part| part.len() <= 9)
+                    && crate::homophone::valid_reading(reading)
+            })
     }
 }
 
@@ -202,6 +211,7 @@ pub(crate) struct Decoder {
     quick_codes: Spellings,
     jyutping: Lexicon,
     jyutping_codes: Spellings,
+    jyutping_readings: Vec<String>,
     terms: Vec<Term>,
     ids: std::collections::HashMap<std::sync::Arc<str>, usize>,
     model: Option<CharModel>,
@@ -285,6 +295,7 @@ pub(crate) mod tests {
                 locked: Vec::new(),
                 position: None,
                 include_base: false,
+                include_readings: false,
             },
             fuzzy,
             false,
@@ -317,6 +328,82 @@ pub(crate) mod tests {
                 .collect();
             assert!(top.contains(&expected), "{mode:?} {code}: {top:?}");
         }
+    }
+
+    #[test]
+    fn jyutping_words_retain_the_syllables_of_the_winning_path() {
+        for (code, fuzzy, text, readings) in [
+            ("nganvv'hongvv", false, "銀行", &["ngan4", "hong4"][..]),
+            ("haangvv'louqq", false, "行路", &["haang4", "lou6"][..]),
+            ("anvv'hongvv", true, "銀行", &["ngan4", "hong4"][..]),
+            (
+                "ghfc",
+                false,
+                "恭喜發財",
+                &["gung1", "hei2", "faat3", "coi4"][..],
+            ),
+        ] {
+            let request: Request = serde_json::from_value(serde_json::json!({
+                "code": code, "locked": [], "position": null, "include_base": false, "include_readings": true,
+            }))
+            .unwrap();
+            let result = decoder().decode(
+                InputMode::Jyutping,
+                &request,
+                fuzzy,
+                false,
+                None,
+                Instant::now() + Duration::from_secs(2),
+            );
+            let hit = result
+                .candidates()
+                .iter()
+                .find(|item| item.text == text)
+                .unwrap_or_else(|| panic!("{code} 缺少 {text}"));
+            let parts = serde_json::to_value(&hit.parts).unwrap();
+            let actual: Vec<_> = parts
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|part| part["reading"].as_str())
+                .collect();
+            assert_eq!(
+                actual,
+                readings.iter().copied().map(Some).collect::<Vec<_>>(),
+                "{text} {code}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_locked_jyutping_word_keeps_all_of_its_readings() {
+        let request = Request {
+            code: "nganvv'hongvv'sinq".into(),
+            locked: vec![Segment {
+                start: 0,
+                end: 13,
+                original: "銀行".into(),
+                reading: Some("ngan4 hong4".into()),
+            }],
+            position: None,
+            include_base: false,
+            include_readings: true,
+        };
+        let result = decoder().decode(
+            InputMode::Jyutping,
+            &request,
+            false,
+            false,
+            None,
+            Instant::now() + Duration::from_secs(2),
+        );
+        let first = result
+            .candidates()
+            .first()
+            .expect("鎖定片段可與後續讀音組合");
+        assert!(first.text.starts_with("銀行"));
+        assert_eq!(first.parts[0].reading.as_deref(), Some("ngan4 hong4"));
+        assert_eq!(first.parts[1].reading.as_deref(), Some("sin3"));
     }
 
     #[test]
@@ -356,6 +443,7 @@ pub(crate) mod tests {
             locked: Vec::new(),
             position: None,
             include_base: false,
+            include_readings: false,
         };
         let result = decoder().decode(
             InputMode::Quick,
@@ -383,6 +471,7 @@ pub(crate) mod tests {
                 locked: Vec::new(),
                 position: None,
                 include_base: false,
+                include_readings: false,
             };
             let result = decoder().decode(mode, &request, false, false, None, Instant::now());
             assert!(
@@ -393,8 +482,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn stroke_history_combines_only_the_last_two_consecutive_committed_ideographs() {
-        let mut history = StrokeHistory::default();
+    fn candidate_context_combines_only_the_last_two_consecutive_committed_ideographs() {
+        let mut history = CandidateContext::default();
         for (text, expected) in [
             ("模", "模"),
             ("擬", "模擬"),
@@ -427,6 +516,7 @@ pub(crate) mod tests {
             locked: Vec::new(),
             position: None,
             include_base: false,
+            include_readings: false,
         };
         for mode in [InputMode::Cangjie, InputMode::Quick] {
             let result = decoder.decode(
@@ -452,6 +542,7 @@ pub(crate) mod tests {
             locked: Vec::new(),
             position: Some(0),
             include_base: false,
+            include_readings: false,
         };
         let result = decoder().decode(
             InputMode::Jyutping,

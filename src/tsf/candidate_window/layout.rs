@@ -1,4 +1,5 @@
 //! 量度字型、安排候選及頁碼，並計算視窗位置。
+use crate::engine::SWITCH_ROWS;
 use std::ptr;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -9,8 +10,8 @@ use super::super::{
 use super::emoji::{has_emoji_presentation, EmojiRenderer};
 use super::placement::{fallback_rect, fit_to_monitor, fit_toast, monitor_work_area};
 use super::{
-    wide, CandidateWindow, GetDeviceCaps, PaintItem, PaintPage, PaintRun, Raw, Rect, ReleaseDC,
-    Size, WindowContent, LOGPIXELSY,
+    wide, CandidateWindow, GetDeviceCaps, PaintItem, PaintPage, PaintReading, PaintRun, PanelItem,
+    Raw, Rect, ReleaseDC, Size, WindowContent, LOGPIXELSY,
 };
 
 #[link(name = "gdi32")]
@@ -34,6 +35,22 @@ impl Drop for CandidateFont {
     }
 }
 
+fn candidate_font(ch: char, fonts: &[CandidateFont], fallback: Raw) -> Raw {
+    fonts
+        .iter()
+        .find(|face| font::supports(&face.cmap, ch))
+        .map_or(fallback, |face| face.handle)
+}
+
+unsafe fn measure(dc: Raw, font: Raw, text: &[u16]) -> Size {
+    if !font.is_null() {
+        SelectObject(dc, font);
+    }
+    let mut size = Size::default();
+    GetTextExtentPoint32W(dc, text.as_ptr(), text.len() as i32, &mut size);
+    size
+}
+
 unsafe fn candidate_runs(
     text: &str,
     fonts: &[CandidateFont],
@@ -48,6 +65,7 @@ unsafe fn candidate_runs(
             if let Some(layout) = emoji.layout(&units, pixels) {
                 runs.push(PaintRun {
                     text: units,
+                    reading: None,
                     font: fallback,
                     width: layout.width,
                     line: 0,
@@ -57,16 +75,14 @@ unsafe fn candidate_runs(
             }
         }
         for ch in grapheme.chars() {
-            let selected = fonts
-                .iter()
-                .find(|face| font::supports(&face.cmap, ch))
-                .map_or(fallback, |face| face.handle);
+            let selected = candidate_font(ch, fonts, fallback);
             if runs
                 .last()
                 .is_none_or(|run| run.font != selected || run.emoji.is_some())
             {
                 runs.push(PaintRun {
                     text: Vec::new(),
+                    reading: None,
                     font: selected,
                     width: 0,
                     line: 0,
@@ -86,11 +102,47 @@ unsafe fn candidate_runs(
     runs
 }
 
+unsafe fn panel_runs(
+    item: &PanelItem<'_>,
+    fonts: &[CandidateFont],
+    fallback: Raw,
+    emoji: &mut EmojiRenderer,
+    pixels: i32,
+) -> Vec<PaintRun> {
+    if let Some((number, text)) = item
+        .label
+        .split_once(' ')
+        .filter(|_| !item.readings.is_empty())
+    {
+        let mut runs = candidate_runs(&format!("{number} "), fonts, fallback, emoji, pixels);
+        for (base, reading) in text.graphemes(true).zip(item.readings) {
+            if let Some(reading) = reading {
+                runs.push(PaintRun {
+                    text: wide(base),
+                    reading: Some(PaintReading {
+                        text: wide(reading),
+                        width: 0,
+                    }),
+                    font: candidate_font(base.chars().next().expect("候選字非空"), fonts, fallback),
+                    width: 0,
+                    line: 0,
+                    emoji: None,
+                });
+            } else {
+                runs.extend(candidate_runs(base, fonts, fallback, emoji, pixels));
+            }
+        }
+        runs
+    } else {
+        candidate_runs(&item.label, fonts, fallback, emoji, pixels)
+    }
+}
+
 unsafe fn wrap_runs(dc: Raw, runs: Vec<PaintRun>, limit: i32) -> (Vec<PaintRun>, i32, i32) {
     let mut wrapped = Vec::<PaintRun>::new();
     let (mut line, mut width, mut widest) = (0, 0, 0);
     for mut run in runs {
-        if run.width <= limit || run.emoji.is_some() {
+        if run.width <= limit || run.emoji.is_some() || run.reading.is_some() {
             if width > 0 && width + run.width > limit {
                 line += 1;
                 width = 0;
@@ -107,16 +159,17 @@ unsafe fn wrap_runs(dc: Raw, runs: Vec<PaintRun>, limit: i32) -> (Vec<PaintRun>,
         }
         for grapheme in text.graphemes(true) {
             let units: Vec<_> = grapheme.encode_utf16().collect();
-            let mut size = Size::default();
-            GetTextExtentPoint32W(dc, units.as_ptr(), units.len() as i32, &mut size);
+            let size = measure(dc, ptr::null_mut(), &units);
             if width > 0 && width + size.cx > limit {
                 line += 1;
                 width = 0;
             }
-            if let Some(row) = wrapped
-                .last_mut()
-                .filter(|row| row.line == line && row.font == run.font && row.emoji.is_none())
-            {
+            if let Some(row) = wrapped.last_mut().filter(|row| {
+                row.line == line
+                    && row.font == run.font
+                    && row.emoji.is_none()
+                    && row.reading.is_none()
+            }) {
                 row.text.pop();
                 row.text.extend(units);
                 row.text.push(0);
@@ -126,6 +179,7 @@ unsafe fn wrap_runs(dc: Raw, runs: Vec<PaintRun>, limit: i32) -> (Vec<PaintRun>,
                 text.push(0);
                 wrapped.push(PaintRun {
                     text,
+                    reading: None,
                     font: run.font,
                     width: size.cx,
                     line,
@@ -142,7 +196,7 @@ unsafe fn wrap_runs(dc: Raw, runs: Vec<PaintRun>, limit: i32) -> (Vec<PaintRun>,
 impl CandidateWindow {
     pub(super) unsafe fn layout(
         &mut self,
-        items: &[(String, bool)],
+        items: &[PanelItem<'_>],
         content: WindowContent,
         dc: Raw,
     ) -> Option<(i32, i32)> {
@@ -163,16 +217,7 @@ impl CandidateWindow {
         let padding = scale(2).max(1);
         let page = if let WindowContent::Candidates(page) = content {
             let text = wide(&(page + 1).to_string());
-            let previous = if self.model.page_font.is_null() {
-                ptr::null_mut()
-            } else {
-                SelectObject(dc, self.model.page_font)
-            };
-            let mut size = Size::default();
-            GetTextExtentPoint32W(dc, text.as_ptr(), (text.len() - 1) as i32, &mut size);
-            if !previous.is_null() {
-                SelectObject(dc, previous);
-            }
+            let size = measure(dc, self.model.page_font, &text[..text.len() - 1]);
             Some((text, size))
         } else {
             None
@@ -183,6 +228,22 @@ impl CandidateWindow {
         let work = self.anchor.and_then(|anchor| monitor_work_area(anchor));
         let page_width = page.as_ref().map_or(0, |(_, size)| size.cx + scale(7));
         let trailing = margin.max(page_width);
+        let reading_height = if items.iter().any(|item| !item.readings.is_empty()) {
+            measure(dc, self.model.reading_font, &[u16::from(b'g')])
+                .cy
+                .max(scale(10))
+                + padding
+        } else {
+            0
+        };
+        let switch_height = vertical.then(|| {
+            fonts
+                .iter()
+                .map(|font| font.handle)
+                .chain([self.model.font])
+                .map(|font| measure(dc, font, &[u16::from(b'M')]).cy + padding * 2)
+                .fold(scale(24), i32::max)
+        });
         let max_width = if page.is_some() {
             work.map_or(i32::MAX, |work| (work.right - work.left).max(1))
         } else {
@@ -194,9 +255,9 @@ impl CandidateWindow {
         let mut right = margin;
         let mut bottom = margin;
         let mut row_height = 0;
-        for (value, selected) in items {
-            let mut runs = candidate_runs(
-                value,
+        for item in items {
+            let mut runs = panel_runs(
+                item,
                 fonts,
                 self.model.font,
                 self.model.emoji.get_mut(),
@@ -209,19 +270,19 @@ impl CandidateWindow {
                     text_height = text_height.max(emoji.height);
                     continue;
                 }
-                if !run.font.is_null() {
-                    SelectObject(dc, run.font);
-                }
-                let mut size = Size::default();
-                GetTextExtentPoint32W(
-                    dc,
-                    run.text.as_ptr(),
-                    (run.text.len() - 1) as i32,
-                    &mut size,
-                );
-                text_width += size.cx;
+                let size = measure(dc, run.font, &run.text[..run.text.len() - 1]);
                 text_height = text_height.max(size.cy);
+                // 用漢字原有的字寬排版。過寬的讀音只在畫注音時縮窄。
                 run.width = size.cx;
+                if let Some(reading) = &mut run.reading {
+                    reading.width = measure(
+                        dc,
+                        self.model.reading_font,
+                        &reading.text[..reading.text.len() - 1],
+                    )
+                    .cx;
+                }
+                text_width += run.width;
             }
             let horizontal_limit = (max_width - margin - trailing - padding * 2).max(1);
             let (runs, text_width, lines) = if text_width > horizontal_limit {
@@ -230,7 +291,8 @@ impl CandidateWindow {
                 (runs, text_width, 1)
             };
             let item_width = (text_width + padding * 2).max(1);
-            let line_height = (text_height + padding * 2).max(scale(24));
+            let body_height = (text_height + padding * 2).max(scale(24));
+            let line_height = switch_height.unwrap_or(body_height) + reading_height;
             let item_height = line_height * lines;
             // 先用盡當頁的橫向空間，再把其餘候選移至下一列。
             if !vertical && x > margin && x + item_width + trailing > max_width {
@@ -241,7 +303,9 @@ impl CandidateWindow {
             paint_items.push(PaintItem {
                 runs,
                 line_height,
-                selected: *selected,
+                body_height,
+                reading_height,
+                selected: item.selected,
                 rect: Rect {
                     left: x,
                     top: y,
@@ -263,11 +327,13 @@ impl CandidateWindow {
         }
         ReleaseDC(self.window, dc);
         let width = if vertical {
-            (right + trailing).max(scale(160))
+            scale(220)
         } else {
             (right + trailing).min(max_width)
         };
-        let height = bottom + margin;
+        let height = switch_height.map_or(bottom + margin, |row| {
+            margin * 2 + row * SWITCH_ROWS as i32 + gap * (SWITCH_ROWS as i32 - 1)
+        });
         let rect = self.anchor?;
         if vertical {
             for item in &mut paint_items {
@@ -315,10 +381,9 @@ impl CandidateWindow {
         {
             return;
         }
-        let height = -((PANEL_FONT_POINTS * dpi + 36) / 72);
-        let create = |face: &str| {
+        let create = |points: i32, face: &[u16]| {
             CreateFontW(
-                height,
+                -((points * dpi + 36) / 72),
                 0,
                 0,
                 0,
@@ -331,12 +396,12 @@ impl CandidateWindow {
                 0,
                 4, // ANTIALIASED_QUALITY：灰階平滑，避免 ClearType 彩色子像素邊緣。
                 0,
-                wide(face).as_ptr(),
+                face.as_ptr(),
             )
         };
         let open = |names: &[&str]| {
             for name in names {
-                let handle = create(name);
+                let handle = create(PANEL_FONT_POINTS, &wide(name));
                 if handle.is_null() {
                     continue;
                 }
@@ -378,6 +443,27 @@ impl CandidateWindow {
         fonts.extend(open(&["全字庫正楷體", "TW-Kai"]));
         fonts.extend(open(&["KaiTi", "楷体", "SimKai"]));
         fonts.extend(open(&["標楷體", "DFKai-SB"]));
+
+        let latin = candidate_font('g', &fonts, self.model.font);
+        let mut face = [0; 64];
+        let previous = if latin.is_null() {
+            ptr::null_mut()
+        } else {
+            SelectObject(dc, latin)
+        };
+        GetTextFaceW(dc, face.len() as i32, face.as_mut_ptr());
+        if !previous.is_null() && previous as isize != -1 {
+            SelectObject(dc, previous);
+        }
+        for (handle, points) in [
+            (&mut self.model.page_font, 9),
+            (&mut self.model.reading_font, 7),
+        ] {
+            if !handle.is_null() {
+                DeleteObject(*handle);
+            }
+            *handle = create(points, &face);
+        }
         self.styled_fonts = Some((dpi, fonts));
     }
 }

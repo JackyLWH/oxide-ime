@@ -1,7 +1,7 @@
 //! RI01 的長度欄位、文字編碼與封包上限。
 use std::{borrow::Cow, time::Duration};
 
-use crate::smart::StrokeHistory;
+use crate::smart::CandidateContext;
 
 pub(super) const MAX_PREFIX: usize = crate::dictionary::MAX_CODE_LEN;
 pub(super) const MAX_BODY: usize = 64 * 1024 * 1024;
@@ -10,8 +10,8 @@ pub(super) const MAX_COUNT: usize = 250_000;
 pub(super) const STROKE_PAGE_SIZE: usize = 9;
 pub(super) const LOOKUP_MODE_SHIFT: u8 = 2;
 pub(super) const RAW_STROKE_KEYS: u8 = 0x10;
-pub(super) const STROKE_CONTEXT: u8 = 0x20;
-pub(super) const MAX_STROKE_REQUEST: usize = MAX_PREFIX + 1 + StrokeHistory::MAX_BYTES;
+pub(super) const LOOKUP_CONTEXT: u8 = 0x20;
+pub(super) const MAX_CONTEXT_REQUEST: usize = MAX_PREFIX + 1 + CandidateContext::MAX_BYTES;
 pub(super) const SMART_MODES: u8 = 0x20;
 pub(super) const MODERN_MODES: u8 = 0x40;
 pub(super) const EXTENDED_MODES: u8 = 0x80;
@@ -19,6 +19,7 @@ pub(super) const INDEPENDENT_MODES: u8 = EXTENDED_MODES | MODERN_MODES | SMART_M
 pub(super) const HOMOPHONE_NO_FUZZY: u8 = 0x80;
 pub(super) const JYUTPING_NO_FUZZY: u8 = 4;
 pub(super) const JYUTPING_MATCH_ORDER: u8 = 8;
+pub(super) const JYUTPING_READINGS: u8 = 16;
 pub(super) const TIMEOUT: Duration = Duration::from_millis(750);
 pub(super) const SMART_TIMEOUT: Duration = Duration::from_millis(31);
 pub(super) const SMART_SERVER_TIMEOUT: Duration = Duration::from_millis(26);
@@ -96,10 +97,10 @@ pub(super) fn read_u32(bytes: &[u8]) -> u32 {
     u32::from_le_bytes(bytes.try_into().expect("四位元組"))
 }
 
-pub(super) fn encode_stroke_context(
+pub(super) fn encode_lookup_context(
     flags: u8,
     code: &str,
-    history: StrokeHistory,
+    history: CandidateContext,
 ) -> (u8, Cow<'_, [u8]>) {
     if history.is_empty() {
         return (flags, Cow::Borrowed(code.as_bytes()));
@@ -108,24 +109,24 @@ pub(super) fn encode_stroke_context(
     let mut payload = text.into_bytes();
     payload.push(0);
     payload.extend_from_slice(code.as_bytes());
-    (flags | STROKE_CONTEXT, Cow::Owned(payload))
+    (flags | LOOKUP_CONTEXT, Cow::Owned(payload))
 }
 
-pub(super) fn decode_stroke_context(
+pub(super) fn decode_lookup_context(
     flags: u8,
     payload: &[u8],
-) -> Result<(&[u8], StrokeHistory), String> {
-    if flags & STROKE_CONTEXT == 0 {
-        return Ok((payload, StrokeHistory::default()));
+) -> Result<(&[u8], CandidateContext), String> {
+    if flags & LOOKUP_CONTEXT == 0 {
+        return Ok((payload, CandidateContext::default()));
     }
-    let invalid = "筆劃前文資料無效";
+    let invalid = "候選前文資料無效";
     let split = payload.iter().position(|&byte| byte == 0).ok_or(invalid)?;
     let code = &payload[split + 1..];
-    if split > StrokeHistory::MAX_BYTES || code.len() > MAX_PREFIX {
+    if split > CandidateContext::MAX_BYTES || code.len() > MAX_PREFIX {
         return Err(invalid.into());
     }
     let text = std::str::from_utf8(&payload[..split]).map_err(|_| invalid)?;
-    Ok((code, StrokeHistory::parse(text).ok_or(invalid)?))
+    Ok((code, CandidateContext::parse(text).ok_or(invalid)?))
 }
 
 fn take_text<'a>(body: &mut &'a [u8]) -> Result<&'a str, String> {
@@ -137,7 +138,7 @@ fn take_text<'a>(body: &mut &'a [u8]) -> Result<&'a str, String> {
     std::str::from_utf8(text).map_err(|_| "候選文字編碼無效".into())
 }
 
-pub(super) fn decode_response(mut body: &[u8], count: usize) -> Result<Vec<&str>, String> {
+pub(super) fn split_texts(mut body: &[u8], count: usize) -> Result<(Vec<&str>, &[u8]), String> {
     if count > MAX_COUNT || count > body.len() / 4 {
         return Err("候選資料數量無效".into());
     }
@@ -145,7 +146,12 @@ pub(super) fn decode_response(mut body: &[u8], count: usize) -> Result<Vec<&str>
     for _ in 0..count {
         entries.push(take_text(&mut body)?);
     }
-    if !body.is_empty() {
+    Ok((entries, body))
+}
+
+pub(super) fn decode_response(body: &[u8], count: usize) -> Result<Vec<&str>, String> {
+    let (entries, remaining) = split_texts(body, count)?;
+    if !remaining.is_empty() {
         return Err("候選資料有多餘內容".into());
     }
     Ok(entries)
@@ -186,18 +192,18 @@ mod tests {
 
     #[test]
     fn stroke_context_preserves_legacy_queries_and_limits_new_queries_to_two_han_characters() {
-        let (flags, payload) = encode_stroke_context(1, "u7", StrokeHistory::default());
+        let (flags, payload) = encode_lookup_context(1, "u7", CandidateContext::default());
         assert_eq!(flags, 1);
         assert_eq!(&*payload, b"u7");
-        assert!(decode_stroke_context(flags, &payload).unwrap().1.is_empty());
+        assert!(decode_lookup_context(flags, &payload).unwrap().1.is_empty());
 
-        let history = StrokeHistory::parse("𠵱模").unwrap();
-        let (flags, payload) = encode_stroke_context(1, "uk", history);
-        let (code, history) = decode_stroke_context(flags, &payload).unwrap();
+        let history = CandidateContext::parse("𠵱模").unwrap();
+        let (flags, payload) = encode_lookup_context(1, "uk", history);
+        let (code, history) = decode_lookup_context(flags, &payload).unwrap();
         assert_eq!(code, b"uk");
         assert_eq!(history.chars().collect::<String>(), "𠵱模");
         for invalid in ["模擬器\0u", "英A\0u", "\0u", "模u"] {
-            assert!(decode_stroke_context(flags, invalid.as_bytes()).is_err());
+            assert!(decode_lookup_context(flags, invalid.as_bytes()).is_err());
         }
     }
 

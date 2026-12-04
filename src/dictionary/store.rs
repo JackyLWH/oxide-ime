@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use super::{Dictionary, DictionaryMatch, InputMode, Ranking, DICTIONARY_FILES};
 use crate::diagnostics::{self, Level, WarningLimit};
-use crate::homophone::Fuzzy;
+use crate::homophone::{Fuzzy, JyutpingCandidate};
 use crate::project_files::{self, FileStamp};
 use crate::public_data::{self, Cache};
 
@@ -18,7 +18,7 @@ pub(crate) struct Dictionaries {
 }
 
 pub(crate) struct JyutpingMatches<Custom> {
-    pub ordinary: Vec<Arc<str>>,
+    pub ordinary: Vec<JyutpingCandidate>,
     pub custom: Custom,
     pub ordinary_exact: usize,
     pub custom_exact: usize,
@@ -59,7 +59,10 @@ impl Dictionaries {
             |item: &DictionaryMatch| self.cangjie.entries[item.entry].jyutping_shortcut() == code;
         let mut custom_exact = custom.partition_point(is_exact);
         if !custom.is_empty() && !ordinary.is_empty() {
-            let mut seen: HashSet<Arc<str>> = ordinary[..ordinary_exact].iter().cloned().collect();
+            let mut seen: HashSet<Arc<str>> = ordinary[..ordinary_exact]
+                .iter()
+                .map(|item| item.text.clone())
+                .collect();
             let predictions = custom.split_off(custom_exact);
             custom.retain(|&item| {
                 let text = self.cangjie.text(item, converter);
@@ -67,9 +70,9 @@ impl Dictionaries {
             });
             custom_exact = custom.len();
             let mut index = 0;
-            ordinary.retain(|text| {
+            ordinary.retain(|item| {
                 index += 1;
-                index <= ordinary_exact || seen.insert(text.clone())
+                index <= ordinary_exact || seen.insert(item.text.clone())
             });
             custom.extend(
                 predictions

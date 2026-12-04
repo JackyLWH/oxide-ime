@@ -10,7 +10,7 @@ use crate::tsf::ui_element::CandidateUi;
 use super::super::{
     focus::{is_current_context, same_object, FocusStamp},
     input::{
-        before_host_edit, clear_stroke_history, edits_host_text, effective_session,
+        before_host_edit, clear_candidate_context, edits_host_text, effective_session,
         host_edit_waits, perform_key, synchronize_modes,
     },
     key_owner, npp_trace, scope, TextService,
@@ -182,7 +182,7 @@ unsafe fn before_native_key(service: *mut TextService, key: usize, decision: Key
     ) && !matches!(key, 0x11 | 0x12 | 0x5b | 0x5c | 0xa2..=0xa5)
     {
         // 原生移動、刪除及貼上可改變文字位置。候選瀏覽及單獨修飾鍵不算。
-        clear_stroke_history(service);
+        clear_candidate_context(service);
     }
 }
 

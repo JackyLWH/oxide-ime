@@ -28,6 +28,8 @@ pub(super) struct Node {
     pub children: HashMap<u32, usize>,
     pub terms: Vec<usize>,
     pub best: Option<f32>,
+    pub parent: u32,
+    pub symbol: u32,
 }
 
 impl Lexicon {
@@ -44,7 +46,11 @@ impl Lexicon {
                 Some(&child) => child,
                 None => {
                     let child = self.nodes.len();
-                    self.nodes.push(Node::default());
+                    self.nodes.push(Node {
+                        parent: node as u32,
+                        symbol,
+                        ..Node::default()
+                    });
                     self.nodes[node].children.insert(symbol, child);
                     child
                 }
@@ -82,6 +88,7 @@ impl Decoder {
             quick_codes: Spellings::default(),
             jyutping: Lexicon::new(),
             jyutping_codes: Spellings::default(),
+            jyutping_readings: Vec::new(),
             terms: Vec::new(),
             ids: HashMap::new(),
             model,
@@ -144,6 +151,7 @@ impl Decoder {
             return Err("組句詞表沒有可用詞條".into());
         }
         result.jyutping_codes = codes.spellings;
+        result.jyutping_readings = codes.readings;
         result.cangjie_codes.finish();
         result.quick_codes.finish();
         result.jyutping_codes.finish();

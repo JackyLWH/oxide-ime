@@ -6,7 +6,7 @@ use crate::commands::Command;
 use crate::diagnostics::{self, Level};
 use crate::public_data::{CANGJIE, CUSTOM, MAX_BYTES};
 use crate::simplify::Converter;
-use crate::smart::{StrokeHistory, StrokeScores};
+use crate::smart::{CandidateContext, ContextScores};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -309,7 +309,7 @@ impl Dictionary {
             limit_chars,
             converter,
             ranking,
-            StrokeHistory::default(),
+            CandidateContext::default(),
         )
     }
 
@@ -320,7 +320,7 @@ impl Dictionary {
         limit_chars: bool,
         converter: Option<&Converter>,
         ranking: &Ranking,
-        history: StrokeHistory,
+        history: CandidateContext,
     ) -> Vec<DictionaryMatch> {
         if !mode.accepts_lookup(prefix.as_bytes()) || prefix.len() > self.max_code_len {
             return Vec::new();
@@ -385,8 +385,8 @@ impl Dictionary {
                 );
             }
         }
-        if let Some(scores) = (mode == InputMode::Stroke)
-            .then(|| StrokeScores::current(history))
+        if let Some(scores) = matches!(mode, InputMode::Quick | InputMode::Stroke)
+            .then(|| ContextScores::current(history))
             .flatten()
         {
             ordered.sort_by_cached_key(|&(prediction, priority, rank, index)| {

@@ -2,7 +2,8 @@
 use super::{Edit, Key, Outcome, Session};
 use crate::dictionary::InputMode;
 
-const SWITCHES: [Switch; 8] = [
+pub(crate) const SWITCH_ROWS: usize = 9;
+const SWITCHES: [Switch; SWITCH_ROWS] = [
     Switch::Simplification,
     Switch::LimitChars,
     Switch::FullShape,
@@ -11,6 +12,7 @@ const SWITCHES: [Switch; 8] = [
     Switch::StartupMode,
     Switch::InputMode,
     Switch::Prediction,
+    Switch::QuickPrediction,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +25,7 @@ pub(crate) enum Switch {
     Fuzzy,
     InputMode,
     Prediction,
+    QuickPrediction,
 }
 
 impl InputMode {
@@ -54,7 +57,11 @@ pub(crate) struct SwitchView {
 
 impl Session {
     pub(super) fn switches(&self) -> &'static [Switch] {
-        &SWITCHES
+        if self.input_mode == InputMode::Quick {
+            &SWITCHES
+        } else {
+            &SWITCHES[..SWITCH_ROWS - 1]
+        }
     }
 
     pub(crate) fn switch_items(&self) -> Vec<SwitchView> {
@@ -101,6 +108,14 @@ impl Session {
                     "關"
                 },
             ),
+            Switch::QuickPrediction => (
+                "候選預測",
+                if self.prediction.quick_candidates() {
+                    "開"
+                } else {
+                    "關"
+                },
+            ),
         }
     }
 
@@ -122,9 +137,9 @@ impl Session {
                 if index < self.switches().len() =>
             {
                 self.menu_selected = index;
-                self.toggle_option(SWITCHES[index])
+                self.toggle_option(self.switches()[index])
             }
-            Key::Space | Key::Enter => self.toggle_option(SWITCHES[self.menu_selected]),
+            Key::Space | Key::Enter => self.toggle_option(self.switches()[self.menu_selected]),
             Key::ToggleMode => self.toggle_ascii(),
             _ => Outcome::handled(Edit::None),
         }
@@ -141,10 +156,8 @@ impl Session {
             Switch::Prediction => {
                 self.prediction.toggle(self.input_mode);
                 self.clear_smart();
-                if !self.prediction.enabled(InputMode::Stroke) {
-                    self.clear_stroke_history();
-                }
             }
+            Switch::QuickPrediction => self.prediction.toggle_quick_candidates(),
             Switch::InputMode => {
                 self.input_mode = match self.input_mode {
                     InputMode::Cangjie => InputMode::Quick,
@@ -155,10 +168,17 @@ impl Session {
                 return self.cancel_composition(Edit::Cancel);
             }
         }
+        if !self.prediction.uses_context() {
+            self.clear_candidate_context();
+        }
         if self.is_composing()
             && matches!(
                 option,
-                Switch::LimitChars | Switch::Simplification | Switch::Fuzzy | Switch::Prediction
+                Switch::LimitChars
+                    | Switch::Simplification
+                    | Switch::Fuzzy
+                    | Switch::Prediction
+                    | Switch::QuickPrediction
             )
         {
             self.refresh();

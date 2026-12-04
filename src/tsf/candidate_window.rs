@@ -72,16 +72,40 @@ struct PaintStruct {
 struct PaintItem {
     runs: Vec<PaintRun>,
     line_height: i32,
+    body_height: i32,
+    reading_height: i32,
     rect: Rect,
     selected: bool,
 }
 
 struct PaintRun {
     text: Vec<u16>,
+    reading: Option<PaintReading>,
     font: Raw,
     width: i32,
     line: i32,
     emoji: Option<emoji::EmojiLayout>,
+}
+
+struct PaintReading {
+    text: Vec<u16>,
+    width: i32,
+}
+
+struct PanelItem<'a> {
+    label: String,
+    selected: bool,
+    readings: &'a [Option<std::sync::Arc<str>>],
+}
+
+impl PanelItem<'_> {
+    fn plain(label: String, selected: bool) -> Self {
+        Self {
+            label,
+            selected,
+            readings: &[],
+        }
+    }
 }
 
 struct PaintPage {
@@ -93,6 +117,7 @@ struct PaintModel {
     original_proc: isize,
     font: Raw,
     page_font: Raw,
+    reading_font: Raw,
     items: Vec<PaintItem>,
     emoji: RefCell<emoji::EmojiRenderer>,
     page: Option<PaintPage>,
@@ -176,19 +201,23 @@ extern "system" {
     ) -> Raw;
 }
 
-fn candidate_items(candidates: &[CandidateView]) -> Vec<(String, bool)> {
+fn candidate_items(candidates: &[CandidateView]) -> Vec<PanelItem<'_>> {
     candidates
         .iter()
         .enumerate()
-        .map(|(i, candidate)| (format!("{}. {}", i + 1, candidate.text), candidate.selected))
+        .map(|(i, candidate)| PanelItem {
+            label: format!("{}. {}", i + 1, candidate.text),
+            selected: candidate.selected,
+            readings: &candidate.readings,
+        })
         .collect()
 }
 
-fn candidate_label(items: &[(String, bool)], page: usize) -> String {
+fn candidate_label(items: &[PanelItem<'_>], page: usize) -> String {
     let page = format!("第 {} 頁", page + 1);
     items
         .iter()
-        .map(|(text, _)| text.as_str())
+        .map(|item| item.label.as_str())
         .chain(std::iter::once(page.as_str()))
         .collect::<Vec<_>>()
         .join("   ")
@@ -319,6 +348,7 @@ impl CandidateWindow {
                 original_proc: 0,
                 font: ptr::null_mut(),
                 page_font: ptr::null_mut(),
+                reading_font: ptr::null_mut(),
                 items: Vec::new(),
                 emoji: RefCell::default(),
                 page: None,
@@ -456,11 +486,11 @@ impl CandidateWindow {
     }
 
     pub(crate) fn update_switches(&mut self, switches: &[SwitchView], anchor: Option<Rect>) {
-        let items: Vec<(String, bool)> = switches
+        let items: Vec<_> = switches
             .iter()
             .enumerate()
             .map(|(i, option)| {
-                (
+                PanelItem::plain(
                     format!("{}. {}　{}", i + 1, option.name, option.state),
                     option.selected,
                 )
@@ -468,7 +498,7 @@ impl CandidateWindow {
             .collect();
         let accessible = items
             .iter()
-            .map(|(s, _)| s.as_str())
+            .map(|item| item.label.as_str())
             .collect::<Vec<_>>()
             .join("  ");
         self.update_items(&items, WindowContent::Switches, &accessible, anchor);
@@ -477,7 +507,7 @@ impl CandidateWindow {
     pub(crate) fn show_toast(&mut self, label: &str, anchor: Option<Rect>, avoid: Option<Rect>) {
         self.anchor = None;
         self.update_items(
-            &[(label.to_owned(), true)],
+            &[PanelItem::plain(label.to_owned(), true)],
             WindowContent::Mode(avoid),
             label,
             anchor,
@@ -512,7 +542,7 @@ impl CandidateWindow {
 
     fn update_items(
         &mut self,
-        items: &[(String, bool)],
+        items: &[PanelItem<'_>],
         content: WindowContent,
         accessible: &str,
         anchor: Option<Rect>,
@@ -682,9 +712,6 @@ impl CandidateWindow {
         if !self.model.font.is_null() {
             DeleteObject(self.model.font);
         }
-        if !self.model.page_font.is_null() {
-            DeleteObject(self.model.page_font);
-        }
         let height = -((PANEL_FONT_POINTS * dpi.max(1) + 36) / 72);
         self.model.font = CreateFontW(
             height,
@@ -702,23 +729,6 @@ impl CandidateWindow {
             0,
             wide("DFKai-SB").as_ptr(),
         );
-        let page_height = -((9 * dpi.max(1) + 36) / 72);
-        self.model.page_font = CreateFontW(
-            page_height,
-            0,
-            0,
-            0,
-            400,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            0,
-            wide("Segoe UI").as_ptr(),
-        );
         true
     }
 }
@@ -734,6 +744,9 @@ impl Drop for CandidateWindow {
             }
             if !self.model.page_font.is_null() {
                 DeleteObject(self.model.page_font);
+            }
+            if !self.model.reading_font.is_null() {
+                DeleteObject(self.model.reading_font);
             }
         }
     }

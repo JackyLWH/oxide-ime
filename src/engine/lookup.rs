@@ -1,7 +1,9 @@
 //! 查詢字庫並展開動態指令，保留每次組字的候選快照。
 use super::{preview, Command, Match, Session};
 use crate::dictionary::{stroke_code_for_key, DictionaryMatch, InputMode, JyutpingMatches};
+use crate::homophone::JyutpingCandidate;
 use std::{borrow::Cow, sync::Arc};
+use unicode_segmentation::UnicodeSegmentation;
 
 impl Session {
     pub(super) fn match_display(&self, item: &Match) -> String {
@@ -22,6 +24,44 @@ impl Session {
             text.push_str(comment);
         }
         text
+    }
+
+    pub(super) fn candidate_readings(&self, index: usize, text: &str) -> Vec<Option<Arc<str>>> {
+        if self.input_mode != InputMode::Jyutping {
+            return Vec::new();
+        }
+        let mut readings: Vec<_> = match self.matches.get(index) {
+            Some(Match::Jyutping(item)) => vec![item.reading.clone()],
+            Some(Match::Smart(item)) => item
+                .parts
+                .iter()
+                .flat_map(|part| {
+                    let mut syllables = part
+                        .reading
+                        .as_deref()
+                        .unwrap_or_default()
+                        .split_whitespace();
+                    part.original
+                        .chars()
+                        .map(move |_| syllables.next().map(Arc::from))
+                })
+                .collect(),
+            _ => return Vec::new(),
+        };
+        // 繁簡轉換後只有仍能逐字對齊時，才畫原詞的讀音。
+        let displayed = text.graphemes(true);
+        if displayed.clone().count() != readings.len() {
+            return Vec::new();
+        }
+        for (reading, grapheme) in readings.iter_mut().zip(displayed) {
+            if !grapheme.starts_with(|ch| ch == '〇' || crate::dictionary::is_han_ideograph(ch)) {
+                *reading = None;
+            }
+        }
+        if readings.iter().all(Option::is_none) {
+            readings.clear();
+        }
+        readings
     }
 
     pub(super) fn refresh(&mut self) {
@@ -101,8 +141,8 @@ impl Session {
             return Vec::new();
         }
         let mode = self.input_mode;
-        let history = if mode == InputMode::Stroke {
-            self.stroke_history
+        let history = if self.prediction.context_enabled(mode) {
+            self.candidate_context
         } else {
             Default::default()
         };
@@ -225,6 +265,7 @@ impl Session {
         match entry {
             Match::Local(index) => self.local_dictionary().text(*index, self.converter()),
             Match::Smart(candidate) => Cow::Borrowed(&candidate.text),
+            Match::Jyutping(candidate) => Cow::Borrowed(&candidate.text),
             Match::Remote { preview, .. } => Cow::Borrowed(preview),
             Match::Homophone { text, .. } => Cow::Borrowed(text),
             Match::Generated { text, .. } => Cow::Borrowed(text),
@@ -233,18 +274,13 @@ impl Session {
 }
 
 pub(super) fn ordered_jyutping(
-    ordinary: Vec<Arc<str>>,
+    ordinary: Vec<JyutpingCandidate>,
     ordinary_exact: usize,
     custom_exact: usize,
     mut custom: impl Iterator<Item = Option<Match>>,
 ) -> (Vec<Match>, usize) {
     let mut result = Vec::with_capacity(ordinary.len() + custom.size_hint().0);
-    let empty_comment: Arc<str> = Arc::from("");
-    let mut ordinary = ordinary.into_iter().map(|text| Match::Homophone {
-        original: text.clone(),
-        text,
-        comment: empty_comment.clone(),
-    });
+    let mut ordinary = ordinary.into_iter().map(Match::Jyutping);
     result.extend(ordinary.by_ref().take(ordinary_exact));
     result.extend(custom.by_ref().take(custom_exact).flatten());
     let exact = result.len();

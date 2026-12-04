@@ -175,6 +175,63 @@ fn f4_remembers_each_input_schemes_prediction_setting() {
 }
 
 #[test]
+fn quick_prediction_uses_context_without_changing_smart_sentences_or_stroke() {
+    let dictionary = Arc::new(
+        Dictionary::parse([
+            ("base", "...\n模\tdtak\n在\tqao\n擬\tqpo\n"),
+            ("custom", "...\n自訂\tqo\n"),
+        ])
+        .unwrap(),
+    );
+    let mut session = Session::local(Dictionaries {
+        cangjie: dictionary,
+        stroke: None,
+        ranking: Arc::new(Ranking::parse("在\n擬\n模\n").unwrap()),
+    });
+    session.ascii_mode = false;
+    session.input_mode = InputMode::Quick;
+    let visible = |session: &Session| {
+        (0..session.ui_count())
+            .filter_map(|index| session.ui_text(index))
+            .collect::<Vec<_>>()
+    };
+    let baseline = ["在", "擬", "自訂"];
+    type_keys(&mut session, "dk");
+    assert_eq!(session.handle(Key::Space).edit, Edit::Commit("模".into()));
+    type_keys(&mut session, "qo");
+    assert_eq!(visible(&session), baseline);
+    session.handle(Key::Escape);
+    session.handle(Key::Menu);
+    assert_eq!(session.ui_count(), 9);
+    assert_eq!(session.ui_text(8).as_deref(), Some("候選預測　關"));
+    session.handle(Key::Select(8));
+    assert_eq!(session.ui_text(8).as_deref(), Some("候選預測　開"));
+    assert_eq!(session.ui_text(7).as_deref(), Some("智能組句　開"));
+    session.handle(Key::Select(7));
+    assert_eq!(session.ui_text(7).as_deref(), Some("智能組句　關"));
+    session.handle(Key::Escape);
+
+    type_keys(&mut session, "qo");
+    assert_eq!(visible(&session), baseline);
+    session.handle(Key::Escape);
+    type_keys(&mut session, "dk");
+    assert_eq!(session.handle(Key::Space).edit, Edit::Commit("模".into()));
+    type_keys(&mut session, "qo");
+    assert_eq!(visible(&session), ["擬", "在", "自訂"]);
+
+    session.handle(Key::Menu);
+    session.handle(Key::Select(8));
+    session.handle(Key::Menu);
+    assert_eq!(visible(&session), baseline);
+    session.handle(Key::Escape);
+    session.handle(Key::Menu);
+    session.handle(Key::Select(6));
+    assert_eq!(session.ui_count(), 8);
+    assert_eq!(session.ui_text(7).as_deref(), Some("候選預測　關"));
+    assert!(session.ui_set_selection(8).is_none());
+}
+
+#[test]
 fn disabled_smart_composition_shows_raw_case_only_past_the_scheme_limit_on_a_miss() {
     let dictionary = Arc::new(
         Dictionary::parse([
@@ -278,6 +335,46 @@ fn smart_candidate_splits_display_without_inserting_separators_into_raw_code() {
 }
 
 #[test]
+fn jyutping_candidate_annotations_stay_out_of_native_text_and_other_schemes() {
+    smart::with_test_decoder(|| {
+        let mut session = smart_session(InputMode::Jyutping);
+        for (code, expected, readings) in [
+            ("oxx", "我", &[Some("ngo5")][..]),
+            ("lingvv", "〇", &[Some("ling4")][..]),
+            ("nganvv'hongvv", "銀行", &[Some("ngan4"), Some("hong4")][..]),
+            ("haangvv'louqq", "行路", &[Some("haang4"), Some("lou6")][..]),
+            ("seix'baakx", "4白", &[None, Some("baak2")][..]),
+        ] {
+            type_keys(&mut session, code);
+            let index = (0..session.ui_count())
+                .find(|&index| session.ui_text(index).as_deref() == Some(expected))
+                .expect("原有 TSF 介面可按純文字取到候選");
+            session.ui_set_selection(index);
+            let view = &session.candidates()[index % session.page_size()];
+            assert_eq!(view.text, expected);
+            assert_eq!(
+                view.readings
+                    .iter()
+                    .map(Option::as_deref)
+                    .collect::<Vec<_>>(),
+                readings
+            );
+            assert_eq!(
+                session.handle(Key::Space).edit,
+                Edit::Commit(expected.into())
+            );
+        }
+        session.toggle_option(Switch::InputMode);
+        type_keys(&mut session, "onf");
+        assert_eq!(session.ui_text(0).as_deref(), Some("你"));
+        assert!(session
+            .candidates()
+            .iter()
+            .all(|view| view.readings.is_empty()));
+    });
+}
+
+#[test]
 fn smart_separator_keeps_current_candidate_page_and_does_not_duplicate_quotes() {
     smart::with_test_decoder(|| {
         for (mode, first, second, commit, expected) in [
@@ -322,11 +419,13 @@ fn smart_selection_notifies_tsf_when_the_displayed_boundaries_change() {
                         start: 0,
                         end: split,
                         original: left.into(),
+                        reading: None,
                     },
                     Segment {
                         start: split,
                         end: 3,
                         original: right.into(),
+                        reading: None,
                     },
                 ],
                 direct: true,

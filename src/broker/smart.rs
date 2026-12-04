@@ -259,6 +259,7 @@ mod tests {
                     start,
                     end: start + 1,
                     original: "日".into(),
+                    reading: None,
                 })
                 .collect(),
             direct: false,

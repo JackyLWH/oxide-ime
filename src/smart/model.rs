@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use super::lexicon::MAX_WORD;
-use super::StrokeHistory;
+use super::CandidateContext;
 use crate::{project_files, public_data};
 
 const HEADER: usize = 24;
@@ -36,13 +36,13 @@ pub(super) struct CharModel {
     history_mask: u64,
 }
 
-pub(crate) struct StrokeScores {
+pub(crate) struct ContextScores {
     model: &'static CharModel,
     history: u64,
 }
 
-impl StrokeScores {
-    pub(crate) fn current(text: StrokeHistory) -> Option<Self> {
+impl ContextScores {
+    pub(crate) fn current(text: CandidateContext) -> Option<Self> {
         if text.is_empty() {
             return None;
         }

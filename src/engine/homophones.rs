@@ -51,7 +51,7 @@ impl Session {
                 Match::Homophone { original, .. } | Match::Generated { text: original, .. } => {
                     HomophoneSelection::Original(original.clone())
                 }
-                Match::Smart(_) => return None,
+                Match::Smart(_) | Match::Jyutping(_) => return None,
             })
         });
         if let Some(frame) = self.homophone_frames.last_mut() {
@@ -117,7 +117,7 @@ impl Session {
                 Match::Homophone { original, .. } | Match::Generated { text: original, .. } => {
                     (original.clone(), None)
                 }
-                Match::Smart(_) => return None,
+                Match::Smart(_) | Match::Jyutping(_) => return None,
             }
         };
         if source.is_empty() || matches!(source.as_ref(), "「輸入錯誤」" | "「输入错误」")
