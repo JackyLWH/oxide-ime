@@ -1,27 +1,9 @@
 //! 公開語料的離線整句量度，使用相同詞格比較三種模型評分。
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::*;
-
-struct Comparison<'a> {
-    data: &'a Bigram,
-    weight: f32,
-}
-
-impl LanguageModel for Comparison<'_> {
-    fn adjust(&self, previous: Option<u32>, current: Option<u32>, prior: f32) -> f32 {
-        if self.weight.is_sign_negative() {
-            self.data.probability(previous, current) - prior
-        } else {
-            Mixed {
-                data: self.data,
-                weight: self.weight,
-            }
-            .adjust(previous, current, prior)
-        }
-    }
-}
 
 #[derive(Deserialize)]
 struct Case {
@@ -36,7 +18,10 @@ struct Case {
 struct Counts {
     n: usize,
     first: usize,
-    first_page: usize,
+    top2: usize,
+    top9: usize,
+    top27: usize,
+    reciprocal_rank: f64,
     present: usize,
     edits: usize,
     characters: usize,
@@ -49,20 +34,45 @@ fn benchmark_held_out_sentences() {
     let inputs = std::env::var_os("OXIDE_SMART_BENCHMARK").expect("指定評測輸入");
     let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(inputs).unwrap()).unwrap();
     let started = Instant::now();
-    let decoder = super::tests::decoder();
+    let experimental = std::env::var_os("OXIDE_SMART_MODEL").map(|path| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/templates");
+        let dictionary = Dictionary::load(&root.join("cangjie3.dict.yaml"), None).unwrap();
+        let ranking = Ranking::parse(public_data::INITIAL_RANKING).unwrap();
+        let words = std::fs::read_to_string(root.join("smart/words.tsv")).unwrap();
+        let model = CharModel::parse(std::fs::read(path).unwrap()).unwrap();
+        Decoder::build(
+            &words,
+            Some(model),
+            &dictionary,
+            &Fuzzy::standard(),
+            &ranking,
+        )
+        .unwrap()
+    });
+    let decoder = experimental
+        .as_ref()
+        .unwrap_or_else(|| super::tests::decoder());
     let load = started.elapsed();
-    let model = decoder.model.as_ref().expect("需安裝公開模型");
+    let data = decoder.model.as_ref().expect("需安裝候選模型");
+    let weights = std::env::var("OXIDE_SMART_WEIGHTS").unwrap_or_default();
+    let profiles: Vec<_> = weights
+        .split_whitespace()
+        .map(|pair| {
+            let (language, prior) = pair.split_once('/').expect("語言分數／詞頻");
+            let language_weight: f32 = language.parse().expect("語言分數權重");
+            let prior_weight: f32 = prior.parse().expect("詞頻權重");
+            (
+                format!("lm{language}-prior{prior}"),
+                language_weight,
+                prior_weight,
+            )
+        })
+        .collect();
     println!("冷載入 {:.1} ms", load.as_secs_f64() * 1000.0);
     let mut scores = BTreeMap::<String, Counts>::new();
-    let models = [
-        ("frequency", 0.0),
-        ("bigram", -1.0),
-        ("mix025", 0.25),
-        ("mix050", 0.5),
-        ("mix100", 1.0),
-    ];
     for case in &cases {
         let mode = match case.mode.as_str() {
+            "cangjie" => InputMode::Cangjie,
             "quick" => InputMode::Quick,
             "jyutping" => InputMode::Jyutping,
             _ => panic!("案例方案無效"),
@@ -73,10 +83,21 @@ fn benchmark_held_out_sentences() {
             position: None,
             include_base: false,
         };
-        for (name, weight) in models {
-            let scoring = Comparison {
-                data: model,
-                weight,
+        let release = decoder.scoring(mode).unwrap();
+        let production = [(
+            "production".into(),
+            release.language_weight,
+            release.prior_weight,
+        )];
+        for (name, language_weight, prior_weight) in if profiles.is_empty() {
+            &production[..]
+        } else {
+            &profiles
+        } {
+            let scoring = Scoring {
+                data,
+                language_weight: *language_weight,
+                prior_weight: *prior_weight,
             };
             let started = Instant::now();
             let result = decoder.decode_with(
@@ -86,7 +107,7 @@ fn benchmark_held_out_sentences() {
                 false,
                 None,
                 started + Duration::from_millis(26),
-                Some(&scoring),
+                Some(scoring),
             );
             let elapsed = started.elapsed().as_secs_f64() * 1_000_000.0;
             let group = format!("{}/{}/{}/{name}", case.split, case.domain, case.mode);
@@ -94,24 +115,31 @@ fn benchmark_held_out_sentences() {
             let first = result.first().map_or("", |item| item.text.as_str());
             counts.n += 1;
             counts.first += usize::from(first == case.text);
-            counts.first_page +=
-                usize::from(result.iter().take(9).any(|item| item.text == case.text));
+            if let Some(index) = result.iter().position(|item| item.text == case.text) {
+                counts.top2 += usize::from(index < 2);
+                counts.top9 += usize::from(index < 9);
+                counts.top27 += 1;
+                counts.reciprocal_rank += 1.0 / (index + 1) as f64;
+            }
             counts.present += usize::from(!result.is_empty());
             counts.edits += distance(first, &case.text);
             counts.characters += case.text.chars().count();
             counts.micros.push(elapsed);
         }
     }
-    println!("group\tsamples\ttop1\ttop9\tcoverage\tchar_error\tp50_us\tp95_us\tp99_us");
+    println!("group\tsamples\ttop1\ttop2\ttop9\ttop27\tmrr\tcoverage\tchar_error\tp50_us\tp95_us\tp99_us");
     for (group, mut c) in scores {
         c.micros.sort_unstable_by(f64::total_cmp);
         let percentile = |p: usize| c.micros[((c.micros.len() - 1) * p + 50) / 100];
         let ratio = |n: usize| (n as f64 / c.n as f64) * 100.0;
         println!(
-            "{group}\t{}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.1}\t{:.1}\t{:.1}",
+            "{group}\t{}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.4}\t{:.2}\t{:.2}\t{:.1}\t{:.1}\t{:.1}",
             c.n,
             ratio(c.first),
-            ratio(c.first_page),
+            ratio(c.top2),
+            ratio(c.top9),
+            ratio(c.top27),
+            c.reciprocal_rank / c.n as f64,
             ratio(c.present),
             c.edits as f64 * 100.0 / c.characters as f64,
             percentile(50),

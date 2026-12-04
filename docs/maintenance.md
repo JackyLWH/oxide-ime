@@ -132,7 +132,7 @@ python -B .\tests\appcontainer_test.py
 
 ## 倉頡、速成及粵拼智能組句
 
-倉頡、速成與粵拼共用 `src/smart/` 的詞格搜尋及評分。倉頡全碼與速成首尾碼共用詞表，粵拼沿用目前單字讀音、六聲鍵及模糊音規則。Broker 從開發目錄的 `assets/templates/smart/` 或正式安裝的 `templates/smart/` 讀取獨立模型資料。載入於背景完成。缺少搭配模型時可用詞頻組句，缺少詞表則回到原有查碼。
+倉頡、速成與粵拼共用 `src/smart/` 的詞格搜尋及評分。倉頡全碼與速成首尾碼共用詞表，粵拼沿用目前單字讀音、六聲鍵及模糊音規則。Broker 從開發目錄的 `assets/templates/smart/` 或正式安裝的 `templates/smart/` 在背景讀取 `hk-candidate.bin`，以字級上下文輔助整句排序。模型缺失或損壞時以詞頻組句，缺少詞表則回到原有查碼。
 
 三種方案的 F4 第 8 項為「智能組句」，預設為開，跨程序同步。倉頡五個字根以內先查原字庫，完整及預測候選皆無才試組句，超過五個字根直接嘗試組句。例如 `onfvnd` 可組「你好」。速成可用 `ofvd` 組「你好」，粵拼可用全拼 `sikfaan` 組「食飯」，或用簡拼 `ghfc`、混合拼法 `gungheifc` 組「恭喜發財」。
 
@@ -145,14 +145,18 @@ cargo build --locked --offline --release --features integration-fixtures --targe
 $build = 'work/build/smart-tests/release'
 python -B tests/tsf_smart_test.py "$build/oxide_ime.dll" "$build/oxide-ime-broker.exe"
 python -B tests/tsf_smart_test.py "$build/oxide_ime.dll" "$build/oxide-ime-broker.exe" --appcontainer --samples 0
-python -B tests/tsf_smart_test.py "$build/oxide_ime.dll" "$build/oxide-ime-broker.exe" --asset-mode no-bigram --samples 0
+python -B tests/tsf_smart_test.py "$build/oxide_ime.dll" "$build/oxide-ime-broker.exe" --asset-mode no-model --samples 0
+python -B tests/tsf_smart_test.py "$build/oxide_ime.dll" "$build/oxide-ime-broker.exe" --asset-mode bad-model --samples 0
 python -B tests/tsf_smart_test.py "$build/oxide_ime.dll" "$build/oxide-ime-broker.exe" --asset-mode no-words --samples 0
 ~~~
 
-公開語料基準使用已分割的香港粵語語料庫與繁體中文維基新聞。把上次研究產生的 `oral-dev.json`、`oral-test.json`、`written-dev.json` 及 `written-test.json` 放在同一目錄。準備腳本只讀取公開語料與公用字碼。
+評測將保留測試語料轉為倉頡、速成、粵拼全拼及混合拼法的固定案例，分開量度整句首選、前九項、字錯率和暖機解碼延遲。模型選擇使用 `--split dev`，最後用 `--split test` 核對。
+
+加上 `--unseen-only` 可另行核對整段目標文字從未出現在任何訓練片段中的案例。
 
 ~~~powershell
-python -B scripts/benchmark-smart-input.py work/v3.0/prediction-research work/smart-tests/cases.json
+python -B scripts/train-smart-model.py --offline --prepare-only
+python -B scripts/benchmark-smart-input.py work/candidate-model/corpus.jsonl work/smart-tests/cases.json --split test
 $env:OXIDE_SMART_BENCHMARK = (Resolve-Path work/smart-tests/cases.json).Path
 cargo test --locked --offline --release --lib benchmark_held_out_sentences -- --ignored --nocapture
 ~~~

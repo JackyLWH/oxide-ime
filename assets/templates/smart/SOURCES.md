@@ -11,32 +11,31 @@
 | [jyut6ping3.words.dict.yaml](https://raw.githubusercontent.com/rime/rime-cantonese/259f0e48bba840c3a2e0d117539e96937f3d89bc/jyut6ping3.words.dict.yaml) | 2,630,257 | `54d174ad2bb997e4a678b7b076b84e4dc5914481b32467cdea3b43e88b7d5474` |
 | [essay-cantonese.txt](https://raw.githubusercontent.com/rime/rime-cantonese/259f0e48bba840c3a2e0d117539e96937f3d89bc/essay-cantonese.txt) | 3,416,812 | `d08836175f598219f43c2f2f9e12e12711212dbefe08d57b2eddb7a9d9f22a5d` |
 
-## 香港粵語搭配模型
+## 候選打分模型
 
-模型資料由 Fcitx Libime Jyutping 提供，源於 libpinyin 及 rime-jyutping 發布的資料，依 GPL-3.0-or-later 授權。Oxide IME 使用 2018-01-03 封包內的 `hk.arpa`，以 16 位元定點數儲存原有的一元詞分數、回退值和二元詞分數。原始可讀資料可從下表取得。 [Fcitx 授權聲明](https://github.com/fcitx/libime-jyutping#readme) · [上游封包版本與雜湊](https://github.com/fcitx/libime-jyutping/blob/master/data/CMakeLists.txt) · [GNU GPL v3 授權全文](https://www.gnu.org/licenses/gpl-3.0.html)
+`hk-candidate.bin` 的 N-gram 分數由 Oxide IME 從原始文字計數及訓練。口語域涵蓋香港粵語對話、短例句及原創讀本。書面域採用香港立法會的繁體中文逐字稿。選定的模型採三元字級 Witten–Bell 插值，正規化後口語權重 68%，書面語 32%。口語域內分別採 HKCanCor 50%、Tatoeba 40%、冚唪唥讀本 10%。Rust 解碼器以每次組字的原始繁體候選、公開詞頻與字碼匹配品質打分。[平滑方法的實驗比較](https://arxiv.org/abs/cmp-lg/9606011)
 
-| 上游檔案 | 位元組 | SHA-256 |
-| --- | ---: | --- |
-| [jyutping-model-20180103.tar.xz](https://download.fcitx-im.org/data/jyutping-model-20180103.tar.xz) | 11,006,680 | `4f07229e2080f0ee30ce51b016409f260af82a58dd406a01ea5981b59ca87071` |
+| 語料 | 用途 | 來源及授權 |
+| --- | --- | --- |
+| 香港粵語語料庫（HKCanCor） | 香港粵語錄音轉錄 | Kang-Kwong Luke、May L. Y. Wong，〈The Hong Kong Cantonese Corpus: Design and Uses〉，CC BY 4.0。[固定修訂](https://github.com/fcbond/hkcancor/tree/39aeadf920e0b5ca93d0ad7792c59e740e7bdd65) |
+| Tatoeba 粵語短例句 | 補足常用對話句式 | Tatoeba 粵語貢獻者，CC BY 2.0 FR。原始匯出檔內的句子編號可查原文及作者。[資料下載及授權](https://tatoeba.org/en/downloads) · [CC BY 2.0 FR](https://creativecommons.org/licenses/by/2.0/fr/) |
+| 冚唪唥粵文讀本 | 補足生活口語及對話 | Hambaanglaang 及各讀本作者。採用原創且授權明確的讀本，CC BY 4.0。[資料及授權](https://github.com/hblhk/stories/tree/6556d819a5fb1a914eb9dc1bb1e976ddb5ff3e99) · [作者目錄](https://github.com/hblhk/stories/blob/6556d819a5fb1a914eb9dc1bb1e976ddb5ff3e99/legacy/utils/storylist.csv) |
+| HK-LegiCoST | 香港繁體書面語 | Cihan Xiao、Henry Li Xinyuan、Jinyi Yang、Dongji Gao、Matthew Wiesner、Kevin Duh、Sanjeev Khudanpur，CC BY 4.0。[資料集](https://huggingface.co/datasets/Borrison/hk-legicost/tree/340bd1917399d31286108bd8b8182686b9e8fa79) · [原始論文](https://arxiv.org/abs/2306.11252) |
+
+前處理使用 Unicode NFC，按標點及非漢字字元分段，保留原有香港用字。語料按錄音、故事、例句編號區塊或會議分開，先保留測試及驗證組，再移除跨組重複文字。模型只計入訓練組。訓練程式保存各語料的固定網址、原檔位元組數及 SHA-256。[訓練語料清單](../../../scripts/smart_corpora.py)
 
 ## 重建
 
-在 Oxide IME 原始碼根目錄用 Python 3.9 或更新版本執行。工具使用 Python 標準函式庫，下載缺少的原始檔至 `work/smart-data/sources/`，逐一核對大小和 SHA-256，在驗證產物格式及大小後寫入 `assets/templates/smart/`。
+在 Oxide IME 原始碼根目錄用 Python 3.9 或以上版本執行。訓練語料快取在 `work/candidate-model/sources/`，詞表快取在 `work/smart-data/sources/`。Tatoeba 每週更新匯出檔，重建這次發行的模型須沿用 SHA-256 相符的原始快照。
 
-```powershell
-python scripts/build-smart-data.py
-```
+~~~powershell
+python -B scripts/build-smart-data.py --offline --output-dir work/candidate-model/rebuilt
+python -B scripts/train-smart-model.py --offline --prepare --output work/candidate-model/rebuilt/hk-candidate.bin
+Get-FileHash -Algorithm SHA256 -LiteralPath work/candidate-model/rebuilt/words.tsv,work/candidate-model/rebuilt/hk-candidate.bin
+~~~
 
-離線重建可先把上表三份原始檔以原檔名放入 `work/smart-data/sources/`，或沿用已下載的快取。以下命令將重建結果寫至獨立目錄，方便核對雜湊。
+`words.tsv` 每列以 Tab 分隔文字、帶調粵拼和非負整數詞頻，採 UTF-8、LF，共 110,360 組詞條及讀音，3,118,923 位元組，SHA-256 為 `7bcd52f6a03c9c5d3d9217f320e99f9ce6781304e5a271cca525147eef63ebdf`。
 
-```powershell
-python scripts/build-smart-data.py --offline --output-dir work/smart-data/rebuilt
-Get-FileHash -Algorithm SHA256 work/smart-data/rebuilt/words.tsv,work/smart-data/rebuilt/hk-bigram.bin
-```
+候選模型採 `OXCHLM01` 版式及小端序，包含 Unicode 字表、一元機率、可回退的上下文及接續字。機率取以 10 為底對數，乘 1,000 後四捨五入至有號 16 位元。Broker 驗證大小、字表及索引後載入，無法載入時以既有詞頻查詢。
 
-| 產物 | 資料筆數 | 位元組 | SHA-256 |
-| --- | --- | ---: | --- |
-| `words.tsv` | 110,360 組詞條和讀音 | 3,118,923 | `7bcd52f6a03c9c5d3d9217f320e99f9ce6781304e5a271cca525147eef63ebdf` |
-| `hk-bigram.bin` | 227,403 個一元詞、1,379,350 組二元詞 | 12,819,826 | `5fef48f51828b5ffa3f8157cfae4a5e09034c67d2458f9e559e7562079ef7bf7` |
-
-`words.tsv` 每列以 Tab 分隔文字、以空格分隔的帶調粵拼，以及非負整數詞頻，採 UTF-8、LF，無欄名。`hk-bigram.bin` 採 `OXNGRAM1` 版式及小端序，詞彙按 UTF-8 位元組排序。每個詞的一元分數及回退值各佔 16 位元，接續詞按詞彙編號排序，以 32 位元編號及 16 位元分數儲存。分數為 ARPA 的以 10 為底對數乘 1000 後四捨五入，正好一半時取相鄰偶數，缺少的回退值以 0 表示。
+模型含 3,577 個字、46,804 個上下文和 212,631 個接續記錄，合計 1,620,880 位元組，SHA-256 為 `2e6fe8807d51dc3a6b2fee92fa6a0fee210e95300a559669d1b479076d0b4795`。

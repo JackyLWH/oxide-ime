@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::dictionary::{allowed_text, Dictionary, Ranking};
 use crate::homophone::Fuzzy;
 
-use super::model::Bigram;
+use super::model::CharModel;
 use super::spelling::{JyutpingCodes, Spellings};
 use super::Decoder;
 
@@ -15,7 +15,7 @@ pub(super) const MAX_WORD: usize = 12;
 pub(super) struct Term {
     pub text: Arc<str>,
     pub prior: f32,
-    pub lm_id: Option<u32>,
+    pub symbols: [u16; MAX_WORD],
     pub allowed: bool,
 }
 
@@ -71,7 +71,7 @@ impl Lexicon {
 impl Decoder {
     pub(super) fn build(
         words: &str,
-        model: Option<Bigram>,
+        model: Option<CharModel>,
         dictionary: &Dictionary,
         fuzzy: &Fuzzy,
         ranking: &Ranking,
@@ -166,7 +166,10 @@ impl Decoder {
         let text: Arc<str> = Arc::from(text);
         let id = self.terms.len();
         self.terms.push(Term {
-            lm_id: self.model.as_ref().and_then(|model| model.word_id(&text)),
+            symbols: self
+                .model
+                .as_ref()
+                .map_or([0; MAX_WORD], |model| model.encode(&text)),
             allowed: allowed_text(&text),
             prior,
             text: text.clone(),

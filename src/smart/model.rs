@@ -1,183 +1,283 @@
-//! 唯讀的詞級二元模型。讀入時先驗證界限，按鍵時只查詞號。
-use std::ops::Range;
+//! 從香港口語及繁體書面語訓練的定點字級模型。
+use std::collections::HashMap;
 
-pub(super) trait LanguageModel: Sync {
-    fn adjust(&self, previous: Option<u32>, word: Option<u32>, prior: f32) -> f32;
+use super::lexicon::MAX_WORD;
+
+const HEADER: usize = 24;
+const ROW: usize = 16;
+const EDGE: usize = 4;
+const MAGIC: &[u8; 8] = b"OXCHLM01";
+const UNKNOWN: u16 = 1;
+pub(super) const BEGIN: u64 = 2;
+
+pub(super) const FILE_NAME: &str = "hk-candidate.bin";
+
+#[derive(Clone, Copy)]
+struct Context {
+    start: usize,
+    end: usize,
+    backoff: f32,
 }
 
-pub(super) struct Mixed<'a> {
-    pub data: &'a Bigram,
-    pub weight: f32,
+struct Edge {
+    symbol: u16,
+    score: i16,
 }
 
-pub(super) struct Bigram {
-    bytes: Vec<u8>,
-    words: usize,
-    strings: Range<usize>,
-    weights: usize,
-    edge_offsets: usize,
-    edges: usize,
+pub(super) struct CharModel {
+    alphabet: Vec<char>,
+    unigrams: Vec<f32>,
+    contexts: HashMap<u64, Context>,
+    edges: Vec<Edge>,
+    history_mask: u64,
 }
 
-const HEADER: usize = 20;
-const EDGE: usize = 6;
+pub(super) struct Scoring<'a> {
+    pub data: &'a CharModel,
+    pub language_weight: f32,
+    pub prior_weight: f32,
+}
 
-impl Bigram {
+impl Scoring<'_> {
+    pub fn word(&self, history: u64, symbols: &[u16; MAX_WORD], prior: f32) -> (u64, f32) {
+        let (history, probability) = self.data.score_word(history, symbols);
+        (
+            history,
+            probability * self.language_weight + prior * self.prior_weight,
+        )
+    }
+}
+
+impl CharModel {
     pub(super) fn parse(bytes: Vec<u8>) -> Result<Self, &'static str> {
-        if bytes.len() < HEADER || &bytes[..8] != b"OXNGRAM1" {
-            return Err("詞級模型標頭無效");
+        if bytes.len() < HEADER || &bytes[..8] != MAGIC {
+            return Err("候選模型標頭無效");
         }
-        let words = number(&bytes, 8) as usize;
-        let edges_count = number(&bytes, 12) as usize;
-        let size = number(&bytes, 16) as usize;
-        if words == 0 || words > 500_000 || edges_count > 2_000_000 || size > bytes.len() {
-            return Err("詞級模型大小無效");
-        }
-        let strings_start = HEADER + 4 * (words + 1);
-        let weights = strings_start + size;
-        let edge_offsets = weights + 4 * words;
-        let edges = edge_offsets + 4 * (words + 1);
-        if edges + EDGE * edges_count != bytes.len() {
-            return Err("詞級模型長度不符");
-        }
-        let model = Self {
-            bytes,
-            words,
-            strings: strings_start..weights,
-            weights,
-            edge_offsets,
-            edges,
-        };
-        if model.word_offset(0) != 0
-            || model.word_offset(words) != size
-            || model.edge_offset(0) != 0
-            || model.edge_offset(words) != edges_count
+        let character_count = int(&bytes, 8) as usize;
+        let row_count = int(&bytes, 12) as usize;
+        let edge_count = int(&bytes, 16) as usize;
+        let order = int(&bytes, 20);
+        if !(1..=65_533).contains(&character_count)
+            || !(2..=4).contains(&order)
+            || row_count == 0
+            || edge_count == 0
+            || row_count > bytes.len() / ROW
+            || edge_count > bytes.len() / EDGE
+            || bytes.len() as u64 > crate::public_data::MAX_BYTES
         {
-            return Err("詞級模型索引無效");
+            return Err("候選模型大小無效");
         }
-        let strings = std::str::from_utf8(&model.bytes[model.strings.clone()])
-            .map_err(|_| "詞級模型字串無效")?;
-        let mut word_start = 0;
-        let mut edge_start = 0;
-        let mut previous_word = "";
-        for index in 0..words {
-            let word_end = model.word_offset(index + 1);
-            let word = strings
-                .get(word_start..word_end)
-                .filter(|word| *word > previous_word)
-                .ok_or("詞級模型詞表未排序")?;
-            previous_word = word;
-            word_start = word_end;
-            let end = model.edge_offset(index + 1);
-            if !(edge_start..=edges_count).contains(&end) {
-                return Err("詞級模型搭配索引無效");
+        let unigram_start = HEADER + character_count * 4;
+        let row_start = unigram_start + (character_count + 3) * 2;
+        let edge_start = row_start + row_count * ROW;
+        if edge_start + edge_count * EDGE != bytes.len() {
+            return Err("候選模型長度不符");
+        }
+        let alphabet: Vec<_> = (0..character_count)
+            .map(|i| char::from_u32(int(&bytes, HEADER + i * 4)).ok_or("候選模型含無效字元"))
+            .collect::<Result<_, _>>()?;
+        if !alphabet.is_sorted_by(|first, next| first < next) {
+            return Err("候選模型字表未排序");
+        }
+        let unigrams: Vec<_> = bytes[unigram_start..row_start]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(i16::from_le_bytes)
+            .map(checked_score)
+            .collect::<Result<_, _>>()?;
+        let symbol_limit = character_count + 3;
+        let history_mask = (1u64 << (16 * (order - 1))) - 1;
+        let mut contexts = HashMap::with_capacity(row_count);
+        let mut edges = Vec::with_capacity(edge_count);
+        let mut previous_key = 0;
+        for row in bytes[row_start..edge_start].as_chunks::<ROW>().0 {
+            let key = u64::from_le_bytes(row[..8].try_into().expect("上下文長度已核對"));
+            let start = int(row, 8) as usize;
+            let count = usize::from(short(row, 12));
+            let backoff = checked_score(signed(row, 14))?;
+            if key <= previous_key || key > history_mask || !valid_history(key, symbol_limit) {
+                return Err("候選模型上下文無效");
             }
-            let mut previous_id = None;
-            for edge in edge_start..end {
-                let id = model.edge_word(edge);
-                if id as usize >= words || previous_id.is_some_and(|last| id <= last) {
-                    return Err("詞級模型搭配未排序");
+            if start != edges.len() || count == 0 || start + count > edge_count {
+                return Err("候選模型搭配索引無效");
+            }
+            let end = start + count;
+            let mut previous = 0;
+            for edge in bytes[edge_start + start * EDGE..edge_start + end * EDGE]
+                .as_chunks::<EDGE>()
+                .0
+            {
+                let symbol = short(edge, 0);
+                let score = signed(edge, 2);
+                if symbol <= previous
+                    || symbol == BEGIN as u16
+                    || usize::from(symbol) >= symbol_limit
+                    || score > 0
+                {
+                    return Err("候選模型搭配無效");
                 }
-                previous_id = Some(id);
+                previous = symbol;
+                edges.push(Edge { symbol, score });
             }
-            edge_start = end;
+            contexts.insert(
+                key,
+                Context {
+                    start,
+                    end,
+                    backoff,
+                },
+            );
+            previous_key = key;
         }
-        Ok(model)
-    }
-
-    fn word_offset(&self, index: usize) -> usize {
-        number(&self.bytes, HEADER + 4 * index) as usize
-    }
-
-    fn edge_offset(&self, index: usize) -> usize {
-        number(&self.bytes, self.edge_offsets + 4 * index) as usize
-    }
-
-    fn edge_word(&self, edge: usize) -> u32 {
-        number(&self.bytes, self.edges + EDGE * edge)
-    }
-
-    fn word_bytes(&self, index: usize) -> &[u8] {
-        let start = self.strings.start;
-        &self.bytes[start + self.word_offset(index)..start + self.word_offset(index + 1)]
-    }
-}
-
-impl Bigram {
-    pub(super) fn word_id(&self, word: &str) -> Option<u32> {
-        let index = search(0, self.words, |i| self.word_bytes(i) < word.as_bytes());
-        (index < self.words && self.word_bytes(index) == word.as_bytes()).then_some(index as u32)
-    }
-}
-
-impl LanguageModel for Mixed<'_> {
-    fn adjust(&self, previous: Option<u32>, word: Option<u32>, _prior: f32) -> f32 {
-        previous
-            .and_then(|left| self.data.evidence(left, word?))
-            .unwrap_or(0.0)
-            .clamp(-2.0, 2.0)
-            * self.weight
-    }
-}
-
-impl Bigram {
-    pub(super) fn evidence(&self, previous: u32, word: u32) -> Option<f32> {
-        let left = previous as usize;
-        let right = word as usize;
-        if left >= self.words || right >= self.words {
-            return None;
+        if edges.len() != edge_count {
+            return Err("候選模型搭配索引不完整");
         }
-        let end = self.edge_offset(left + 1);
-        let edge = search(self.edge_offset(left), end, |i| self.edge_word(i) < word);
-        if edge == end || self.edge_word(edge) != word {
-            return None;
-        }
-        let conditional = weight(&self.bytes, self.edges + EDGE * edge + 4);
-        let backoff = weight(&self.bytes, self.weights + 4 * left + 2);
-        let unigram = weight(&self.bytes, self.weights + 4 * right);
-        Some(conditional - backoff - unigram)
+        Ok(Self {
+            alphabet,
+            unigrams,
+            contexts,
+            edges,
+            history_mask,
+        })
     }
 
-    #[cfg(test)]
-    pub(super) fn probability(&self, previous: Option<u32>, word: Option<u32>) -> f32 {
-        let backoff = previous.map_or(0.0, |id| {
-            weight(&self.bytes, self.weights + 4 * id as usize + 2)
-        });
-        let unigram = word.map_or(-6.35, |id| {
-            weight(&self.bytes, self.weights + 4 * id as usize)
-        });
-        unigram
-            + backoff
-            + previous
-                .and_then(|left| self.evidence(left, word?))
-                .unwrap_or(0.0)
+    pub(super) fn encode(&self, text: &str) -> [u16; MAX_WORD] {
+        let mut symbols = [0; MAX_WORD];
+        for (symbol, character) in symbols.iter_mut().zip(text.chars()) {
+            *symbol = self
+                .alphabet
+                .binary_search(&character)
+                .map_or(UNKNOWN, |i| i as u16 + 3);
+        }
+        symbols
+    }
+
+    fn score_word(&self, mut history: u64, symbols: &[u16; MAX_WORD]) -> (u64, f32) {
+        let mut score = 0.0;
+        for &symbol in symbols.iter().take_while(|&&symbol| symbol != 0) {
+            score += self.score(history, symbol);
+            history = (history << 16 | u64::from(symbol)) & self.history_mask;
+        }
+        (history, score)
+    }
+
+    fn score(&self, mut history: u64, symbol: u16) -> f32 {
+        let mut backoff = 0.0;
+        while history != 0 {
+            if let Some(row) = self.contexts.get(&history) {
+                let edges = &self.edges[row.start..row.end];
+                if let Ok(index) = edges.binary_search_by_key(&symbol, |edge| edge.symbol) {
+                    return backoff + f32::from(edges[index].score) * 0.001;
+                }
+                backoff += row.backoff;
+            }
+            history = match history.leading_zeros() {
+                0..=31 => history & u64::from(u32::MAX),
+                32..=47 => history & u64::from(u16::MAX),
+                _ => 0,
+            };
+        }
+        backoff + self.unigrams[usize::from(symbol)]
     }
 }
 
-fn search(mut first: usize, mut end: usize, before: impl Fn(usize) -> bool) -> usize {
-    while first < end {
-        let middle = first + (end - first) / 2;
-        if before(middle) {
-            first = middle + 1;
-        } else {
-            end = middle;
+fn valid_history(mut history: u64, limit: usize) -> bool {
+    while history != 0 {
+        let symbol = history as u16;
+        history >>= 16;
+        if symbol == 0 || usize::from(symbol) >= limit || (symbol == BEGIN as u16 && history != 0) {
+            return false;
         }
     }
-    first
+    true
 }
 
-fn number(bytes: &[u8], offset: usize) -> u32 {
+fn int(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(
         bytes[offset..offset + 4]
             .try_into()
-            .expect("模型欄位已驗證"),
+            .expect("欄位長度已核對"),
     )
 }
 
-fn weight(bytes: &[u8], offset: usize) -> f32 {
-    f32::from(i16::from_le_bytes(
+fn short(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes(
         bytes[offset..offset + 2]
             .try_into()
-            .expect("模型權重已驗證"),
-    )) / 1000.0
+            .expect("欄位長度已核對"),
+    )
+}
+
+fn signed(bytes: &[u8], offset: usize) -> i16 {
+    short(bytes, offset) as i16
+}
+
+fn checked_score(score: i16) -> Result<f32, &'static str> {
+    if score > 0 {
+        return Err("候選模型含正對數分數");
+    }
+    Ok(f32::from(score) * 0.001)
+}
+
+#[cfg(test)]
+mod character_tests {
+    use super::*;
+
+    fn fixture() -> Vec<u8> {
+        let mut data = b"OXCHLM01".to_vec();
+        for field in [3u32, 2, 2, 3] {
+            data.extend(field.to_le_bytes());
+        }
+        for character in ['功', '工', '返'] {
+            data.extend((character as u32).to_le_bytes());
+        }
+        for score in [-32768i16, -7000, -32768, -1000, -2000, -3000] {
+            data.extend(score.to_le_bytes());
+        }
+        for (key, start, backoff) in [(5u64, 0u32, -200i16), (2 << 16 | 5, 1, -250)] {
+            data.extend(key.to_le_bytes());
+            data.extend(start.to_le_bytes());
+            data.extend(1u16.to_le_bytes());
+            data.extend(backoff.to_le_bytes());
+        }
+        for score in [-90i16, -80] {
+            data.extend(4u16.to_le_bytes());
+            data.extend(score.to_le_bytes());
+        }
+        data
+    }
+
+    #[test]
+    fn higher_order_and_backoff_scores_cross_a_word_boundary() {
+        let model = CharModel::parse(fixture()).unwrap();
+        let (history, left) = model.score_word(BEGIN, &model.encode("返"));
+        let (_, work) = model.score_word(history, &model.encode("工"));
+        let (_, credit) = model.score_word(history, &model.encode("功"));
+        let (_, concatenated) = model.score_word(BEGIN, &model.encode("返工"));
+        assert!((concatenated - (-3.08)).abs() < 0.0001);
+        assert!((left + work - concatenated).abs() < 0.0001);
+        assert!((credit - (-1.45)).abs() < 0.0001);
+        assert!(work > credit);
+    }
+
+    #[test]
+    fn missing_symbols_use_finite_fallback_and_leave_valid_history() {
+        let model = CharModel::parse(fixture()).unwrap();
+        let (history, score) = model.score_word(BEGIN, &model.encode("龘"));
+        assert!((score - (-7.0)).abs() < 0.0001);
+        assert!((model.score_word(history, &model.encode("功")).1 - (-1.0)).abs() < 0.0001);
+    }
+
+    #[test]
+    fn rejects_corrupt_ranges_symbols_and_contexts() {
+        let correct = fixture();
+        assert!(CharModel::parse(correct[..correct.len() - 1].to_vec()).is_err());
+        for (offset, byte) in [(27, 0xff), (56, 7), (48, 99), (80, 0), (83, 1)] {
+            let mut corrupt = correct.clone();
+            corrupt[offset] = byte;
+            assert!(CharModel::parse(corrupt).is_err(), "offset {offset}");
+        }
+    }
 }

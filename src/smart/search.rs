@@ -7,7 +7,7 @@ use crate::dictionary::InputMode;
 use crate::simplify::Converter;
 
 use super::lexicon::{Lexicon, Term, MAX_WORD};
-use super::model::LanguageModel;
+use super::model::{Scoring, BEGIN};
 use super::spelling::Hit;
 use super::{after_separator, Candidate, Decoder, Request, Segment, MAX_RESULTS};
 
@@ -78,6 +78,7 @@ struct Sentence {
     words: Vec<Word>,
     score: f32,
     prediction: bool,
+    history: u64,
 }
 
 struct Search<'a> {
@@ -100,7 +101,7 @@ impl Decoder {
         limit: bool,
         converter: Option<&Converter>,
         deadline: Instant,
-        model: Option<&dyn LanguageModel>,
+        model: Option<Scoring<'_>>,
     ) -> Vec<Candidate> {
         if !request.valid(mode) {
             return Vec::new();
@@ -365,6 +366,7 @@ impl Search<'_> {
                 words: vec![word],
                 score: self.word_score(word),
                 prediction: word.path.prediction,
+                history: 0,
             })
             .collect()
     }
@@ -389,11 +391,14 @@ impl Search<'_> {
         reachable
     }
 
-    fn sentences(&mut self, model: Option<&dyn LanguageModel>) -> Vec<Sentence> {
+    fn sentences(&mut self, model: Option<Scoring<'_>>) -> Vec<Sentence> {
         let length = self.request.code.len();
         let fallback = (length >= 32).then(|| self.single_path()).flatten();
         let mut at = vec![[Vec::new(), Vec::new()]; length + 1];
-        at[0][0].push(Sentence::default());
+        at[0][0].push(Sentence {
+            history: BEGIN,
+            ..Sentence::default()
+        });
         'positions: for start in 0..length {
             let incoming = std::mem::take(&mut at[start]);
             if incoming.iter().all(Vec::is_empty) {
@@ -421,12 +426,12 @@ impl Search<'_> {
                         && prefix.words.is_empty()
                         && word.path.length > 1
                         && !prediction;
-                    let bare = self.word_score(word);
-                    let previous = prefix.words.last().and_then(|&left| self.term(left).lm_id);
-                    let contextual = model.map_or(0.0, |scorer| {
-                        scorer.adjust(previous, self.term(word).lm_id, self.term(word).prior)
-                    });
-                    let score = prefix.score + bare + contextual;
+                    let term = self.term(word);
+                    let (history, language) = match &model {
+                        Some(scorer) => scorer.word(prefix.history, &term.symbols, term.prior),
+                        None => (0, term.prior),
+                    };
+                    let score = prefix.score + language - word.path.penalty;
                     let entries = &mut at[destination][usize::from(prediction)];
                     let order = |candidate: &Sentence| {
                         let candidate_direct = final_word
@@ -452,6 +457,7 @@ impl Search<'_> {
                                 words,
                                 score,
                                 prediction,
+                                history,
                             },
                         );
                     }
@@ -566,6 +572,7 @@ impl Search<'_> {
             words,
             score,
             prediction,
+            history: 0,
         })
     }
 }

@@ -24,7 +24,7 @@ Oxide IME v2.0 是以 Rust 和 Windows 原生 Text Services Framework（TSF）�
 
 版本由 [release-version.txt](release-version.txt) 指定。請使用 Windows Rust MSVC 工具鏈、Windows SDK 及 Inno Setup。建置指令、重建資料來源和回歸測試見 [開發及維護](docs/maintenance.md)。事件記錄和相容性調查見 [事件記錄及問題排查](docs/diagnostics.md)。
 
-智能組句預覽版支援倉頡、速成連打及粵拼全拼、簡拼和混合輸入。組字區以單引號 `'` 顯示碼段，亦可手動輸入單引號指定切分。使用上述方案時，可在 F4 開關「智能組句」。組字中按 `Ctrl+←／→` 修正個別片段，選取整句後一次上屏。 [操作及測試](docs/maintenance.md#倉頡速成及粵拼智能組句)
+智能組句支援倉頡、速成連打及粵拼全拼、簡拼和混合輸入。離線候選打分模型以香港粵語口語為主，輔以香港繁體書面語訓練。組字區以單引號 `'` 顯示碼段，亦可手動輸入單引號指定切分。使用上述方案時，可在 F4 開關「智能組句」。組字中按 `Ctrl+←／→` 修正個別片段，選取整句後一次上屏。 [操作及測試](docs/maintenance.md#倉頡速成及粵拼智能組句)
 
 公用字庫、智能組句模型及選用字型的授權與來源載於以下文件。 [公用資料及字型授權](licenses/公用資料及字型授權.md) · [粵拼資料來源](licenses/粵拼資料來源.md) · [智能組句資料來源](assets/templates/smart/SOURCES.md)
 

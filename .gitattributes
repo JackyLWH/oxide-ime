@@ -4,3 +4,4 @@ data/** -whitespace
 licenses/** -whitespace
 *.png binary
 *.ico binary
+assets/templates/smart/*.bin binary

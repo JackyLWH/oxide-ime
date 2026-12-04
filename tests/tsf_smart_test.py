@@ -603,7 +603,9 @@ def stage_fixture(fixture, dll, broker, asset_mode):
         smart.mkdir(parents=True)
         shutil.copy2(templates / "smart/words.tsv", smart)
         if asset_mode == "all-assets":
-            shutil.copy2(templates / "smart/hk-bigram.bin", smart)
+            shutil.copy2(templates / "smart/hk-candidate.bin", smart)
+        elif asset_mode == "bad-model":
+            (smart / "hk-candidate.bin").write_bytes(b"OXCHLM01")
     return staged_dll, staged_broker
 
 
@@ -739,7 +741,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dll", type=Path)
     parser.add_argument("broker", type=Path, nargs="?")
-    parser.add_argument("--asset-mode", choices=("all-assets", "no-words", "no-bigram"), default="all-assets")
+    parser.add_argument("--asset-mode", choices=("all-assets", "no-words", "no-model", "bad-model"), default="all-assets")
     parser.add_argument("--samples", type=int, default=40)
     parser.add_argument("--appcontainer", action="store_true")
     parser.add_argument("--python-root", type=Path, default=Path(sys.base_prefix))

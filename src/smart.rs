@@ -17,7 +17,7 @@ use crate::simplify::Converter;
 use crate::{project_files, public_data};
 
 use lexicon::{Lexicon, Term};
-use model::{Bigram, LanguageModel, Mixed};
+use model::{CharModel, Scoring, FILE_NAME};
 use spelling::Spellings;
 
 pub(crate) const MAX_KEYS: usize = 72;
@@ -125,7 +125,7 @@ pub(crate) struct Decoder {
     jyutping_codes: Spellings,
     terms: Vec<Term>,
     ids: std::collections::HashMap<std::sync::Arc<str>, usize>,
-    model: Option<Bigram>,
+    model: Option<CharModel>,
 }
 
 impl Decoder {
@@ -144,10 +144,9 @@ impl Decoder {
         let words =
             project_files::read_text_bounded(&directory.join("words.tsv"), public_data::MAX_BYTES)
                 .map_err(|error| format!("無法讀取組句詞表（{error}）"))?;
-        let model =
-            project_files::read_bounded(&directory.join("hk-bigram.bin"), public_data::MAX_BYTES)
-                .ok()
-                .and_then(|data| Bigram::parse(data).ok());
+        let model = project_files::read_bounded(&directory.join(FILE_NAME), public_data::MAX_BYTES)
+            .ok()
+            .and_then(|data| CharModel::parse(data).ok());
         Self::build(&words, model, dictionary, fuzzy, ranking)
     }
 
@@ -160,14 +159,6 @@ impl Decoder {
         converter: Option<&Converter>,
         deadline: Instant,
     ) -> Vec<Candidate> {
-        let scoring = self.model.as_ref().map(|data| Mixed {
-            data,
-            weight: if mode == InputMode::Jyutping {
-                0.5
-            } else {
-                0.25
-            },
-        });
         self.decode_with(
             mode,
             request,
@@ -175,8 +166,23 @@ impl Decoder {
             limit,
             converter,
             deadline,
-            scoring.as_ref().map(|model| model as &dyn LanguageModel),
+            self.scoring(mode),
         )
+    }
+
+    fn scoring(&self, mode: InputMode) -> Option<Scoring<'_>> {
+        // 倉頡優先保留首兩項命中率，速成與粵拼使用驗證集的整句首選分數。
+        let (language_weight, prior_weight) = match mode {
+            InputMode::Cangjie => (0.25, 1.0),
+            InputMode::Quick => (0.75, 0.6),
+            InputMode::Jyutping => (0.8, 0.4),
+            InputMode::Stroke => return None,
+        };
+        Some(Scoring {
+            data: self.model.as_ref()?,
+            language_weight,
+            prior_weight,
+        })
     }
 }
 
@@ -259,14 +265,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn pretrained_bigram_preserves_context_evidence() {
-        let model = decoder().model.as_ref().expect("缺少已驗證的預訓練模型");
-        let left = model.word_id("返").unwrap();
-        let work = model.word_id("工").unwrap();
-        let credit = model.word_id("功").unwrap();
-        assert!(model.evidence(left, work).unwrap() > 0.5);
-        assert_eq!(model.evidence(left, credit), None);
-        assert!(Bigram::parse(b"OXNGRAM1".to_vec()).is_err());
+    fn packaged_model_prefers_a_common_cantonese_collocation() {
+        let model = decoder()
+            .scoring(InputMode::Jyutping)
+            .expect("缺少打包模型");
+        let (_, work) = model.word(model::BEGIN, &model.data.encode("返工"), 0.0);
+        let (_, credit) = model.word(model::BEGIN, &model.data.encode("返功"), 0.0);
+        assert!(work > credit);
     }
 
     #[test]
