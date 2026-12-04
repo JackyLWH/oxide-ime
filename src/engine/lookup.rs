@@ -38,6 +38,7 @@ impl Session {
             self.clipboard_snapshot = None;
         }
         self.lookup_failed = false;
+        self.smart_exhausted = false;
         self.remote_strokes = None;
         self.matches = (if let Some(matches) = self.homophone_results() {
             matches
@@ -100,32 +101,42 @@ impl Session {
             return Vec::new();
         }
         let mode = self.input_mode;
+        let history = if mode == InputMode::Stroke {
+            self.stroke_history
+        } else {
+            Default::default()
+        };
         if let Some(dictionaries) = &self.dictionaries {
             let Some(dictionary) = dictionaries.table(mode) else {
                 self.lookup_failed = true;
                 return Vec::new();
             };
-            let entries = dictionary.lookup(
+            let entries = dictionary.lookup_with_prediction(
                 mode,
                 raw,
                 self.limit_chars,
                 self.converter(),
                 &dictionaries.ranking,
+                history,
             );
             return self.local_matches(entries, raw);
         }
         if mode == InputMode::Stroke && raw.chars().all(|key| stroke_code_for_key(key).is_some()) {
             // 只有公開筆劃鍵的輸入不用展開動態指令。保留少量預覽，其餘逐頁取得。
-            if let Ok(strokes) =
-                crate::broker::lookup_stroke_pages(raw, self.limit_chars, self.simplification)
-            {
+            if let Ok(strokes) = crate::broker::lookup_stroke_pages(
+                raw,
+                self.limit_chars,
+                self.simplification,
+                history,
+            ) {
                 if strokes.count > 0 {
                     self.remote_strokes = Some(Arc::new(strokes));
                 }
                 return Vec::new();
             }
         }
-        let Ok(entries) = crate::broker::lookup(mode, raw, self.limit_chars, self.simplification)
+        let Ok(entries) =
+            crate::broker::lookup(mode, raw, self.limit_chars, self.simplification, history)
         else {
             self.lookup_failed = true;
             return Vec::new();

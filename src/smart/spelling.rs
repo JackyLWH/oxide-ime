@@ -3,6 +3,8 @@ use std::collections::HashMap;
 
 use crate::homophone::{self, Fuzzy};
 
+use super::{search::Budget, SearchLimit};
+
 #[derive(Clone, Copy, Debug)]
 struct Entry {
     symbol: u32,
@@ -13,7 +15,7 @@ struct Entry {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Hit {
     pub symbol: u32,
-    pub end: u8,
+    pub end: u32,
     pub penalty: f32,
     pub prediction: bool,
 }
@@ -64,27 +66,34 @@ impl Spellings {
         })
     }
 
-    pub(super) fn hits(&self, code: &str, start: usize, use_fuzzy: bool) -> Vec<Hit> {
+    pub(super) fn hits(
+        &self,
+        code: &str,
+        start: usize,
+        use_fuzzy: bool,
+        budget: &mut Budget,
+    ) -> Result<Vec<Hit>, SearchLimit> {
         let mut hits = Vec::new();
         for end in start + 1..=code.len().min(start + self.longest) {
             if code.as_bytes()[end - 1] == b'\'' {
                 break;
             }
             let query = &code[start..end];
-            let exact = self.exact.get(query).into_iter().flatten();
+            let exact = self.exact.get(query).map_or(&[][..], Vec::as_slice);
             let predicted = self
                 .prefixes
                 .get(query)
                 .filter(|_| end == code.len())
-                .into_iter()
-                .flatten();
+                .map_or(&[][..], Vec::as_slice);
             for (items, prediction) in [(exact, false), (predicted, true)] {
+                budget.spend(items.len())?;
                 hits.extend(
                     items
+                        .iter()
                         .filter(|item| use_fuzzy || !item.fuzzy)
                         .map(|item| Hit {
                             symbol: item.symbol,
-                            end: end as u8,
+                            end: end as u32,
                             penalty: if item.abbreviated { 0.9 } else { 0.0 }
                                 + if item.fuzzy { 0.55 } else { 0.0 }
                                 + if prediction { 1.25 } else { 0.0 },
@@ -101,7 +110,7 @@ impl Spellings {
                 .then(left.penalty.total_cmp(&right.penalty))
         });
         hits.dedup_by_key(|hit| (hit.symbol, hit.end));
-        hits
+        Ok(hits)
     }
 }
 

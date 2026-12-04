@@ -6,6 +6,7 @@ use crate::commands::Command;
 use crate::diagnostics::{self, Level};
 use crate::public_data::{CANGJIE, CUSTOM, MAX_BYTES};
 use crate::simplify::Converter;
+use crate::smart::{StrokeHistory, StrokeScores};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -302,6 +303,25 @@ impl Dictionary {
         converter: Option<&Converter>,
         ranking: &Ranking,
     ) -> Vec<DictionaryMatch> {
+        self.lookup_with_prediction(
+            mode,
+            prefix,
+            limit_chars,
+            converter,
+            ranking,
+            StrokeHistory::default(),
+        )
+    }
+
+    pub(crate) fn lookup_with_prediction(
+        &self,
+        mode: InputMode,
+        prefix: &str,
+        limit_chars: bool,
+        converter: Option<&Converter>,
+        ranking: &Ranking,
+        history: StrokeHistory,
+    ) -> Vec<DictionaryMatch> {
         if !mode.accepts_lookup(prefix.as_bytes()) || prefix.len() > self.max_code_len {
             return Vec::new();
         }
@@ -365,7 +385,21 @@ impl Dictionary {
                 );
             }
         }
-        ordered.sort_unstable();
+        if let Some(scores) = (mode == InputMode::Stroke)
+            .then(|| StrokeScores::current(history))
+            .flatten()
+        {
+            ordered.sort_by_cached_key(|&(prediction, priority, rank, index)| {
+                let score = if priority == CandidatePriority::Ordinary {
+                    scores.weighted_rank(rank, &self.entries[index].text)
+                } else {
+                    0
+                };
+                (prediction, priority, score, rank, index)
+            });
+        } else {
+            ordered.sort_unstable();
+        }
         self.render_matches(ordered.into_iter().map(|(_, _, _, index)| index), converter)
     }
 
@@ -598,6 +632,15 @@ pub(crate) fn allowed_text(text: &str) -> bool {
         && text
             .chars()
             .all(|ch| (ch as u32) <= 0xffff || (0x1f000..=0x1ffff).contains(&(ch as u32)))
+}
+
+pub(crate) fn is_han_ideograph(ch: char) -> bool {
+    // Unicode 17.0 的 CJK Unified Ideograph 與 CJK Compatibility Ideograph 字名範圍。
+    matches!(ch as u32,
+        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFA6D | 0xFA70..=0xFAD9
+        | 0x20000..=0x2A6DF | 0x2A700..=0x2B81D | 0x2B820..=0x2CEAD
+        | 0x2CEB0..=0x2EBE0 | 0x2EBF0..=0x2EE5D | 0x2F800..=0x2FA1D
+        | 0x30000..=0x3134A | 0x31350..=0x33479)
 }
 
 pub(crate) fn decode_dictionary_text(text: Cow<'_, str>) -> Cow<'_, str> {

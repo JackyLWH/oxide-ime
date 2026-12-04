@@ -52,6 +52,26 @@ struct OverlappedIo {
     data: UnsafeCell<Overlapped>,
 }
 
+pub(super) enum TransferError {
+    TimedOut,
+    Failed(String),
+}
+
+impl From<String> for TransferError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl From<TransferError> for String {
+    fn from(error: TransferError) -> Self {
+        match error {
+            TransferError::TimedOut => "字庫連線逾時".into(),
+            TransferError::Failed(message) => message,
+        }
+    }
+}
+
 impl OverlappedIo {
     fn new() -> Result<Self, String> {
         let event = unsafe { own_handle(CreateEventW(ptr::null(), 1, 0, ptr::null())) }?;
@@ -65,17 +85,30 @@ impl OverlappedIo {
         Ok(Self { event, data })
     }
 
-    fn complete(&self, pipe: &OwnedHandle, pending: bool, timeout: u32) -> Result<usize, String> {
+    fn complete(
+        &self,
+        pipe: &OwnedHandle,
+        pending: bool,
+        timeout: u32,
+    ) -> Result<usize, TransferError> {
         let mut transferred = 0;
-        if pending && unsafe { WaitForSingleObject(self.event.as_raw_handle(), timeout) } != 0 {
-            self.cancel(pipe);
-            return Err("字庫連線逾時或等待失敗".into());
+        if pending {
+            let result = unsafe { WaitForSingleObject(self.event.as_raw_handle(), timeout) };
+            if result != 0 {
+                let error = if result == WAIT_TIMEOUT {
+                    TransferError::TimedOut
+                } else {
+                    TransferError::Failed(last_error())
+                };
+                self.cancel(pipe);
+                return Err(error);
+            }
         }
         if unsafe {
             GetOverlappedResult(pipe.as_raw_handle(), self.data.get(), &mut transferred, 0)
         } == 0
         {
-            return Err(last_error());
+            return Err(last_error().into());
         }
         Ok(transferred as usize)
     }
@@ -336,19 +369,19 @@ fn transfer_all(
     length: usize,
     deadline: Instant,
     mut transfer: impl FnMut(usize, u32, *mut Overlapped) -> i32,
-) -> Result<(), String> {
+) -> Result<(), TransferError> {
     let mut offset = 0;
     while offset < length {
         let operation = OverlappedIo::new()?;
         let size = (length - offset).min(u32::MAX as usize) as u32;
         let pending = transfer(offset, size, operation.data.get()) == 0;
         if pending && unsafe { GetLastError() } != ERROR_IO_PENDING {
-            return Err(last_error());
+            return Err(last_error().into());
         }
         let timeout = if pending { deadline_ms(deadline) } else { 0 };
         let transferred = operation.complete(pipe, pending, timeout)?;
         if transferred == 0 {
-            return Err("字庫連線已關閉".into());
+            return Err(TransferError::Failed("字庫連線已關閉".into()));
         }
         offset += transferred;
     }
@@ -359,7 +392,7 @@ pub(super) fn read_all(
     pipe: &OwnedHandle,
     buffer: &mut [u8],
     deadline: Instant,
-) -> Result<(), String> {
+) -> Result<(), TransferError> {
     transfer_all(
         pipe,
         buffer.len(),
@@ -380,7 +413,7 @@ pub(super) fn write_all(
     pipe: &OwnedHandle,
     buffer: &[u8],
     deadline: Instant,
-) -> Result<(), String> {
+) -> Result<(), TransferError> {
     transfer_all(
         pipe,
         buffer.len(),
@@ -530,7 +563,8 @@ pub(super) fn connect(pipe: &OwnedHandle, stop: Option<&OwnedHandle>) -> Result<
         ERROR_PIPE_CONNECTED => Ok(true),
         ERROR_IO_PENDING => {
             let Some(stop) = stop else {
-                return operation.complete(pipe, true, u32::MAX).map(|_| true);
+                operation.complete(pipe, true, u32::MAX)?;
+                return Ok(true);
             };
             let handles = [stop.as_raw_handle(), operation.event.as_raw_handle()];
             match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, u32::MAX) } {
@@ -538,7 +572,10 @@ pub(super) fn connect(pipe: &OwnedHandle, stop: Option<&OwnedHandle>) -> Result<
                     operation.cancel(pipe);
                     Ok(false)
                 }
-                1 => operation.complete(pipe, false, 0).map(|_| true),
+                1 => {
+                    operation.complete(pipe, false, 0)?;
+                    Ok(true)
+                }
                 _ => {
                     let error = last_error();
                     operation.cancel(pipe);
@@ -619,4 +656,30 @@ pub(super) fn client_process(pipe: &OwnedHandle) -> Result<u32, String> {
         return Err("連線並非來自目前登入工作階段".into());
     }
     Ok(client_process)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_pipe_read_distinguishes_wait_timeout_from_a_closed_pipe() {
+        let name = wide(&format!(
+            r"\\.\pipe\OxideIme-TimeoutTest-{}",
+            std::process::id()
+        ));
+        let server = create_pipe(&name, &make_security().unwrap(), true, None).unwrap();
+        let client = open_client(&name, Instant::now() + Duration::from_secs(1)).unwrap();
+        assert!(connect(&server, None).unwrap());
+        let mut byte = [0];
+        assert!(matches!(
+            read_all(&client, &mut byte, Instant::now()),
+            Err(TransferError::TimedOut)
+        ));
+        drop(server);
+        assert!(matches!(
+            read_all(&client, &mut byte, Instant::now()),
+            Err(TransferError::Failed(_))
+        ));
+    }
 }

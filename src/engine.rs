@@ -9,12 +9,14 @@ use options::Switch;
 pub(crate) use options::SwitchView;
 use smart::SmartComposition;
 
+use crate::broker::Prediction;
 use crate::commands::{self, Command, CommandProvider};
 use crate::dictionary::{
     cangjie_roots, stroke_code_for_key, stroke_root, Dictionaries, Dictionary, DictionaryMatch,
     InputMode,
 };
 use crate::punctuation::{self, Mapping};
+use crate::smart::StrokeHistory;
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -146,7 +148,8 @@ pub(crate) struct Session {
     menu_selected: usize,
     pub startup_ascii: bool,
     pub fuzzy_enabled: bool,
-    pub smart_enabled: bool,
+    pub prediction: Prediction,
+    stroke_history: StrokeHistory,
     fuzzy: Option<Arc<crate::homophone::Fuzzy>>,
     punctuation: Option<PunctuationState>,
     single_quote_close: bool,
@@ -155,6 +158,7 @@ pub(crate) struct Session {
     matches: Arc<[Match]>,
     remote_strokes: Option<Arc<crate::broker::RemoteStrokePages>>,
     lookup_failed: bool,
+    smart_exhausted: bool,
     selected: usize,
     homophone_frames: Vec<HomophoneFrame>,
     command_provider: Arc<dyn CommandProvider>,
@@ -195,7 +199,8 @@ impl Session {
             menu_selected: 0,
             startup_ascii: true,
             fuzzy_enabled: true,
-            smart_enabled: true,
+            prediction: Prediction::default(),
+            stroke_history: StrokeHistory::default(),
             fuzzy: None,
             punctuation: None,
             single_quote_close: false,
@@ -204,6 +209,7 @@ impl Session {
             matches: Arc::default(),
             remote_strokes: None,
             lookup_failed: false,
+            smart_exhausted: false,
             selected: 0,
             homophone_frames: Vec::new(),
             command_provider: Arc::new(commands::WindowsCommands { sandboxed }),
@@ -255,6 +261,14 @@ impl Session {
         !self.ascii_mode && self.input_mode == InputMode::Stroke
     }
 
+    pub(crate) fn has_stroke_history(&self) -> bool {
+        !self.stroke_history.is_empty()
+    }
+
+    pub(crate) fn clear_stroke_history(&mut self) {
+        self.stroke_history = StrokeHistory::default();
+    }
+
     pub(crate) fn needs_local_phonetics(&self, key: Key) -> bool {
         !self.is_sandboxed()
             && !self.ascii_mode
@@ -277,11 +291,15 @@ impl Session {
         }
         let changed = self.simplification != modes.simplified
             || self.fuzzy_enabled != modes.fuzzy_enabled
-            || self.smart_enabled != modes.smart_enabled;
+            || self.prediction.enabled(self.input_mode)
+                != modes.prediction.enabled(self.input_mode);
         self.simplification = modes.simplified;
         self.fuzzy_enabled = modes.fuzzy_enabled;
-        self.smart_enabled = modes.smart_enabled;
-        if !self.smart_enabled {
+        self.prediction = modes.prediction;
+        if !self.prediction.enabled(InputMode::Stroke) {
+            self.clear_stroke_history();
+        }
+        if !self.smart_mode() {
             self.clear_smart();
         }
         if changed && self.is_composing() {
@@ -366,11 +384,10 @@ impl Session {
             return false;
         }
         if self.menu_open {
-            return self.switches() == other.switches()
-                && self
-                    .switches()
-                    .iter()
-                    .all(|&switch| self.switch_labels(switch) == other.switch_labels(switch));
+            return self
+                .switches()
+                .iter()
+                .all(|&switch| self.switch_labels(switch) == other.switch_labels(switch));
         }
         let message = |session: &Self| {
             session
@@ -456,11 +473,24 @@ impl Session {
     fn shows_lookup_message(&self) -> bool {
         self.current_count() == 0
             && self.is_composing()
-            && (self.lookup_failed
-                || self.raw.len() <= 6
-                || self.raw.contains('\'')
+            && (self.smart_exhausted
+                || self.lookup_failed
+                || !self.long_shape_code()
+                || (self.smart_mode() && self.raw.contains('\''))
                 || self.homophone_anchor().is_some()
                 || matches!(self.input_mode, InputMode::Stroke | InputMode::Jyutping))
+    }
+
+    fn long_shape_code(&self) -> bool {
+        let threshold = if self.input_mode == InputMode::Quick
+            && !self.smart_mode()
+            && self.homophone_anchor().is_none()
+        {
+            3
+        } else {
+            6
+        };
+        self.raw.len() > threshold
     }
 
     fn current_selection(&self) -> usize {
@@ -518,6 +548,21 @@ impl Session {
     }
 
     pub(crate) fn handle(&mut self, key: Key) -> Outcome {
+        let outcome = self.handle_key(key);
+        if self.prediction.enabled(InputMode::Stroke) {
+            match &outcome.edit {
+                Edit::Commit(text) | Edit::CommitCandidate(text) | Edit::Insert(text) => {
+                    self.stroke_history.record(text);
+                }
+                Edit::Cancel | Edit::Discard => self.clear_stroke_history(),
+                _ if !outcome.handled || key == Key::ToggleMode => self.clear_stroke_history(),
+                _ => {}
+            }
+        }
+        outcome
+    }
+
+    fn handle_key(&mut self, key: Key) -> Outcome {
         if !self.accepts(key) {
             return Outcome::pass();
         }
@@ -621,9 +666,7 @@ impl Session {
         if self.ascii_mode {
             return self.insert_symbol(ch);
         }
-        if self.raw.len() >= crate::dictionary::MAX_CODE_LEN
-            || (self.has_locked_segments() && self.raw.len() >= crate::smart::MAX_KEYS)
-        {
+        if !self.smart_mode() && self.raw.len() >= crate::dictionary::MAX_CODE_LEN {
             return Outcome::handled(Edit::None);
         }
         // 末尾的分隔符等候下一個字，沿用目前候選及選取位置。
@@ -751,7 +794,9 @@ impl Session {
     }
 
     fn lookup_message(&self) -> &'static str {
-        if self.lookup_failed {
+        if self.smart_exhausted {
+            "「已達上限」"
+        } else if self.lookup_failed {
             "「字庫未連線」"
         } else {
             "「輸入錯誤」"
@@ -774,6 +819,7 @@ impl Session {
         self.matches = Arc::default();
         self.remote_strokes = None;
         self.lookup_failed = false;
+        self.smart_exhausted = false;
         self.selected = 0;
         self.homophone_frames.clear();
         self.clipboard_snapshot = None;
@@ -802,7 +848,7 @@ impl Session {
                 .collect();
             return format!("{prefix}{}", strokes.as_deref().unwrap_or(&self.raw));
         }
-        if self.matches.is_empty() && self.raw.len() > 6 {
+        if self.matches.is_empty() && self.long_shape_code() {
             return format!("{prefix}{}", self.raw);
         }
         format!("{prefix}{}", cangjie_roots(&self.raw))

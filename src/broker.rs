@@ -12,11 +12,11 @@ pub(crate) use client::{
     reverse, reverse_match,
 };
 pub(crate) use client::{lookup_stroke_pages, smart_lookup, RemoteCandidates, RemoteStrokePages};
-pub(crate) use modes::{startup_modes, ModeAction, Modes};
+pub(crate) use modes::{startup_modes, ModeAction, Modes, Prediction};
 pub(crate) use pipe::{current_logon_sid, is_appcontainer, is_elevated};
 pub(crate) use server::serve;
 
 pub(crate) struct SmartResponse {
     pub base: Option<crate::dictionary::JyutpingMatches<RemoteCandidates>>,
-    pub candidates: Vec<crate::smart::Candidate>,
+    pub decoded: crate::smart::Decoded,
 }

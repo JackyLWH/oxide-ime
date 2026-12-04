@@ -11,12 +11,41 @@ use super::pipe::{current_logon_sid, project_id, Raw};
 const ASCII: u32 = 1;
 const SIMPLIFIED: u32 = 2;
 const STARTUP_ASCII: u32 = 4;
-const SMART_DISABLED: u32 = 0x08;
+const LEGACY_SMART_DISABLED: u32 = 0x08;
 const INPUT_MODE_SHIFT: u32 = 5;
 const INPUT_MODE: u32 = 3 << INPUT_MODE_SHIFT;
 const FUZZY_DISABLED: u32 = 0x80;
+const CANGJIE_SMART: u32 = 0x100;
+const QUICK_SMART_DISABLED: u32 = 0x200;
+const JYUTPING_SMART_DISABLED: u32 = 0x400;
+const STROKE_PREDICTION: u32 = 0x800;
+const PREDICTION_FLAGS: u32 =
+    CANGJIE_SMART | QUICK_SMART_DISABLED | JYUTPING_SMART_DISABLED | STROKE_PREDICTION;
 const LIVE: u32 = ASCII | SIMPLIFIED;
-const PREFERENCES: u32 = INPUT_MODE | FUZZY_DISABLED | SMART_DISABLED;
+const PREFERENCES: u32 = INPUT_MODE | FUZZY_DISABLED | PREDICTION_FLAGS;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Prediction(u32);
+
+impl Prediction {
+    const fn flag(mode: InputMode) -> u32 {
+        match mode {
+            InputMode::Cangjie => CANGJIE_SMART,
+            InputMode::Quick => QUICK_SMART_DISABLED,
+            InputMode::Stroke => STROKE_PREDICTION,
+            InputMode::Jyutping => JYUTPING_SMART_DISABLED,
+        }
+    }
+
+    pub(crate) fn enabled(self, mode: InputMode) -> bool {
+        let is_set = self.0 & Self::flag(mode) != 0;
+        is_set != matches!(mode, InputMode::Quick | InputMode::Jyutping)
+    }
+
+    pub(crate) fn toggle(&mut self, mode: InputMode) {
+        self.0 ^= Self::flag(mode);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Modes {
@@ -25,7 +54,7 @@ pub(crate) struct Modes {
     pub startup_ascii: bool,
     pub input_mode: InputMode,
     pub fuzzy_enabled: bool,
-    pub smart_enabled: bool,
+    pub prediction: Prediction,
 }
 
 impl Modes {
@@ -37,7 +66,7 @@ impl Modes {
             input_mode: InputMode::from_id(((bits & INPUT_MODE) >> INPUT_MODE_SHIFT) as u8)
                 .unwrap_or_default(),
             fuzzy_enabled: bits & FUZZY_DISABLED == 0,
-            smart_enabled: bits & SMART_DISABLED == 0,
+            prediction: Prediction(bits & PREDICTION_FLAGS),
         }
     }
 
@@ -47,16 +76,21 @@ impl Modes {
             | (u32::from(self.startup_ascii) * STARTUP_ASCII)
             | ((self.input_mode as u32) << INPUT_MODE_SHIFT)
             | (u32::from(!self.fuzzy_enabled) * FUZZY_DISABLED)
-            | (u32::from(!self.smart_enabled) * SMART_DISABLED)
+            | self.prediction.0
+    }
+
+    pub(super) fn from_modern_byte(bits: u8) -> Self {
+        let bits = u32::from(bits);
+        Self::from_bits((bits & (LIVE | STARTUP_ASCII)) | saved_preferences(bits))
     }
 
     pub(super) fn modern_bits(self, with_smart: bool) -> u8 {
-        let bits = self.bits();
-        (if with_smart {
-            bits
-        } else {
-            bits & !SMART_DISABLED
-        }) as u8
+        (self.bits()
+            | (u32::from(
+                with_smart
+                    && self.input_mode.supports_smart()
+                    && !self.prediction.enabled(self.input_mode),
+            ) * LEGACY_SMART_DISABLED)) as u8
     }
 
     pub(super) fn legacy_bits(self, extended: bool) -> u8 {
@@ -69,7 +103,16 @@ impl Modes {
     }
 }
 
-#[derive(Clone, Copy)]
+fn saved_preferences(bits: u32) -> u32 {
+    let inherited = if bits & LEGACY_SMART_DISABLED != 0 {
+        QUICK_SMART_DISABLED | JYUTPING_SMART_DISABLED
+    } else {
+        0
+    };
+    (bits | inherited) & PREFERENCES
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum ModeAction {
     Read = 0,
@@ -81,7 +124,10 @@ pub(crate) enum ModeAction {
     SetStroke = 9,
     SetJyutping = 10,
     ToggleFuzzy = 11,
-    ToggleSmart = 12,
+    ToggleCangjieSmart = 12,
+    ToggleQuickSmart = 13,
+    ToggleStrokePrediction = 14,
+    ToggleJyutpingSmart = 15,
 }
 
 impl ModeAction {
@@ -94,17 +140,37 @@ impl ModeAction {
         }
     }
 
+    pub(crate) fn for_prediction(mode: InputMode) -> Self {
+        match mode {
+            InputMode::Cangjie => Self::ToggleCangjieSmart,
+            InputMode::Quick => Self::ToggleQuickSmart,
+            InputMode::Stroke => Self::ToggleStrokePrediction,
+            InputMode::Jyutping => Self::ToggleJyutpingSmart,
+        }
+    }
+
+    pub(super) fn prediction_mode(self) -> Option<InputMode> {
+        match self {
+            Self::ToggleCangjieSmart => Some(InputMode::Cangjie),
+            Self::ToggleQuickSmart => Some(InputMode::Quick),
+            Self::ToggleStrokePrediction => Some(InputMode::Stroke),
+            Self::ToggleJyutpingSmart => Some(InputMode::Jyutping),
+            _ => None,
+        }
+    }
+
     fn update_live(self, current: u32) -> u32 {
         match self {
             Self::ToggleAscii => current ^ ASCII,
             Self::ToggleSimplification => current ^ SIMPLIFIED,
             Self::ToggleFuzzy => current ^ FUZZY_DISABLED,
-            Self::ToggleSmart => current ^ SMART_DISABLED,
             Self::SetCangjie | Self::SetQuick | Self::SetStroke | Self::SetJyutping => {
                 let index = u32::from((self as u8) - (Self::SetCangjie as u8));
                 (current & !INPUT_MODE) | (index << INPUT_MODE_SHIFT)
             }
-            _ => current,
+            _ => self
+                .prediction_mode()
+                .map_or(current, |mode| current ^ Prediction::flag(mode)),
         }
     }
 }
@@ -125,7 +191,10 @@ impl TryFrom<u8> for ModeAction {
             9 => Ok(Self::SetStroke),
             10 => Ok(Self::SetJyutping),
             11 => Ok(Self::ToggleFuzzy),
-            12 => Ok(Self::ToggleSmart),
+            12 => Ok(Self::ToggleCangjieSmart),
+            13 => Ok(Self::ToggleQuickSmart),
+            14 => Ok(Self::ToggleStrokePrediction),
+            15 => Ok(Self::ToggleJyutpingSmart),
             _ => Err("輸入模式操作無效".into()),
         }
     }
@@ -179,9 +248,9 @@ pub(crate) fn startup_modes(root: &Path) -> Result<Modes, String> {
     let preferences = settings
         .as_ref()
         .and_then(|settings| settings.dword("Preferences"))
-        .unwrap_or_else(|| live.unwrap_or_default() & INPUT_MODE);
+        .map_or_else(|| live.unwrap_or_default() & INPUT_MODE, saved_preferences);
     Ok(Modes::from_bits(
-        (live.unwrap_or(startup) & LIVE) | (preferences & PREFERENCES) | (startup * STARTUP_ASCII),
+        (live.unwrap_or(startup) & LIVE) | preferences | (startup * STARTUP_ASCII),
     ))
 }
 
@@ -208,7 +277,7 @@ impl ModeStore {
             }
         };
         let preferences = match settings.dword("Preferences") {
-            Some(preferences) => preferences,
+            Some(preferences) => saved_preferences(preferences),
             None => {
                 let preferences = live & INPUT_MODE;
                 settings.set_dword("Preferences", preferences)?;
@@ -220,11 +289,21 @@ impl ModeStore {
             startup_file,
             startup,
             login,
-            live: (live & LIVE) | (preferences & PREFERENCES),
+            live: (live & LIVE) | preferences,
         })
     }
 
-    pub(super) fn apply(&mut self, action: ModeAction) -> Result<Modes, String> {
+    pub(super) fn apply(&mut self, action: ModeAction, independent: bool) -> Result<Modes, String> {
+        let action = if !independent && action == ModeAction::ToggleCangjieSmart {
+            let mode = Modes::from_bits(self.live).input_mode;
+            if mode.supports_smart() {
+                ModeAction::for_prediction(mode)
+            } else {
+                ModeAction::Read
+            }
+        } else {
+            action
+        };
         if matches!(action, ModeAction::ToggleStartup) {
             let startup =
                 configured_startup(Some(&self.settings), self.startup_file.as_deref()) ^ 1;
@@ -257,18 +336,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn smart_defaults_on_and_uses_an_independent_saved_preference() {
+    fn prediction_defaults_and_saved_preferences_are_independent_of_active_scheme() {
         let bits = SIMPLIFIED | FUZZY_DISABLED | (1 << INPUT_MODE_SHIFT);
-        assert!(Modes::from_bits(bits).smart_enabled);
-        let toggle = ModeAction::try_from(12).expect("智能組句切換操作");
-        let disabled = toggle.update_live(bits);
-        assert!(!Modes::from_bits(disabled).smart_enabled);
-        assert_eq!(disabled & PREFERENCES, (bits & PREFERENCES) | 0x08);
-        assert_eq!(Modes::from_bits(disabled).bits(), disabled);
-        assert_eq!(toggle.update_live(disabled), bits);
+        let state = Modes::from_bits(bits).prediction;
+        assert!(!state.enabled(InputMode::Cangjie));
+        assert!(state.enabled(InputMode::Quick));
+        assert!(state.enabled(InputMode::Jyutping));
+        assert!(!state.enabled(InputMode::Stroke));
+        let disabled = ModeAction::ToggleQuickSmart.update_live(bits);
+        let mixed = ModeAction::ToggleStrokePrediction
+            .update_live(ModeAction::ToggleCangjieSmart.update_live(disabled));
+        let reloaded = Modes::from_bits(saved_preferences(mixed));
+        assert!(reloaded.prediction.enabled(InputMode::Cangjie));
+        assert!(!reloaded.prediction.enabled(InputMode::Quick));
+        assert!(reloaded.prediction.enabled(InputMode::Jyutping));
+        assert!(reloaded.prediction.enabled(InputMode::Stroke));
+        assert_eq!(Modes::from_bits(mixed).bits(), mixed);
         assert_eq!(Modes::from_bits(disabled).legacy_bits(true), 0x22);
         assert_eq!(Modes::from_bits(disabled).modern_bits(false), 0xa2);
         assert_eq!(Modes::from_bits(disabled).modern_bits(true), 0xaa);
+    }
+
+    #[test]
+    fn an_existing_disabled_shared_setting_applies_to_the_two_previously_enabled_defaults() {
+        let state = Modes::from_modern_byte(0x08).prediction;
+        for mode in [
+            InputMode::Cangjie,
+            InputMode::Quick,
+            InputMode::Jyutping,
+            InputMode::Stroke,
+        ] {
+            assert!(!state.enabled(mode), "{mode:?}");
+        }
     }
 
     #[test]

@@ -28,6 +28,7 @@ CANDIDATE_BEHAVIOR = t.guid("85fad185-58ce-497a-9460-355366b64b9a")
 UI_MANAGER = t.guid("ea1ea135-19df-11d7-a6d2-00065b84435c")
 UI_SINK = t.guid("ea1ea136-19df-11d7-a6d2-00065b84435c")
 COM_SOURCE = t.guid("4ea48a35-60ae-446f-8fd6-e6a8d82459f7")
+DOCUMENT_EVENTS = t.guid("aa80e80e-2021-11d2-93e0-0060b067b86e")
 ESC, ENTER, SPACE, BACKSPACE, LEFT, RIGHT, F4, APOSTROPHE = 0x1B, 13, 32, 8, 0x25, 0x27, 0x73, 0xDE
 PRIVATE_TEXT = "智能組句隔離測試私人長詞條應當完整提交\n測試尾行"
 SMART_CASES = (
@@ -221,13 +222,13 @@ class TsfHost:
         assert text in items, f"{code!r} 首九項缺少 {text!r}：{items!r}，組字內容 {self.store.content()!r}"
         self.commit(before, text, ord("1") + items.index(text))
 
-    def menu(self, scheme, smart=None):
+    def menu(self, scheme, state):
         self.press(F4)
         entries = self.previews()
-        assert len(entries) == (7 if smart is None else 8), entries
+        assert len(entries) == 8, entries
         assert entries[6] == f"輸入方案　{scheme}", entries
-        if smart is not None:
-            assert entries[-1] == f"智能組句　{smart}", entries
+        label = "候選預測" if scheme == "筆劃" else "智能組句"
+        assert entries[-1] == f"{label}　{state}", entries
 
 
 def exercise(dll, asset_mode, sample_count, appcontainer, peer):
@@ -239,21 +240,31 @@ def exercise(dll, asset_mode, sample_count, appcontainer, peer):
             host.menu("粵拼", "關")
             host.press(ESC)
             host.check_code("sik", "食")
+            for scheme, state in (("倉頡", "開"), ("速成", "關"), ("筆劃", "開")):
+                host.press(F4)
+                host.press(ord("7"))
+                host.press(F4)
+                host.menu(scheme, state)
+                host.press(ESC)
         else:
             check_inputs(host, asset_mode, sample_count, appcontainer)
     finally:
         host.close()
     if peer:
-        print("PASS　第二個 TSF 宿主繼承粵拼及關閉智能組句的設定。", flush=True)
+        print("PASS　Broker 重啟後，第二個 TSF 宿主繼承四套各自獨立的設定。", flush=True)
     else:
         print(f"PASS　Windows TSF {struct.calcsize('P') * 8} 位元，{asset_mode}，"
               f"{'AppContainer' if appcontainer else '桌面 UIElement'}", flush=True)
 
 
 def check_inputs(host, asset_mode, sample_count, appcontainer):
-    host.menu("倉頡", "開")
+    host.menu("倉頡", "關")
     host.press(ESC)
     host.check_code("onf", "你")
+    check_raw_miss(host, "qqqqqqq")
+    host.menu("倉頡", "關")
+    host.press(ord("8"))
+    host.press(F4)
     check_pending_separator(host, "onf")
     if asset_mode != "no-words":
         check_displayed_split(host, "onfa", "你日", "人弓火'日")
@@ -286,6 +297,8 @@ def check_inputs(host, asset_mode, sample_count, appcontainer):
         host.press(ESC)
         check_local(host)
         check_latency(host, sample_count, (("of", "你"), ("ofvd", "你好")))
+        if asset_mode == "all-assets":
+            check_search_limit(host, "ofvd" * 19)
 
     before = host.store.content()
     host.type_keys("ofvd")
@@ -314,24 +327,23 @@ def check_inputs(host, asset_mode, sample_count, appcontainer):
     assert "智能組句　關" not in disabled and "日月" not in disabled
     host.commit(before, "a'b", ENTER)
 
-    # 比對原有速成兩鍵候選順序，並驗證粵拼繼承同一個開關。
+    # 比對原有速成兩鍵候選順序，並驗證其他方案各自保存設定。
+    check_raw_miss(host, "qqqq")
     host.type_keys("ab")
     assert host.previews() == short_quick
     host.press(ESC)
     host.menu("速成", "關")
     host.press(ord("7"))  # 速成 → 筆劃
     host.press(F4)
-    host.menu("筆劃")
+    host.menu("筆劃", "關")
     host.press(ESC)
     before = host.store.content()
     for key in (0x68, 0x65, 0x67, 0x67):
         host.press(key)
     host.commit(before, "日", ord("1"))
-    host.menu("筆劃")
+    check_stroke_prediction(host, asset_mode)
+    host.menu("筆劃", "開")
     host.press(ord("7"))  # 筆劃 → 粵拼
-    host.press(F4)
-    host.menu("粵拼", "關")
-    host.press(ord("8"))
     host.press(F4)
     host.menu("粵拼", "開")
     host.press(ESC)
@@ -353,6 +365,79 @@ def check_inputs(host, asset_mode, sample_count, appcontainer):
     host.menu("粵拼", "開")
     host.press(ord("8"))
     host.press(F4)
+
+
+def check_raw_miss(host, code):
+    before = host.store.content()
+    host.type_keys(code)
+    assert not host.previews(), f"無候選的長碼 {code!r} 仍有候選框"
+    assert host.store.content() == before + code, host.store.content()
+    host.press(ESC)
+    assert host.store.content() == before
+
+
+def check_search_limit(host, code):
+    before = host.store.content()
+    host.type_keys(code)
+    assert host.previews() == ["「已達上限」"], host.previews()
+    host.press(ord("1"))
+    assert host.previews() == ["「已達上限」"], "超限提示可被選取"
+    host.commit(before, code, ENTER)
+    host.check_code("of", "你")
+
+
+def check_stroke_prediction(host, asset_mode):
+    code = "ukuuk"
+    host.type_keys(code)
+    baseline = host.previews()
+    assert "擬" in baseline, baseline
+    host.press(ESC)
+    host.menu("筆劃", "關")
+    host.press(ord("8"))
+    host.press(F4)
+    host.type_keys(code)
+    assert host.previews() == baseline, "沒有前文卻重排了筆劃候選"
+    host.press(ESC)
+
+    model = asset_mode == "all-assets"
+    for interrupt in (None, SPACE, LEFT, "focus"):
+        host.check_code("uiojiuuiikuuuoj", "模")
+        if interrupt == "focus":
+            events = interface(host.proxy.processor, DOCUMENT_EVENTS)
+            try:
+                # 模擬宿主的文件焦點通知，沿用其他 UI-less TSF 測試的方式。
+                check("離開測試輸入框", t.call(events, 5, [t.PTR, t.PTR], None, host.document))
+                check("返回測試輸入框", t.call(events, 5, [t.PTR, t.PTR], host.document, None))
+            finally:
+                t.release(events)
+        elif interrupt is not None:
+            if host.event(4, interrupt):
+                host.press(interrupt)
+        host.type_keys(code)
+        candidates = host.previews()
+        if model and interrupt is None:
+            assert candidates.index("擬") < baseline.index("擬"), (baseline, candidates)
+            print(f"PASS　上屏「模」後，「擬」由第 {baseline.index('擬') + 1} 位升至第 {candidates.index('擬') + 1} 位。", flush=True)
+        else:
+            assert candidates == baseline, (baseline, candidates, interrupt)
+        host.press(ESC)
+
+    before = host.store.content()
+    host.type_keys("uiojiuuiikuuuoj")
+    composing = host.store.content()
+    host.store.defer_write_once = True
+    host.choose("模")
+    host.type_keys(code)
+    assert host.store.content() == composing, "編輯鎖獲准前已改寫文件"
+    host.store.grant_deferred_write()
+    host.press(LEFT)
+    candidates = host.previews()
+    if model:
+        assert candidates.index("擬") < baseline.index("擬"), (baseline, candidates)
+    else:
+        assert candidates == baseline, (baseline, candidates)
+    host.press(ESC)
+    assert host.store.content() == before + "模", host.store.content()
 
 
 def check_pending_separator(host, code):
@@ -547,10 +632,9 @@ def wait_for_broker(broker, pipe, asset_mode):
         else:
             if status == 0:
                 matches = json.loads(body[8 + struct.unpack_from("<I", body)[0]:])
-                if asset_mode == "no-words":
-                    assert not matches
+                if asset_mode == "no-words" and matches == []:
                     return
-                if any(item["text"] == "你好" for item in matches):
+                if isinstance(matches, list) and any(item["text"] == "你好" for item in matches):
                     elapsed = (time.perf_counter() - started) * 1000
                     print(f"隔離字庫冷啟動至首次取得整句候選　{elapsed:.0f} ms", flush=True)
                     return
@@ -685,7 +769,7 @@ def check_diagnostics(pids):
     pid_filter = " or ".join(f"@ProcessID={pid}" for pid in pids)
     query = f"*[System[Execution[{pid_filter}] and TimeCreated[timediff(@SystemTime) <= 120000]]]"
     operations = []
-    forbidden = [entry for pair in SMART_CASES for entry in pair] + ["mynote", PRIVATE_TEXT[:4], "測試尾行"]
+    forbidden = [entry for pair in SMART_CASES for entry in pair] + ["mynote", PRIVATE_TEXT[:4], "測試尾行", "模", "ukuuk"]
     for name in ("Operational", "Diagnostic"):
         command = ["wevtutil.exe", "qe", f"OxideIme/{name}", f"/q:{query}", "/f:xml", "/e:Events"]
         result = subprocess.run(command, capture_output=True, timeout=10)
@@ -770,9 +854,14 @@ def main():
                 pid = run_appcontainer(fixture, child_args, args.python_root)
             else:
                 pid = run_desktop(child_args)
+            initial_server = server.pid
+            server.terminate()
+            server.wait(timeout=5)
+            server = subprocess.Popen([str(broker)], creationflags=subprocess.CREATE_NO_WINDOW)
+            wait_for_broker(server, pipe, args.asset_mode)
             peer = run_desktop([*child_args, "--peer"])
             report_broker_memory(server)
-            check_diagnostics((server.pid, pid, peer))
+            check_diagnostics((initial_server, server.pid, pid, peer))
         finally:
             if server.poll() is None:
                 server.terminate()

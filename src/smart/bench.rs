@@ -110,6 +110,7 @@ fn benchmark_held_out_sentences() {
                 Some(scoring),
             );
             let elapsed = started.elapsed().as_secs_f64() * 1_000_000.0;
+            let result = result.candidates();
             let group = format!("{}/{}/{}/{name}", case.split, case.domain, case.mode);
             let counts = scores.entry(group).or_default();
             let first = result.first().map_or("", |item| item.text.as_str());
@@ -166,12 +167,16 @@ fn benchmark_held_out_sentences() {
             None,
             started + Duration::from_millis(26),
         );
-        println!(
-            "上限 {mode:?}：{:.2} ms，{} 項",
-            started.elapsed().as_secs_f64() * 1000.0,
-            candidates.len()
-        );
-        assert!(candidates.iter().all(|item| item.valid(&request)));
+        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        match candidates {
+            super::Decoded::Complete(candidates) => {
+                println!("長輸入 {mode:?}：{elapsed:.2} ms，{} 項", candidates.len());
+                assert!(candidates.iter().all(|item| item.valid(&request)));
+            }
+            super::Decoded::Exhausted(limit) => {
+                println!("長輸入 {mode:?}：{elapsed:.2} ms，已達上限（{limit:?}）");
+            }
+        }
     }
 }
 

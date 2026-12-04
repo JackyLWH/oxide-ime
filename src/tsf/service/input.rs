@@ -68,6 +68,7 @@ struct Transition {
     work: Option<Work>,
     refreshed: bool,
     commits_candidate: bool,
+    reprepare: bool,
 }
 
 enum Work {
@@ -94,7 +95,7 @@ struct KeyState {
     input_mode: InputMode,
     menu: bool,
     fuzzy: bool,
-    smart: bool,
+    prediction: crate::broker::Prediction,
     composing: bool,
 }
 
@@ -107,7 +108,7 @@ impl KeyState {
             input_mode: session.input_mode,
             menu: session.menu_open,
             fuzzy: session.fuzzy_enabled,
-            smart: session.smart_enabled,
+            prediction: session.prediction,
             composing: session.is_composing(),
         }
     }
@@ -157,13 +158,14 @@ pub(super) unsafe fn cancel_pending(service: *mut TextService) {
     let target = (*service).composition.begin_cancel();
     (*service).composition.finish_multiline();
     let had_menu = (*service).session.as_mut().is_some_and(|session| {
+        session.clear_stroke_history();
         session.reset_preedit();
         session.close_menu()
     });
     let had_candidates = !CandidateUi::context(ptr::addr_of!((*service).candidate_ui)).is_null();
+    remove_mouse_hook(service);
     if target.is_some() || had_menu || had_deferred || had_prepared || had_candidates {
         super::layout::stop(service);
-        remove_mouse_hook(service);
         CandidateUi::end(ptr::addr_of_mut!((*service).candidate_ui));
         (*service).window.reset();
     }
@@ -174,8 +176,29 @@ pub(super) unsafe fn cancel_pending(service: *mut TextService) {
 
 pub(super) unsafe fn cancel_from_click(service: *mut TextService) {
     // 點擊仍由宿主處理。
-    diagnostics::event(Level::Detail, "tsf", "composition_click_cancel", &[]);
+    if (*service).composition.is_active() {
+        diagnostics::event(Level::Detail, "tsf", "composition_click_cancel", &[]);
+    }
     cancel_pending(service);
+}
+
+pub(super) unsafe fn clear_stroke_history(service: *mut TextService) {
+    if let Some(session) = (*service)
+        .session
+        .as_mut()
+        .filter(|session| session.has_stroke_history())
+    {
+        session.clear_stroke_history();
+        update_mouse_watch(service);
+    }
+    if let Some(pending) = (*service).deferred.as_mut() {
+        if let Some(waiting) = &mut pending.waiting {
+            waiting.transition.next.clear_stroke_history();
+        }
+        for transition in &mut pending.ready {
+            transition.next.clear_stroke_history();
+        }
+    }
 }
 
 pub(super) unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> KeyResult {
@@ -219,7 +242,8 @@ pub(super) unsafe fn perform_key(service: *mut TextService, context: Raw, key: K
         .as_ref()
         .and_then(projected_session)
         .or((*service).session.as_ref());
-    let Some(transition) = source.and_then(|source| prepare_key(source, key)) else {
+    let Some(transition) = source.and_then(|source| prepare_key(source, key, pending.is_some()))
+    else {
         (*service).deferred = pending;
         return KeyResult::Pass;
     };
@@ -240,8 +264,13 @@ pub(super) unsafe fn perform_key(service: *mut TextService, context: Raw, key: K
     }
 }
 
-fn prepare_key(source: &Session, key: Key) -> Option<Transition> {
+fn prepare_key(source: &Session, key: Key, queued: bool) -> Option<Transition> {
     let mut next = source.clone();
+    let reprepare = queued && next.prediction.enabled(InputMode::Stroke);
+    if reprepare {
+        // 等候編輯鎖的提交尚未上屏。此處只推進按鍵狀態，輪到執行時才採用實際前文。
+        next.clear_stroke_history();
+    }
     if !next.is_composing() {
         next.refresh_converter();
     }
@@ -281,6 +310,7 @@ fn prepare_key(source: &Session, key: Key) -> Option<Transition> {
             previous,
             refreshed,
             commits_candidate,
+            reprepare,
             work: Some(work),
         }
     })
@@ -313,6 +343,7 @@ pub(super) unsafe fn perform_ui_selection(
         previous,
         refreshed,
         commits_candidate: false,
+        reprepare: false,
         work: Some(work),
     };
     // SetSelection 要同步回報結果。暫時取不到鎖時，由宿主重新選取，
@@ -395,7 +426,7 @@ unsafe fn run_transition_with_retry(
 unsafe fn resolve_transition(
     service: *mut TextService,
     pending: DeferredInput,
-    transition: Transition,
+    mut transition: Transition,
     result: EditResult,
     was_deferred: bool,
 ) -> KeyResult {
@@ -444,6 +475,7 @@ unsafe fn resolve_transition(
             }
         }
         EditResult::Uncertain => {
+            transition.next.clear_stroke_history();
             (*service).composition.finish_multiline();
             finish_transition(service, context, pending.focus, transition, None, false);
             if pending.has_focus(service) {
@@ -511,8 +543,8 @@ unsafe fn complete_key(
         Some(ModeAction::for_input_mode(next.input_mode))
     } else if previous.fuzzy != next.fuzzy_enabled {
         Some(ModeAction::ToggleFuzzy)
-    } else if previous.smart != next.smart_enabled {
-        Some(ModeAction::ToggleSmart)
+    } else if previous.prediction != next.prediction {
+        Some(ModeAction::for_prediction(next.input_mode))
     } else {
         None
     };
@@ -534,7 +566,10 @@ unsafe fn complete_key(
                 ("simplified", i64::from(next.simplification)),
                 ("startup_ascii", i64::from(next.startup_ascii)),
                 ("fuzzy", i64::from(next.fuzzy_enabled)),
-                ("smart", i64::from(next.smart_enabled)),
+                (
+                    "prediction",
+                    i64::from(next.prediction.enabled(next.input_mode)),
+                ),
                 ("input_mode", next.input_mode as i64),
                 ("shared", i64::from(shared)),
             ],
@@ -583,12 +618,14 @@ unsafe fn complete_key(
 }
 
 unsafe fn update_mouse_watch(service: *mut TextService) {
-    let menu = (*service)
-        .session
-        .as_ref()
-        .is_some_and(|session| session.menu_open)
+    let session = (*service).session.as_ref();
+    let menu = session.is_some_and(|session| session.menu_open)
         && (*service).window.visible_rect().is_some();
-    if menu || (*service).composition.is_active() || (*service).deferred.is_some() {
+    if menu
+        || session.is_some_and(Session::has_stroke_history)
+        || (*service).composition.is_active()
+        || (*service).deferred.is_some()
+    {
         install_mouse_hook(service, menu);
     } else {
         remove_mouse_hook(service);
@@ -641,9 +678,20 @@ unsafe fn process_ready(service: *mut TextService) {
         .is_some_and(|pending| pending.waiting.is_none())
     {
         let mut pending = (*service).deferred.take().expect("已檢查等候中的動作");
-        let Some(transition) = pending.ready.pop_front() else {
+        let Some(mut transition) = pending.ready.pop_front() else {
             break;
         };
+        if transition.reprepare {
+            let Some(replayed) = (*service)
+                .session
+                .as_ref()
+                .and_then(|source| prepare_key(source, transition.key, false))
+            else {
+                notice_input_cancelled(service, &pending);
+                break;
+            };
+            transition = replayed;
+        }
         run_transition(service, pending, transition);
     }
 }

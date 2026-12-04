@@ -3,12 +3,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::identity;
-use super::pipe::{client_pipe_name, open_client, pipe_name, read_all, write_all};
+use super::pipe::{client_pipe_name, open_client, pipe_name, read_all, write_all, TransferError};
 use super::protocol::{
-    decode_response, decode_single, read_u32, Operation, Status, EXTENDED_MODES,
-    HOMOPHONE_NO_FUZZY, JYUTPING_MATCH_ORDER, JYUTPING_NO_FUZZY, LOOKUP_MODE_SHIFT, MAGIC,
-    MAX_BODY, MAX_COUNT, MAX_PREFIX, MAX_SMART_BASE, MAX_SMART_BODY, MAX_SMART_CANDIDATES,
-    MAX_SMART_REQUEST, MODERN_MODES, RAW_STROKE_KEYS, SMART_MODES, SMART_TIMEOUT, STROKE_PAGE_SIZE,
+    decode_response, decode_single, encode_stroke_context, read_u32, Operation, Status,
+    HOMOPHONE_NO_FUZZY, INDEPENDENT_MODES, JYUTPING_MATCH_ORDER, JYUTPING_NO_FUZZY,
+    LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY, MAX_COUNT, MAX_PREFIX, MAX_SMART_BASE, MAX_SMART_BODY,
+    MAX_SMART_CANDIDATES, MAX_SMART_REQUEST, RAW_STROKE_KEYS, SMART_TIMEOUT, STROKE_PAGE_SIZE,
     TIMEOUT,
 };
 use super::smart::Options as SmartOptions;
@@ -16,7 +16,30 @@ use super::{ModeAction, Modes, SmartResponse};
 use crate::diagnostics::{self, Level, WarningLimit};
 use crate::dictionary::{InputMode, JyutpingMatches};
 use crate::project_files;
-use crate::smart::{Candidate, Request, MAX_RESULTS};
+use crate::smart::{Decoded, Request, SearchLimit, StrokeHistory, MAX_RESULTS};
+
+enum RequestError {
+    ResponseTimeout,
+    Failed(String),
+}
+
+impl RequestError {
+    fn response(error: TransferError) -> Self {
+        match error {
+            TransferError::TimedOut => Self::ResponseTimeout,
+            TransferError::Failed(message) => Self::Failed(message),
+        }
+    }
+}
+
+impl From<RequestError> for String {
+    fn from(error: RequestError) -> Self {
+        match error {
+            RequestError::ResponseTimeout => TransferError::TimedOut.into(),
+            RequestError::Failed(message) => message,
+        }
+    }
+}
 
 fn request(
     name: &[u16],
@@ -35,15 +58,14 @@ fn request_from(
     expected_pid: Option<u32>,
 ) -> Result<(usize, Vec<u8>), String> {
     let timeout = match operation {
-        Operation::Modes if flags & !(EXTENDED_MODES | MODERN_MODES | SMART_MODES) == 0 => {
-            Duration::from_millis(30)
-        }
+        Operation::Modes if flags & !INDEPENDENT_MODES == 0 => Duration::from_millis(30),
         Operation::Modes => Duration::from_millis(150),
         Operation::ConvertClipboard => Duration::from_secs(5),
         Operation::SmartLookup => SMART_TIMEOUT,
         _ => TIMEOUT,
     };
     request_with_timeout(name, operation, flags, payload, expected_pid, timeout)
+        .map_err(String::from)
 }
 
 fn request_with_timeout(
@@ -53,9 +75,10 @@ fn request_with_timeout(
     payload: &[u8],
     expected_pid: Option<u32>,
     timeout: Duration,
-) -> Result<(usize, Vec<u8>), String> {
+) -> Result<(usize, Vec<u8>), RequestError> {
     static FAILED: WarningLimit = WarningLimit::new();
     let started = Instant::now();
+    let deadline = started + timeout;
     let mut phase = 0;
     let result = exchange(
         name,
@@ -63,7 +86,7 @@ fn request_with_timeout(
         flags,
         payload,
         expected_pid,
-        started + timeout,
+        deadline,
         &mut phase,
     );
     if result.is_ok() || FAILED.ready() {
@@ -99,19 +122,19 @@ fn exchange(
     expected_pid: Option<u32>,
     deadline: Instant,
     phase: &mut i64,
-) -> Result<(usize, Vec<u8>), String> {
+) -> Result<(usize, Vec<u8>), RequestError> {
     let clipboard = operation == Operation::ConvertClipboard;
     let smart = operation == Operation::SmartLookup;
     if payload.len() > MAX_BODY || (payload.len() > u16::MAX as usize && !clipboard) {
-        return Err("查字要求過長".into());
+        return Err(RequestError::Failed("查字要求過長".into()));
     }
     *phase = 1;
-    let pipe = open_client(name, deadline)?;
+    let pipe = open_client(name, deadline).map_err(RequestError::Failed)?;
     *phase = 5;
     // 核對 Windows 回報的程序身分後才傳送編碼或剪貼簿內容。
-    let _peer = identity::verify_server(&pipe, expected_pid)?;
+    let _peer = identity::verify_server(&pipe, expected_pid).map_err(RequestError::Failed)?;
     if smart && Instant::now() >= deadline {
-        return Err("智能組句查詢逾時".into());
+        return Err(RequestError::Failed("智能組句查詢逾時".into()));
     }
     let extended = clipboard && payload.len() > u16::MAX as usize;
     let mut request = Vec::with_capacity(12 + if clipboard { 0 } else { payload.len() });
@@ -126,7 +149,7 @@ fn exchange(
         request.extend_from_slice(payload);
     }
     *phase = 2;
-    write_all(&pipe, &request, deadline)?;
+    write_all(&pipe, &request, deadline).map_err(|error| RequestError::Failed(error.into()))?;
     // 服務可能在接收文字前回報超出限制，先嘗試讀回狀態。
     let upload_error = clipboard
         .then(|| write_all(&pipe, payload, deadline).err())
@@ -134,26 +157,29 @@ fn exchange(
     let mut header = [0u8; 16];
     *phase = 3;
     if let Err(error) = read_all(&pipe, &mut header, deadline) {
-        return Err(upload_error.unwrap_or(error));
+        return Err(match upload_error {
+            Some(error) => RequestError::Failed(error.into()),
+            None => RequestError::response(error),
+        });
     }
     if &header[..4] != MAGIC {
-        return Err("字庫未能處理查詢".into());
+        return Err(RequestError::Failed("字庫未能處理查詢".into()));
     }
     let status = read_u32(&header[4..8]);
     if status != Status::Success as u32 {
-        return Err(Status::message(status).into());
+        return Err(RequestError::Failed(Status::message(status).into()));
     }
     if let Some(error) = upload_error {
-        return Err(error);
+        return Err(RequestError::Failed(error.into()));
     }
     let count = read_u32(&header[8..12]) as usize;
     let length = read_u32(&header[12..16]) as usize;
     if length > if smart { MAX_SMART_BODY } else { MAX_BODY } {
-        return Err("候選資料過長".into());
+        return Err(RequestError::Failed("候選資料過長".into()));
     }
     let mut body = vec![0; length];
     *phase = 4;
-    read_all(&pipe, &mut body, deadline)?;
+    read_all(&pipe, &mut body, deadline).map_err(RequestError::response)?;
     Ok((count, body))
 }
 
@@ -273,7 +299,8 @@ impl RemoteStrokePages {
             &payload,
             None,
             timeout,
-        )?;
+        )
+        .map_err(String::from)?;
         let expected = if all {
             self.count
         } else {
@@ -301,15 +328,18 @@ pub(crate) fn lookup_stroke_pages(
     code: &str,
     limit: bool,
     simplified: bool,
+    history: StrokeHistory,
 ) -> Result<RemoteStrokePages, String> {
     if code.len() > MAX_PREFIX || !InputMode::Stroke.accepts_lookup(code.as_bytes()) {
         return Err("查字編碼無效".into());
     }
+    let (flags, payload) =
+        encode_stroke_context(u8::from(limit) | (u8::from(simplified) << 1), code, history);
     let (count, body) = request(
         client_pipe_name()?,
         Operation::StrokePageLookup,
-        u8::from(limit) | (u8::from(simplified) << 1),
-        code.as_bytes(),
+        flags,
+        &payload,
     )?;
     let header = body.get(..12).ok_or("候選資料不完整")?;
     let snapshot = u64::from_le_bytes(header[..8].try_into().expect("八位元組"));
@@ -336,6 +366,7 @@ pub(crate) fn lookup(
     prefix: &str,
     limit: bool,
     simplified: bool,
+    history: StrokeHistory,
 ) -> Result<RemoteCandidates, String> {
     if prefix.len() > MAX_PREFIX {
         return Ok(RemoteCandidates {
@@ -346,17 +377,13 @@ pub(crate) fn lookup(
     if mode == InputMode::Jyutping || !mode.accepts_lookup(prefix.as_bytes()) {
         return Err("查字編碼無效".into());
     }
-    let mut flags =
-        u8::from(limit) | (u8::from(simplified) << 1) | ((mode as u8) << LOOKUP_MODE_SHIFT);
-    if mode == InputMode::Stroke {
-        flags |= RAW_STROKE_KEYS;
-    }
-    let (count, body) = request(
-        client_pipe_name()?,
-        Operation::Lookup,
-        flags,
-        prefix.as_bytes(),
-    )?;
+    let flags = u8::from(limit) | (u8::from(simplified) << 1) | ((mode as u8) << LOOKUP_MODE_SHIFT);
+    let (flags, payload) = if mode == InputMode::Stroke {
+        encode_stroke_context(flags | RAW_STROKE_KEYS, prefix, history)
+    } else {
+        (flags, std::borrow::Cow::Borrowed(prefix.as_bytes()))
+    };
+    let (count, body) = request(client_pipe_name()?, Operation::Lookup, flags, &payload)?;
     decode_candidates(&body, count, 0)
 }
 
@@ -420,12 +447,13 @@ fn mode_request(
     let (count, body) = request_from(
         name,
         Operation::Modes,
-        (action as u8) | MODERN_MODES | SMART_MODES,
+        (action as u8) | INDEPENDENT_MODES,
         &[],
         expected_pid,
     )?;
     match body.as_slice() {
-        [bits] if count == 0 && bits & 0x10 == 0 => Ok(Modes::from_bits(u32::from(*bits))),
+        [bits] if count == 0 && bits & 0x10 == 0 => Ok(Modes::from_modern_byte(*bits)),
+        [_, _, _, _] if count == 0 => Ok(Modes::from_bits(read_u32(&body))),
         _ => Err("輸入模式狀態無效".into()),
     }
 }
@@ -519,9 +547,28 @@ pub(crate) fn smart_lookup(
     }
     let payload = serde_json::to_vec(query).map_err(|_| "智能組句查詢格式無效")?;
     if payload.len() > MAX_SMART_REQUEST {
-        return Err("智能組句查詢過長".into());
+        return Ok(SmartResponse {
+            base: None,
+            decoded: Decoded::Exhausted(SearchLimit::RequestSize),
+        });
     }
-    let (count, body) = request(client_pipe_name()?, Operation::SmartLookup, flags, &payload)?;
+    let (count, body) = match request_with_timeout(
+        client_pipe_name()?,
+        Operation::SmartLookup,
+        flags,
+        &payload,
+        None,
+        SMART_TIMEOUT,
+    ) {
+        Ok(response) => response,
+        Err(RequestError::ResponseTimeout) => {
+            return Ok(SmartResponse {
+                base: None,
+                decoded: Decoded::Exhausted(SearchLimit::Time),
+            });
+        }
+        Err(error) => return Err(error.into()),
+    };
     decode_smart_candidates(mode, query, &body, count)
 }
 
@@ -562,13 +609,16 @@ fn decode_smart_candidates(
     } else {
         return Err("智能組句普通候選資料無效".into());
     };
-    let candidates: Vec<Candidate> =
-        serde_json::from_slice(json).map_err(|_| "智能組句資料無效")?;
+    let decoded: Decoded = serde_json::from_slice(json).map_err(|_| "智能組句資料無效")?;
+    let candidates = decoded.candidates();
     if candidates.len() > MAX_RESULTS || candidates.iter().any(|candidate| !candidate.valid(query))
     {
         return Err("智能組句候選資料無效".into());
     }
-    Ok(SmartResponse { base, candidates })
+    if matches!(decoded, Decoded::Exhausted(_)) && base.is_some() {
+        return Err("智能組句超限回應含有候選".into());
+    }
+    Ok(SmartResponse { base, decoded })
 }
 
 pub(crate) fn homophones(
@@ -615,6 +665,27 @@ pub(crate) fn check(expected_pid: Option<u32>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smart_response_keeps_work_and_time_limits_distinct_from_missing_candidates() {
+        let query = Request {
+            code: "onfvnd".into(),
+            locked: Vec::new(),
+            position: None,
+            include_base: false,
+        };
+        for (body, expected) in [
+            (b"\"time\"".as_slice(), SearchLimit::Time),
+            (b"\"work\"", SearchLimit::Work),
+        ] {
+            let mut response = vec![0; 8];
+            response.extend_from_slice(body);
+            let decoded = decode_smart_candidates(InputMode::Cangjie, &query, &response, 0)
+                .unwrap()
+                .decoded;
+            assert!(matches!(decoded, Decoded::Exhausted(limit) if limit == expected));
+        }
+    }
 
     #[test]
     fn smart_lookup_returns_quick_exact_matches_from_the_same_snapshot() {

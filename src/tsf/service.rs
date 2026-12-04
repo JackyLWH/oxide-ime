@@ -480,6 +480,7 @@ unsafe extern "system" fn on_composition_terminated(
         diagnostics::event(Level::Detail, "tsf", "composition_terminated", &[]);
         (*service).deferred.take();
         if let Some(session) = (*service).session.as_mut() {
+            session.clear_stroke_history();
             session.reset_preedit();
         }
         (*service).window.reset();

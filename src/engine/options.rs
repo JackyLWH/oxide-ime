@@ -10,7 +10,7 @@ const SWITCHES: [Switch; 8] = [
     Switch::Fuzzy,
     Switch::StartupMode,
     Switch::InputMode,
-    Switch::Smart,
+    Switch::Prediction,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,7 +22,7 @@ pub(crate) enum Switch {
     AsciiPunct,
     Fuzzy,
     InputMode,
-    Smart,
+    Prediction,
 }
 
 impl InputMode {
@@ -54,11 +54,7 @@ pub(crate) struct SwitchView {
 
 impl Session {
     pub(super) fn switches(&self) -> &'static [Switch] {
-        if self.input_mode.supports_smart() {
-            &SWITCHES
-        } else {
-            &SWITCHES[..SWITCHES.len() - 1]
-        }
+        &SWITCHES
     }
 
     pub(crate) fn switch_items(&self) -> Vec<SwitchView> {
@@ -93,7 +89,18 @@ impl Session {
             Switch::AsciiPunct => ("標點", if self.ascii_punct { ".," } else { "。，" }),
             Switch::Fuzzy => ("模糊音", if self.fuzzy_enabled { "開" } else { "關" }),
             Switch::InputMode => ("輸入方案", self.input_mode.label()),
-            Switch::Smart => ("智能組句", if self.smart_enabled { "開" } else { "關" }),
+            Switch::Prediction => (
+                if self.input_mode == InputMode::Stroke {
+                    "候選預測"
+                } else {
+                    "智能組句"
+                },
+                if self.prediction.enabled(self.input_mode) {
+                    "開"
+                } else {
+                    "關"
+                },
+            ),
         }
     }
 
@@ -131,9 +138,12 @@ impl Session {
             Switch::FullShape => self.full_shape = !self.full_shape,
             Switch::AsciiPunct => self.ascii_punct = !self.ascii_punct,
             Switch::Fuzzy => self.fuzzy_enabled = !self.fuzzy_enabled,
-            Switch::Smart => {
-                self.smart_enabled = !self.smart_enabled;
+            Switch::Prediction => {
+                self.prediction.toggle(self.input_mode);
                 self.clear_smart();
+                if !self.prediction.enabled(InputMode::Stroke) {
+                    self.clear_stroke_history();
+                }
             }
             Switch::InputMode => {
                 self.input_mode = match self.input_mode {
@@ -148,7 +158,7 @@ impl Session {
         if self.is_composing()
             && matches!(
                 option,
-                Switch::LimitChars | Switch::Simplification | Switch::Fuzzy | Switch::Smart
+                Switch::LimitChars | Switch::Simplification | Switch::Fuzzy | Switch::Prediction
             )
         {
             self.refresh();

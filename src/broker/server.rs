@@ -14,12 +14,16 @@ use super::pipe::{
     project_id, read_all, request_stop, stopped, write_all, Raw,
 };
 use super::protocol::{
-    add_text, read_u32, Operation, Status, EXTENDED_MODES, HOMOPHONE_NO_FUZZY,
-    JYUTPING_MATCH_ORDER, JYUTPING_NO_FUZZY, LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY, MAX_COUNT,
-    MAX_PREFIX, MAX_SMART_BASE, MAX_SMART_CANDIDATES, MAX_SMART_REQUEST, MODERN_MODES,
-    RAW_STROKE_KEYS, SMART_MODES, SMART_SERVER_TIMEOUT, STROKE_PAGE_SIZE,
+    add_text, decode_stroke_context, read_u32, Operation, Status, EXTENDED_MODES,
+    HOMOPHONE_NO_FUZZY, INDEPENDENT_MODES, JYUTPING_MATCH_ORDER, JYUTPING_NO_FUZZY,
+    LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY, MAX_COUNT, MAX_PREFIX, MAX_SMART_BASE, MAX_SMART_REQUEST,
+    MAX_STROKE_REQUEST, MODERN_MODES, RAW_STROKE_KEYS, SMART_MODES, SMART_SERVER_TIMEOUT,
+    STROKE_CONTEXT, STROKE_PAGE_SIZE,
 };
-use super::smart::{Cache as SmartCache, Options as SmartOptions, Sources as SmartSources};
+use super::smart::{
+    write_response as write_smart_response, Cache as SmartCache, Options as SmartOptions,
+    Sources as SmartSources,
+};
 use crate::diagnostics::{self, Level, WarningLimit};
 use crate::dictionary::{
     stroke_code_for_key, Dictionaries, Dictionary, DictionaryMatch, DictionaryStore, InputMode,
@@ -28,7 +32,7 @@ use crate::engine::preview;
 use crate::homophone::Fuzzy;
 use crate::project_files;
 use crate::simplify::{self, Converter};
-use crate::smart::Request as SmartRequest;
+use crate::smart::{Decoded, Request as SmartRequest, SearchLimit, StrokeHistory};
 
 const MAX_CLIENTS: usize = 8;
 const MAX_CLIPBOARD_BYTES_IN_FLIGHT: usize = 2 * MAX_BODY;
@@ -79,6 +83,7 @@ struct LookupQuery<'a> {
     flags: u8,
     mode: InputMode,
     operation: Operation,
+    stroke_history: StrokeHistory,
 }
 
 struct ClipboardReservation<'a> {
@@ -152,27 +157,21 @@ impl BrokerState {
     fn lookup(
         &self,
         client: &Client,
-        code: &str,
-        flags: u8,
-        mode: InputMode,
-        operation: Operation,
+        query: LookupQuery<'_>,
         body: &mut Vec<u8>,
     ) -> Result<usize, String> {
-        let jyutping = operation == Operation::JyutpingLookup;
+        let jyutping = query.operation == Operation::JyutpingLookup;
         let (dictionaries, fuzzy) = {
             let mut store = self
                 .dictionary
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            (store.dictionaries(mode)?, jyutping.then(|| store.fuzzy()))
+            (
+                store.dictionaries(query.mode)?,
+                jyutping.then(|| store.fuzzy()),
+            )
         };
-        let query = LookupQuery {
-            code,
-            flags,
-            mode,
-            operation,
-        };
-        let converter = (flags & 2 != 0).then(simplify::current);
+        let converter = (query.flags & 2 != 0).then(simplify::current);
         let (count, _) = self.lookup_snapshot(
             client,
             query,
@@ -198,6 +197,7 @@ impl BrokerState {
             flags,
             mode,
             operation,
+            stroke_history,
         } = query;
         let jyutping = fuzzy.is_some();
         let dictionary = dictionaries.table(mode).ok_or("無法讀取筆劃字庫")?.clone();
@@ -219,12 +219,13 @@ impl BrokerState {
             (
                 None,
                 (0, 0),
-                dictionary.lookup(
+                dictionary.lookup_with_prediction(
                     mode,
                     code,
                     limit,
                     converter.as_deref(),
                     &dictionaries.ranking,
+                    stroke_history,
                 ),
             )
         };
@@ -326,13 +327,14 @@ impl BrokerState {
         };
         let fuzzy = sources.fuzzy.clone();
         let decoder = self.smart.get(sources);
-        if Instant::now() >= deadline {
-            return Err("智能組句查詢逾時".into());
-        }
+        // 為序列化及管道回應保留時間，即使超限也能送出狀態。
+        let search_deadline = deadline - Duration::from_millis(4);
         let converter = options.simplified.then(simplify::current);
         let mut base = Vec::new();
-        let (count, custom_exact) = if request.include_base
+        let (count, custom_exact) = if Instant::now() < search_deadline
+            && request.include_base
             && request.position.is_none()
+            && request.code.len() <= MAX_PREFIX
             && mode.accepts_lookup(request.code.as_bytes())
         {
             let flags = u8::from(options.limit)
@@ -343,6 +345,7 @@ impl BrokerState {
                 flags,
                 mode,
                 operation: Operation::SmartLookup,
+                stroke_history: StrokeHistory::default(),
             };
             let stats = self.lookup_snapshot(
                 client,
@@ -362,38 +365,28 @@ impl BrokerState {
         } else {
             (0, 0)
         };
-        // 預留管道回應及序列化時間，逾時可立即回傳已取得的普通候選。
-        let search_deadline = deadline - Duration::from_millis(4);
-        let smart_candidates = decoder
-            .as_ref()
-            .filter(|_| Instant::now() < search_deadline)
-            .map_or_else(Vec::new, |decoder| {
-                decoder.decode(
-                    mode,
-                    &request,
-                    options.use_fuzzy,
-                    options.limit,
-                    converter.as_deref(),
-                    search_deadline,
-                )
-            });
-        let json = serde_json::to_vec(&smart_candidates).map_err(|_| "智能組句資料無效")?;
-        let json = if json.len() <= MAX_SMART_CANDIDATES {
-            json.as_slice()
+        let decoded = if Instant::now() >= search_deadline {
+            Decoded::Exhausted(SearchLimit::Time)
+        } else if let Some(decoder) = &decoder {
+            decoder.decode(
+                mode,
+                &request,
+                options.use_fuzzy,
+                options.limit,
+                converter.as_deref(),
+                search_deadline,
+            )
         } else {
-            b"[]"
+            Decoded::default()
         };
-        body.extend_from_slice(&(base.len() as u32).to_le_bytes());
-        body.extend_from_slice(&(custom_exact as u32).to_le_bytes());
-        body.extend_from_slice(&base);
-        body.extend_from_slice(json);
+        let count = write_smart_response(body, &decoded, &base, count, custom_exact)?;
         diagnostics::event(
             Level::Detail,
             "broker",
             "smart_lookup",
             &[
                 ("warm", i64::from(decoder.is_some())),
-                ("count", smart_candidates.len() as i64),
+                ("count", decoded.candidates().len() as i64),
                 ("elapsed_ms", diagnostics::millis(started.elapsed())),
             ],
         );
@@ -503,6 +496,9 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
     let max_length = match operation {
         ConvertClipboard => MAX_BODY,
         SmartLookup => MAX_SMART_REQUEST,
+        Lookup | LookupWithPadding | StrokePageLookup if flags & STROKE_CONTEXT != 0 => {
+            MAX_STROKE_REQUEST
+        }
         _ => MAX_PREFIX,
     };
     if length > max_length {
@@ -538,19 +534,22 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
     let count = match operation {
         LegacyLookup | Lookup | LookupWithPadding => {
             let raw_stroke_keys = flags & RAW_STROKE_KEYS != 0;
-            let mode = InputMode::from_id((flags & !RAW_STROKE_KEYS) >> LOOKUP_MODE_SHIFT)
+            let stroke_flags = RAW_STROKE_KEYS | STROKE_CONTEXT;
+            let (keys, stroke_history) = decode_stroke_context(flags, &payload)?;
+            let mode = InputMode::from_id((flags & !stroke_flags) >> LOOKUP_MODE_SHIFT)
                 .filter(|mode| {
                     if raw_stroke_keys {
                         operation != LegacyLookup
                             && *mode == InputMode::Stroke
-                            && mode.accepts_lookup(&payload)
+                            && mode.accepts_lookup(keys)
                     } else {
-                        (operation != LegacyLookup || *mode == InputMode::Cangjie)
-                            && mode.accepts_code(&payload)
+                        flags & STROKE_CONTEXT == 0
+                            && (operation != LegacyLookup || *mode == InputMode::Cangjie)
+                            && mode.accepts_code(keys)
                     }
                 })
                 .ok_or("查字編碼無效")?;
-            let code = std::str::from_utf8(&payload).map_err(|_| "查字編碼無效")?;
+            let code = std::str::from_utf8(keys).map_err(|_| "查字編碼無效")?;
             let code = if mode == InputMode::Stroke && !raw_stroke_keys {
                 // 舊 DLL 送出碼表符號。用等價的小鍵盤編碼查原筆劃候選。
                 Cow::Owned(
@@ -569,19 +568,33 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
             } else {
                 Cow::Borrowed(code)
             };
-            state.lookup(&client, &code, flags, mode, operation, &mut body)?
+            state.lookup(
+                &client,
+                LookupQuery {
+                    code: &code,
+                    flags,
+                    mode,
+                    operation,
+                    stroke_history,
+                },
+                &mut body,
+            )?
         }
-        StrokePageLookup if flags <= 3 && InputMode::Stroke.accepts_lookup(&payload) => {
-            let code = std::str::from_utf8(&payload).map_err(|_| "查字編碼無效")?;
-            if !code.chars().all(|key| stroke_code_for_key(key).is_some()) {
+        StrokePageLookup if flags & !(3 | STROKE_CONTEXT) == 0 => {
+            let (keys, stroke_history) = decode_stroke_context(flags, &payload)?;
+            let code = std::str::from_utf8(keys).map_err(|_| "查字編碼無效")?;
+            if code.is_empty() || !code.chars().all(|key| stroke_code_for_key(key).is_some()) {
                 return Err("分頁查詢只接受筆劃鍵".into());
             }
             state.lookup(
                 &client,
-                code,
-                flags,
-                InputMode::Stroke,
-                operation,
+                LookupQuery {
+                    code,
+                    flags,
+                    mode: InputMode::Stroke,
+                    operation,
+                    stroke_history,
+                },
                 &mut body,
             )?
         }
@@ -644,21 +657,27 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
         }
         Modes if length == 0 => {
             let smart = flags & (MODERN_MODES | SMART_MODES) == (MODERN_MODES | SMART_MODES);
-            let action =
-                ModeAction::try_from(flags & !(EXTENDED_MODES | MODERN_MODES | SMART_MODES))?;
-            if (flags & SMART_MODES != 0 || matches!(action, ModeAction::ToggleSmart)) && !smart {
+            let independent = flags & INDEPENDENT_MODES == INDEPENDENT_MODES;
+            let action = ModeAction::try_from(flags & !INDEPENDENT_MODES)?;
+            if (flags & SMART_MODES != 0 && !smart)
+                || (action.prediction_mode().is_some()
+                    && !independent
+                    && !(smart && action == ModeAction::ToggleCangjieSmart))
+            {
                 return reply(&pipe, Status::Invalid, 0, &[], deadline);
             }
             let value = state
                 .modes
                 .lock()
                 .unwrap_or_else(|err| err.into_inner())
-                .apply(action)?;
-            body.push(if flags & MODERN_MODES != 0 {
-                value.modern_bits(smart)
+                .apply(action, independent)?;
+            if independent {
+                body.extend_from_slice(&value.bits().to_le_bytes());
+            } else if flags & MODERN_MODES != 0 {
+                body.push(value.modern_bits(smart));
             } else {
-                value.legacy_bits(flags & EXTENDED_MODES != 0)
-            });
+                body.push(value.legacy_bits(flags & EXTENDED_MODES != 0));
+            }
             0
         }
         JyutpingLookup
@@ -668,10 +687,13 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
             let input = std::str::from_utf8(&payload).map_err(|_| "拼音查詢無效")?;
             state.lookup(
                 &client,
-                input,
-                flags,
-                InputMode::Jyutping,
-                operation,
+                LookupQuery {
+                    code: input,
+                    flags,
+                    mode: InputMode::Jyutping,
+                    operation,
+                    stroke_history: StrokeHistory::default(),
+                },
                 &mut body,
             )?
         }
@@ -740,7 +762,7 @@ fn reply(
     response[8..12].copy_from_slice(&count.to_le_bytes());
     response[12..].copy_from_slice(&(body.len() as u32).to_le_bytes());
     write_all(pipe, &response, deadline)?;
-    write_all(pipe, body, deadline)
+    write_all(pipe, body, deadline).map_err(String::from)
 }
 
 pub(crate) fn serve(replace: bool) -> Result<(), String> {

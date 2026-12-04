@@ -10,8 +10,8 @@ use crate::tsf::ui_element::CandidateUi;
 use super::super::{
     focus::{is_current_context, same_object, FocusStamp},
     input::{
-        before_host_edit, edits_host_text, effective_session, host_edit_waits, perform_key,
-        synchronize_modes,
+        before_host_edit, clear_stroke_history, edits_host_text, effective_session,
+        host_edit_waits, perform_key, synchronize_modes,
     },
     key_owner, npp_trace, scope, TextService,
 };
@@ -50,6 +50,9 @@ pub(in crate::tsf::service) unsafe extern "system" fn on_test_key_down(
     if !handled && edits_host_text(key) {
         // 失鎖期間可能只截住長按的第一個 keydown，解鎖後交還原生 keyup。
         (*service).eaten_keys[key] = false;
+    }
+    if !handled {
+        before_native_key(service, key, decision);
     }
     *eaten = i32::from(handled);
     if let Some(probe) = probe {
@@ -102,6 +105,9 @@ pub(in crate::tsf::service) unsafe extern "system" fn on_key_down(
     // 有些 TSF 宿主直接呼叫 OnKeyDown／OnKeyUp，不會先試探按鍵。
     let probe = npp_trace::Probe::begin(service, message);
     let (handled, decision) = deliver_key_down(service, context, message);
+    if !handled {
+        before_native_key(service, key, decision);
+    }
     if key < 256 {
         (*service).eaten_keys[key] = handled;
     }
@@ -166,6 +172,20 @@ pub(in crate::tsf::service) enum KeyDecision {
     FinishHostEdit = 8,
 }
 
+unsafe fn before_native_key(service: *mut TextService, key: usize, decision: KeyDecision) {
+    if matches!(
+        decision,
+        KeyDecision::EngineAction
+            | KeyDecision::EngineDeclined
+            | KeyDecision::Unmapped
+            | KeyDecision::FinishHostEdit
+    ) && !matches!(key, 0x11 | 0x12 | 0x5b | 0x5c | 0xa2..=0xa5)
+    {
+        // 原生移動、刪除及貼上可改變文字位置。候選瀏覽及單獨修飾鍵不算。
+        clear_stroke_history(service);
+    }
+}
+
 unsafe fn observe_key_down(
     service: *mut TextService,
     context: Raw,
@@ -198,7 +218,7 @@ unsafe fn observe_key_down(
     let session = effective_session(service, context).ok_or(KeyDecision::NoSession)?;
     let action = if key == 0x73
         && mods.plain()
-        && (session.menu_open || (session.smart_scheme() && session.is_composing()))
+        && (session.menu_open || (!session.ascii_mode && session.is_composing()))
     {
         Key::Menu
     } else if matches!(key, 0x25 | 0x27)

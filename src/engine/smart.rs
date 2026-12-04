@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::broker::SmartResponse;
 use crate::dictionary::{cangjie_roots, InputMode, JyutpingMatches};
-use crate::smart::{self, Request, Segment};
+use crate::smart::{self, Decoded, Request, Segment};
 
 use super::{Command, Edit, Match, Outcome, Session};
 
@@ -17,12 +17,10 @@ pub(super) struct SmartComposition {
 }
 
 impl Session {
-    pub(crate) fn smart_scheme(&self) -> bool {
-        !self.ascii_mode && self.input_mode.supports_smart()
-    }
-
     pub(crate) fn smart_mode(&self) -> bool {
-        self.smart_enabled && self.smart_scheme()
+        !self.ascii_mode
+            && self.input_mode.supports_smart()
+            && self.prediction.enabled(self.input_mode)
     }
 
     pub(crate) fn can_adjust_segment(&self) -> bool {
@@ -42,7 +40,6 @@ impl Session {
     pub(super) fn can_separate(&self) -> bool {
         self.smart_mode()
             && !self.raw.is_empty()
-            && self.raw.len() + 2 <= smart::MAX_KEYS
             && !self.raw.ends_with('\'')
             && self.punctuation.is_none()
             && self.homophone_anchor().is_none()
@@ -100,6 +97,10 @@ impl Session {
             }
             return adjusted.then(Vec::new);
         };
+        let Decoded::Complete(candidates) = response.decoded else {
+            self.smart_exhausted = true;
+            return Some(Vec::new());
+        };
         let (normal, exact) = if adjusted || short_cangjie {
             (Vec::new(), 0)
         } else if let Some(base) = response.base {
@@ -116,12 +117,12 @@ impl Session {
         } else {
             self.lookup_local_shape(raw)
         };
-        if response.candidates.is_empty() {
+        if candidates.is_empty() {
             return Some(normal);
         }
         let mut whole = Vec::new();
         let mut predicted = Vec::new();
-        for item in response.candidates {
+        for item in candidates {
             let group = if item.prediction {
                 &mut predicted
             } else {
@@ -183,7 +184,7 @@ impl Session {
             return None;
         }
         let active = focus.map(|start| start..parts.last().map_or(start + 1, |part| part.end));
-        let mut boundaries = [false; smart::MAX_KEYS + 1];
+        let mut boundaries = vec![false; self.raw.len() + 1];
         for part in parts {
             boundaries[part.start] = true;
         }
@@ -300,7 +301,7 @@ impl Session {
         let matches = Arc::clone(&self.matches);
         let selection = self.selected;
         self.refresh();
-        if self.matches.is_empty() {
+        if self.matches.is_empty() && !self.smart_exhausted {
             self.smart = saved;
             self.matches = matches;
             self.selected = selection;
@@ -351,6 +352,9 @@ impl Session {
         self.leave_local_choice();
         self.refresh();
         if let Some(saved) = saved {
+            if self.smart_exhausted {
+                return Outcome::handled(Edit::Preedit(self.preedit()));
+            }
             if let Some(index) = self
                 .matches
                 .iter()
@@ -427,7 +431,7 @@ fn request_smart_fixture(session: &Session, request: &Request) -> Result<SmartRe
     };
     Ok(SmartResponse {
         base: None,
-        candidates: decoder.decode(
+        decoded: decoder.decode(
             session.input_mode,
             request,
             session.fuzzy_enabled,

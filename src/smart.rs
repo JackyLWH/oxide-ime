@@ -6,23 +6,71 @@ mod model;
 mod search;
 mod spelling;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use crate::dictionary::{Dictionary, InputMode, Ranking};
+use crate::dictionary::{is_han_ideograph, Dictionary, InputMode, Ranking};
 use crate::homophone::Fuzzy;
 use crate::simplify::Converter;
 use crate::{project_files, public_data};
 
 use lexicon::{Lexicon, Term};
-use model::{CharModel, Scoring, FILE_NAME};
+pub(crate) use model::StrokeScores;
+use model::{CharModel, Scoring};
 use spelling::Spellings;
 
-pub(crate) const MAX_KEYS: usize = 72;
 pub(crate) const MAX_RESULTS: usize = 27;
 pub(crate) const CANGJIE_SINGLE_MAX: usize = 5;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct StrokeHistory([char; 2]);
+
+impl StrokeHistory {
+    pub(crate) const MAX_BYTES: usize = 8;
+
+    pub(crate) fn is_empty(self) -> bool {
+        self.0[1] == '\0'
+    }
+
+    pub(crate) fn chars(self) -> impl Iterator<Item = char> {
+        self.0.into_iter().filter(|&ch| ch != '\0')
+    }
+
+    pub(crate) fn record(&mut self, text: &str) {
+        let mut trailing = text.chars().rev();
+        let Some(last) = trailing.next().filter(|&ch| is_han_ideograph(ch)) else {
+            *self = Self::default();
+            return;
+        };
+        let previous =
+            trailing
+                .next()
+                .map_or(self.0[1], |ch| if is_han_ideograph(ch) { ch } else { '\0' });
+        self.0 = [previous, last];
+    }
+
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        let mut chars = text.chars();
+        let first = chars.next().filter(|&ch| is_han_ideograph(ch))?;
+        match chars.next() {
+            None => Some(Self(['\0', first])),
+            Some(second) if is_han_ideograph(second) && chars.next().is_none() => {
+                Some(Self([first, second]))
+            }
+            _ => None,
+        }
+    }
+}
+
+fn data_directory(root: &Path) -> PathBuf {
+    root.join(if project_files::installed(root) {
+        "templates/smart"
+    } else {
+        "assets/templates/smart"
+    })
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Request {
@@ -47,13 +95,44 @@ pub(crate) struct Candidate {
     pub prediction: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SearchLimit {
+    Time = 1,
+    Work,
+    RequestSize,
+    ResponseSize,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Decoded {
+    Complete(Vec<Candidate>),
+    Exhausted(SearchLimit),
+}
+
+impl Default for Decoded {
+    fn default() -> Self {
+        Self::Complete(Vec::new())
+    }
+}
+
+impl Decoded {
+    pub(crate) fn candidates(&self) -> &[Candidate] {
+        match self {
+            Self::Complete(candidates) => candidates,
+            Self::Exhausted(_) => &[],
+        }
+    }
+}
+
 pub(crate) fn eligible(mode: InputMode, code: &str) -> bool {
     let minimum = match mode {
         InputMode::Quick => 3,
         InputMode::Cangjie | InputMode::Jyutping => 2,
         _ => return false,
     };
-    (minimum..=MAX_KEYS).contains(&code.len())
+    code.len() >= minimum
         && code
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte == b'\'')
@@ -104,7 +183,7 @@ impl Candidate {
         };
         self.parts.len() <= code.len()
             && !self.text.is_empty()
-            && self.text.len() <= MAX_KEYS * 16
+            && self.text.len() <= code.len().saturating_mul(16)
             && !self.text.chars().any(char::is_control)
             && first.start == request.position.unwrap_or(0)
             && self.parts.iter().all(|part| part.valid(code))
@@ -135,18 +214,11 @@ impl Decoder {
         fuzzy: &Fuzzy,
         ranking: &Ranking,
     ) -> Result<Self, String> {
-        let protected = if project_files::installed(root) {
-            root.join("templates")
-        } else {
-            root.join("assets/templates")
-        };
-        let directory = protected.join("smart");
+        let directory = data_directory(root);
         let words =
             project_files::read_text_bounded(&directory.join("words.tsv"), public_data::MAX_BYTES)
                 .map_err(|error| format!("無法讀取組句詞表（{error}）"))?;
-        let model = project_files::read_bounded(&directory.join(FILE_NAME), public_data::MAX_BYTES)
-            .ok()
-            .and_then(|data| CharModel::parse(data).ok());
+        let model = CharModel::load(&directory);
         Self::build(&words, model, dictionary, fuzzy, ranking)
     }
 
@@ -158,7 +230,7 @@ impl Decoder {
         limit: bool,
         converter: Option<&Converter>,
         deadline: Instant,
-    ) -> Vec<Candidate> {
+    ) -> Decoded {
         self.decode_with(
             mode,
             request,
@@ -206,7 +278,7 @@ pub(crate) mod tests {
     }
 
     fn lookup(mode: InputMode, code: &str, fuzzy: bool) -> Vec<Candidate> {
-        decoder().decode(
+        let Decoded::Complete(candidates) = decoder().decode(
             mode,
             &Request {
                 code: code.into(),
@@ -218,7 +290,10 @@ pub(crate) mod tests {
             false,
             None,
             Instant::now() + Duration::from_secs(2),
-        )
+        ) else {
+            panic!("測試輸入超出搜尋預算：{mode:?} {code}");
+        };
+        candidates
     }
 
     #[test]
@@ -275,18 +350,99 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_long_valid_code_can_reach_the_end_despite_ambiguous_segments() {
-        let code = "ofvd".repeat(18);
-        let candidates = lookup(InputMode::Quick, &code, false);
-        assert!(
-            candidates.iter().any(|candidate| {
-                candidate
-                    .parts
-                    .last()
-                    .is_some_and(|part| part.end == code.len())
-            }),
-            "已輸入完整速成字碼的長句應有可提交項目"
+    fn ambiguous_long_code_reports_the_work_limit_instead_of_a_partial_search() {
+        let request = Request {
+            code: "ofvd".repeat(18),
+            locked: Vec::new(),
+            position: None,
+            include_base: false,
+        };
+        let result = decoder().decode(
+            InputMode::Quick,
+            &request,
+            false,
+            false,
+            None,
+            Instant::now() + Duration::from_secs(10),
         );
+        assert!(
+            matches!(result, Decoded::Exhausted(SearchLimit::Work)),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn an_expired_deadline_reports_the_same_limit_for_each_smart_scheme() {
+        for (mode, code) in [
+            (InputMode::Cangjie, "onfvnd"),
+            (InputMode::Quick, "ofvd"),
+            (InputMode::Jyutping, "neixxhoux"),
+        ] {
+            let request = Request {
+                code: code.into(),
+                locked: Vec::new(),
+                position: None,
+                include_base: false,
+            };
+            let result = decoder().decode(mode, &request, false, false, None, Instant::now());
+            assert!(
+                matches!(result, Decoded::Exhausted(SearchLimit::Time)),
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn stroke_history_combines_only_the_last_two_consecutive_committed_ideographs() {
+        let mut history = StrokeHistory::default();
+        for (text, expected) in [
+            ("模", "模"),
+            ("擬", "模擬"),
+            ("器", "擬器"),
+            ("。界", "界"),
+            ("線", "界線"),
+            (" ", ""),
+            ("新", "新"),
+            ("🧪", ""),
+        ] {
+            history.record(text);
+            assert_eq!(history.chars().collect::<String>(), expected);
+        }
+    }
+
+    #[test]
+    fn a_separated_sentence_can_use_positions_beyond_a_single_byte() {
+        let dictionary = Dictionary::parse([("fixture", "...\n日\ta\n月\tb\n")]).unwrap();
+        let decoder = Decoder::build(
+            "日月\tjat6 jyut6\t10",
+            None,
+            &dictionary,
+            &Fuzzy::standard(),
+            &Ranking::default(),
+        )
+        .unwrap();
+        let code = vec!["a'b"; 66].join("'");
+        let request = Request {
+            code,
+            locked: Vec::new(),
+            position: None,
+            include_base: false,
+        };
+        for mode in [InputMode::Cangjie, InputMode::Quick] {
+            let result = decoder.decode(
+                mode,
+                &request,
+                false,
+                false,
+                None,
+                Instant::now() + Duration::from_secs(2),
+            );
+            assert_eq!(
+                result.candidates().first().map(|item| &item.text),
+                Some(&"日月".repeat(66)),
+                "{mode:?}: {result:?}",
+            );
+        }
     }
 
     #[test]
@@ -305,7 +461,13 @@ pub(crate) mod tests {
             None,
             Instant::now() + Duration::from_secs(2),
         );
-        assert!(result.iter().any(|candidate| candidate.text == "食"));
-        assert!(!result.iter().any(|candidate| candidate.text == "刺"));
+        assert!(result
+            .candidates()
+            .iter()
+            .any(|candidate| candidate.text == "食"));
+        assert!(!result
+            .candidates()
+            .iter()
+            .any(|candidate| candidate.text == "刺"));
     }
 }

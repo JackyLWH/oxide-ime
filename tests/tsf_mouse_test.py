@@ -794,7 +794,7 @@ def worker(dll_path, ui_less=False, regression=None):
         oleauto.SysStringLen.restype = t.ULONG
         oleauto.SysFreeString.argtypes = [t.PTR]
         expected_settings = ("繁簡　繁", "字集　香港字", "字形　半形", "標點　.,",
-                             "模糊音　開", "預設模式　英", "輸入方案　倉頡", "智能組句　開")
+                             "模糊音　開", "預設模式　英", "輸入方案　倉頡", "智能組句　關")
         for index, expected in enumerate(expected_settings):
             value = t.PTR()
             t.checked("Get setting", t.call(behavior, 11, [t.DWORD, t.PPTR], index, c.byref(value)))

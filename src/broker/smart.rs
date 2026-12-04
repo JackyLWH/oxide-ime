@@ -4,11 +4,11 @@ use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::protocol::MAX_SMART_REQUEST;
+use super::protocol::{MAX_SMART_CANDIDATES, MAX_SMART_REQUEST};
 use crate::diagnostics::{self, Level};
 use crate::dictionary::{Dictionaries, Dictionary, DictionaryStore, InputMode, Ranking};
 use crate::homophone::Fuzzy;
-use crate::smart::{Decoder, Request};
+use crate::smart::{Decoded, Decoder, Request, SearchLimit};
 
 const VERSION: u8 = 0x80;
 const LIMIT: u8 = 1;
@@ -25,6 +25,32 @@ pub(super) struct Options {
     pub use_fuzzy: bool,
     pub limit: bool,
     pub simplified: bool,
+}
+
+pub(super) fn write_response(
+    body: &mut Vec<u8>,
+    result: &Decoded,
+    mut base: &[u8],
+    mut count: usize,
+    mut exact: usize,
+) -> Result<usize, String> {
+    let serialize =
+        |result: &Decoded| serde_json::to_vec(result).map_err(|_| "智能組句資料無效".to_owned());
+    let mut json = serialize(result)?;
+    if json.len() > MAX_SMART_CANDIDATES {
+        json = serialize(&Decoded::Exhausted(SearchLimit::ResponseSize))?;
+        base = &[];
+    }
+    if matches!(result, Decoded::Exhausted(_)) || base.is_empty() {
+        base = &[];
+        count = 0;
+        exact = 0;
+    }
+    body.extend_from_slice(&(base.len() as u32).to_le_bytes());
+    body.extend_from_slice(&(exact as u32).to_le_bytes());
+    body.extend_from_slice(base);
+    body.extend_from_slice(&json);
+    Ok(count)
 }
 
 impl Options {
@@ -220,5 +246,32 @@ mod tests {
         assert!(options
             .decode_request(&vec![b' '; MAX_SMART_REQUEST + 1])
             .is_err());
+    }
+
+    #[test]
+    fn oversized_sentence_response_reports_the_limit_and_drops_the_ordinary_fallback() {
+        use crate::smart::{Candidate, Segment, MAX_RESULTS};
+
+        let candidate = Candidate {
+            text: "日".repeat(600),
+            parts: (0..600)
+                .map(|start| Segment {
+                    start,
+                    end: start + 1,
+                    original: "日".into(),
+                })
+                .collect(),
+            direct: false,
+            prediction: false,
+        };
+        let result = Decoded::Complete(vec![candidate; MAX_RESULTS]);
+        let mut body = Vec::new();
+        let count = write_response(&mut body, &result, &[1; 8], 2, 1).unwrap();
+        assert_eq!(count, 0);
+        assert_eq!(&body[..8], &[0; 8]);
+        assert!(matches!(
+            serde_json::from_slice::<Decoded>(&body[8..]).unwrap(),
+            Decoded::Exhausted(SearchLimit::ResponseSize)
+        ));
     }
 }

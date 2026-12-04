@@ -8,17 +8,45 @@ use crate::simplify::Converter;
 
 use super::lexicon::{Lexicon, Term, MAX_WORD};
 use super::model::{Scoring, BEGIN};
-use super::spelling::Hit;
-use super::{after_separator, Candidate, Decoder, Request, Segment, MAX_RESULTS};
+use super::spelling::{Hit, Spellings};
+use super::{
+    after_separator, Candidate, Decoded, Decoder, Request, SearchLimit, Segment, MAX_RESULTS,
+};
 
 const BEAM: usize = 24;
 const WORD_BEAM: usize = 64;
 const WORK_LIMIT: usize = 110_000;
 
+pub(super) struct Budget {
+    deadline: Instant,
+    remaining: usize,
+}
+
+impl Budget {
+    fn check_time(&self) -> Result<(), SearchLimit> {
+        if Instant::now() >= self.deadline {
+            return Err(SearchLimit::Time);
+        }
+        Ok(())
+    }
+
+    pub(super) fn spend(&mut self, work: usize) -> Result<(), SearchLimit> {
+        let before = self.remaining;
+        self.remaining = before.saturating_sub(work);
+        if self.remaining == 0 {
+            return Err(SearchLimit::Work);
+        }
+        if before / 128 != self.remaining / 128 {
+            self.check_time()?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct WordPath {
     node: usize,
-    ends: [u8; MAX_WORD],
+    ends: [u32; MAX_WORD],
     length: u8,
     penalty: f32,
     prediction: bool,
@@ -26,7 +54,7 @@ struct WordPath {
 
 impl WordPath {
     fn end(self) -> usize {
-        usize::from(self.ends[usize::from(self.length) - 1])
+        self.ends[usize::from(self.length) - 1] as usize
     }
 
     fn extend(mut self, node: usize, hit: Hit) -> Self {
@@ -60,7 +88,7 @@ impl Word {
             .chars()
             .zip(&self.path.ends[..usize::from(self.path.length)])
             .map(|(character, &end)| {
-                let end = usize::from(end);
+                let end = end as usize;
                 let part = Segment {
                     start,
                     end,
@@ -87,8 +115,7 @@ struct Search<'a> {
     request: &'a Request,
     hits: Vec<Vec<Hit>>,
     limit: bool,
-    deadline: Instant,
-    work: usize,
+    budget: Budget,
 }
 
 impl Decoder {
@@ -102,16 +129,16 @@ impl Decoder {
         converter: Option<&Converter>,
         deadline: Instant,
         model: Option<Scoring<'_>>,
-    ) -> Vec<Candidate> {
+    ) -> Decoded {
         if !request.valid(mode) {
-            return Vec::new();
+            return Decoded::default();
         }
         let code = &request.code;
         let (lexicon, spellings) = match mode {
             InputMode::Cangjie => (&self.shapes, &self.cangjie_codes),
             InputMode::Quick => (&self.shapes, &self.quick_codes),
             InputMode::Jyutping => (&self.jyutping, &self.jyutping_codes),
-            InputMode::Stroke => return Vec::new(),
+            InputMode::Stroke => return Decoded::default(),
         };
         if code.ends_with('\'')
             || (mode == InputMode::Jyutping
@@ -119,35 +146,24 @@ impl Decoder {
                 && request.locked.is_empty()
                 && spellings.is_full(code, use_fuzzy))
         {
-            return Vec::new();
-        }
-        let mut hits: Vec<_> = code
-            .bytes()
-            .enumerate()
-            .map(|(start, ch)| {
-                if Instant::now() >= deadline || ch == b'\'' {
-                    Vec::new()
-                } else {
-                    spellings.hits(code, start, use_fuzzy)
-                }
-            })
-            .collect();
-        if mode == InputMode::Jyutping && request.position.is_none() && request.locked.is_empty() {
-            prefer_complete_syllables(code, &mut hits);
+            return Decoded::default();
         }
         let mut search = Search {
             decoder: self,
             lexicon,
             request,
-            hits,
+            hits: Vec::new(),
             limit,
-            deadline,
-            work: WORK_LIMIT,
+            budget: Budget {
+                deadline,
+                remaining: WORK_LIMIT,
+            },
         };
-        let result = if let Some(start) = request.position {
-            search.local(start)
-        } else {
-            search.sentences(model)
+        let prefer_full =
+            mode == InputMode::Jyutping && request.position.is_none() && request.locked.is_empty();
+        let decoded = match search.run(spellings, use_fuzzy, prefer_full, converter, model) {
+            Ok(candidates) => Decoded::Complete(candidates),
+            Err(limit) => Decoded::Exhausted(limit),
         };
         crate::diagnostics::event(
             crate::diagnostics::Level::Detail,
@@ -156,69 +172,115 @@ impl Decoder {
             &[
                 ("mode", mode as i64),
                 ("positions", request.code.len() as i64),
-                ("work", (WORK_LIMIT - search.work) as i64),
-                ("choices", result.len() as i64),
-                ("deadline", i64::from(Instant::now() >= deadline)),
+                ("work", (WORK_LIMIT - search.budget.remaining) as i64),
+                ("choices", decoded.candidates().len() as i64),
+                (
+                    "limit",
+                    match &decoded {
+                        Decoded::Complete(_) => 0,
+                        Decoded::Exhausted(limit) => *limit as i64,
+                    },
+                ),
             ],
         );
-        let mut seen = HashSet::new();
-        result
-            .into_iter()
-            .filter_map(|item| {
-                let original: String = item
-                    .words
-                    .iter()
-                    .map(|edge| &*self.terms[edge.term].text)
-                    .collect();
-                let text = match converter {
-                    Some(converter) => converter.convert(&original).into_owned(),
-                    None => original,
-                };
-                if !seen.insert(text.clone()) {
-                    return None;
-                }
-                let direct = request.position.is_none()
-                    && request.locked.is_empty()
-                    && !item.prediction
-                    && item.words.len() == 1;
-                Some(Candidate {
-                    text,
-                    parts: item
-                        .words
-                        .into_iter()
-                        .flat_map(|word| word.parts(code, &self.terms[word.term]))
-                        .collect(),
-                    direct,
-                    prediction: item.prediction,
-                })
-                .filter(|candidate| candidate.valid(request))
-            })
-            .take(MAX_RESULTS)
-            .collect()
+        decoded
     }
 }
 
-fn prefer_complete_syllables(code: &str, hits: &mut [Vec<Hit>]) {
+impl Search<'_> {
+    fn run(
+        &mut self,
+        spellings: &Spellings,
+        use_fuzzy: bool,
+        prefer_full_syllables: bool,
+        converter: Option<&Converter>,
+        model: Option<Scoring<'_>>,
+    ) -> Result<Vec<Candidate>, SearchLimit> {
+        let request = self.request;
+        let code = &request.code;
+        self.budget.check_time()?;
+        // 用同一工作預算涵蓋原碼及其索引。可接受的碼位置也一定放得入 u32。
+        self.budget.spend(code.len())?;
+        self.hits.reserve_exact(code.len());
+        for (start, ch) in code.bytes().enumerate() {
+            self.budget.check_time()?;
+            let hits = if ch == b'\'' {
+                Vec::new()
+            } else {
+                spellings.hits(code, start, use_fuzzy, &mut self.budget)?
+            };
+            self.hits.push(hits);
+        }
+        if prefer_full_syllables {
+            prefer_complete_syllables(code, &mut self.hits, &self.budget)?;
+        }
+        let sentences = if let Some(start) = request.position {
+            self.local(start)?
+        } else {
+            self.sentences(model)?
+        };
+        let mut seen = HashSet::new();
+        let mut candidates = Vec::new();
+        for item in sentences {
+            self.budget.check_time()?;
+            self.budget.spend(item.words.len())?;
+            let original: String = item
+                .words
+                .iter()
+                .map(|&word| &*self.term(word).text)
+                .collect();
+            let text = match converter {
+                Some(converter) => converter.convert(&original).into_owned(),
+                None => original,
+            };
+            if !seen.insert(text.clone()) {
+                continue;
+            }
+            let direct = request.position.is_none()
+                && request.locked.is_empty()
+                && !item.prediction
+                && item.words.len() == 1;
+            let candidate = Candidate {
+                text,
+                parts: item
+                    .words
+                    .into_iter()
+                    .flat_map(|word| word.parts(code, self.term(word)))
+                    .collect(),
+                direct,
+                prediction: item.prediction,
+            };
+            if candidate.valid(request) {
+                candidates.push(candidate);
+                if candidates.len() == MAX_RESULTS {
+                    break;
+                }
+            }
+        }
+        self.budget.check_time()?;
+        Ok(candidates)
+    }
+}
+
+fn prefer_complete_syllables(
+    code: &str,
+    hits: &mut [Vec<Hit>],
+    budget: &Budget,
+) -> Result<(), SearchLimit> {
     let mut cheapest = vec![f32::INFINITY; code.len() + 1];
     cheapest[code.len()] = 0.0;
     for start in (0..hits.len()).rev() {
-        let cost = |hit: &Hit| hit.penalty + cheapest[after_separator(code, usize::from(hit.end))];
+        budget.check_time()?;
+        let cost = |hit: &Hit| hit.penalty + cheapest[after_separator(code, hit.end as usize)];
         let best = hits[start].iter().map(cost).fold(f32::INFINITY, f32::min);
         // 留下有競爭力的歧義。全拼已可覆蓋輸入時，不展開大量多餘的簡拼組合。
         hits[start].retain(|hit| hit.prediction || cost(hit) <= best + 1.25);
         cheapest[start] = best;
     }
+    Ok(())
 }
 
 impl Search<'_> {
-    fn step(&mut self) -> bool {
-        if self.work == 0 {
-            return false;
-        }
-        self.work -= 1;
-        !self.work.is_multiple_of(128) || Instant::now() < self.deadline
-    }
-
     fn term(&self, word: Word) -> &Term {
         &self.decoder.terms[word.term]
     }
@@ -239,7 +301,7 @@ impl Search<'_> {
         after_separator(&self.request.code, end)
     }
 
-    fn word_paths(&mut self, start: usize, stop: usize) -> Vec<Word> {
+    fn word_paths(&mut self, start: usize, stop: usize) -> Result<Vec<Word>, SearchLimit> {
         let mut paths = vec![(start, WordPath::default())];
         let mut words = Vec::new();
         let mut next = Vec::new();
@@ -261,12 +323,9 @@ impl Search<'_> {
                     1
                 };
                 for index in ranges[..count].iter().cloned().flatten() {
-                    if !self.step() {
-                        self.work = 0;
-                        return self.rank_words(words);
-                    }
-                    let hit = self.hits[position][index];
-                    if usize::from(hit.end) > stop {
+                    self.budget.spend(1)?;
+                    let hit = hits[index];
+                    if hit.end as usize > stop {
                         continue;
                     }
                     let Some(&child) = self.lexicon.nodes[path.node].children.get(&hit.symbol)
@@ -311,7 +370,8 @@ impl Search<'_> {
             }
             std::mem::swap(&mut paths, &mut next);
         }
-        self.rank_words(words)
+        self.budget.check_time()?;
+        Ok(self.rank_words(words))
     }
 
     fn rank_words(&self, mut words: Vec<Word>) -> Vec<Word> {
@@ -322,19 +382,24 @@ impl Search<'_> {
                 .then_with(|| self.word_order(left, right))
         });
         let mut seen = HashSet::new();
-        let mut counts = [0u8; super::MAX_KEYS + 1];
+        let mut previous_end = 0;
+        let mut count = 0;
         words.retain(|word| {
             let end = word.path.end();
-            if counts[end] >= BEAM as u8 || !seen.insert((end, word.term)) {
+            if end != previous_end {
+                previous_end = end;
+                count = 0;
+            }
+            if count >= BEAM || !seen.insert((end, word.term)) {
                 return false;
             }
-            counts[end] += 1;
+            count += 1;
             true
         });
         words
     }
 
-    fn local(&mut self, start: usize) -> Vec<Sentence> {
+    fn local(&mut self, start: usize) -> Result<Vec<Sentence>, SearchLimit> {
         let end = if let Some(locked) = self.request.locked.iter().find(|part| part.start == start)
         {
             locked.end
@@ -351,16 +416,16 @@ impl Search<'_> {
             .iter()
             .any(|part| part.start < start && start < part.end)
         {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let exact_span = self.request.locked.iter().any(|part| part.start == start);
-        let mut choices = self.word_paths(start, end);
-        let suffix = self.complete_suffixes();
+        let mut choices = self.word_paths(start, end)?;
+        let suffix = self.complete_suffixes()?;
         choices.retain(|word| {
             (!exact_span || word.path.end() == end) && suffix[self.next(word.path.end())]
         });
         choices.sort_unstable_by(|left, right| self.word_order(left, right));
-        choices
+        Ok(choices
             .into_iter()
             .map(|word| Sentence {
                 words: vec![word],
@@ -368,56 +433,54 @@ impl Search<'_> {
                 prediction: word.path.prediction,
                 history: 0,
             })
-            .collect()
+            .collect())
     }
 
-    fn complete_suffixes(&self) -> Vec<bool> {
+    fn complete_suffixes(&mut self) -> Result<Vec<bool>, SearchLimit> {
         let length = self.request.code.len();
         let mut reachable = vec![false; length + 1];
         reachable[length] = true;
         for start in (0..length).rev() {
+            self.budget.check_time()?;
             let next_lock = self.request.locked.iter().find(|part| part.end > start);
             reachable[start] = match next_lock {
                 Some(part) if part.start == start => reachable[self.next(part.end)],
                 Some(part) if part.start < start => false,
                 _ => {
                     let end = next_lock.map_or(length, |part| part.start);
+                    self.budget.spend(self.hits[start].len())?;
                     self.hits[start].iter().any(|hit| {
-                        usize::from(hit.end) <= end && reachable[self.next(usize::from(hit.end))]
+                        hit.end as usize <= end && reachable[self.next(hit.end as usize)]
                     })
                 }
             };
         }
-        reachable
+        Ok(reachable)
     }
 
-    fn sentences(&mut self, model: Option<Scoring<'_>>) -> Vec<Sentence> {
+    fn sentences(&mut self, model: Option<Scoring<'_>>) -> Result<Vec<Sentence>, SearchLimit> {
         let length = self.request.code.len();
-        let fallback = (length >= 32).then(|| self.single_path()).flatten();
         let mut at = vec![[Vec::new(), Vec::new()]; length + 1];
         at[0][0].push(Sentence {
             history: BEGIN,
             ..Sentence::default()
         });
-        'positions: for start in 0..length {
+        for start in 0..length {
+            self.budget.check_time()?;
             let incoming = std::mem::take(&mut at[start]);
             if incoming.iter().all(Vec::is_empty) {
                 continue;
-            }
-            if Instant::now() >= self.deadline || self.work == 0 {
-                break;
             }
             let next = self.request.locked.iter().find(|part| part.end > start);
             let edges = match next {
                 Some(part) if part.start == start => self.locked_word(part).into_iter().collect(),
                 Some(part) if part.start < start => continue,
-                _ => self.word_paths(start, next.map_or(length, |part| part.start)),
+                _ => self.word_paths(start, next.map_or(length, |part| part.start))?,
             };
             // 按抵達位置保留最好的歷史，整句確認只使用已覆蓋全碼的路徑。
             for word in edges {
-                if Instant::now() >= self.deadline {
-                    break 'positions;
-                }
+                self.budget.check_time()?;
+                self.budget.spend(1)?;
                 let destination = self.next(word.path.end());
                 let final_word = destination == length;
                 for prefix in incoming.iter().flatten() {
@@ -464,19 +527,17 @@ impl Search<'_> {
                 }
             }
         }
+        self.budget.check_time()?;
         let [exact, predictions] = std::mem::take(&mut at[length]);
         if exact.is_empty() && predictions.is_empty() {
-            return fallback
-                .or_else(|| self.single_path())
-                .into_iter()
-                .collect();
+            return Ok(self.single_path()?.into_iter().collect());
         }
         let exact_limit = if predictions.is_empty() {
             BEAM
         } else {
             MAX_RESULTS - 9
         };
-        exact
+        Ok(exact
             .into_iter()
             .take(exact_limit)
             .chain(predictions)
@@ -487,7 +548,7 @@ impl Search<'_> {
                         .first()
                         .is_some_and(|&word| self.term(word).text.chars().count() > 1)
             })
-            .collect()
+            .collect())
     }
 
     fn locked_word(&self, part: &Segment) -> Option<Word> {
@@ -502,7 +563,7 @@ impl Search<'_> {
                 0,
                 Hit {
                     symbol: 0,
-                    end: part.end as u8,
+                    end: part.end as u32,
                     penalty: 0.0,
                     prediction: false,
                 },
@@ -510,15 +571,13 @@ impl Search<'_> {
         })
     }
 
-    /// 當詞格開銷超出預算，仍可用逐字路徑覆蓋全碼。
-    fn single_path(&self) -> Option<Sentence> {
+    /// 完整搜尋因詞格裁剪沒有找到可用路徑時，再檢查逐字串接。
+    fn single_path(&mut self) -> Result<Option<Sentence>, SearchLimit> {
         let length = self.request.code.len();
         let mut choice = vec![None::<(f32, bool, Option<Word>)>; length + 1];
         choice[length] = Some((0.0, false, None));
         for start in (0..length).rev() {
-            if Instant::now() >= self.deadline {
-                return None;
-            }
+            self.budget.check_time()?;
             let lock = self.request.locked.iter().find(|part| part.end > start);
             let stop = lock.map_or(length, |part| part.start);
             if let Some(part) = lock.filter(|part| part.start == start) {
@@ -530,11 +589,10 @@ impl Search<'_> {
                 }
                 continue;
             }
-            for &hit in self.hits[start]
-                .iter()
-                .filter(|hit| usize::from(hit.end) <= stop)
-            {
-                let Some((suffix, prediction, _)) = choice[self.next(usize::from(hit.end))] else {
+            let hits = &self.hits[start];
+            self.budget.spend(hits.len())?;
+            for &hit in hits.iter().filter(|hit| hit.end as usize <= stop) {
+                let Some((suffix, prediction, _)) = choice[self.next(hit.end as usize)] else {
                     continue;
                 };
                 let Some(&node) = self.lexicon.nodes[0].children.get(&hit.symbol) else {
@@ -561,18 +619,79 @@ impl Search<'_> {
                 }
             }
         }
-        let (score, prediction, _) = choice[0]?;
+        let Some((score, prediction, _)) = choice[0] else {
+            return Ok(None);
+        };
         let mut words = Vec::new();
         let mut position = 0;
         while let Some((_, _, Some(word))) = choice[position] {
             position = self.next(word.path.end());
             words.push(word);
         }
-        (words.len() > 1).then_some(Sentence {
+        Ok((words.len() > 1).then_some(Sentence {
             words,
             score,
             prediction,
             history: 0,
-        })
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::dictionary::{Dictionary, Ranking};
+    use crate::homophone::Fuzzy;
+
+    #[test]
+    fn exhausted_work_discards_a_complete_sentence_found_on_an_earlier_path() {
+        let dictionary =
+            Dictionary::parse([("fixture", "...\n日\ta\n月\tbc\n木\tb\n人\tc\n")]).unwrap();
+        let decoder = Decoder::build(
+            "日月\tjat6 jyut6\t10",
+            None,
+            &dictionary,
+            &Fuzzy::standard(),
+            &Ranking::default(),
+        )
+        .unwrap();
+        let request = Request {
+            code: "abc".into(),
+            locked: Vec::new(),
+            position: None,
+            include_base: false,
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut preparation = Budget {
+            deadline,
+            remaining: WORK_LIMIT,
+        };
+        let hits = (0..request.code.len())
+            .map(|start| {
+                decoder
+                    .cangjie_codes
+                    .hits(&request.code, start, false, &mut preparation)
+                    .unwrap()
+            })
+            .collect();
+        let mut search = Search {
+            decoder: &decoder,
+            lexicon: &decoder.shapes,
+            request: &request,
+            hits,
+            limit: false,
+            budget: Budget {
+                deadline,
+                remaining: 6,
+            },
+        };
+        assert!(matches!(search.sentences(None), Err(SearchLimit::Work)));
+        search.budget.remaining = WORK_LIMIT;
+        let sentences = search.sentences(None).unwrap();
+        assert!(sentences.iter().any(|sentence| {
+            sentence.words.len() == 1 && search.term(sentence.words[0]).text.as_ref() == "日月"
+        }));
     }
 }

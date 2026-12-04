@@ -15,14 +15,7 @@ type Counts = HashMap<char, u64>;
 fn one_han(value: &str) -> Option<char> {
     let mut chars = value.nfc();
     let ch = chars.next()?;
-    // Unicode 17.0 的 CJK Unified Ideograph 與 CJK Compatibility Ideograph 字名範圍。
-    (chars.next().is_none()
-        && matches!(ch as u32,
-            0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFA6D | 0xFA70..=0xFAD9
-            | 0x20000..=0x2A6DF | 0x2A700..=0x2B81D | 0x2B820..=0x2CEAD
-            | 0x2CEB0..=0x2EBE0 | 0x2EBF0..=0x2EE5D | 0x2F800..=0x2FA1D
-            | 0x30000..=0x3134A | 0x31350..=0x33479))
-    .then_some(ch)
+    (chars.next().is_none() && crate::dictionary::is_han_ideograph(ch)).then_some(ch)
 }
 
 fn add_count(counts: &mut Counts, ch: char, count: u64) -> Result<(), String> {

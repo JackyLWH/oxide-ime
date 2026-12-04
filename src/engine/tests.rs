@@ -107,7 +107,7 @@ fn chinese() -> Session {
 fn smart_composition_switch_is_visible_in_three_supported_schemes() {
     let mut session = chinese();
     for (mode, expected) in [
-        (InputMode::Cangjie, Some("開")),
+        (InputMode::Cangjie, Some("關")),
         (InputMode::Quick, Some("開")),
         (InputMode::Stroke, None),
         (InputMode::Jyutping, Some("開")),
@@ -131,6 +131,9 @@ fn smart_session(mode: InputMode) -> Session {
     let mut session = Session::new(Arc::new(dict));
     session.ascii_mode = false;
     session.input_mode = mode;
+    if mode == InputMode::Cangjie {
+        session.toggle_option(Switch::Prediction);
+    }
     session
 }
 
@@ -142,6 +145,117 @@ fn type_keys(session: &mut Session, keys: &str) {
             Key::Letter(ch)
         });
     }
+}
+
+#[test]
+fn f4_remembers_each_input_schemes_prediction_setting() {
+    let mut session = chinese();
+    session.handle(Key::Menu);
+    let row = |session: &Session| session.ui_text(7).unwrap();
+    assert_eq!(row(&session), "智能組句　關");
+    session.handle(Key::Select(7));
+    assert_eq!(row(&session), "智能組句　開");
+
+    session.handle(Key::Select(6));
+    assert_eq!(row(&session), "智能組句　開");
+    session.handle(Key::Select(7));
+    assert_eq!(row(&session), "智能組句　關");
+    session.handle(Key::Select(6));
+    assert_eq!(row(&session), "候選預測　關");
+    session.handle(Key::Select(7));
+    assert_eq!(row(&session), "候選預測　開");
+    session.handle(Key::Select(6));
+    assert_eq!(row(&session), "智能組句　開");
+    session.handle(Key::Select(6));
+    assert_eq!(row(&session), "智能組句　開");
+    session.handle(Key::Select(6));
+    assert_eq!(row(&session), "智能組句　關");
+    session.handle(Key::Select(6));
+    assert_eq!(row(&session), "候選預測　開");
+}
+
+#[test]
+fn disabled_smart_composition_shows_raw_case_only_past_the_scheme_limit_on_a_miss() {
+    let dictionary = Arc::new(
+        Dictionary::parse([
+            ("base", "...\n日\ta\n"),
+            ("custom", "...\n長詞\tffffffffff\n"),
+        ])
+        .unwrap(),
+    );
+    for (mode, short_raw, roots) in [
+        (InputMode::Cangjie, "AAAAAQ", "日日日日日手"),
+        (InputMode::Quick, "AAQ", "日日手"),
+    ] {
+        let mut session = Session::new(dictionary.clone());
+        session.ascii_mode = false;
+        session.input_mode = mode;
+        if session.smart_mode() {
+            session.toggle_option(Switch::Prediction);
+        }
+        type_keys(&mut session, short_raw);
+        assert_eq!(session.preedit(), roots);
+        assert_eq!(session.ui_text(0).as_deref(), Some("「輸入錯誤」"));
+        session.handle(Key::Letter('Q'));
+        assert_eq!(session.preedit(), format!("{short_raw}Q"), "{mode:?}");
+        assert_eq!(session.ui_count(), 0, "{mode:?}");
+
+        session.reset_preedit();
+        for code in ["fffffffff", "ffffffffff"] {
+            session.reset_preedit();
+            type_keys(&mut session, code);
+            assert_eq!(session.ui_text(0).as_deref(), Some("長詞"), "{mode:?}");
+            assert_eq!(session.preedit(), "火".repeat(code.len()), "{mode:?}");
+        }
+    }
+}
+
+#[test]
+fn stroke_prediction_needs_recent_oxide_commits_and_preserves_match_groups() {
+    let cangjie = Arc::new(
+        Dictionary::parse([("base", "...\n日\ta\n"), ("custom", "...\n私用\ti\n")]).unwrap(),
+    );
+    let stroke =
+        Arc::new(Dictionary::parse_stroke("...\n模\tz\n在\ts\n擬\ts\n的\tsh\n", &cangjie).unwrap());
+    let mut session = Session::local(Dictionaries {
+        cangjie,
+        stroke: Some(stroke),
+        ranking: Arc::new(Ranking::parse("在\n擬\n模\n的\n").unwrap()),
+    });
+    session.ascii_mode = false;
+    session.input_mode = InputMode::Stroke;
+    type_keys(&mut session, "i");
+    let visible = |session: &Session| {
+        (0..session.ui_count())
+            .filter_map(|index| session.ui_text(index))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(visible(&session), ["在", "擬", "私用", "的"]);
+    session.handle(Key::Menu);
+    session.handle(Key::Select(7));
+    session.handle(Key::Menu);
+    assert_eq!(visible(&session), ["在", "擬", "私用", "的"]);
+    session.handle(Key::Escape);
+    type_keys(&mut session, "k");
+    assert_eq!(session.handle(Key::Space).edit, Edit::Commit("模".into()));
+    type_keys(&mut session, "i");
+    assert_eq!(visible(&session), ["擬", "在", "私用", "的"]);
+    session.handle(Key::Menu);
+    session.handle(Key::Select(7));
+    session.handle(Key::Menu);
+    assert_eq!(visible(&session), ["在", "擬", "私用", "的"]);
+    session.handle(Key::Escape);
+    session.handle(Key::Menu);
+    session.handle(Key::Select(7));
+    session.handle(Key::Menu);
+    type_keys(&mut session, "k");
+    assert_eq!(
+        session.handle(Key::Select(0)).edit,
+        Edit::Commit("模".into())
+    );
+    session.handle(Key::Space);
+    type_keys(&mut session, "i");
+    assert_eq!(visible(&session), ["在", "擬", "私用", "的"]);
 }
 
 #[test]
@@ -285,6 +399,7 @@ fn cangjie_smart_falls_back_on_short_misses_and_runs_alongside_long_predictions(
         .unwrap();
         let mut session = Session::new(Arc::new(dictionary));
         session.ascii_mode = false;
+        session.toggle_option(Switch::Prediction);
         for code in ["onf", "onfba", "onfvn"] {
             session.reset_preedit();
             type_keys(&mut session, code);
@@ -307,7 +422,7 @@ fn cangjie_smart_falls_back_on_short_misses_and_runs_alongside_long_predictions(
         assert_eq!(session.ui_text(0).as_deref(), Some("你好"));
         assert_eq!(session.preedit(), "人弓火'女弓木");
         assert_eq!(session.page_size(), 2);
-        session.toggle_option(Switch::Smart);
+        session.toggle_option(Switch::Prediction);
         assert_eq!(session.ui_text(0).as_deref(), Some("長"));
     });
 }
@@ -347,7 +462,7 @@ fn smart_can_undo_a_fixed_segment_and_preserves_raw_code_on_disable() {
         session.handle(Key::Backspace);
         assert_eq!(session.raw_text(), "a'b");
         assert_eq!(session.ui_text(0).as_deref(), Some("日月"));
-        session.toggle_option(Switch::Smart);
+        session.toggle_option(Switch::Prediction);
         assert_eq!(session.handle(Key::Enter).edit, Edit::Commit("a'b".into()));
         type_keys(&mut session, "ofvd");
         assert!(session.matches.is_empty());

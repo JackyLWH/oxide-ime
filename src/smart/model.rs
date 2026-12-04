@@ -1,7 +1,11 @@
 //! 從香港口語及繁體書面語訓練的定點字級模型。
 use std::collections::HashMap;
+use std::path::Path;
+use std::sync::OnceLock;
 
 use super::lexicon::MAX_WORD;
+use super::StrokeHistory;
+use crate::{project_files, public_data};
 
 const HEADER: usize = 24;
 const ROW: usize = 16;
@@ -10,7 +14,7 @@ const MAGIC: &[u8; 8] = b"OXCHLM01";
 const UNKNOWN: u16 = 1;
 pub(super) const BEGIN: u64 = 2;
 
-pub(super) const FILE_NAME: &str = "hk-candidate.bin";
+const FILE_NAME: &str = "hk-candidate.bin";
 
 #[derive(Clone, Copy)]
 struct Context {
@@ -32,6 +36,55 @@ pub(super) struct CharModel {
     history_mask: u64,
 }
 
+pub(crate) struct StrokeScores {
+    model: &'static CharModel,
+    history: u64,
+}
+
+impl StrokeScores {
+    pub(crate) fn current(text: StrokeHistory) -> Option<Self> {
+        if text.is_empty() {
+            return None;
+        }
+        static MODEL: OnceLock<Option<CharModel>> = OnceLock::new();
+        let model = MODEL
+            .get_or_init(|| {
+                #[cfg(test)]
+                let root = Some(Path::new(env!("CARGO_MANIFEST_DIR")));
+                #[cfg(not(test))]
+                let root = project_files::runtime_root();
+                CharModel::load(&super::data_directory(root?))
+            })
+            .as_ref()?;
+        let history = text.chars().fold(0, |history, ch| {
+            model.symbol(ch).map_or(0, |symbol| {
+                (history << 16 | u64::from(symbol)) & model.history_mask
+            })
+        });
+        (model.contexts.contains_key(&history)
+            || model
+                .contexts
+                .contains_key(&(history & u64::from(u16::MAX))))
+        .then_some(Self { model, history })
+    }
+
+    pub(crate) fn weighted_rank(&self, rank: usize, text: &str) -> i32 {
+        if rank == usize::MAX {
+            return i32::MAX;
+        }
+        // 加入前文使字頻增加或減少的幅度，避免在原有字頻上再疊一次總體字頻。
+        let symbol = text
+            .chars()
+            .next()
+            .and_then(|ch| self.model.symbol(ch))
+            .unwrap_or(UNKNOWN);
+        let gain =
+            self.model.score(self.history, symbol) - self.model.unigrams[usize::from(symbol)];
+        let cost = (rank as f32 + 4.0).log10() - 0.55 * gain;
+        (cost * 1000.0).round() as i32
+    }
+}
+
 pub(super) struct Scoring<'a> {
     pub data: &'a CharModel,
     pub language_weight: f32,
@@ -49,6 +102,12 @@ impl Scoring<'_> {
 }
 
 impl CharModel {
+    pub(super) fn load(directory: &Path) -> Option<Self> {
+        let bytes =
+            project_files::read_bounded(&directory.join(FILE_NAME), public_data::MAX_BYTES).ok()?;
+        Self::parse(bytes).ok()
+    }
+
     pub(super) fn parse(bytes: Vec<u8>) -> Result<Self, &'static str> {
         if bytes.len() < HEADER || &bytes[..8] != MAGIC {
             return Err("候選模型標頭無效");
@@ -146,12 +205,16 @@ impl CharModel {
     pub(super) fn encode(&self, text: &str) -> [u16; MAX_WORD] {
         let mut symbols = [0; MAX_WORD];
         for (symbol, character) in symbols.iter_mut().zip(text.chars()) {
-            *symbol = self
-                .alphabet
-                .binary_search(&character)
-                .map_or(UNKNOWN, |i| i as u16 + 3);
+            *symbol = self.symbol(character).unwrap_or(UNKNOWN);
         }
         symbols
+    }
+
+    fn symbol(&self, character: char) -> Option<u16> {
+        self.alphabet
+            .binary_search(&character)
+            .ok()
+            .map(|i| i as u16 + 3)
     }
 
     fn score_word(&self, mut history: u64, symbols: &[u16; MAX_WORD]) -> (u64, f32) {
