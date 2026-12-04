@@ -6,7 +6,7 @@ use unicode_normalization::UnicodeNormalization;
 
 const WORDS_HK: &str = "https://words.hk/faiman/analysis/charcount.json";
 const CORPUS_112: &str = include_str!("../../assets/naer-112-charcount.csv");
-const CUTOFF_DENOMINATOR: u64 = 200_000; // 0.0005%
+const CUTOFF_PARTS_PER_MILLION: u128 = 3; // 0.0003%
 const WORDS_HK_WEIGHT: u128 = 65;
 const CORPUS_112_WEIGHT: u128 = 35;
 
@@ -69,8 +69,8 @@ fn keep_frequent(counts: &mut Counts) -> Result<u128, String> {
         .copied()
         .try_fold(0u64, u64::checked_add)
         .ok_or("字頻總和超出有效範圍")?;
-    let minimum = before.div_ceil(CUTOFF_DENOMINATOR);
-    counts.retain(|_, count| *count >= minimum);
+    let minimum = (u128::from(before) * CUTOFF_PARTS_PER_MILLION).div_ceil(1_000_000);
+    counts.retain(|_, count| u128::from(*count) >= minimum);
     let after = counts.values().sum::<u64>();
     if after == 0 {
         return Err("來源沒有通過門檻的漢字".into());
@@ -142,11 +142,15 @@ mod tests {
     #[test]
     fn filters_each_source_inclusively_after_normalizing_and_aggregating() {
         let hk = super::words_hk_counts(
-            r#"{"大":399994,"行":1,"行":1,"甲":1,"小":1,"乙":2,"〇":10000000,"甲乙":10000000}"#,
+            r#"{"大":999991,"行":1,"行":2,"甲":2,"小":1,"乙":3,"〇":10000000,"甲乙":10000000}"#,
         )
         .unwrap();
-        let tw = super::corpus_112_counts("字,字頻\n大,199998\n甲,1\n丁,1\n").unwrap();
+        let tw = super::corpus_112_counts("字,字頻\n大,999994\n甲,3\n丁,3\n").unwrap();
         assert_eq!(super::combine(hk, tw).unwrap(), "大\n乙\n行\n丁\n甲\n");
+        let mut fractional = [('大', 999994), ('甲', 3), ('乙', 4)].into();
+        super::keep_frequent(&mut fractional).unwrap();
+        assert!(!fractional.contains_key(&'甲'));
+        assert!(fractional.contains_key(&'乙'));
     }
 
     #[test]

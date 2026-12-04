@@ -2,7 +2,7 @@
   "description": "Oxide IME 常用字排名的資料來源及發佈快照",
   "retrieved": "2026-12-02",
   "unicode_version": "17.0.0",
-  "minimum_percent": 0.0005,
+  "minimum_percent": 0.0003,
   "sources": {
     "wordshk": {
       "source": "粵典 words.hk 語料庫單字使用頻率",
@@ -24,9 +24,9 @@
       "statistics": {
         "han_characters": 5596,
         "han_count": 2467731,
-        "minimum_count": 13,
-        "retained_characters": 3226,
-        "retained_count": 2458700
+        "minimum_count": 8,
+        "retained_characters": 3605,
+        "retained_count": 2462411
       }
     },
     "naer_112": {
@@ -54,9 +54,9 @@
       "statistics": {
         "han_characters": 14279,
         "han_count": 1528503259,
-        "minimum_count": 7643,
-        "retained_characters": 3178,
-        "retained_count": 1522910006
+        "minimum_count": 4586,
+        "retained_characters": 3516,
+        "retained_count": 1524895141
       }
     }
   },
@@ -65,8 +65,8 @@
       "assets/templates/common-rank.txt",
       "data/dictionaries/common-rank.txt"
     ],
-    "sha256": "40238c995aa7fd19b6c4d4ea7c90ea4dc8548297a9f20640c97e49370f4fe934",
-    "bytes": 14514,
-    "han_characters": 3628
+    "sha256": "e63b30a6bf505863d000cf7c7241fdefb64da8d7cd8c94db9e6678f3e6d0388e",
+    "bytes": 16164,
+    "han_characters": 4040
   }
 }
