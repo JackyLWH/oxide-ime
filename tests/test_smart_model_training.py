@@ -7,13 +7,15 @@ from struct import Struct
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from zipfile import ZipFile
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-from smart_corpora import Document, clean_text, deduplicate, tatoeba
+from smart_corpora import Document, clean_text, deduplicate, is_published_news, moztw, tatoeba, write_corpus
 
-compile_model = runpy.run_path(str(SCRIPTS / "train-smart-model.py"))["compile_model"]
+TRAINER = runpy.run_path(str(SCRIPTS / "train-smart-model.py"))
+compile_model = TRAINER["compile_model"]
 BENCHMARK = runpy.run_path(str(SCRIPTS / "benchmark-smart-input.py"))
 HEADER = Struct("<8s4I")
 ROW = Struct("<QIHh")
@@ -21,6 +23,46 @@ EDGE = Struct("<Hh")
 
 
 class ModelTraining(unittest.TestCase):
+    def test_written_sources_share_one_scale_and_oral_remains_the_majority(self):
+        sizes = {"hkcancor": 100, "legicost": 100, "wikinews": 1000, "moztw": 10}
+        scales = TRAINER["source_scales"](sizes, 0.68)
+        self.assertEqual(scales["legicost"], scales["wikinews"])
+        self.assertEqual(scales["legicost"], scales["moztw"])
+        total = sum(size * scales[source] for source, size in sizes.items())
+        self.assertAlmostEqual(sizes["hkcancor"] * scales["hkcancor"] / total, 0.68)
+
+    def test_moztw_uses_selected_sentence_files_and_stable_group_splits(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "moztw.zip"
+            with ZipFile(path, "w") as archive:
+                archive.writestr("cc0-sentences-test/zh-TW/setences.txt", "原本順序。\n再確認一次！")
+                archive.writestr("cc0-sentences-test/zh-TW/places_and_address.txt", "地址資料")
+            documents = list(moztw(path))
+        self.assertEqual(len(documents), 1)
+        self.assertEqual(documents[0].source, "moztw")
+        self.assertEqual(documents[0].spans, ("原本順序", "再確認一次"))
+        self.assertIn(documents[0].split, ("train", "dev", "test"))
+
+    def test_wikinews_admits_published_articles_and_excludes_reprints(self):
+        self.assertTrue(is_published_news("報道正文\n{{Publish|date=2020-01-01}}"))
+        self.assertFalse(is_published_news("未發表的稿件{{Review}}"))
+        self.assertFalse(is_published_news("轉載文章{{Publish}}{{VOA}}"))
+        self.assertFalse(is_published_news("受爭議的稿件{{publish}}{{copyvio}}"))
+        self.assertFalse(is_published_news("有獨立來源授權的文章{{publish}}{{CC|1=CC BY-SA}}"))
+        self.assertFalse(is_published_news("草稿<!-- 草稿備註 {{Publish}} -->"))
+        self.assertFalse(is_published_news("說明頁 <nowiki>{{Publish}}</nowiki>"))
+
+    def test_benchmark_labels_new_written_sources_and_limits_passage_length(self):
+        text = "查詢結果會按原本順序顯示"
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "corpus.jsonl"
+            write_corpus(path, [Document("wikinews", "test", "article", (text, "短句"))])
+            lookup = {"quick": dict.fromkeys(text, "aa")}
+            cases = list(BENCHMARK["source_cases"](path, "test", lookup, 10, 8, 10))
+        self.assertEqual(len(cases), 1)
+        self.assertEqual(cases[0]["domain"], "written/wikinews")
+        self.assertEqual(cases[0]["text"], text[:10])
+
     def test_keeps_hong_kong_characters_and_breaks_at_non_han_text(self):
         self.assertEqual(clean_text("返工。見到佢 ABC 咗𡃉！"), ("返工", "見到佢", "咗𡃉"))
 

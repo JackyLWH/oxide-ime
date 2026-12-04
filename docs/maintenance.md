@@ -152,11 +152,11 @@ python -B tests/tsf_smart_test.py "$build/oxide_ime.dll" "$build/oxide-ime-broke
 
 評測將保留測試語料轉為倉頡、速成、粵拼全拼及混合拼法的固定案例，分開量度整句首選、前九項、字錯率和暖機解碼延遲。模型選擇使用 `--split dev`，最後用 `--split test` 核對。
 
-加上 `--unseen-only` 可另行核對整段目標文字從未出現在任何訓練片段中的案例。
+加上 `--unseen-only` 可另行核對整段目標文字從未出現在任何訓練片段中的案例。比較兩份語料時可用 `--extra-training` 一併排除基準模型的訓練片段，並用 `--exclude-cases` 排除驗證集用過的目標全文。用 `--min-chars 13 --max-chars 20` 可量度較長片段，評測沿用解碼器的字碼長度上限。
 
 ~~~powershell
 python -B scripts/train-smart-model.py --offline --prepare-only
-python -B scripts/benchmark-smart-input.py work/candidate-model/corpus.jsonl work/smart-tests/cases.json --split test
+python -B scripts/benchmark-smart-input.py work/candidate-model/expanded/corpus.jsonl work/smart-tests/cases.json --split test
 $env:OXIDE_SMART_BENCHMARK = (Resolve-Path work/smart-tests/cases.json).Path
 cargo test --locked --offline --release --lib benchmark_held_out_sentences -- --ignored --nocapture
 ~~~

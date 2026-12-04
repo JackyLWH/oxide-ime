@@ -2,7 +2,7 @@
 """由公開語料訓練 Oxide IME 的定點字級候選打分模型。"""
 
 import argparse
-from collections import Counter, defaultdict
+from collections import Counter
 from hashlib import sha256
 from itertools import groupby
 import json
@@ -11,7 +11,7 @@ from pathlib import Path
 from struct import Struct
 from tempfile import NamedTemporaryFile
 
-from smart_corpora import WORK, load_corpus, prepare, verified_sources, write_corpus
+from smart_corpora import ORAL_SOURCE_WEIGHTS, WORK, WRITTEN_SOURCES, load_corpus, prepare, verified_sources, write_corpus
 
 
 HEADER = Struct("<8s4I")
@@ -22,23 +22,25 @@ EDGE = Struct("<Hh")
 UNKNOWN = 1
 BEGIN = 2
 MAX_BYTES = 16 * 1024 * 1024
-SOURCE_WEIGHT = {"hkcancor": 0.5, "tatoeba": 0.4, "hbl": 0.1, "legicost": 1.0}
 MIN_SUPPORT = (0, 0, 0.25, 1.0, 2.0)
 
 
 def source_scales(sources, oral):
-    spoken = [name for name in sources if name != "legicost"]
-    written = sources.get("legicost", 0)
+    spoken = [name for name in sources if name in ORAL_SOURCE_WEIGHTS]
+    written = [name for name in sources if name in WRITTEN_SOURCES]
+    if len(spoken) + len(written) != len(sources):
+        raise ValueError("訓練資料包含未知來源")
     if not spoken or not written or not 0.5 < oral < 1:
         raise ValueError("需要兩種語域的訓練資料，口語權重必須超過一半")
     mass = sum(sources[name] for name in spoken)
-    oral_weight = sum(SOURCE_WEIGHT[name] for name in spoken)
+    oral_weight = sum(ORAL_SOURCE_WEIGHTS[name] for name in spoken)
+    written_scale = mass * (1 - oral) / (oral * sum(sources[name] for name in written))
     return {
         **{
-            name: mass * SOURCE_WEIGHT[name] / (oral_weight * sources[name])
+            name: mass * ORAL_SOURCE_WEIGHTS[name] / (oral_weight * sources[name])
             for name in spoken
         },
-        "legicost": mass * (1 - oral) / (oral * written),
+        **dict.fromkeys(written, written_scale),
     }
 
 
@@ -148,13 +150,13 @@ def compile_model(documents, order, oral, smoothing):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sources", type=Path, default=WORK / "sources")
-    parser.add_argument("--corpus", type=Path, default=WORK / "corpus.jsonl")
+    parser.add_argument("--corpus", type=Path, default=WORK / "expanded" / "corpus.jsonl")
     parser.add_argument("--output", type=Path, default=WORK / "hk-candidate.bin")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--prepare", action="store_true", help="重新核對來源及整理訓練、驗證和測試資料")
     parser.add_argument("--prepare-only", action="store_true")
     parser.add_argument("--order", type=int, choices=(2, 3, 4), default=3)
-    parser.add_argument("--oral", type=float, default=0.68)
+    parser.add_argument("--oral", type=float, default=0.60)
     parser.add_argument("--smoothing", choices=("absolute", "witten-bell"), default="witten-bell")
     args = parser.parse_args()
 

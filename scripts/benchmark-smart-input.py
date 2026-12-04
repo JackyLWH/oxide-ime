@@ -2,11 +2,12 @@
 import argparse
 from collections import defaultdict
 import json
+from itertools import chain
 import random
 import re
 from pathlib import Path
 
-from smart_corpora import load_corpus
+from smart_corpora import ORAL_SOURCE_WEIGHTS, load_corpus
 
 
 def load_codes(templates):
@@ -46,13 +47,13 @@ def initial(syllable):
     return onset if onset in ("gw", "kw", "ng") else syllable[0]
 
 
-def source_cases(path, split, codes, count):
+def source_cases(path, split, codes, count, minimum=4, maximum=12):
     groups = {}
     for document in load_corpus(path):
         if document.split != split:
             continue
-        key = ("written" if document.source == "legicost" else "oral", document.source)
-        spans = list(dict.fromkeys(text[:12] for text in document.spans if len(text) >= 4))
+        key = ("oral" if document.source in ORAL_SOURCE_WEIGHTS else "written", document.source)
+        spans = list(dict.fromkeys(text[:maximum] for text in document.spans if len(text) >= minimum))
         random.Random(document.name).shuffle(spans)
         groups.setdefault(key, []).extend(spans[:30])
     for (domain, source), texts in sorted(groups.items()):
@@ -102,8 +103,18 @@ def main():
     parser.add_argument("output", type=Path, help="輸出 JSON 案例")
     parser.add_argument("--count", type=int, default=180, help="每組最多樣本")
     parser.add_argument("--split", choices=("dev", "test"))
+    parser.add_argument("--min-chars", type=int, default=4)
+    parser.add_argument("--max-chars", type=int, default=12)
     parser.add_argument("--unseen-only", action="store_true", help="排除全文曾出現在訓練片段內的目標")
+    parser.add_argument("--extra-training", type=Path, action="append", default=[],
+                        help="排除另一份 corpus.jsonl 的訓練片段，可多次指定")
+    parser.add_argument("--exclude-cases", type=Path, action="append", default=[],
+                        help="排除先前評測用過的目標全文，可多次指定")
     args = parser.parse_args()
+    if not 0 < args.min_chars <= args.max_chars:
+        parser.error("最短及最長字數設定無效")
+    if args.extra_training and not args.unseen_only:
+        parser.error("--extra-training 需要 --unseen-only")
     if args.unseen_only and not args.corpora.is_file():
         parser.error("--unseen-only 需要 corpus.jsonl 的訓練片段")
     templates = Path(__file__).resolve().parents[1] / "assets" / "templates"
@@ -111,7 +122,7 @@ def main():
     cases = []
     for split in (args.split,) if args.split else ("dev", "test"):
         if args.corpora.is_file():
-            cases.extend(source_cases(args.corpora, split, codes, args.count))
+            cases.extend(source_cases(args.corpora, split, codes, args.count, args.min_chars, args.max_chars))
             continue
         for domain in ("oral", "written"):
             documents = json.loads(
@@ -125,8 +136,16 @@ def main():
                     code = "".join(lookup[ch] for ch in text)
                     if len(code) <= 72:
                         cases.append(dict(split=split, domain=domain, mode=mode, code=code, text=text))
+    excluded = {
+        case["text"]
+        for path in args.exclude_cases
+        for case in json.loads(path.read_text(encoding="utf-8"))
+    }
+    if excluded:
+        cases = [case for case in cases if case["text"] not in excluded]
     if args.unseen_only:
-        cases = unseen_cases(cases, load_corpus(args.corpora))
+        pools = (load_corpus(path) for path in [args.corpora, *args.extra_training])
+        cases = unseen_cases(cases, chain.from_iterable(pools))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("w", encoding="utf-8", newline="\n") as file:
         json.dump(cases, file, ensure_ascii=False, separators=(",", ":"))

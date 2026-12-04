@@ -9,15 +9,20 @@ import io
 import json
 from pathlib import Path, PurePosixPath
 import re
+import sys
 from tempfile import NamedTemporaryFile
 from unicodedata import normalize
 from urllib.request import Request, urlopen
+from xml.etree import ElementTree
 from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / "work" / "candidate-model"
 LEGICOST = "https://huggingface.co/datasets/Borrison/hk-legicost/resolve/340bd1917399d31286108bd8b8182686b9e8fa79/data/"
+WIKINEWS_DUMP = "zhwikinews-20261101-pages-articles.xml.bz2"
+WIKIPARSER_REV = "d922022ab6f4a41ed80ce8a4b480fc6b0d8fe902"
+MOZTW_REV = "b473f2a3ee52920dce26d86cc02117479e257c18"
 SOURCES = {
     "hkcancor-utf8.zip": (
         "https://raw.githubusercontent.com/fcbond/hkcancor/39aeadf920e0b5ca93d0ad7792c59e740e7bdd65/data/hkcancor-utf8.zip",
@@ -43,6 +48,18 @@ SOURCES = {
         LEGICOST + "test.csv?download=true",
         1_103_745, "774c55b13a8f09a5b02bea137e31db496b1280ed22fe6e3e33fb7970c3016e9c",
     ),
+    WIKINEWS_DUMP: (
+        f"https://dumps.wikimedia.org/zhwikinews/20261101/{WIKINEWS_DUMP}",
+        33_815_460, "fbe8b706c9859f42b434400e3aa8a34a748fea64639b4636609399ddf97b969b",
+    ),
+    "mwparserfromhell.zip": (
+        f"https://codeload.github.com/earwig/mwparserfromhell/zip/{WIKIPARSER_REV}",
+        281_859, "2ff0a2875a51eb1e7a29f6579577ad6e36917bbb79270a31f8ca76527cfcfaa9",
+    ),
+    "moztw-cc0-sentences.zip": (
+        f"https://codeload.github.com/moztw/cc0-sentences/zip/{MOZTW_REV}",
+        1_143_413, "ecef88421dd8eff6f3ffbd9fab69e66b8965837bd863cc2b16d44df9544e6f0c",
+    ),
 }
 HAN = re.compile(
     r"[\u3007\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
@@ -50,7 +67,22 @@ HAN = re.compile(
     r"\U0002f800-\U0002fa1f\U00030000-\U0003347f]+"
 )
 SPLITS = ("test", "dev", "train")
-ORAL_SOURCES = ("hkcancor", "tatoeba", "hbl")
+ORAL_SOURCE_WEIGHTS = {"hkcancor": 0.5, "tatoeba": 0.4, "hbl": 0.1}
+WRITTEN_SOURCES = ("legicost", "wikinews", "moztw")
+MOZTW_SENTENCES = {"setences.txt", "cvsprint_201902.txt", "tg_common_voice.txt", "lms.txt", "gov_press_release.txt"}
+NON_RENDERED_MARKUP = re.compile(r"<!--.*?(?:-->|$)|<nowiki\b[^>]*>.*?</nowiki\s*>", re.I | re.S)
+PUBLISHED = re.compile(r"\{\{\s*publish\s*(?:\||\}\})", re.I)
+EXCLUDED_NEWS = re.compile(
+    r"\{\{\s*(?:(?:template|模板)\s*:\s*)?"
+    r"(?:cc|copyvio|copyright[ _-]+violation|voa|ktnews[ _-]+hatnote|未發布|未发布)"
+    r"\s*(?:\||\}\})", re.I,
+)
+REFERENCE_HEADING = re.compile(
+    r"(?:來源|来源|(?:新聞|新闻|消息|資料|资料)(?:來源|来源)|外部(?:連結|链接)|"
+    r"(?:參考|参考)(?:資料|资料|文獻|文献)?|(?:相關|相关)(?:新聞|新闻|報道|报道)|"
+    r"(?:延伸|拓展)(?:閱讀|阅读)|註釋|注釋|注释)"
+)
+MEDIA_LINK = re.compile(r"^\s*:?\s*(?:file|image|media|category|檔案|文件|圖像|图像|分類|分类)\s*:", re.I)
 
 
 @dataclass(frozen=True)
@@ -183,6 +215,103 @@ def legicost(directory):
         seen_meetings.update(meetings)
 
 
+def moztw(path):
+    with ZipFile(path) as archive:
+        for filename in sorted(archive.namelist()):
+            parts = PurePosixPath(filename).parts
+            if len(parts) != 3 or parts[1] != "zh-TW" or parts[2] not in MOZTW_SENTENCES:
+                continue
+            lines = archive.read(filename).decode("utf-8-sig").splitlines()
+            for start in range(0, len(lines), 64):
+                name = f"moztw-{parts[2]}-{start // 64}"
+                spans = tuple(
+                    span for line in lines[start:start + 64]
+                    if 0 < len(line.strip()) <= 64
+                    for span in clean_text(line)
+                )
+                if spans:
+                    yield Document("moztw", split_for(name), name, spans)
+
+
+def is_published_news(text):
+    visible = NON_RENDERED_MARKUP.sub("", text)
+    return bool(PUBLISHED.search(visible)) and not EXCLUDED_NEWS.search(visible)
+
+
+def news_body(wiki, text):
+    # 剔除在繁簡切換時隱藏的規則，保留正文及維基連結的顯示文字。
+    text = re.sub(r"-\{[^{}]*\}-", " ", text)
+    pieces = []
+    for node in wiki.parse(text).nodes:
+        if isinstance(node, wiki.nodes.Heading):
+            if REFERENCE_HEADING.fullmatch(node.title.strip_code().strip(" \t:：")):
+                break
+        elif isinstance(node, wiki.nodes.Wikilink):
+            if not MEDIA_LINK.match(str(node.title)):
+                pieces.append(node.__strip__())
+                continue
+        elif isinstance(node, (wiki.nodes.Text, wiki.nodes.HTMLEntity)):
+            pieces.append(node.__strip__())
+            continue
+        elif isinstance(node, wiki.nodes.Tag) and str(node.tag).lower() in {"b", "i", "em", "strong", "span", "p"}:
+            pieces.append(node.__strip__())
+            continue
+        pieces.append(" ")
+    return "".join(piece or " " for piece in pieces)
+
+
+def news_converter():
+    directory = ROOT / "assets" / "templates" / "s2t"
+    characters = str.maketrans(json.loads((directory / "s2t-char.min.json").read_text(encoding="utf-8-sig")))
+    phrases = json.loads((directory / "s2t-phrase.min.json").read_text(encoding="utf-8-sig"))
+    by_first = defaultdict(list)
+    for phrase, target in sorted(phrases.items(), key=lambda item: -len(item[0])):
+        by_first[phrase[0]].append((phrase, target))
+
+    def convert(text):
+        parts = []
+        index = 0
+        while index < len(text):
+            char = text[index]
+            for phrase, target in by_first.get(char, ()):
+                if text.startswith(phrase, index):
+                    parts.append(target)
+                    index += len(phrase)
+                    break
+            else:
+                parts.append(char.translate(characters))
+                index += 1
+        return "".join(parts)
+
+    return convert
+
+
+def wikinews(directory):
+    sys.path.insert(0, f"{directory / 'mwparserfromhell.zip'}/mwparserfromhell-{WIKIPARSER_REV}/src")
+    try:
+        import mwparserfromhell as wiki
+    finally:
+        sys.path.pop(0)
+    convert = news_converter()
+    with bz2.open(directory / WIKINEWS_DUMP, "rb") as source:
+        pages = ElementTree.iterparse(source, ("start", "end"))
+        _, root = next(pages)
+        ns = root.tag.partition("}")[0] + "}"
+        for event, page in pages:
+            if event != "end" or page.tag != ns + "page":
+                continue
+            if page.findtext(ns + "ns") == "0" and page.find(ns + "redirect") is None:
+                raw = page.findtext(f"{ns}revision/{ns}text") or ""
+                if is_published_news(raw):
+                    name = "wikinews-" + page.findtext(ns + "id")
+                    spans = tuple(
+                        span for span in clean_text(convert(news_body(wiki, raw))) if len(span) >= 4
+                    )
+                    if spans:
+                        yield Document("wikinews", split_for(name), name, spans)
+            root.clear()
+
+
 def deduplicate(documents):
     previous = set()
     long_runs = set()
@@ -211,6 +340,8 @@ def prepare(directory):
         *tatoeba(directory / "yue_sentences.tsv.bz2"),
         *hbl(directory / "hbl-stories.zip"),
         *legicost(directory),
+        *wikinews(directory),
+        *moztw(directory / "moztw-cc0-sentences.zip"),
     ]))
 
 
