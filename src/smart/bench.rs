@@ -37,8 +37,8 @@ fn benchmark_held_out_sentences() {
     let experimental = std::env::var_os("OXIDE_SMART_MODEL").map(|path| {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/templates");
         let dictionary = Dictionary::load(&root.join("cangjie3.dict.yaml"), None).unwrap();
-        let ranking = Ranking::parse(public_data::INITIAL_RANKING).unwrap();
-        let words = std::fs::read_to_string(root.join("smart/words.tsv")).unwrap();
+        let ranking = Ranking::parse(&public_data::test_template(public_data::RANKING)).unwrap();
+        let words = public_data::test_template(public_data::JYUTPING_WORDS);
         let model = CharModel::parse(std::fs::read(path).unwrap()).unwrap();
         Decoder::build(
             &words,
@@ -107,7 +107,7 @@ fn benchmark_held_out_sentences() {
                 false,
                 false,
                 None,
-                started + Duration::from_millis(26),
+                started + Duration::from_millis(41),
                 Some(scoring),
             );
             let elapsed = started.elapsed().as_secs_f64() * 1_000_000.0;
@@ -167,7 +167,7 @@ fn benchmark_held_out_sentences() {
             true,
             false,
             None,
-            started + Duration::from_millis(26),
+            started + Duration::from_millis(41),
         );
         let elapsed = started.elapsed().as_secs_f64() * 1000.0;
         match candidates {

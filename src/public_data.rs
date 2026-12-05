@@ -10,7 +10,9 @@ pub(crate) const PHRASES: &str = "t2s/TSPhrases.txt";
 pub(crate) const S2T_PHRASES: &str = "s2t/s2t-phrase.min.json";
 pub(crate) const S2T: [&str; 3] = ["s2t/custom.json", S2T_PHRASES, "s2t/s2t-char.min.json"];
 pub(crate) const JYUTPING: &str = "jyut6ping3.chars.dict.csv.json";
+pub(crate) const JYUTPING_WORDS: &str = "jyut6ping3.words.dict.csv.json";
 pub(crate) const RANKING: &str = "common-rank.txt";
+pub(crate) const NAER_COUNTS: &str = "build/naer-112-charcount.csv";
 pub(crate) const CANGJIE: &str = "cangjie3.dict.yaml";
 pub(crate) const CUSTOM: &str = "custom.dict.yaml";
 pub(crate) const STROKE: &str = "stroke.dict.yaml";
@@ -21,59 +23,63 @@ pub(crate) const S2T_RULES: [&str; 3] = [
     "build/s2t-rules/exclusions.json",
 ];
 pub(crate) const DICTIONARY_NAMES: &[&str] = &[
-    S2T[0], S2T[1], S2T[2], CHARACTERS, PHRASES, CANGJIE, CUSTOM, STROKE, JYUTPING, FUZZY, RANKING,
+    S2T[0],
+    S2T[1],
+    S2T[2],
+    CHARACTERS,
+    PHRASES,
+    CANGJIE,
+    CUSTOM,
+    STROKE,
+    JYUTPING,
+    JYUTPING_WORDS,
+    FUZZY,
+    RANKING,
 ];
 pub(crate) const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 pub(crate) fn template_names() -> impl Iterator<Item = &'static str> {
-    DICTIONARY_NAMES.iter().copied().chain(S2T_RULES)
+    DICTIONARY_NAMES
+        .iter()
+        .copied()
+        .chain(S2T_RULES)
+        .chain([NAER_COUNTS])
 }
 
-pub(crate) const INITIAL_CHARACTERS: &str =
-    include_str!("../assets/templates/t2s/TSCharacters.txt");
-pub(crate) const INITIAL_PHRASES: &str = include_str!("../assets/templates/t2s/TSPhrases.txt");
-pub(crate) const INITIAL_JYUTPING: &str =
-    include_str!("../assets/templates/jyut6ping3.chars.dict.csv.json");
-pub(crate) const INITIAL_RANKING: &str = include_str!("../assets/templates/common-rank.txt");
 #[cfg(test)]
-const CUSTOM_TEMPLATE: (&str, &[u8]) = (
-    CUSTOM,
-    include_bytes!("../assets/templates/custom.dict.yaml"),
-);
-#[cfg(test)]
-static STROKE_BYTES: [u8; include_bytes!("../assets/templates/stroke.dict.yaml").len()] =
-    *include_bytes!("../assets/templates/stroke.dict.yaml");
-#[cfg(test)]
-const STROKE_TEMPLATE: (&str, &[u8]) = (STROKE, &STROKE_BYTES);
-#[cfg(test)]
-pub(crate) const TEMPLATES: &[(&str, &[u8])] = &[
-    (
-        S2T[0],
-        include_bytes!("../assets/templates/s2t/custom.json"),
-    ),
-    (
-        S2T[1],
-        include_bytes!("../assets/templates/s2t/s2t-phrase.min.json"),
-    ),
-    (
-        S2T[2],
-        include_bytes!("../assets/templates/s2t/s2t-char.min.json"),
-    ),
-    (CHARACTERS, INITIAL_CHARACTERS.as_bytes()),
-    (PHRASES, INITIAL_PHRASES.as_bytes()),
-    (
-        CANGJIE,
-        include_bytes!("../assets/templates/cangjie3.dict.yaml"),
-    ),
-    CUSTOM_TEMPLATE,
-    STROKE_TEMPLATE,
-    (JYUTPING, INITIAL_JYUTPING.as_bytes()),
-    (
-        FUZZY,
-        include_bytes!("../assets/templates/homophone.fuzzy.yaml"),
-    ),
-    (RANKING, INITIAL_RANKING.as_bytes()),
-];
+pub(crate) fn test_template(name: &str) -> String {
+    std::fs::read_to_string(
+        project_files::templates(Path::new(env!("CARGO_MANIFEST_DIR"))).join(name),
+    )
+    .unwrap_or_else(|error| panic!("缺少測試範本 {name}（{error}）"))
+}
+
+pub(crate) fn load_template<T, const N: usize>(
+    files: [&str; N],
+    dataset: &'static str,
+    parse: impl FnOnce([&str; N]) -> Result<T, String>,
+) -> Option<T> {
+    #[cfg(test)]
+    let root = Some(Path::new(env!("CARGO_MANIFEST_DIR")));
+    #[cfg(not(test))]
+    let root = project_files::runtime_root();
+    let directory = project_files::templates(root?);
+    let value = read_array(files, |name| {
+        project_files::read_text_bounded(&directory.join(name), MAX_BYTES).ok()
+    })
+    .and_then(|sources| parse(sources.each_ref().map(String::as_str)).ok());
+    diagnostics::event(
+        if value.is_some() {
+            Level::Info
+        } else {
+            Level::Warning
+        },
+        "public_data",
+        dataset,
+        &[("valid", i64::from(value.is_some())), ("template", 1)],
+    );
+    value
+}
 
 pub(crate) fn current_directory() -> Option<&'static Path> {
     use std::path::PathBuf;

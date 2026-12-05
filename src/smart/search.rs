@@ -15,29 +15,13 @@ use super::{
 
 const BEAM: usize = 24;
 const WORD_BEAM: usize = 64;
-const WORK_LIMIT: usize = 110_000;
 
-pub(super) struct Budget {
-    deadline: Instant,
-    remaining: usize,
-}
+pub(super) struct Budget(Instant);
 
 impl Budget {
-    fn check_time(&self) -> Result<(), SearchLimit> {
-        if Instant::now() >= self.deadline {
+    pub(super) fn check_time(&self) -> Result<(), SearchLimit> {
+        if Instant::now() >= self.0 {
             return Err(SearchLimit::Time);
-        }
-        Ok(())
-    }
-
-    pub(super) fn spend(&mut self, work: usize) -> Result<(), SearchLimit> {
-        let before = self.remaining;
-        self.remaining = before.saturating_sub(work);
-        if self.remaining == 0 {
-            return Err(SearchLimit::Work);
-        }
-        if before / 128 != self.remaining / 128 {
-            self.check_time()?;
         }
         Ok(())
     }
@@ -159,10 +143,7 @@ impl Decoder {
             hits: Vec::new(),
             limit,
             annotate: mode == InputMode::Jyutping && request.include_readings,
-            budget: Budget {
-                deadline,
-                remaining: WORK_LIMIT,
-            },
+            budget: Budget(deadline),
         };
         let prefer_full =
             mode == InputMode::Jyutping && request.position.is_none() && request.locked.is_empty();
@@ -177,7 +158,6 @@ impl Decoder {
             &[
                 ("mode", mode as i64),
                 ("positions", request.code.len() as i64),
-                ("work", (WORK_LIMIT - search.budget.remaining) as i64),
                 ("choices", decoded.candidates().len() as i64),
                 (
                     "limit",
@@ -204,15 +184,13 @@ impl Search<'_> {
         let request = self.request;
         let code = &request.code;
         self.budget.check_time()?;
-        // 用同一工作預算涵蓋原碼及其索引。可接受的碼位置也一定放得入 u32。
-        self.budget.spend(code.len())?;
         self.hits.reserve_exact(code.len());
         for (start, ch) in code.bytes().enumerate() {
             self.budget.check_time()?;
             let hits = if ch == b'\'' {
                 Vec::new()
             } else {
-                spellings.hits(code, start, use_fuzzy, &mut self.budget)?
+                spellings.hits(code, start, use_fuzzy, &self.budget)?
             };
             self.hits.push(hits);
         }
@@ -228,7 +206,6 @@ impl Search<'_> {
         let mut candidates = Vec::new();
         for item in sentences {
             self.budget.check_time()?;
-            self.budget.spend(item.words.len())?;
             let original: String = item
                 .words
                 .iter()
@@ -350,8 +327,10 @@ impl Search<'_> {
                     ranges[0] = 0..hits.len();
                     1
                 };
-                for index in ranges[..count].iter().cloned().flatten() {
-                    self.budget.spend(1)?;
+                for (step, index) in ranges[..count].iter().cloned().flatten().enumerate() {
+                    if step % 128 == 0 {
+                        self.budget.check_time()?;
+                    }
                     let hit = hits[index];
                     if hit.end as usize > stop {
                         continue;
@@ -399,7 +378,9 @@ impl Search<'_> {
             std::mem::swap(&mut paths, &mut next);
         }
         self.budget.check_time()?;
-        Ok(self.rank_words(words))
+        let words = self.rank_words(words);
+        self.budget.check_time()?;
+        Ok(words)
     }
 
     fn rank_words(&self, mut words: Vec<Word>) -> Vec<Word> {
@@ -476,7 +457,6 @@ impl Search<'_> {
                 Some(part) if part.start < start => false,
                 _ => {
                     let end = next_lock.map_or(length, |part| part.start);
-                    self.budget.spend(self.hits[start].len())?;
                     self.hits[start].iter().any(|hit| {
                         hit.end as usize <= end && reachable[self.next(hit.end as usize)]
                     })
@@ -508,7 +488,6 @@ impl Search<'_> {
             // 按抵達位置保留最好的歷史，整句確認只使用已覆蓋全碼的路徑。
             for word in edges {
                 self.budget.check_time()?;
-                self.budget.spend(1)?;
                 let destination = self.next(word.path.end());
                 let final_word = destination == length;
                 for prefix in incoming.iter().flatten() {
@@ -618,7 +597,6 @@ impl Search<'_> {
                 continue;
             }
             let hits = &self.hits[start];
-            self.budget.spend(hits.len())?;
             for &hit in hits.iter().filter(|hit| hit.end as usize <= stop) {
                 let Some((suffix, prediction, _)) = choice[self.next(hit.end as usize)] else {
                     continue;
@@ -662,66 +640,5 @@ impl Search<'_> {
             prediction,
             history: 0,
         }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use super::*;
-    use crate::dictionary::{Dictionary, Ranking};
-    use crate::homophone::Fuzzy;
-
-    #[test]
-    fn exhausted_work_discards_a_complete_sentence_found_on_an_earlier_path() {
-        let dictionary =
-            Dictionary::parse([("fixture", "...\n日\ta\n月\tbc\n木\tb\n人\tc\n")]).unwrap();
-        let decoder = Decoder::build(
-            "日月\tjat6 jyut6\t10",
-            None,
-            &dictionary,
-            &Fuzzy::standard(),
-            &Ranking::default(),
-        )
-        .unwrap();
-        let request = Request {
-            code: "abc".into(),
-            locked: Vec::new(),
-            position: None,
-            include_base: false,
-            include_readings: false,
-        };
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let mut preparation = Budget {
-            deadline,
-            remaining: WORK_LIMIT,
-        };
-        let hits = (0..request.code.len())
-            .map(|start| {
-                decoder
-                    .cangjie_codes
-                    .hits(&request.code, start, false, &mut preparation)
-                    .unwrap()
-            })
-            .collect();
-        let mut search = Search {
-            decoder: &decoder,
-            lexicon: &decoder.shapes,
-            request: &request,
-            hits,
-            limit: false,
-            annotate: false,
-            budget: Budget {
-                deadline,
-                remaining: 6,
-            },
-        };
-        assert!(matches!(search.sentences(None), Err(SearchLimit::Work)));
-        search.budget.remaining = WORK_LIMIT;
-        let sentences = search.sentences(None).unwrap();
-        assert!(sentences.iter().any(|sentence| {
-            sentence.words.len() == 1 && search.term(sentence.words[0]).text.as_ref() == "日月"
-        }));
     }
 }

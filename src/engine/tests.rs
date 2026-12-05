@@ -756,8 +756,10 @@ fn jyutping_is_a_persistent_scheme_with_phonetic_preedit() {
 
 #[test]
 fn jyutping_custom_candidates_follow_ordinary_matches_and_use_number_nine() {
-    let test_data =
-        crate::homophone::Data::from_public_json(crate::public_data::INITIAL_JYUTPING).unwrap();
+    let test_data = crate::homophone::Data::from_public_json(&crate::public_data::test_template(
+        crate::public_data::JYUTPING,
+    ))
+    .unwrap();
     let no_rules = crate::homophone::Fuzzy::for_data("rules: []\n", Arc::new(test_data)).unwrap();
     let custom = "...\n我\tngoxx\n自訂粵拼\\n第二行\tngoxx\n一\tzzdemo\n二\tzzdemo\n三\tzzdemo\n四\tzzdemo\n五\tzzdemo\n六\tzzdemo\n七\tzzdemo\n八\tzzdemo\n九\tzzdemo\n十\tzzdemoz\n";
     let base = "...\n我\thqi\n";
@@ -1002,7 +1004,10 @@ fn real_dictionary_ranks_matches_within_the_same_completeness() {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/templates");
     let base = std::fs::read_to_string(directory.join(DICTIONARY_FILES[0])).unwrap();
     let dictionary = Dictionary::parse([(DICTIONARY_FILES[0], base.as_str())]).unwrap();
-    let ranking = Ranking::parse(crate::public_data::INITIAL_RANKING).unwrap();
+    let ranking = Ranking::parse(&crate::public_data::test_template(
+        crate::public_data::RANKING,
+    ))
+    .unwrap();
     let expected: HashMap<&str, [&str; 2]> = HashMap::from([
         ("a", ["日", "曰"]),
         ("aa", ["昌", "昍"]),

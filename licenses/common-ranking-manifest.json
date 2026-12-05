@@ -45,7 +45,7 @@
         "bytes": 4079644
       },
       "snapshot": {
-        "path": "assets/naer-112-charcount.csv",
+        "path": "assets/templates/build/naer-112-charcount.csv",
         "extraction_script": "scripts/extract-naer-112-charcount.py",
         "sha256": "621b4f4d03ef4d47bf454c5d4911d653629c5d375914fb6040771f6ce6975b14",
         "bytes": 111169,

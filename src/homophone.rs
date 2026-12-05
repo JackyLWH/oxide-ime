@@ -105,16 +105,22 @@ impl Reading {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct Data {
     readings: HashMap<Arc<str>, Vec<Arc<Reading>>>,
     multisyllable: Vec<Arc<Reading>>,
     canonical: Vec<Arc<Reading>>,
 }
 
-fn embedded() -> Arc<Data> {
+fn template() -> Arc<Data> {
     static DATA: OnceLock<Arc<Data>> = OnceLock::new();
     DATA.get_or_init(|| {
-        Arc::new(Data::from_public_json(public_data::INITIAL_JYUTPING).expect("內建粵拼字庫無效"))
+        Arc::new(
+            public_data::load_template([public_data::JYUTPING], "jyutping", |[text]| {
+                Data::from_public_json(text)
+            })
+            .unwrap_or_default(),
+        )
     })
     .clone()
 }
@@ -130,7 +136,7 @@ pub(crate) fn current() -> Arc<Data> {
                 |[source]| Data::from_json(source),
             )
         })
-        .unwrap_or_else(embedded)
+        .unwrap_or_else(template)
 }
 
 pub(crate) fn valid_reading(code: &str) -> bool {

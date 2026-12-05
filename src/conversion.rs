@@ -1,6 +1,7 @@
 //! 共用 OpenCC 詞表的 Unicode 前綴比對。
 use std::{borrow::Cow, collections::HashMap};
 
+#[derive(Default)]
 pub(crate) struct PhraseTable {
     entries: HashMap<String, String>,
     max_chars: HashMap<char, usize>,

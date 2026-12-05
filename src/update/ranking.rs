@@ -5,7 +5,6 @@ use std::collections::HashMap;
 use unicode_normalization::UnicodeNormalization;
 
 const WORDS_HK: &str = "https://words.hk/faiman/analysis/charcount.json";
-const CORPUS_112: &str = include_str!("../../assets/naer-112-charcount.csv");
 const CUTOFF_PARTS_PER_MILLION: u128 = 3; // 0.0003%
 const WORDS_HK_WEIGHT: u128 = 65;
 const CORPUS_112_WEIGHT: u128 = 35;
@@ -98,9 +97,9 @@ fn combine(mut hk: Counts, mut tw: Counts) -> Result<String, String> {
     Ok(result)
 }
 
-pub(super) fn build(counts: &str) -> Result<String, String> {
+pub(super) fn build(counts: &str, corpus: &str) -> Result<String, String> {
     let hk = words_hk_counts(counts)?;
-    let tw = corpus_112_counts(CORPUS_112)?;
+    let tw = corpus_112_counts(corpus)?;
     if hk.len() < 4_000 {
         return Err("粵典字頻資料不完整".into());
     }
@@ -113,9 +112,15 @@ pub(super) fn build(counts: &str) -> Result<String, String> {
 }
 
 pub(super) fn update(update: &Update<'_>) -> Result<Updated, Failure> {
+    let [corpus] = super::files::read_build_inputs(update.data, [public_data::NAER_COUNTS])?;
     let count = update.source.get(WORDS_HK)?;
-    let contents = build(&count)?;
-    let changed = update.publish(&[(public_data::RANKING, contents.as_bytes())])?;
+    let contents = build(&count, &corpus)?;
+    let changed = super::files::replace(
+        update.data,
+        update.setting,
+        &[(public_data::RANKING, contents.as_bytes())],
+        &[(public_data::NAER_COUNTS, &corpus)],
+    )?;
     Ok(status(
         changed,
         "粵典字頻 65%，國家教育研究院 112 年語料 35%",
@@ -166,6 +171,6 @@ mod tests {
         assert!(super::words_hk_counts(r#"{"一":-1}"#).is_err());
         assert!(super::corpus_112_counts("字,字頻\n一,0\n").is_err());
         assert!(super::corpus_112_counts("字,排序\n一,1\n").is_err());
-        assert!(super::build(r#"{"一":1}"#).is_err());
+        assert!(super::build(r#"{"一":1}"#, "字,字頻\n一,1\n").is_err());
     }
 }

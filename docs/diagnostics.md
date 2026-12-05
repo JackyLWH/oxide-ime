@@ -149,7 +149,7 @@ stage52 曾在手動重啟時留下舊服務。新程序建立命名管道收到
 
 舊小狼毫實機紀錄同樣在 `weasel.dll` 的 PE 入口錄得指令與被存取位址重合，之後 DLL 卸載及重新載入，操作回報為恢復輸入。Oxide stage52 的實機紀錄亦錄得入口違規和卸載，重載後同一遊戲 PID 的 `tsf/activate` 回傳 `0`。
 
-正式版可在 **中／英 → 指定程式重啟設定…** 新增或移除規則，也可調整每個程式的前景等待時間。未儲存過規則時，預設為 `League of Legends.exe` 在前景持續 1.5 秒。登入後的維護程序會重新讀取設定。符合規則的新遊戲程序在前景達到指定時間，且正在使用 Oxide IME 時，便會重啟一次。`Alt+Tab` 回到同一對戰程序時會沿用原狀態。可在事件檢視器核對 `profile/restart_deactivate`、`profile/restart_release` 和 `profile/restart_activate`。
+正式版可在 **中／英 → 指定程式重啟設定…** 新增或移除規則，也可調整每個程式的前景等待時間。初次使用的規則清單為空。登入後的維護程序會重新讀取設定。符合規則的新遊戲程序在前景達到指定時間，且正在使用 Oxide IME 時，便會重啟一次。`Alt+Tab` 回到同一對戰程序時會沿用原狀態。可在事件檢視器核對 `profile/restart_deactivate`、`profile/restart_release` 和 `profile/restart_activate`。
 
 此前追蹤依序錄得對戰程序載入已登錄的 DLL、DLL 的 PE 入口指令發生存取違規，以及 DLL 隨即卸載。當時 TSF 尚未啟用輸入服務。stage52、stage53 的監察以 Windows ETW 比對這組事件。 [ETW 載入及卸載事件](https://learn.microsoft.com/en-us/windows/win32/etw/image-load) · [ETW 存取違規事件](https://learn.microsoft.com/en-us/windows/win32/etw/pagefault-typegroup1)
 

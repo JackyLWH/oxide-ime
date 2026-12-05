@@ -18,11 +18,10 @@ use super::protocol::{
     HOMOPHONE_NO_FUZZY, INDEPENDENT_MODES, JYUTPING_MATCH_ORDER, JYUTPING_NO_FUZZY,
     JYUTPING_READINGS, LOOKUP_CONTEXT, LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY, MAX_CONTEXT_REQUEST,
     MAX_COUNT, MAX_PREFIX, MAX_SMART_BASE, MAX_SMART_REQUEST, MODERN_MODES, RAW_STROKE_KEYS,
-    SMART_MODES, SMART_SERVER_TIMEOUT, STROKE_PAGE_SIZE,
+    SMART_MODES, SMART_REPLY_RESERVE, SMART_SERVER_TIMEOUT, STROKE_PAGE_SIZE,
 };
 use super::smart::{
     write_response as write_smart_response, Cache as SmartCache, Options as SmartOptions,
-    Sources as SmartSources,
 };
 use crate::diagnostics::{self, Level, WarningLimit};
 use crate::dictionary::{
@@ -32,7 +31,7 @@ use crate::engine::preview;
 use crate::homophone::Fuzzy;
 use crate::project_files;
 use crate::simplify::{self, Converter};
-use crate::smart::{CandidateContext, Decoded, Request as SmartRequest, SearchLimit};
+use crate::smart::{CandidateContext, Decoded, Request as SmartRequest};
 
 const MAX_CLIENTS: usize = 8;
 const MAX_CLIPBOARD_BYTES_IN_FLIGHT: usize = 2 * MAX_BODY;
@@ -324,17 +323,11 @@ impl BrokerState {
     ) -> Result<usize, String> {
         let started = Instant::now();
         let mode = options.mode;
-        let (tables, sources) = {
-            let mut store = self.dictionary.try_lock().map_err(|_| "字庫正在載入")?;
-            let tables = store.dictionaries(mode)?;
-            let sources = SmartSources::new(&tables, store.fuzzy());
-            (tables, sources)
-        };
-        let fuzzy = sources.fuzzy.clone();
-        let decoder = self.smart.get(sources);
+        let ready = self.smart.get().ok_or("字庫正在載入")?;
+        let decoder = ready.decoder.as_deref();
         // 為序列化及管道回應保留時間，即使超限也能送出狀態。
-        let search_deadline = deadline - Duration::from_millis(4);
-        let converter = options.simplified.then(simplify::current);
+        let search_deadline = deadline - SMART_REPLY_RESERVE;
+        let converter = options.simplified.then(|| ready.converter.clone());
         let mut base = Vec::new();
         let (count, custom_exact) = if Instant::now() < search_deadline
             && request.include_base
@@ -356,8 +349,8 @@ impl BrokerState {
             let stats = self.lookup_snapshot(
                 client,
                 query,
-                &tables,
-                (mode == InputMode::Jyutping).then_some(fuzzy.as_ref()),
+                &ready.tables,
+                (mode == InputMode::Jyutping).then_some(ready.fuzzy.as_ref()),
                 converter.clone(),
                 &mut base,
             );
@@ -371,9 +364,7 @@ impl BrokerState {
         } else {
             (0, 0)
         };
-        let decoded = if Instant::now() >= search_deadline {
-            Decoded::Exhausted(SearchLimit::Time)
-        } else if let Some(decoder) = &decoder {
+        let decoded = if let Some(decoder) = decoder.filter(|_| Instant::now() < search_deadline) {
             decoder.decode(
                 mode,
                 &request,
@@ -753,6 +744,9 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
         }
         _ => return Err("查字要求無效".into()),
     };
+    if operation == SmartLookup && Instant::now() >= deadline {
+        return Err("智能組句回應逾時".into());
+    }
     reply(&pipe, Status::Success, count as u32, &body, deadline)
 }
 

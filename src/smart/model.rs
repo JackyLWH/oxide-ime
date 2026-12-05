@@ -53,7 +53,7 @@ impl ContextScores {
                 let root = Some(Path::new(env!("CARGO_MANIFEST_DIR")));
                 #[cfg(not(test))]
                 let root = project_files::runtime_root();
-                CharModel::load(&super::data_directory(root?))
+                CharModel::load(root?)
             })
             .as_ref()?;
         let history = text.chars().fold(0, |history, ch| {
@@ -102,7 +102,12 @@ impl Scoring<'_> {
 }
 
 impl CharModel {
-    pub(super) fn load(directory: &Path) -> Option<Self> {
+    pub(super) fn load(root: &Path) -> Option<Self> {
+        let directory = root.join(if project_files::installed(root) {
+            "bin"
+        } else {
+            "assets/models"
+        });
         let bytes =
             project_files::read_bounded(&directory.join(FILE_NAME), public_data::MAX_BYTES).ok()?;
         Self::parse(bytes).ok()

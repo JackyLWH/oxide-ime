@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::conversion::{replace_prefixes, PhraseTable};
 use crate::public_data::{self, Cache};
 
+#[derive(Default)]
 pub(crate) struct Converter {
     characters: HashMap<String, String>,
     phrases: PhraseTable,
@@ -38,7 +39,7 @@ fn parse(source: &str, single: bool) -> Result<HashMap<String, String>, String> 
 }
 
 pub(crate) fn current() -> Arc<Converter> {
-    static EMBEDDED: OnceLock<Arc<Converter>> = OnceLock::new();
+    static TEMPLATE: OnceLock<Arc<Converter>> = OnceLock::new();
     static CACHE: Mutex<Cache<Converter, 2>> = Mutex::new(Cache::empty());
     if let Some(path) = public_data::current_directory() {
         let value = CACHE.lock().unwrap_or_else(|error| error.into_inner()).get(
@@ -51,14 +52,15 @@ pub(crate) fn current() -> Arc<Converter> {
             return value;
         }
     }
-    EMBEDDED
+    TEMPLATE
         .get_or_init(|| {
             Arc::new(
-                Converter::new(
-                    public_data::INITIAL_CHARACTERS,
-                    public_data::INITIAL_PHRASES,
+                public_data::load_template(
+                    [public_data::CHARACTERS, public_data::PHRASES],
+                    "t2s",
+                    |[characters, phrases]| Converter::new(characters, phrases),
                 )
-                .expect("內建 OpenCC 字詞表無效"),
+                .unwrap_or_default(),
             )
         })
         .clone()

@@ -175,7 +175,7 @@ pub(super) struct Sources {
 
 pub(super) fn templates(root: &Path) -> Result<Sources, String> {
     if !project_files::installed(root) {
-        let path = root.join("assets/templates");
+        let path = project_files::templates(root);
         check_ancestors(&path)?;
         return Ok(Sources { path, _guard: None });
     }

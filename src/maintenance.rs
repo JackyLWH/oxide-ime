@@ -42,9 +42,18 @@ pub(super) fn run() -> Result<(), String> {
             require_normal_user()?;
             crate::update::rebuild_jyutping(Path::new(csv), Path::new(words), Path::new(output))
         }
+        [command, words, essay, characters, output] if command == "--rebuild-jyutping-words" => {
+            require_normal_user()?;
+            update::rebuild_jyutping_words(
+                Path::new(words),
+                Path::new(essay),
+                Path::new(characters),
+                Path::new(output),
+            )
+        }
         [command, counts, output] if command == "--rebuild-ranking" => {
             require_normal_user()?;
-            update::rebuild_ranking(Path::new(counts), Path::new(output))
+            update::rebuild_ranking(&root, Path::new(counts), Path::new(output))
         }
         [command, folder] if command == "--stage-cangjie" => {
             require_normal_user()?;

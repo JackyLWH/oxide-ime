@@ -300,7 +300,14 @@ def check_inputs(host, asset_mode, sample_count, appcontainer):
         check_local(host)
         check_latency(host, sample_count, (("of", "你"), ("ofvd", "你好")))
         if asset_mode == "all-assets":
-            check_search_limit(host, "ofvd" * 19)
+            for key in "qgh":
+                host.type_keys(key)
+                assert host.previews() and host.previews()[0] != "「已達上限」", host.previews()
+            host.press(ESC)
+            # 移除計數上限後，超過 72 鍵的可解碼輸入仍會回傳整句。
+            host.type_keys("ofvd" * 19)
+            assert "你好" * 19 in host.previews(), host.previews()
+            host.press(ESC)
 
     before = host.store.content()
     host.type_keys("ofvd")
@@ -366,6 +373,8 @@ def check_inputs(host, asset_mode, sample_count, appcontainer):
         host.press(ESC)
         assert host.store.content() == before
         check_latency(host, sample_count, SMART_CASES[2:])
+        if asset_mode == "all-assets":
+            check_search_limit(host, "ghfc" * 30)
     if not appcontainer:
         check_separator_during_reload(host)
     host.menu("粵拼", "開")
@@ -389,7 +398,7 @@ def check_search_limit(host, code):
     host.press(ord("1"))
     assert host.previews() == ["「已達上限」"], "超限提示可被選取"
     host.commit(before, code, ENTER)
-    host.check_code("of", "你")
+    host.check_code("sik", "食")
 
 
 def check_stroke_prediction(host, asset_mode):
@@ -721,6 +730,14 @@ def check_jyutping_readings(pipe, asset_mode):
         rows = json.loads(body[8 + base_size:])
         bank = next(item for item in rows if item["text"] == "銀行")
         assert [part["reading"] for part in bank["parts"]] == ["ngan4", "hong4"]
+    if asset_mode == "all-assets":
+        request["code"] = "nin'hing'si'bin'zin'jin'ceot'sik'dik'gwan'si'coi'waa'cang'haau'lik'jyu'do'go'au'zau'gwok'gaa"
+        started = time.perf_counter()
+        status, _, body = pipe_request(pipe, 0x88, 15, json.dumps(request).encode())
+        elapsed = (time.perf_counter() - started) * 1000
+        rows = json.loads(body[8:])
+        assert status == 0 and rows[0]["text"] == "年輕士兵展現出色的軍事才華曾效力於多個歐洲國家", rows
+        print(f"PASS　92 鍵粵拼長句，Broker 往返 {elapsed:.2f} ms", flush=True)
     print("PASS　Broker 候選保留實際粵拼讀音，舊客戶端仍只收原候選文字。", flush=True)
 
 
@@ -744,6 +761,35 @@ def report_broker_memory(server):
           f"私有認可 {counters.private / 1048576:.1f} MiB", flush=True)
 
 
+def check_word_reload(pipe, fixture):
+    words = fixture / "data/dictionaries/jyut6ping3.words.dict.csv.json"
+    request = {"code": "ngoxx'ngoxx", "locked": [], "position": None,
+               "include_base": False, "include_readings": True}
+    payload = json.dumps(request).encode()
+
+    def candidates():
+        status, _, body = pipe_request(pipe, 0x8C, 15, payload)
+        assert status == 0, status
+        return json.loads(body[8:])
+
+    def wait_for(predicate):
+        end = time.perf_counter() + 5
+        while time.perf_counter() < end:
+            if predicate(candidates()):
+                return
+            time.sleep(.125)
+        raise AssertionError("Broker 未跟隨組句詞庫變更")
+
+    assert all(row["text"] != "日月" for row in candidates())
+    staged = words.with_suffix(".staged")
+    staged.write_text('{"日月":{"ngo5 ngo5":999999}}', encoding="utf-8")
+    staged.replace(words)
+    wait_for(lambda rows: rows and rows[0]["text"] == "日月")
+    words.unlink()
+    wait_for(lambda rows: rows == [])
+    print("PASS　Broker 即時換用組句詞庫，移除詞表後恢復普通查碼。", flush=True)
+
+
 def stage_fixture(fixture, dll, broker, asset_mode):
     outputs = fixture / "outputs"
     outputs.mkdir()
@@ -755,6 +801,7 @@ def stage_fixture(fixture, dll, broker, asset_mode):
     shutil.copy2(dll, staged_dll)
     shutil.copy2(broker, staged_broker)
     templates = ROOT / "assets/templates"
+    shutil.copytree(templates / "t2s", fixture / "assets/templates/t2s")
     dictionaries = fixture / "data/dictionaries"
     dictionaries.mkdir(parents=True)
     for name in ("cangjie3.dict.yaml", "stroke.dict.yaml", "jyut6ping3.chars.dict.csv.json", "common-rank.txt", "homophone.fuzzy.yaml"):
@@ -765,13 +812,14 @@ def stage_fixture(fixture, dll, broker, asset_mode):
     settings.mkdir()
     (settings / "startup-mode.txt").write_text("zh\n", encoding="utf-8")
     if asset_mode != "no-words":
-        smart = fixture / "assets/templates/smart"
-        smart.mkdir(parents=True)
-        shutil.copy2(templates / "smart/words.tsv", smart)
+        name = "jyut6ping3.words.dict.csv.json"
+        shutil.copy2(templates / name, dictionaries / name)
+        models = fixture / "assets/models"
+        models.mkdir(parents=True)
         if asset_mode == "all-assets":
-            shutil.copy2(templates / "smart/hk-candidate.bin", smart)
+            shutil.copy2(ROOT / "assets/models/hk-candidate.bin", models)
         elif asset_mode == "bad-model":
-            (smart / "hk-candidate.bin").write_bytes(b"OXCHLM01")
+            (models / "hk-candidate.bin").write_bytes(b"OXCHLM01")
     return staged_dll, staged_broker
 
 
@@ -944,6 +992,8 @@ def main():
             wait_for_broker(server, pipe, args.asset_mode)
             peer = run_desktop([*child_args, "--peer"])
             report_broker_memory(server)
+            if args.asset_mode == "all-assets" and not args.appcontainer:
+                check_word_reload(pipe, fixture)
             check_diagnostics((initial_server, server.pid, pid, peer))
         finally:
             if server.poll() is None:

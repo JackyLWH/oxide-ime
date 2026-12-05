@@ -2,14 +2,20 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::dictionary::{allowed_text, Dictionary, Ranking};
-use crate::homophone::Fuzzy;
+use crate::dictionary::{allowed_text, is_han_ideograph, Dictionary, Ranking};
+use crate::homophone::{Fuzzy, Ordered};
 
 use super::model::CharModel;
 use super::spelling::{JyutpingCodes, Spellings};
 use super::Decoder;
 
 pub(super) const MAX_WORD: usize = 12;
+
+pub(crate) fn word_length(text: &str) -> Option<usize> {
+    let length = text.chars().count();
+    ((2..=MAX_WORD).contains(&length) && text.chars().all(|ch| ch == '〇' || is_han_ideograph(ch)))
+        .then_some(length)
+}
 
 #[derive(Debug)]
 pub(super) struct Term {
@@ -115,40 +121,33 @@ impl Decoder {
                 result.jyutping.insert([symbol], id, result.terms[id].prior);
             }
         }
-        let mut shape_words = HashSet::new();
-        for (line_number, line) in words.lines().enumerate() {
-            let Some((word, fields)) = line.split_once('\t') else {
-                return Err(format!("組句詞表第 {} 行缺少字詞", line_number + 1));
-            };
-            let Some((readings, frequency)) = fields.split_once('\t') else {
-                return Err(format!("組句詞表第 {} 行缺少詞頻", line_number + 1));
-            };
-            let frequency = frequency
-                .parse::<u32>()
-                .map_err(|_| format!("組句詞表第 {} 行詞頻無效", line_number + 1))?;
-            let length = word.chars().count();
-            if !(2..=MAX_WORD).contains(&length) || word.chars().any(char::is_control) {
-                return Err(format!("組句詞表第 {} 行字詞無效", line_number + 1));
+        let Ordered(words): Ordered<Ordered<u32>> =
+            serde_json::from_str(words.trim_start_matches('\u{feff}'))
+                .map_err(|error| format!("組句詞表 JSON 無效（{error}）"))?;
+        if words.is_empty() {
+            return Err("組句詞表沒有可用詞條".into());
+        }
+        for (index, (word, Ordered(readings))) in words.into_iter().enumerate() {
+            let length = word_length(&word)
+                .filter(|_| !readings.is_empty())
+                .ok_or_else(|| format!("組句詞表第 {} 項字詞或讀音無效", index + 1))?;
+            let prior = (readings[0].1 as f32 + 1.0).log10().min(6.0) - 6.2;
+            let id = result.register(&word, prior);
+            for (reading, _) in readings {
+                let symbols = reading
+                    .split(' ')
+                    .map(|part| codes.add(part, fuzzy))
+                    .collect::<Option<Vec<_>>>()
+                    .filter(|symbols| symbols.len() == length)
+                    .ok_or_else(|| format!("組句詞表第 {} 項讀音無效", index + 1))?;
+                result.jyutping.insert(symbols, id, prior);
             }
-            let symbols = readings
-                .split(' ')
-                .map(|reading| codes.add(reading, fuzzy))
-                .collect::<Option<Vec<_>>>()
-                .filter(|symbols| symbols.len() == length)
-                .ok_or_else(|| format!("組句詞表第 {} 行讀音無效", line_number + 1))?;
-            let prior = (frequency as f32 + 1.0).log10().min(6.0) - 6.2;
-            let id = result.register(word, prior);
-            result.jyutping.insert(symbols, id, prior);
-            if shape_words.insert(id)
-                && word
-                    .chars()
-                    .all(|character| shape_characters.contains(&character))
+            if word
+                .chars()
+                .all(|character| shape_characters.contains(&character))
             {
                 result.shapes.insert(word.chars().map(u32::from), id, prior);
             }
-        }
-        if shape_words.is_empty() {
-            return Err("組句詞表沒有可用詞條".into());
         }
         result.jyutping_codes = codes.spellings;
         result.jyutping_readings = codes.readings;

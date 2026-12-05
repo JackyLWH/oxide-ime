@@ -5,6 +5,10 @@ use crate::homophone::{self, Fuzzy};
 
 use super::{search::Budget, SearchLimit};
 
+pub(crate) fn valid_word_syllable(reading: &str) -> bool {
+    reading.len() <= 9 && homophone::valid_syllable(reading)
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Entry {
     symbol: u32,
@@ -71,7 +75,7 @@ impl Spellings {
         code: &str,
         start: usize,
         use_fuzzy: bool,
-        budget: &mut Budget,
+        budget: &Budget,
     ) -> Result<Vec<Hit>, SearchLimit> {
         let mut hits = Vec::new();
         for end in start + 1..=code.len().min(start + self.longest) {
@@ -86,7 +90,7 @@ impl Spellings {
                 .filter(|_| end == code.len())
                 .map_or(&[][..], Vec::as_slice);
             for (items, prediction) in [(exact, false), (predicted, true)] {
-                budget.spend(items.len())?;
+                budget.check_time()?;
                 hits.extend(
                     items
                         .iter()
@@ -110,6 +114,7 @@ impl Spellings {
                 .then(left.penalty.total_cmp(&right.penalty))
         });
         hits.dedup_by_key(|hit| (hit.symbol, hit.end));
+        budget.check_time()?;
         Ok(hits)
     }
 }
@@ -123,7 +128,7 @@ pub(super) struct JyutpingCodes {
 
 impl JyutpingCodes {
     pub(super) fn add(&mut self, reading: &str, fuzzy: &Fuzzy) -> Option<u32> {
-        if reading.len() > 9 || !homophone::valid_reading(reading) || reading.contains(' ') {
+        if !valid_word_syllable(reading) {
             return None;
         }
         if let Some(&symbol) = self.symbols.get(reading) {

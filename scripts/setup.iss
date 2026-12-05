@@ -3,10 +3,12 @@
 #define DLLx86 "oxide_ime_" + Release + "_x86.dll"
 #define Broker "oxide_ime_broker_" + Release + ".exe"
 #define Maintenance "oxide_ime_maintenance_" + Release + ".exe"
+#define Model "hk-candidate.bin"
 #define DLLHash GetSHA256OfFile(Binaries + "\" + DLL)
 #define DLLx86Hash GetSHA256OfFile(Binaries + "\" + DLLx86)
 #define BrokerHash GetSHA256OfFile(Binaries + "\" + Broker)
 #define MaintenanceHash GetSHA256OfFile(Binaries + "\" + Maintenance)
+#define ModelHash GetSHA256OfFile(Assets + "\models\" + Model)
 #define TemplatesHash GetSHA256OfFile(TemplateManifest)
 #ifndef SetupFileName
 #define SetupFileName "OxideIme-Setup-" + Release
@@ -47,6 +49,7 @@ Source: "{#Binaries}\{#DLL}"; DestDir: "{app}\bin"; Flags: ignoreversion uninsre
 Source: "{#Binaries}\{#DLLx86}"; DestDir: "{app}\bin"; Flags: ignoreversion uninsrestartdelete; Check: CopyBinary(1)
 Source: "{#Binaries}\{#Broker}"; DestDir: "{app}\bin"; Flags: ignoreversion uninsrestartdelete; Check: CopyBinary(2)
 Source: "{#Binaries}\{#Maintenance}"; DestDir: "{app}\bin"; Flags: ignoreversion uninsrestartdelete; Check: CopyBinary(3)
+Source: "{#Assets}\models\{#Model}"; DestDir: "{app}\bin"; Flags: ignoreversion uninsrestartdelete; Check: CopyBinary(4)
 Source: "{#Licenses}\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs
 Source: "{#Assets}\templates\*"; DestDir: "{tmp}\oxide-seed"; Flags: ignoreversion recursesubdirs deleteafterinstall
 Source: "{#TemplateManifest}"; DestDir: "{tmp}\oxide-seed"; DestName: ".oxide-package.json"; Flags: ignoreversion deleteafterinstall
@@ -65,6 +68,7 @@ const
   ClassKey = ClassRoot + '\InprocServer32';
   RunKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Run';
   RuntimeGateName = 'Global\OxideIme.Installing';
+  LastBinary = 4;
   TermesUrl = 'https://mirrors.mit.edu/CTAN/fonts/tex-gyre/opentype/texgyretermes-regular.otf';
   TermesHash = 'cc3fe7c707b81428d23d54df3eadd9228a2bf6a4d43125d94df56f5f63134659';
   KaiUrl = 'https://data.cns11643.gov.tw/opendata/Fonts_Kai.zip';
@@ -94,7 +98,7 @@ var
   InstallError, BackupDir, CustomDirectory, PreviousMaintenance, KaiFileHash: String;
   BackupAttempt: Integer;
   InstallGate: THandle;
-  Binaries: array[0..3] of TBinaryFile;
+  Binaries: array[0..LastBinary] of TBinaryFile;
   Upgrade, RestartForCleanup, ExistingRelease, DeferredInitialization, ProfileEnableFailed: Boolean;
   BinaryInstallStarted, BinaryInstallCommitted, RuntimeStopped: Boolean;
   UseNotoVector: Boolean;
@@ -154,6 +158,8 @@ begin
   Binaries[2].PackageHash := '{#BrokerHash}';
   Binaries[3].Name := '{#Maintenance}';
   Binaries[3].PackageHash := '{#MaintenanceHash}';
+  Binaries[4].Name := '{#Model}';
+  Binaries[4].PackageHash := '{#ModelHash}';
   Upgrade := RegQueryStringValue(HKLM64, ClassKey, '', OldPath) and
     (CompareText(ExtractFileDir(OldPath), ExpandConstant('{autopf}\OxideIME\bin')) = 0);
   DataPage := CreateInputOptionPage(wpWelcome, '使用者資料目錄',
@@ -457,7 +463,7 @@ var
 begin
   if BackupDir = '' then exit;
   Scheduled := False;
-  for I := 0 to 3 do begin
+  for I := 0 to LastBinary do begin
     if FileExists(BackupDir + '\' + Binaries[I].Name) then
       DeleteFile(BackupDir + '\' + Binaries[I].Name);
     Loaded := BackupDir + '\' + Binaries[I].Name + '.mapped';
@@ -489,7 +495,7 @@ var
   CheckWrite: TFileStream;
 begin
   ClearBackups;
-  for I := 0 to 3 do begin
+  for I := 0 to LastBinary do begin
     Path := BinDir + '\' + Binaries[I].Name;
     Binaries[I].OriginalHash := BinaryHash(Path);
     Binaries[I].RetireImage := False;
@@ -504,7 +510,7 @@ begin
       end;
     end;
   end;
-  for I := 0 to 3 do
+  for I := 0 to LastBinary do
     if (Binaries[I].OriginalHash <> '') and CopyBinary(I) then begin
       if BackupDir = '' then begin
         BackupAttempt := BackupAttempt + 1;
@@ -519,7 +525,7 @@ begin
         (CompareText(BinaryHash(Staging), Binaries[I].OriginalHash) <> 0) then
         RaiseException('無法備份既有程式檔案。' + Path);
     end;
-  for I := 0 to 3 do
+  for I := 0 to LastBinary do
     if Binaries[I].RetireImage then begin
       Path := BinDir + '\' + Binaries[I].Name;
       Staging := BackupDir + '\' + Binaries[I].Name + '.mapped';
@@ -537,7 +543,7 @@ var
   Path, SavedFile: String;
 begin
   Result := '';
-  for I := 0 to 3 do
+  for I := 0 to LastBinary do
     if CopyBinary(I) then begin
       Path := ExpandConstant('{app}\bin\') + Binaries[I].Name;
       try
@@ -659,7 +665,7 @@ begin
   if CurStep = ssPostInstall then begin
     Exe := ExpandConstant('{app}\bin\{#Maintenance}');
     try
-      for I := 0 to 3 do begin
+      for I := 0 to LastBinary do begin
         Path := ExpandConstant('{app}\bin\') + Binaries[I].Name;
         if CompareText(BinaryHash(Path), Binaries[I].PackageHash) <> 0 then
           RaiseException('安裝檔案不完整，未提交新版本的登錄。' + Path);

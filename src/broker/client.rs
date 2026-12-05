@@ -17,7 +17,7 @@ use crate::diagnostics::{self, Level, WarningLimit};
 use crate::dictionary::{InputMode, JyutpingMatches};
 use crate::homophone::{valid_syllable, JyutpingCandidate};
 use crate::project_files;
-use crate::smart::{CandidateContext, Decoded, Request, SearchLimit, MAX_RESULTS};
+use crate::smart::{CandidateContext, Decoded, Request, MAX_RESULTS};
 
 enum RequestError {
     ResponseTimeout,
@@ -201,6 +201,9 @@ fn exchange(
     let mut body = vec![0; length];
     *phase = 4;
     read_all(&pipe, &mut body, deadline).map_err(RequestError::response)?;
+    if smart && Instant::now() >= deadline {
+        return Err(RequestError::ResponseTimeout);
+    }
     Ok((count, body))
 }
 
@@ -591,28 +594,9 @@ pub(crate) fn smart_lookup(
     }
     let payload = serde_json::to_vec(query).map_err(|_| "智能組句查詢格式無效")?;
     if payload.len() > MAX_SMART_REQUEST {
-        return Ok(SmartResponse {
-            base: None,
-            decoded: Decoded::Exhausted(SearchLimit::RequestSize),
-        });
+        return Err("智能組句查詢過長".into());
     }
-    let (count, body) = match request_with_timeout(
-        client_pipe_name()?,
-        Operation::SmartLookup,
-        flags,
-        &payload,
-        None,
-        SMART_TIMEOUT,
-    ) {
-        Ok(response) => response,
-        Err(RequestError::ResponseTimeout) => {
-            return Ok(SmartResponse {
-                base: None,
-                decoded: Decoded::Exhausted(SearchLimit::Time),
-            });
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let (count, body) = request(client_pipe_name()?, Operation::SmartLookup, flags, &payload)?;
     decode_smart_candidates(mode, query, &body, count)
 }
 
@@ -711,7 +695,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn smart_response_keeps_work_and_time_limits_distinct_from_missing_candidates() {
+    fn smart_response_distinguishes_search_timeout_from_no_candidates() {
         let query = Request {
             code: "onfvnd".into(),
             locked: Vec::new(),
@@ -719,16 +703,13 @@ mod tests {
             include_base: false,
             include_readings: false,
         };
-        for (body, expected) in [
-            (b"\"time\"".as_slice(), SearchLimit::Time),
-            (b"\"work\"", SearchLimit::Work),
-        ] {
+        for (body, expired) in [(b"\"time\"".as_slice(), true), (b"[]", false)] {
             let mut response = vec![0; 8];
             response.extend_from_slice(body);
             let decoded = decode_smart_candidates(InputMode::Cangjie, &query, &response, 0)
                 .unwrap()
                 .decoded;
-            assert!(matches!(decoded, Decoded::Exhausted(limit) if limit == expected));
+            assert_eq!(matches!(decoded, Decoded::Exhausted(_)), expired);
         }
     }
 

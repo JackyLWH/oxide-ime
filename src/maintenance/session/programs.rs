@@ -146,12 +146,7 @@ pub(in crate::maintenance) fn load_rules(directory: &Path) -> io::Result<Vec<Rul
     const MAX_BYTES: u64 = 256 * 1024;
     let file = match File::open(directory.join(RULES_FILE)) {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(vec![Rule {
-                path: "League of Legends.exe".into(),
-                delay_ms: DEFAULT_DELAY_MS,
-            }]);
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
     let mut bytes = Vec::new();
@@ -279,6 +274,14 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_data_directory_has_no_restart_rules() {
+        let directory = crate::tests::fixture_dir("default-restart-programs");
+        let rules = load_rules(&directory).unwrap();
+        crate::tests::remove_fixture(&directory);
+        assert!(rules.is_empty());
+    }
 
     #[test]
     fn foreground_wait_restarts_when_focus_changes_and_supports_zero() {

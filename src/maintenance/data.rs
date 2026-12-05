@@ -52,9 +52,7 @@ pub(super) fn initialise(data: &Path, root: &Path, selection: &str) -> Result<Ve
         }
         groups.join("\n") + "\n"
     };
-    let notices = if initialised(data)? {
-        Vec::new()
-    } else {
+    let notices = {
         let sources = setup::templates(root)?;
         initialise_at(data, &sources.path, &policy)?
     };
@@ -69,11 +67,14 @@ fn initialised(data: &Path) -> Result<bool, String> {
 fn initialise_at(data: &Path, templates: &Path, policy: &str) -> Result<Vec<String>, String> {
     fs::create_dir_all(data.join("assets")).map_err(error)?;
     update::with_dictionary_reset(data, || {
+        let dictionaries = data.join("dictionaries");
         if initialised(data)? {
-            return Ok(Vec::new());
+            return update::seed_new_templates(data, templates, |name, bytes| {
+                seed_dictionary(&dictionaries, name, bytes)
+            });
         }
         let baseline = update::initial_baseline_bytes(templates)?;
-        let notices = seed_dictionaries(&data.join("dictionaries"), templates)?;
+        let notices = seed_dictionaries(&dictionaries, templates)?;
         let interval = format!("{DEFAULT_PERIOD}\n");
         for (name, contents) in [
             ("startup-mode.txt", "en\n"),
@@ -120,13 +121,17 @@ fn seed_dictionaries(dictionaries: &Path, templates: &Path) -> Result<Vec<String
     for name in template_names() {
         let bytes = project_files::read_bounded(&templates.join(name), MAX_BYTES)
             .map_err(|error| format!("無法讀取字庫範本 {name}（{error}）"))?;
-        let path = dictionaries.join(name);
-        write_new(&path, &bytes)?;
-        if !same_contents(&path, &bytes) {
+        if !seed_dictionary(dictionaries, name, &bytes)? {
             notices.push(name.to_owned());
         }
     }
     Ok(notices)
+}
+
+fn seed_dictionary(dictionaries: &Path, name: &str, bytes: &[u8]) -> Result<bool, String> {
+    let path = dictionaries.join(name);
+    write_new(&path, bytes)?;
+    Ok(same_contents(&path, bytes))
 }
 
 fn same_contents(path: &Path, expected: &[u8]) -> bool {
@@ -340,6 +345,45 @@ mod tests {
             b"opencc\nranking\n"
         );
         crate::tests::remove_fixture(&root);
+    }
+
+    #[test]
+    fn reinstall_adds_new_templates_without_overwriting_existing_dictionaries() {
+        let data = crate::tests::fixture_dir("seed-new-public-data");
+        initialise_at(&data, templates(), "jyutping\n").unwrap();
+        let marker = data.join(BASELINE);
+        let mut baseline: serde_json::Value =
+            serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
+        let counts = crate::public_data::NAER_COUNTS;
+        let words = crate::public_data::JYUTPING_WORDS;
+        let removed = crate::public_data::FUZZY;
+        for name in [counts, words] {
+            baseline["sha256"].as_object_mut().unwrap().remove(name);
+        }
+        fs::write(&marker, serde_json::to_vec(&baseline).unwrap()).unwrap();
+        let dictionaries = data.join("dictionaries");
+        fs::remove_file(dictionaries.join(counts)).unwrap();
+        fs::remove_file(dictionaries.join(removed)).unwrap();
+        fs::write(dictionaries.join(words), "自訂詞表").unwrap();
+        assert_eq!(initialise_at(&data, templates(), "").unwrap(), [words]);
+        assert_eq!(
+            fs::read_to_string(dictionaries.join(words)).unwrap(),
+            "自訂詞表"
+        );
+        assert_eq!(
+            fs::read(dictionaries.join(counts)).unwrap(),
+            fs::read(templates().join(counts)).unwrap()
+        );
+        assert!(!dictionaries.join(removed).exists());
+        let seeded: serde_json::Value =
+            serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
+        let expected = update::digest(&fs::read(templates().join(words)).unwrap()).unwrap();
+        assert_eq!(seeded["sha256"][words], expected);
+        assert_eq!(
+            fs::read(data.join("setting").join(POLICY)).unwrap(),
+            b"jyutping\n"
+        );
+        crate::tests::remove_fixture(&data);
     }
 
     #[test]

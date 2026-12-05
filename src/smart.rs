@@ -16,9 +16,11 @@ use crate::homophone::Fuzzy;
 use crate::simplify::Converter;
 use crate::{project_files, public_data};
 
+pub(crate) use lexicon::word_length;
 use lexicon::{Lexicon, Term};
 pub(crate) use model::ContextScores;
 use model::{CharModel, Scoring};
+pub(crate) use spelling::valid_word_syllable;
 use spelling::Spellings;
 
 pub(crate) const MAX_RESULTS: usize = 27;
@@ -64,12 +66,10 @@ impl CandidateContext {
     }
 }
 
-fn data_directory(root: &Path) -> PathBuf {
-    root.join(if project_files::installed(root) {
-        "templates/smart"
-    } else {
-        "assets/templates/smart"
-    })
+pub(crate) fn words_path(root: &Path) -> Result<PathBuf, String> {
+    Ok(project_files::user_data(root)?
+        .join("dictionaries")
+        .join(public_data::JYUTPING_WORDS))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -103,9 +103,6 @@ pub(crate) struct Candidate {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SearchLimit {
     Time = 1,
-    Work,
-    RequestSize,
-    ResponseSize,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -160,8 +157,7 @@ impl Segment {
             && !self.original.chars().any(char::is_control)
             && self.reading.as_ref().is_none_or(|reading| {
                 reading.split(' ').count() == self.original.chars().count()
-                    && reading.split(' ').all(|part| part.len() <= 9)
-                    && crate::homophone::valid_reading(reading)
+                    && reading.split(' ').all(valid_word_syllable)
             })
     }
 }
@@ -224,11 +220,21 @@ impl Decoder {
         fuzzy: &Fuzzy,
         ranking: &Ranking,
     ) -> Result<Self, String> {
-        let directory = data_directory(root);
-        let words =
-            project_files::read_text_bounded(&directory.join("words.tsv"), public_data::MAX_BYTES)
-                .map_err(|error| format!("無法讀取組句詞表（{error}）"))?;
-        let model = CharModel::load(&directory);
+        let path = words_path(root)?;
+        let directory = path.parent().ok_or("無法定位組句詞表目錄")?;
+        let guard = crate::update::publication_reader(directory)?;
+        let before = project_files::FileStamp::read(&path).map_err(|error| error.to_string())?;
+        let words = project_files::read_text_bounded(&path, public_data::MAX_BYTES)
+            .map_err(|error| format!("無法讀取組句詞表（{error}）"))?;
+        let guard = match guard {
+            Some(guard) => Some(guard),
+            None => crate::update::publication_reader(directory)?,
+        };
+        if project_files::FileStamp::read(&path).ok().as_ref() != Some(&before) {
+            return Err("讀取期間組句詞表已更改".into());
+        }
+        drop(guard);
+        let model = CharModel::load(root);
         Self::build(&words, model, dictionary, fuzzy, ranking)
     }
 
@@ -282,7 +288,8 @@ pub(crate) mod tests {
             let dictionary =
                 Dictionary::load(&root.join("assets/templates/cangjie3.dict.yaml"), None)
                     .unwrap_or_else(|_| panic!("缺少公用倉頡資料"));
-            let ranking = Ranking::parse(public_data::INITIAL_RANKING).unwrap();
+            let ranking =
+                Ranking::parse(&public_data::test_template(public_data::RANKING)).unwrap();
             Decoder::open(root, &dictionary, &Fuzzy::standard(), &ranking).unwrap()
         })
     }
@@ -437,26 +444,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn ambiguous_long_code_reports_the_work_limit_instead_of_a_partial_search() {
-        let request = Request {
-            code: "ofvd".repeat(18),
-            locked: Vec::new(),
-            position: None,
-            include_base: false,
-            include_readings: false,
-        };
-        let result = decoder().decode(
-            InputMode::Quick,
-            &request,
-            false,
-            false,
-            None,
-            Instant::now() + Duration::from_secs(10),
-        );
-        assert!(
-            matches!(result, Decoded::Exhausted(SearchLimit::Work)),
-            "{result:?}"
-        );
+    fn quick_qgh_finishes_the_search_with_candidates() {
+        assert!(!lookup(InputMode::Quick, "qgh", false).is_empty());
     }
 
     #[test]
@@ -503,7 +492,7 @@ pub(crate) mod tests {
     fn a_separated_sentence_can_use_positions_beyond_a_single_byte() {
         let dictionary = Dictionary::parse([("fixture", "...\n日\ta\n月\tb\n")]).unwrap();
         let decoder = Decoder::build(
-            "日月\tjat6 jyut6\t10",
+            r#"{"日月":{"jat6 jyut6":10}}"#,
             None,
             &dictionary,
             &Fuzzy::standard(),

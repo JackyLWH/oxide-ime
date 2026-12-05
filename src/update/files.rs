@@ -12,8 +12,6 @@ use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
 
 use crate::maintenance::data as dictionary_reset;
-#[cfg(test)]
-use crate::public_data::TEMPLATES;
 use crate::public_data::{template_names, CANGJIE, DICTIONARY_NAMES, MAX_BYTES};
 use crate::tsf::ffi::Raw;
 use crate::win32::wide;
@@ -120,6 +118,32 @@ pub(crate) fn initial_baseline_bytes(dictionaries: &Path) -> Result<Vec<u8>, Str
     baseline.bytes()
 }
 
+pub(crate) fn seed_new_templates(
+    data: &Path,
+    templates: &Path,
+    mut seed: impl FnMut(&str, &[u8]) -> Result<bool, String>,
+) -> Result<Vec<String>, String> {
+    let mut baseline = Baseline::read(data)?;
+    let mut notices = Vec::new();
+    let mut changed = false;
+    for name in template_names() {
+        if baseline.sha256.contains_key(name) {
+            continue;
+        }
+        let bytes = read_table(&templates.join(name))
+            .map_err(|error| format!("無法讀取字庫範本 {name}（{error}）"))?;
+        if !seed(name, &bytes)? {
+            notices.push(name.to_owned());
+        }
+        baseline.sha256.insert(name.to_owned(), digest(&bytes)?);
+        changed = true;
+    }
+    if changed {
+        baseline.write(data)?;
+    }
+    Ok(notices)
+}
+
 pub(super) fn with_dictionary_writer<T>(
     data: &Path,
     operation: impl FnOnce() -> Result<T, String>,
@@ -132,13 +156,8 @@ pub(super) fn with_dictionary_writer<T>(
 
 #[cfg(test)]
 fn initial_baseline() -> Result<Baseline, String> {
-    Ok(Baseline {
-        format: 1,
-        sha256: TEMPLATES
-            .iter()
-            .map(|(name, bytes)| Ok(((*name).to_owned(), digest(bytes)?)))
-            .collect::<Result<_, String>>()?,
-    })
+    let templates = crate::project_files::templates(Path::new(env!("CARGO_MANIFEST_DIR")));
+    serde_json::from_slice(&initial_baseline_bytes(&templates)?).map_err(message)
 }
 
 fn read_table(path: &Path) -> io::Result<Vec<u8>> {
@@ -410,6 +429,7 @@ pub(super) fn replace_snapshot(
 mod tests {
     use super::*;
     use crate::public_data;
+    use crate::public_data::test_template;
     use std::cell::RefCell;
     use std::path::PathBuf;
 
@@ -529,16 +549,16 @@ mod tests {
         fs::create_dir(dictionaries.join("t2s")).unwrap();
         let characters = dictionaries.join(public_data::CHARACTERS);
         let phrases = dictionaries.join(public_data::PHRASES);
-        let old_characters = public_data::INITIAL_CHARACTERS;
-        let old_phrases = public_data::INITIAL_PHRASES;
-        fs::write(&characters, old_characters).unwrap();
-        fs::write(&phrases, old_phrases).unwrap();
+        let old_characters = test_template(public_data::CHARACTERS);
+        let old_phrases = test_template(public_data::PHRASES);
+        fs::write(&characters, &old_characters).unwrap();
+        fs::write(&phrases, &old_phrases).unwrap();
         let baseline = fs::read(data.join(MARKER)).unwrap();
 
         let new_characters = format!("{old_characters}\n# 更新字表\n");
         let mut oversized_phrases = "#".repeat(MAX_BYTES as usize);
         oversized_phrases.push('\n');
-        oversized_phrases.push_str(old_phrases);
+        oversized_phrases.push_str(&old_phrases);
         crate::simplify::Converter::new(&new_characters, &oversized_phrases).unwrap();
         let group = [
             (public_data::CHARACTERS, new_characters.as_bytes()),
@@ -587,12 +607,8 @@ mod tests {
         baseline.write(&data).unwrap();
         fs::write(&input, "source").unwrap();
         let rank = dictionaries.join(public_data::RANKING);
-        let original = TEMPLATES
-            .iter()
-            .find(|(name, _)| *name == public_data::RANKING)
-            .unwrap()
-            .1;
-        fs::write(&rank, original).unwrap();
+        let original = test_template(public_data::RANKING);
+        fs::write(&rank, &original).unwrap();
         let [snapshot] = read_build_inputs(&data, [name]).ok().unwrap();
         let files = [(public_data::RANKING, b"new rank".as_slice())];
 
@@ -603,7 +619,7 @@ mod tests {
         assert!(
             matches!(replace(&data, &setting, &files, &[(name, &snapshot)]), Err(Failure::Changed(names)) if names == [name])
         );
-        assert_eq!(fs::read(&rank).unwrap(), original);
+        assert_eq!(fs::read_to_string(&rank).unwrap(), original);
         fs::remove_file(&input).unwrap();
         assert!(
             matches!(read_build_inputs(&data, [name]), Err(Failure::Changed(names)) if names == [name])
@@ -658,11 +674,12 @@ mod tests {
         let dictionaries = data.join("dictionaries");
         fs::create_dir_all(dictionaries.join("t2s")).unwrap();
         fs::create_dir(&setting).unwrap();
-        for (name, bytes) in TEMPLATES
-            .iter()
-            .filter(|(name, _)| name.starts_with("t2s/") || *name == public_data::RANKING)
-        {
-            fs::write(dictionaries.join(name), bytes).unwrap();
+        for name in [
+            public_data::CHARACTERS,
+            public_data::PHRASES,
+            public_data::RANKING,
+        ] {
+            fs::write(dictionaries.join(name), test_template(name)).unwrap();
         }
         initial_baseline().unwrap().write(&data).unwrap();
         let characters = dictionaries.join(public_data::CHARACTERS);
@@ -676,15 +693,15 @@ mod tests {
             matches!(replace(&data, &setting, &group, &[]), Err(Failure::Changed(files)) if files == [public_data::PHRASES])
         );
         assert_eq!(
-            fs::read(&characters).unwrap(),
-            public_data::INITIAL_CHARACTERS.as_bytes()
+            fs::read_to_string(&characters).unwrap(),
+            test_template(public_data::CHARACTERS)
         );
         assert_eq!(fs::read_to_string(&phrases).unwrap(), "自訂");
         assert!(matches!(
             replace(&data, &setting, &[(public_data::RANKING, b"new rank")], &[]),
             Ok(true)
         ));
-        fs::write(&phrases, public_data::INITIAL_PHRASES).unwrap();
+        fs::write(&phrases, test_template(public_data::PHRASES)).unwrap();
         assert!(matches!(replace(&data, &setting, &group, &[]), Ok(true)));
         assert!(matches!(replace(&data, &setting, &group, &[]), Ok(false)));
         fs::remove_file(&characters).unwrap();
@@ -704,10 +721,12 @@ mod tests {
         fs::create_dir(&setting).unwrap();
         let characters = dictionaries.join(public_data::CHARACTERS);
         let phrases = dictionaries.join(public_data::PHRASES);
-        let original = public_data::INITIAL_CHARACTERS.as_bytes();
+        let characters_template = test_template(public_data::CHARACTERS);
+        let phrases_template = test_template(public_data::PHRASES);
+        let original = characters_template.as_bytes();
         let new = b"new characters";
         fs::write(&characters, original).unwrap();
-        fs::write(&phrases, public_data::INITIAL_PHRASES).unwrap();
+        fs::write(&phrases, &phrases_template).unwrap();
         initial_baseline().unwrap().write(&data).unwrap();
         let reader = OpenOptions::new()
             .read(true)
@@ -723,10 +742,7 @@ mod tests {
             Err(Failure::Other(_))
         ));
         assert_eq!(fs::read(&characters).unwrap(), original);
-        assert_eq!(
-            fs::read_to_string(&phrases).unwrap(),
-            public_data::INITIAL_PHRASES
-        );
+        assert_eq!(fs::read_to_string(&phrases).unwrap(), phrases_template);
         assert!(!setting.join(PENDING).exists());
         drop(reader);
 
@@ -734,7 +750,7 @@ mod tests {
         fs::write(&characters, new).unwrap();
         assert!(publication_reader(&dictionaries).is_err());
         let rank = dictionaries.join(public_data::RANKING);
-        fs::write(&rank, public_data::INITIAL_RANKING).unwrap();
+        fs::write(&rank, test_template(public_data::RANKING)).unwrap();
         let other = [(public_data::RANKING, b"new ranking".as_slice())];
         let blocked = OpenOptions::new()
             .read(true)
@@ -749,8 +765,8 @@ mod tests {
         assert_eq!(fs::read(setting.join(PENDING)).unwrap(), journal);
         assert_eq!(fs::read(backup(&setting)).unwrap(), original);
         assert_eq!(
-            fs::read(&rank).unwrap(),
-            public_data::INITIAL_RANKING.as_bytes()
+            fs::read_to_string(&rank).unwrap(),
+            test_template(public_data::RANKING)
         );
         drop(blocked);
         assert!(matches!(replace(&data, &setting, &other, &[]), Ok(true)));

@@ -101,7 +101,14 @@ impl Ranking {
         static STANDARD: OnceLock<Arc<Ranking>> = OnceLock::new();
         STANDARD
             .get_or_init(|| {
-                Arc::new(Self::parse(crate::public_data::INITIAL_RANKING).expect("內建排名無效"))
+                Arc::new(
+                    crate::public_data::load_template(
+                        [crate::public_data::RANKING],
+                        "ranking",
+                        |[text]| Self::parse(text),
+                    )
+                    .unwrap_or_default(),
+                )
             })
             .clone()
     }

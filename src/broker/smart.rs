@@ -6,9 +6,11 @@ use std::time::{Duration, Instant};
 
 use super::protocol::{MAX_SMART_CANDIDATES, MAX_SMART_REQUEST};
 use crate::diagnostics::{self, Level};
-use crate::dictionary::{Dictionaries, Dictionary, DictionaryStore, InputMode, Ranking};
+use crate::dictionary::{Dictionaries, DictionaryStore, InputMode};
 use crate::homophone::Fuzzy;
-use crate::smart::{Decoded, Decoder, Request, SearchLimit};
+use crate::project_files::FileStamp;
+use crate::simplify::{self, Converter};
+use crate::smart::{self, Decoded, Decoder, Request};
 
 const VERSION: u8 = 0x80;
 const LIMIT: u8 = 1;
@@ -19,6 +21,7 @@ const CANGJIE: u8 = 16;
 const MODE: u8 = JYUTPING | CANGJIE;
 const OPTIONS: u8 = LIMIT | SIMPLIFIED | NO_FUZZY | MODE;
 const RETRY: Duration = Duration::from_secs(30);
+const REFRESH: Duration = Duration::from_millis(250);
 
 pub(super) struct Options {
     pub mode: InputMode,
@@ -36,11 +39,12 @@ pub(super) fn write_response(
 ) -> Result<usize, String> {
     let serialize =
         |result: &Decoded| serde_json::to_vec(result).map_err(|_| "智能組句資料無效".to_owned());
-    let mut json = serialize(result)?;
-    if json.len() > MAX_SMART_CANDIDATES {
-        json = serialize(&Decoded::Exhausted(SearchLimit::ResponseSize))?;
-        base = &[];
-    }
+    let json = serialize(result)?;
+    let json = if json.len() <= MAX_SMART_CANDIDATES {
+        json.as_slice()
+    } else {
+        b"[]"
+    };
     if matches!(result, Decoded::Exhausted(_)) || base.is_empty() {
         base = &[];
         count = 0;
@@ -49,7 +53,7 @@ pub(super) fn write_response(
     body.extend_from_slice(&(base.len() as u32).to_le_bytes());
     body.extend_from_slice(&(exact as u32).to_le_bytes());
     body.extend_from_slice(base);
-    body.extend_from_slice(&json);
+    body.extend_from_slice(json);
     Ok(count)
 }
 
@@ -98,43 +102,37 @@ impl Options {
     }
 }
 
-pub(super) struct Sources {
-    cangjie: Arc<Dictionary>,
+pub(super) struct Ready {
+    pub tables: Dictionaries,
     pub fuzzy: Arc<Fuzzy>,
-    ranking: Arc<Ranking>,
-}
-
-impl Sources {
-    pub(super) fn new(tables: &Dictionaries, fuzzy: Arc<Fuzzy>) -> Self {
-        Self {
-            cangjie: tables.cangjie.clone(),
-            ranking: tables.ranking.clone(),
-            fuzzy,
-        }
-    }
-
-    fn same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.cangjie, &other.cangjie)
-            && Arc::ptr_eq(&self.fuzzy, &other.fuzzy)
-            && Arc::ptr_eq(&self.ranking, &other.ranking)
-    }
+    pub converter: Arc<Converter>,
+    pub decoder: Option<Arc<Decoder>>,
 }
 
 struct Loaded {
-    sources: Sources,
-    decoder: Option<Arc<Decoder>>,
-    retry_at: Instant,
+    ready: Arc<Ready>,
+    word_stamp: Option<FileStamp>,
+    retry_at: Option<Instant>,
 }
 
 impl Loaded {
-    fn usable_for(&self, sources: &Sources) -> bool {
-        self.sources.same(sources) && (self.decoder.is_some() || Instant::now() < self.retry_at)
+    fn reusable(
+        &self,
+        tables: &Dictionaries,
+        fuzzy: &Arc<Fuzzy>,
+        stamp: &Option<FileStamp>,
+    ) -> bool {
+        self.word_stamp == *stamp
+            && Arc::ptr_eq(&self.ready.tables.cangjie, &tables.cangjie)
+            && Arc::ptr_eq(&self.ready.tables.ranking, &tables.ranking)
+            && Arc::ptr_eq(&self.ready.fuzzy, fuzzy)
+            && self.retry_at.is_none_or(|at| Instant::now() < at)
     }
 }
 
 pub(super) struct Cache {
     loaded: Arc<Mutex<Option<Loaded>>>,
-    pending: SyncSender<Sources>,
+    pending: SyncSender<()>,
 }
 
 impl Cache {
@@ -145,20 +143,13 @@ impl Cache {
         let started = std::thread::Builder::new()
             .name("smart-dictionary".into())
             .spawn(move || {
-                let warm = {
-                    let mut dictionary =
-                        dictionary.lock().unwrap_or_else(|error| error.into_inner());
-                    dictionary
-                        .dictionaries(InputMode::Quick)
-                        .ok()
-                        .map(|tables| Sources::new(&tables, dictionary.fuzzy()))
-                };
-                drop(dictionary);
-                if let Some(sources) = warm {
-                    load(&root, &worker_slot, sources);
-                }
-                for sources in incoming {
-                    load(&root, &worker_slot, sources);
+                let mut checked = Instant::now();
+                load(&root, &worker_slot, &dictionary);
+                for () in incoming {
+                    if checked.elapsed() >= REFRESH {
+                        checked = Instant::now();
+                        load(&root, &worker_slot, &dictionary);
+                    }
                 }
             });
         if started.is_err() {
@@ -167,53 +158,102 @@ impl Cache {
         Self { loaded, pending }
     }
 
-    pub(super) fn get(&self, sources: Sources) -> Option<Arc<Decoder>> {
-        let loaded = self
-            .loaded
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some(loaded) = loaded.as_ref().filter(|loaded| loaded.usable_for(&sources)) {
-            return loaded.decoder.clone();
-        }
-        // 背景只保留一個待載入版本。若已排滿，下次查詢會再次提交當前版本。
-        let _ = self.pending.try_send(sources);
-        None
+    pub(super) fn get(&self) -> Option<Arc<Ready>> {
+        // 檔案檢查、解析及建立詞格留在背景。查詢只取得已備妥的資料。
+        let _ = self.pending.try_send(());
+        Some(self.loaded.try_lock().ok()?.as_ref()?.ready.clone())
     }
 }
 
-fn load(root: &Path, slot: &Mutex<Option<Loaded>>, sources: Sources) {
-    let mut loaded = slot.lock().unwrap_or_else(|error| error.into_inner());
-    if loaded
-        .as_ref()
-        .is_some_and(|loaded| loaded.usable_for(&sources))
-    {
-        return;
-    }
-    let previous = loaded.take();
-    drop(loaded);
-    drop(previous);
-    let started = Instant::now();
-    let decoder = Decoder::open(root, &sources.cangjie, &sources.fuzzy, &sources.ranking)
-        .ok()
-        .map(Arc::new);
-    diagnostics::event(
-        if decoder.is_some() {
-            Level::Info
-        } else {
-            Level::Warning
-        },
-        "broker",
-        "smart_loaded",
-        &[
-            ("ok", i64::from(decoder.is_some())),
-            ("elapsed_ms", diagnostics::millis(started.elapsed())),
-        ],
-    );
-    *slot.lock().unwrap_or_else(|error| error.into_inner()) = Some(Loaded {
-        sources,
-        decoder,
-        retry_at: Instant::now() + RETRY,
+fn load(root: &Path, slot: &Mutex<Option<Loaded>>, dictionary: &Mutex<DictionaryStore>) {
+    let (tables, fuzzy) = {
+        let mut dictionary = dictionary.lock().unwrap_or_else(|error| error.into_inner());
+        let Ok(tables) = dictionary.dictionaries(InputMode::Quick) else {
+            return;
+        };
+        (tables, dictionary.fuzzy())
+    };
+    let converter = simplify::current();
+    let (word_stamp, missing) = smart::words_path(root).map_or((None, false), |path| {
+        match FileStamp::read(&path) {
+            Ok(stamp) => (Some(stamp), false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // 先排除字庫重置正在交換目錄的情況，再確認檔案確實已移除。
+                let missing = path
+                    .parent()
+                    .and_then(|directory| crate::update::publication_reader(directory).ok())
+                    .is_some_and(|_guard| {
+                        FileStamp::read(&path)
+                            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                    });
+                (None, missing)
+            }
+            Err(_) => (None, false),
+        }
     });
+    let (previous, reusable) = {
+        let mut loaded = slot.lock().unwrap_or_else(|error| error.into_inner());
+        let reusable = loaded.as_ref().filter(|old| {
+            (!missing || old.ready.decoder.is_none()) && old.reusable(&tables, &fuzzy, &word_stamp)
+        });
+        if reusable.is_some_and(|old| Arc::ptr_eq(&old.ready.converter, &converter)) {
+            return;
+        }
+        let reuse = (
+            loaded.as_ref().and_then(|old| old.ready.decoder.clone()),
+            reusable.map(|old| old.retry_at),
+        );
+        if loaded.is_none() {
+            // 詞庫在背景建立期間，沙盒仍可取得原有的普通候選。
+            *loaded = Some(Loaded {
+                ready: Arc::new(Ready {
+                    tables: tables.clone(),
+                    fuzzy: fuzzy.clone(),
+                    converter: converter.clone(),
+                    decoder: None,
+                }),
+                word_stamp: None,
+                retry_at: None,
+            });
+        }
+        reuse
+    };
+    let (decoder, retry_at) = if missing {
+        (None, None)
+    } else if let Some(retry_at) = reusable {
+        (previous, retry_at)
+    } else {
+        let started = Instant::now();
+        let decoder = Decoder::open(root, &tables.cangjie, &fuzzy, &tables.ranking)
+            .ok()
+            .map(Arc::new);
+        let ok = decoder.is_some();
+        diagnostics::event(
+            if ok { Level::Info } else { Level::Warning },
+            "broker",
+            "smart_loaded",
+            &[
+                ("ok", i64::from(ok)),
+                ("elapsed_ms", diagnostics::millis(started.elapsed())),
+            ],
+        );
+        (decoder.or(previous), (!ok).then(|| Instant::now() + RETRY))
+    };
+    let ready = Arc::new(Ready {
+        tables,
+        fuzzy,
+        converter,
+        decoder,
+    });
+    let old = slot
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .replace(Loaded {
+            ready,
+            word_stamp,
+            retry_at,
+        });
+    drop(old);
 }
 
 #[cfg(test)]
@@ -249,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn oversized_sentence_response_reports_the_limit_and_drops_the_ordinary_fallback() {
+    fn oversized_sentence_response_drops_only_the_sentence_candidates() {
         use crate::smart::{Candidate, Segment, MAX_RESULTS};
 
         let candidate = Candidate {
@@ -268,11 +308,9 @@ mod tests {
         let result = Decoded::Complete(vec![candidate; MAX_RESULTS]);
         let mut body = Vec::new();
         let count = write_response(&mut body, &result, &[1; 8], 2, 1).unwrap();
-        assert_eq!(count, 0);
-        assert_eq!(&body[..8], &[0; 8]);
-        assert!(matches!(
-            serde_json::from_slice::<Decoded>(&body[8..]).unwrap(),
-            Decoded::Exhausted(SearchLimit::ResponseSize)
-        ));
+        assert_eq!(count, 2);
+        assert_eq!(&body[..8], &[8, 0, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(&body[8..16], &[1; 8]);
+        assert_eq!(&body[16..], b"[]");
     }
 }

@@ -88,6 +88,14 @@ pub(crate) fn binaries(root: &Path) -> PathBuf {
     root.join(if installed(root) { "bin" } else { "outputs" })
 }
 
+pub(crate) fn templates(root: &Path) -> PathBuf {
+    root.join(if installed(root) {
+        "templates"
+    } else {
+        "assets/templates"
+    })
+}
+
 pub(crate) fn maintenance(root: &Path) -> PathBuf {
     let release = crate::diagnostics::RELEASE.trim();
     let bin = binaries(root);

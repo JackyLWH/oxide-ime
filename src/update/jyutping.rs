@@ -1,9 +1,10 @@
 //! 先按 CanCLID 分類建立單字庫，再由可逐字對齊的 Rime 詞音補音。
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use fancy_regex::Regex;
 
 use crate::homophone::{valid_reading, Data, Ordered, Status};
+use crate::smart::{valid_word_syllable, word_length};
 
 type Readings = Vec<(String, Status)>;
 type Characters = Vec<(String, Readings)>;
@@ -152,9 +153,135 @@ pub(super) fn build(csv: &str, yaml: &str) -> Result<String, String> {
     Ok(result)
 }
 
+pub(super) fn build_words(yaml: &str, essay: &str, characters: &str) -> Result<String, String> {
+    let Ordered(characters): Ordered<Ordered<Status>> =
+        serde_json::from_str(characters.trim_start_matches('\u{feff}')).map_err(super::message)?;
+    let mut frequencies = HashMap::new();
+    for line in essay.trim_start_matches('\u{feff}').lines() {
+        let (word, count) = line.split_once('\t').ok_or("上游粵語詞頻缺少欄位")?;
+        let count = count
+            .parse::<u32>()
+            .map_err(|_| "上游粵語詞頻不是有效整數")?;
+        frequencies.insert(word, count);
+    }
+    let words = words(yaml)?;
+    if words.len() < 50_000 || frequencies.len() < 50_000 {
+        return Err("上游粵拼詞庫或粵語詞頻不完整".into());
+    }
+    let defaults: HashMap<_, _> = characters
+        .iter()
+        .filter_map(|(text, Ordered(readings))| {
+            let mut chars = text.chars();
+            let ch = chars.next()?;
+            let mut defaults = readings.iter().filter(|(reading, status)| {
+                *status == Status::Default && valid_word_syllable(reading)
+            });
+            let (reading, _) = defaults.next()?;
+            (chars.next().is_none() && defaults.next().is_none()).then_some((ch, reading.as_str()))
+        })
+        .collect();
+    let (official_words, rows) = sentence_rows(words, frequencies, &defaults);
+    if official_words < 50_000 {
+        return Err("上游粵拼詞庫缺少足夠可逐字對齊的詞音".into());
+    }
+    let mut json = String::from("{\n");
+    for (index, (text, readings)) in rows.into_iter().enumerate() {
+        if index != 0 {
+            json.push_str(",\n");
+        }
+        json.push_str("  ");
+        json.push_str(&serde_json::to_string(text).map_err(super::message)?);
+        json.push_str(": ");
+        json.push_str(&serde_json::to_string(&readings).map_err(super::message)?);
+    }
+    json.push_str("\n}\n");
+    if json.len() as u64 > crate::public_data::MAX_BYTES {
+        return Err("粵拼組句詞庫超過檔案大小上限".into());
+    }
+    Ok(json)
+}
+
+fn sentence_rows<'a>(
+    words: Vec<(&'a str, Vec<&'a str>)>,
+    frequencies: HashMap<&'a str, u32>,
+    defaults: &HashMap<char, &str>,
+) -> (usize, Vec<(&'a str, Ordered<u32>)>) {
+    let mut known = HashSet::new();
+    let mut rows = Vec::new();
+    for (text, codes) in words {
+        let Some(length) = word_length(text) else {
+            continue;
+        };
+        let mut seen = HashSet::new();
+        let frequency = frequencies.get(text).copied().unwrap_or(0);
+        let readings: Vec<_> = codes
+            .into_iter()
+            .filter_map(|code| {
+                let parts: Vec<_> = code.split_whitespace().collect();
+                (parts.len() == length && parts.iter().all(|part| valid_word_syllable(part)))
+                    .then(|| parts.join(" "))
+            })
+            .filter(|reading| seen.insert(reading.clone()))
+            .map(|reading| (reading, frequency))
+            .collect();
+        if !readings.is_empty() {
+            rows.push((text, Ordered(readings)));
+            known.insert(text);
+        }
+    }
+
+    // 只補頻次達 100、每字只有一個預設讀音的詞，並保留原有頻次及同分次序。
+    let official_words = rows.len();
+    let mut extra: Vec<_> = frequencies
+        .into_iter()
+        .filter(|&(text, count)| {
+            count >= 100 && !known.contains(text) && word_length(text).is_some()
+        })
+        .collect();
+    extra.sort_unstable_by(|(left, a), (right, b)| b.cmp(a).then_with(|| left.cmp(right)));
+    rows.extend(extra.into_iter().filter_map(|(text, count)| {
+        let code = text
+            .chars()
+            .map(|ch| defaults.get(&ch).copied())
+            .collect::<Option<Vec<_>>>()?;
+        Some((text, Ordered(vec![(code.join(" "), count)])))
+    }));
+    (official_words, rows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supplements_all_eligible_words_and_keeps_alternate_readings() {
+        let characters: Vec<_> = ('一'..'龥').take(8_002).collect();
+        let text: Vec<_> = characters.iter().map(|ch| format!("日{ch}")).collect();
+        let defaults = characters
+            .iter()
+            .copied()
+            .chain(['日'])
+            .map(|ch| (ch, "jat6"))
+            .collect();
+        let mut frequencies: HashMap<_, _> = text.iter().map(|word| (word.as_str(), 100)).collect();
+        frequencies.extend([("日月", 200), ("日日日", 99), ("日甲B", 500)]);
+        let (official, rows) = sentence_rows(
+            vec![(
+                "日月",
+                vec!["jat6 jyut6", "jat6 jyut6", "jat2 jyut6", "aaaaaaaaa1 jyut6"],
+            )],
+            frequencies,
+            &defaults,
+        );
+        assert_eq!(official, 1);
+        assert_eq!(rows.len(), 8_002);
+        assert_eq!(rows[0].0, "日月");
+        assert_eq!(
+            rows[0].1 .0,
+            [("jat6 jyut6".into(), 200), ("jat2 jyut6".into(), 200)]
+        );
+        assert_eq!(rows.last().unwrap().0, text.last().unwrap());
+    }
 
     #[test]
     fn enriches_in_word_order_and_skips_mixed_or_unaligned_words() {

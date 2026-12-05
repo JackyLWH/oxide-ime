@@ -29,9 +29,9 @@ pwsh -NoProfile -File .\scripts\build-release.ps1 -Offline
 pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline
 ~~~
 
-安裝包包含四個發行元件、授權、assets/templates/ 的完整字庫範本及五張圖片資源。安裝程式核對範本清單後發佈到受保護的 C:\Program Files\OxideIME\templates。一般權限的 Maintenance 在首次初始化時將範本複製到使用者資料的 dictionaries/，並將原始 PNG 寫入 assets/。覆蓋安裝會更新圖片和安裝範本，使用者詞庫和設定會保留。
+安裝包包含四個發行元件、`assets/models/hk-candidate.bin`、授權、`assets/templates/` 的完整字庫範本及五張圖片資源。模型與程式元件安裝在 `C:\Program Files\OxideIME\bin`。安裝程式核對範本清單後發佈至受保護的 `C:\Program Files\OxideIME\templates`。一般權限的 Maintenance 在首次初始化時將範本複製到使用者資料的 `dictionaries/`，並將原始 PNG 寫入 `assets/`。覆蓋安裝會更新圖片和安裝範本，並發佈尚未記錄的新增範本。既有檔案、設定及使用者已刪除的字庫保留原有狀態。
 
-公開安裝包使用預設建置，產物為 `outputs/OxideIme-Setup-v1.2.exe`。每次發佈從對應的 Git 標籤建置，並將版本相符的公開版上傳至 GitHub Releases。自用版可另外建置帶有 Discord 通知的安裝包，留在本機。
+公開安裝包使用預設建置，產物名稱依 `release-version.txt` 決定，例如 `outputs/OxideIme-Setup-v2.0.exe`。每次發佈從對應的 Git 標籤建置，並將版本相符的公開版上傳至 GitHub Releases。自用版可另外建置帶有 Discord 通知的安裝包，留在本機。
 
 ~~~powershell
 pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline -PrivateDiscord
@@ -45,7 +45,7 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline -PrivateDiscord
 
 - 倉頡沿用 Maintenance 的 `--stage-cangjie <work/快照目錄>`，從 Cangjie3-Plus 的同一 Git 提交取得字庫及 MIT 授權。將核對過的字典放入 `assets/templates/cangjie3.dict.yaml`。
 - 筆劃取自 Rime Stroke 的 stroke.dict.yaml。更新前驗證詞條及五類筆劃碼，保留整份碼表及原表次序。
-- 粵拼用 Maintenance 的 `--rebuild-jyutping <char.csv> <jyut6ping3.words.dict.yaml> <新輸出檔案>`。用同一批來源執行 `Documents/tools` 中的 CSV 轉換及補音工具，核對兩份輸出，再替換範本。使用者更新會下載 CanCLID 原始字音與 Rime Cantonese 詞庫，再執行同一套重建流程。
+- 粵拼單字庫用 Maintenance 的 `--rebuild-jyutping <char.csv> <jyut6ping3.words.dict.yaml> <新輸出檔案>`。用同一批來源執行 `Documents/tools` 中的 CSV 轉換及補音工具，核對兩份輸出，再替換範本。組句詞庫由 `scripts/build-smart-data.py` 以固定公開來源重建。手動及定期的「粵拼」更新取 CanCLID 原始字音，以及 Rime Cantonese 同一修訂的詞音及詞頻表，再重建並同批發佈兩份粵拼 JSON。 [組句詞庫重建](../licenses/智能組句資料來源.md)
 - 同文堂的詞組表使用 `Documents/tongwentang/tools/dictionary.py build --output <work/新輸出檔案>`，從 OpenCC 詞組來源重建。可用該工具的 `check --dictionary <範本路徑>` 驗證。手改過的單字表與自訂 JSON 使用同文堂原檔。定期更新會以 OpenCC 官方 `STPhrases.txt` 和 `data/dictionaries/build/s2t-rules/` 的同文堂規則重建詞組。同文堂的指定選詞優先。其餘詞組如有兩個候選，採用 OpenCC 第一個候選，再套用同文堂的字形規則。三個或更多候選仍需在 `STPhrasesMultiOverrideHK.json` 指定選詞。這組更新僅發佈詞組 JSON。
 - 繁轉簡兩份 OpenCC TXT 可透過公用資料更新取得。
 - 常用字更新以粵典最新字頻佔 65%，國家教育研究院 112 年語料佔 35%。兩份來源分別以 Unicode 17.0 NFC 合併漢字，排除低於各自漢字總字頻 0.0003% 的字頻，再按保留總量標準化及加權。同分時按 Unicode 碼位排序。 [來源與檔案雜湊](../licenses/common-ranking-manifest.json)
@@ -55,13 +55,13 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline -PrivateDiscord
 
 ### 重建常用字排名
 
-先核對 [國家教育研究院附錄 1](https://teric.naer.edu.tw/wSite/DoDownload?xmlId=2068770&fileName=1761555949158&format=xlsx) 的 SHA-256。使用 `openpyxl` 執行下列開發工具，從工作表 `112年語料字頻表` 擷取原順序的 `字` 和 `字頻` 欄。核對輸出後存為 `assets/naer-112-charcount.csv`。
+先核對 [國家教育研究院附錄 1](https://teric.naer.edu.tw/wSite/DoDownload?xmlId=2068770&fileName=1761555949158&format=xlsx) 的 SHA-256。使用 `openpyxl` 執行下列開發工具，從工作表 `112年語料字頻表` 擷取原順序的 `字` 和 `字頻` 欄。核對輸出後同步存為 `assets/templates/build/naer-112-charcount.csv` 及 `data/dictionaries/build/naer-112-charcount.csv`。
 
 ~~~powershell
 python .\scripts\extract-naer-112-charcount.py .\work\naer-112.xlsx .\work\naer-112-charcount.csv
 ~~~
 
-Maintenance 內嵌該 CSV。建置後以 [粵典字頻 JSON](https://words.hk/faiman/analysis/charcount.json) 執行 `--rebuild-ranking <charcount.json> <新輸出檔案>`，與更新器使用同一個重建流程。核對輸出後同步發佈至 `assets/templates/common-rank.txt` 與 `data/dictionaries/common-rank.txt`，並更新開發資料的 `data/.initialized` 及來源清單 SHA-256。
+Maintenance 從 `<DataDirectory>/dictionaries/build/naer-112-charcount.csv` 讀取 112 年語料字頻。建置後以 [粵典字頻 JSON](https://words.hk/faiman/analysis/charcount.json) 執行 `--rebuild-ranking <charcount.json> <新輸出檔案>`，與更新器使用同一個重建流程。核對輸出後同步發佈至 `assets/templates/common-rank.txt` 與 `data/dictionaries/common-rank.txt`，並更新開發資料的 `data/.initialized` 及來源清單 SHA-256。
 
 ## PowerShell 腳本
 
@@ -132,13 +132,13 @@ python -B .\tests\appcontainer_test.py
 
 ## 倉頡、速成及粵拼智能組句
 
-倉頡、速成與粵拼共用 `src/smart/` 的詞格搜尋及評分。倉頡全碼與速成首尾碼共用詞表，粵拼沿用目前單字讀音、六聲鍵及模糊音規則。Broker 從開發目錄的 `assets/templates/smart/` 或正式安裝的 `templates/smart/` 在背景讀取 `hk-candidate.bin`，以字級上下文輔助整句排序。模型缺失或損壞時以詞頻組句，缺少詞表則回到原有查碼。
+倉頡、速成與粵拼共用 `src/smart/` 的詞格搜尋及評分，組句詞庫從 `<DataDirectory>/dictionaries/jyut6ping3.words.dict.csv.json` 讀取。Broker 在背景載入詞庫及 `bin/hk-candidate.bin`，開發版模型位於 `assets/models/hk-candidate.bin`。模型缺失或損壞時以詞頻組句，缺少詞表則回到原有查碼。使用者的排名、單字讀音或繁轉簡詞表無法載入時，回讀安裝目錄 `templates/` 的同名範本。
 
 三種方案的 F4 第 8 項為「智能組句」，設定各自保存，跨程序同步。倉頡預設關閉，速成及粵拼預設開啟。倉頡開啟時，五個字根以內先查原字庫，完整及預測候選皆無才試組句，超過五個字根直接嘗試組句。例如 `onfvnd` 可組「你好」。速成可用 `ofvd` 組「你好」，粵拼可用全拼 `sikfaan` 組「食飯」，或用簡拼 `ghfc`、混合拼法 `gungheifc` 組「恭喜發財」。
 
-智能組句可輸入超過 72 鍵。搜尋時間或工作量用盡時，候選框只顯示「已達上限」，已找到的整句亦會捨棄。關閉智能組句時，倉頡超過六碼、速成超過三碼且沒有完整或預測候選，組字區直接顯示原始碼，候選框隱藏。
+智能組句請求的客戶端管道時限為 50 ms，Broker 為 45 ms，預留最後 4 ms 整理及送回結果。搜尋到時限時，候選框只顯示「已達上限」，已找到的整句亦會捨棄。關閉智能組句時，倉頡超過六碼、速成超過三碼且沒有完整或預測候選，組字區直接顯示原始碼，候選框隱藏。
 
-組字區依目前選中的整句候選，以單引號 `'` 顯示各字的碼段。手動輸入單引號會保留目前候選及選取位置，繼續輸入時按指定位置切分。按方向鍵移到要修正的整句候選，再按 `Ctrl+←／→` 進入局部選字。用空格、數字鍵或滑鼠固定片段，選取整句後一次上屏。剛固定片段時按 Backspace 可撤銷。按 Enter 會提交實際輸入的原碼，包含手動輸入的單引號。 [資料來源、授權及重建](../assets/templates/smart/SOURCES.md)
+組字區依目前選中的整句候選，以單引號 `'` 顯示各字的碼段。手動輸入單引號會保留目前候選及選取位置，繼續輸入時按指定位置切分。按方向鍵移到要修正的整句候選，再按 `Ctrl+←／→` 進入局部選字。用空格、數字鍵或滑鼠固定片段，選取整句後一次上屏。剛固定片段時按 Backspace 可撤銷。按 Enter 會提交實際輸入的原碼，包含手動輸入的單引號。 [資料來源、授權及重建](../licenses/智能組句資料來源.md)
 
 速成的 F4 第 9 項及筆劃第 8 項各有獨立的「候選預測」，預設關閉。開啟時，普通候選在同一匹配組別內按常用字排名及模型的前文分數排列。前文只暫存最近由 Oxide 上屏的兩個連續漢字。原生空格、標點、移動、刪除、滑鼠點擊輸入區及焦點切換會清空前文。用空格選字則記錄該次上屏的字。沒有可用前文或模型時，採用原有排序。
 

@@ -20,7 +20,9 @@ use crate::public_data;
 
 use crate::simplify::Converter;
 use download::Download;
-pub(crate) use files::{digest, initial_baseline_bytes, publication_reader, write_atomic};
+pub(crate) use files::{
+    digest, initial_baseline_bytes, publication_reader, seed_new_templates, write_atomic,
+};
 
 const OPENCC: &str = "BYVoid/OpenCC";
 const RIME: &str = "rime/rime-cantonese";
@@ -163,11 +165,14 @@ fn s2t(update: &Update<'_>) -> Result<Updated, Failure> {
 fn jyutping(update: &Update<'_>) -> Result<Updated, Failure> {
     let rime = update.source.latest(RIME, "main")?;
     let canclid = update.source.latest(CANCLID, "main")?;
-    let contents = jyutping::build(
-        &canclid.file("char.csv")?,
-        &rime.file("jyut6ping3.words.dict.yaml")?,
-    )?;
-    let changed = update.publish(&[(public_data::JYUTPING, contents.as_bytes())])?;
+    let yaml = rime.file("jyut6ping3.words.dict.yaml")?;
+    let essay = rime.file("essay-cantonese.txt")?;
+    let characters = jyutping::build(&canclid.file("char.csv")?, &yaml)?;
+    let words = jyutping::build_words(&yaml, &essay, &characters)?;
+    let changed = update.publish(&[
+        (public_data::JYUTPING, characters.as_bytes()),
+        (public_data::JYUTPING_WORDS, words.as_bytes()),
+    ])?;
     Ok(status(
         changed,
         &format!("Rime {}，CanCLID {}", rime.sha, canclid.sha),
@@ -175,8 +180,7 @@ fn jyutping(update: &Update<'_>) -> Result<Updated, Failure> {
 }
 
 pub(super) fn rebuild_jyutping(csv: &Path, words: &Path, destination: &Path) -> Result<(), String> {
-    let read = |path: &Path| fs::read_to_string(path).map_err(message);
-    let contents = jyutping::build(&read(csv)?, &read(words)?)?;
+    let contents = jyutping::build(&read_source(csv)?, &read_source(words)?)?;
     // 開發用匯出只接受新路徑。正式更新由資料保護流程發佈。
     crate::project_files::write_staged(
         destination,
@@ -186,10 +190,38 @@ pub(super) fn rebuild_jyutping(csv: &Path, words: &Path, destination: &Path) -> 
     .map_err(message)
 }
 
-pub(super) fn rebuild_ranking(source: &Path, destination: &Path) -> Result<(), String> {
-    let counts =
-        crate::project_files::read_text_bounded(source, public_data::MAX_BYTES).map_err(message)?;
-    let contents = ranking::build(&counts)?;
+pub(super) fn rebuild_jyutping_words(
+    yaml: &Path,
+    essay: &Path,
+    characters: &Path,
+    destination: &Path,
+) -> Result<(), String> {
+    let contents = jyutping::build_words(
+        &read_source(yaml)?,
+        &read_source(essay)?,
+        &read_source(characters)?,
+    )?;
+    crate::project_files::write_staged(
+        destination,
+        contents.as_bytes(),
+        crate::project_files::publish_new,
+    )
+    .map_err(message)
+}
+
+fn read_source(path: &Path) -> Result<String, String> {
+    crate::project_files::read_text_bounded(path, public_data::MAX_BYTES).map_err(message)
+}
+
+pub(super) fn rebuild_ranking(
+    root: &Path,
+    source: &Path,
+    destination: &Path,
+) -> Result<(), String> {
+    let corpus = crate::project_files::user_data(root)?
+        .join("dictionaries")
+        .join(public_data::NAER_COUNTS);
+    let contents = ranking::build(&read_source(source)?, &read_source(&corpus)?)?;
     crate::project_files::write_staged(
         destination,
         contents.as_bytes(),
@@ -428,7 +460,10 @@ fn update_enabled_groups(
     let groups: &[(&[&str], Refresh); settings::GROUPS.len()] = &[
         (&[public_data::CANGJIE], cangjie),
         (&[public_data::STROKE], stroke),
-        (&[public_data::JYUTPING], jyutping),
+        (
+            &[public_data::JYUTPING, public_data::JYUTPING_WORDS],
+            jyutping,
+        ),
         (&[public_data::CHARACTERS, public_data::PHRASES], opencc),
         (
             &[
@@ -439,7 +474,10 @@ fn update_enabled_groups(
             ],
             s2t,
         ),
-        (&[public_data::RANKING], ranking::update),
+        (
+            &[public_data::RANKING, public_data::NAER_COUNTS],
+            ranking::update,
+        ),
     ];
     let data = crate::project_files::user_data(root)
         .map_err(|error| UpdateError::new("無法取得資料目錄，請確認資料目錄設定", error))?;
@@ -615,7 +653,7 @@ mod tests {
         assert!(report.failed());
         assert!(matches!(
             &report.0.last().unwrap().status,
-            GroupStatus::Changed(names) if names == &[public_data::RANKING]
+            GroupStatus::Changed(names) if names == &[public_data::RANKING, public_data::NAER_COUNTS]
         ));
         assert!(report
             .popup_summary()

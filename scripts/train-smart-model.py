@@ -151,7 +151,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sources", type=Path, default=WORK / "sources")
     parser.add_argument("--corpus", type=Path, default=WORK / "expanded" / "corpus.jsonl")
-    parser.add_argument("--output", type=Path, default=WORK / "hk-candidate.bin")
+    parser.add_argument("--output", type=Path,
+                        default=Path(__file__).resolve().parents[1] / "assets/models/hk-candidate.bin")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--prepare", action="store_true", help="重新核對來源及整理訓練、驗證和測試資料")
     parser.add_argument("--prepare-only", action="store_true")

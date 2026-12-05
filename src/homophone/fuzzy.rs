@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 use fancy_regex::{Regex, RegexBuilder};
 use yaml_rust2::YamlLoader;
 
-use super::{embedded, strip_tone, Data, Reading};
+use super::{strip_tone, template, Data, Reading};
 
 struct Rule {
     pattern: Regex,
@@ -34,13 +34,13 @@ impl Fuzzy {
     pub(crate) fn standard() -> Arc<Self> {
         static STANDARD: OnceLock<Arc<Fuzzy>> = OnceLock::new();
         STANDARD
-            .get_or_init(|| Self::standard_for(embedded()))
+            .get_or_init(|| Self::standard_for(template()))
             .clone()
     }
 
     #[cfg(test)]
     pub(crate) fn from_config(source: &str) -> Result<Arc<Self>, String> {
-        Self::for_data(source, embedded())
+        Self::for_data(source, template())
     }
 
     pub(crate) fn for_data(source: &str, data: Arc<Data>) -> Result<Arc<Self>, String> {
