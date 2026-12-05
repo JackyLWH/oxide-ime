@@ -303,6 +303,10 @@ pub(crate) fn replace_file(destination: &Path, contents: &[u8]) -> io::Result<()
     })
 }
 
+pub(crate) fn write_new_file(destination: &Path, contents: &[u8]) -> io::Result<()> {
+    write_staged(destination, contents, publish_new)
+}
+
 pub(crate) fn publish_new(stage: &Path, destination: &Path) -> io::Result<()> {
     let source = wide_os(stage.as_os_str());
     let target = wide_os(destination.as_os_str());
@@ -454,12 +458,12 @@ mod tests {
         let root = crate::tests::fixture_dir("staged-new-output");
         let output = root.join("output");
         fs::write(&output, b"existing").unwrap();
-        assert!(write_staged(&output, b"new", publish_new).is_err());
+        assert!(write_new_file(&output, b"new").is_err());
         assert_eq!(fs::read(&output).unwrap(), b"existing");
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
 
         let other = root.join("new");
-        write_staged(&other, b"ready", publish_new).unwrap();
+        write_new_file(&other, b"ready").unwrap();
         assert_eq!(fs::read(other).unwrap(), b"ready");
         crate::tests::remove_fixture(&root);
     }

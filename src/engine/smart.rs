@@ -6,7 +6,7 @@ use crate::broker::SmartResponse;
 use crate::dictionary::{InputMode, JyutpingMatches};
 use crate::smart::{self, Decoded, Request};
 
-use super::{Command, Match, Session};
+use super::{Command, LookupFailure, Match, Session};
 
 impl Session {
     pub(crate) fn smart_mode(&self) -> bool {
@@ -57,7 +57,7 @@ impl Session {
             && !separated;
         if short_cangjie {
             let normal = self.lookup_dictionary(raw);
-            if !normal.is_empty() || self.lookup_failed {
+            if !normal.is_empty() || self.lookup_failure.is_some() {
                 return Some(normal);
             }
         }
@@ -72,7 +72,7 @@ impl Session {
         let response = request_smart(self, &request);
         let Ok(response) = response else {
             if self.composition.start() != 0 {
-                self.lookup_failed = true;
+                self.lookup_failure = Some(LookupFailure::Unavailable);
                 return Some(Vec::new());
             }
             let cangjie_base = self.input_mode == InputMode::Cangjie && !separated;
@@ -87,13 +87,13 @@ impl Session {
                 return Some(normal);
             }
             if !cangjie_base || self.composition.has_suffix() {
-                self.lookup_failed = true;
+                self.lookup_failure = Some(LookupFailure::Unavailable);
                 return Some(Vec::new());
             }
             return None;
         };
         if matches!(response.decoded, Decoded::Exhausted(_)) {
-            self.smart_exhausted = true;
+            self.lookup_failure = Some(LookupFailure::SearchLimit);
             return Some(Vec::new());
         }
         let (normal, exact) = if short_cangjie {
@@ -165,8 +165,7 @@ impl Session {
             &dictionaries.ranking,
             self.lookup_context(),
         );
-        let exact =
-            entries.partition_point(|&entry| dictionary.is_exact_code(self.input_mode, entry, raw));
+        let exact = dictionary.exact_match_count(self.input_mode, &entries, raw);
         let mut entries = entries.into_iter();
         let mut candidates: Vec<_> = entries
             .by_ref()

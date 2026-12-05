@@ -69,12 +69,7 @@ class TrackingUiSink(t.UiElementSink):
 
 class TsfHost:
     def __init__(self, dll):
-        self.ole = ole = c.WinDLL("ole32")
-        ole.CoInitializeEx.argtypes = [t.PTR, t.DWORD]
-        ole.CoInitializeEx.restype = t.HR
-        ole.CoCreateInstance.argtypes = [c.POINTER(t.Guid), t.PTR, t.DWORD, c.POINTER(t.Guid), t.PPTR]
-        ole.CoCreateInstance.restype = t.HR
-        ole.CoRegisterClassObject.argtypes = [c.POINTER(t.Guid), t.PTR, t.DWORD, t.DWORD, c.POINTER(t.DWORD)]
+        self.ole = ole = t.load_ole32()
         ole.CoRevokeClassObject.argtypes = [t.DWORD]
         check("CoInitializeEx", ole.CoInitializeEx(None, 2))
         self.dll = c.WinDLL(str(dll))

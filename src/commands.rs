@@ -140,13 +140,13 @@ impl CommandProvider for WindowsCommands {
     }
 
     fn time(&self) -> String {
-        let now = crate::win32::LocalTime::now();
-        format!("{:02}:{:02}:{:02}", now.hour, now.minute, now.second)
+        let now = crate::win32::local_time();
+        format!("{:02}:{:02}:{:02}", now.wHour, now.wMinute, now.wSecond)
     }
 
     fn date(&self) -> String {
-        let now = crate::win32::LocalTime::now();
-        format!("{:02}/{:02}/{:04}", now.day, now.month, now.year)
+        let now = crate::win32::local_time();
+        format!("{:02}/{:02}/{:04}", now.wDay, now.wMonth, now.wYear)
     }
 }
 

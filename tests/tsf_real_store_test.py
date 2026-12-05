@@ -603,6 +603,17 @@ class FactoryProxy:
         return call(self.real, 4, [LONG], lock)
 
 
+def load_ole32():
+    ole = c.WinDLL("ole32")
+    ole.CoInitializeEx.argtypes = [PTR, DWORD]
+    ole.CoInitializeEx.restype = HR
+    ole.CoCreateInstance.argtypes = [c.POINTER(Guid), PTR, DWORD, c.POINTER(Guid), PPTR]
+    ole.CoCreateInstance.restype = HR
+    ole.CoRegisterClassObject.argtypes = [c.POINTER(Guid), PTR, DWORD, DWORD, c.POINTER(DWORD)]
+    ole.CoRegisterClassObject.restype = HR
+    return ole
+
+
 def create_com(ole, class_text, interface_text):
     clsid, iid = guid(class_text), guid(interface_text)
     out = PTR()
@@ -684,13 +695,7 @@ def main():
     if "--test-fixture" not in sys.argv:
         run_with_fixture(dll_path)
         return
-    ole = c.WinDLL("ole32")
-    ole.CoInitializeEx.argtypes = [PTR, DWORD]
-    ole.CoInitializeEx.restype = HR
-    ole.CoCreateInstance.argtypes = [c.POINTER(Guid), PTR, DWORD, c.POINTER(Guid), PPTR]
-    ole.CoCreateInstance.restype = HR
-    ole.CoRegisterClassObject.argtypes = [c.POINTER(Guid), PTR, DWORD, DWORD, c.POINTER(DWORD)]
-    ole.CoRegisterClassObject.restype = HR
+    ole = load_ole32()
     checked("CoInitializeEx", ole.CoInitializeEx(None, 2))
     dll = c.WinDLL(str(dll_path))
     dll.DllGetClassObject.argtypes = [c.POINTER(Guid), c.POINTER(Guid), PPTR]

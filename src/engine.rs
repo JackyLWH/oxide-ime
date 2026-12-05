@@ -138,6 +138,12 @@ enum Match {
     },
 }
 
+#[derive(Clone, Copy)]
+enum LookupFailure {
+    Unavailable,
+    SearchLimit,
+}
+
 #[derive(Clone)]
 pub(crate) struct Session {
     dictionaries: Option<Dictionaries>,
@@ -161,8 +167,7 @@ pub(crate) struct Session {
     raw: String,
     matches: Arc<[Match]>,
     remote_strokes: Option<Arc<crate::broker::RemoteStrokePages>>,
-    lookup_failed: bool,
-    smart_exhausted: bool,
+    lookup_failure: Option<LookupFailure>,
     selected: usize,
     homophone_frames: Vec<HomophoneFrame>,
     command_provider: Arc<dyn CommandProvider>,
@@ -212,8 +217,7 @@ impl Session {
             raw: String::new(),
             matches: Arc::default(),
             remote_strokes: None,
-            lookup_failed: false,
-            smart_exhausted: false,
+            lookup_failure: None,
             selected: 0,
             homophone_frames: Vec::new(),
             command_provider: Arc::new(commands::WindowsCommands { sandboxed }),
@@ -495,8 +499,7 @@ impl Session {
     fn shows_lookup_message(&self) -> bool {
         self.current_count() == 0
             && !self.left_code().is_empty()
-            && (self.smart_exhausted
-                || self.lookup_failed
+            && (self.lookup_failure.is_some()
                 || !self.long_shape_code()
                 || self.smart_mode()
                 || self.composition.start() != 0
@@ -775,7 +778,7 @@ impl Session {
             let readings = self
                 .matches
                 .get(index)
-                .map_or_else(Vec::new, |item| self.readings_for_match(item, &text));
+                .map_or_else(Vec::new, |item| Self::readings_for_match(item, &text));
             let remote = matches!(self.matches.get(index), Some(Match::Remote { .. }));
             self.confirm_part(text, readings, batch, remote)
         } else {
@@ -794,12 +797,10 @@ impl Session {
     }
 
     fn lookup_message(&self) -> String {
-        let message = if self.smart_exhausted {
-            "「已達上限」"
-        } else if self.lookup_failed {
-            "「字庫未連線」"
-        } else {
-            "「輸入錯誤」"
+        let message = match self.lookup_failure {
+            Some(LookupFailure::SearchLimit) => "「已達上限」",
+            Some(LookupFailure::Unavailable) => "「字庫未連線」",
+            None => "「輸入錯誤」",
         };
         let mut text = self.composition.prefix();
         if let Some(prefix) = &self.composition.recovery {
@@ -827,8 +828,7 @@ impl Session {
         self.punctuation = None;
         self.matches = Arc::default();
         self.remote_strokes = None;
-        self.lookup_failed = false;
-        self.smart_exhausted = false;
+        self.lookup_failure = None;
         self.selected = 0;
         self.homophone_frames.clear();
         self.clipboard_snapshot = None;

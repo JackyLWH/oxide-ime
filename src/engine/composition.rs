@@ -60,7 +60,11 @@ impl Composition {
     }
 
     pub(super) fn prefix(&self) -> String {
-        self.confirmed.iter().map(|part| part.displayed()).collect()
+        self.displayed_parts().collect()
+    }
+
+    pub(super) fn displayed_parts(&self) -> impl Iterator<Item = &str> + '_ {
+        self.confirmed.iter().map(|part| part.displayed())
     }
 
     pub(super) fn context(&self) -> CandidateContext {
@@ -213,7 +217,7 @@ impl Session {
     }
 
     pub(super) fn space_on_message(&mut self) -> Outcome {
-        if self.smart_exhausted || self.lookup_failed {
+        if self.lookup_failure.is_some() {
             // 超時及未連線時，只提交已由用戶揀定嘅片段。
             return if self.composition.start() == 0 {
                 self.cancel_composition(Edit::Cancel)
@@ -232,8 +236,7 @@ impl Session {
             self.raw.drain(end..caret);
             self.composition.set_caret(end, self.raw.len());
             if let Some(prefix) = recovery {
-                let readings =
-                    self.readings_for_match(&Match::Smart((*prefix).clone()), &prefix.text);
+                let readings = super::lookup::smart_readings(&prefix, &prefix.text);
                 self.confirm_part(prefix.text.clone(), readings, false, false)
             } else {
                 self.composition.caret = None;
@@ -255,7 +258,7 @@ impl Session {
     pub(super) fn preedit_view(&self) -> Preedit {
         let punctuation = self.selected_punctuation();
         let mut text = punctuation.to_owned();
-        text.push_str(&self.composition.prefix());
+        text.extend(self.composition.displayed_parts());
         if let Some(text) = self.homophone_preedit(&text) {
             return text.into();
         }

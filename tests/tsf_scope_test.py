@@ -110,12 +110,7 @@ class ScopedStore(t.MemoryTextStore):
 
 
 def fixture(dll):
-    ole = c.WinDLL("ole32")
-    ole.CoInitializeEx.argtypes = [t.PTR, t.DWORD]
-    ole.CoInitializeEx.restype = t.HR
-    ole.CoCreateInstance.argtypes = [c.POINTER(t.Guid), t.PTR, t.DWORD, c.POINTER(t.Guid), t.PPTR]
-    ole.CoCreateInstance.restype = t.HR
-    ole.CoRegisterClassObject.argtypes = [c.POINTER(t.Guid), t.PTR, t.DWORD, t.DWORD, c.POINTER(t.DWORD)]
+    ole = t.load_ole32()
     ole.CoTaskMemAlloc.argtypes = [c.c_size_t]
     ole.CoTaskMemAlloc.restype = t.PTR
     t.checked("CoInitializeEx", ole.CoInitializeEx(None, 2))

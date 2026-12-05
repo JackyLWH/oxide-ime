@@ -29,13 +29,7 @@ def run_isolated(source, project):
 
 
 def verify(dll_path, shared=False):
-    ole = c.WinDLL("ole32")
-    ole.CoInitializeEx.argtypes = [t.PTR, t.DWORD]
-    ole.CoInitializeEx.restype = t.HR
-    ole.CoCreateInstance.argtypes = [c.POINTER(t.Guid), t.PTR, t.DWORD, c.POINTER(t.Guid), t.PPTR]
-    ole.CoCreateInstance.restype = t.HR
-    ole.CoRegisterClassObject.argtypes = [c.POINTER(t.Guid), t.PTR, t.DWORD, t.DWORD, c.POINTER(t.DWORD)]
-    ole.CoRegisterClassObject.restype = t.HR
+    ole = t.load_ole32()
     t.checked("CoInitializeEx", ole.CoInitializeEx(None, 2))
 
     dll = c.WinDLL(str(dll_path))

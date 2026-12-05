@@ -1,8 +1,8 @@
 //! 查詢字庫並展開動態指令，保留每次組字的候選快照。
-use super::{preview, Command, Match, Session};
+use super::{preview, Command, LookupFailure, Match, Session};
 use crate::dictionary::{stroke_code_for_key, DictionaryMatch, InputMode, JyutpingMatches};
 use crate::homophone::JyutpingCandidate;
-use crate::smart::CandidateContext;
+use crate::smart::{Candidate, CandidateContext};
 use std::{borrow::Cow, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -31,14 +31,19 @@ impl Session {
         if self.input_mode != InputMode::Jyutping {
             return Vec::new();
         }
-        let prefix = self.composition.prefix();
         let mut readings: Vec<_> = self.composition.readings().collect();
-        if let (Some(item), Some(suffix)) = (self.matches.get(index), text.strip_prefix(&prefix)) {
-            let suffix_readings = self.readings_for_match(item, suffix);
-            if suffix_readings.is_empty() && !readings.is_empty() {
-                readings.extend(suffix.graphemes(true).map(|_| None));
-            } else {
-                readings.extend(suffix_readings);
+        if let Some(item) = self.matches.get(index) {
+            if let Some(suffix) = self
+                .composition
+                .displayed_parts()
+                .try_fold(text, |text, prefix| text.strip_prefix(prefix))
+            {
+                let suffix_readings = Self::readings_for_match(item, suffix);
+                if suffix_readings.is_empty() && !readings.is_empty() {
+                    readings.extend(suffix.graphemes(true).map(|_| None));
+                } else {
+                    readings.extend(suffix_readings);
+                }
             }
         }
         if !readings.is_empty()
@@ -50,39 +55,12 @@ impl Session {
         readings
     }
 
-    pub(super) fn readings_for_match(&self, item: &Match, text: &str) -> Vec<Option<Arc<str>>> {
-        let mut readings: Vec<_> = match item {
-            Match::Jyutping(item) => vec![item.reading.clone()],
-            Match::Smart(item) => item
-                .parts
-                .iter()
-                .flat_map(|part| {
-                    let mut syllables = part
-                        .reading
-                        .as_deref()
-                        .unwrap_or_default()
-                        .split_whitespace();
-                    part.original
-                        .chars()
-                        .map(move |_| syllables.next().map(Arc::from))
-                })
-                .collect(),
-            _ => return Vec::new(),
-        };
-        // 繁簡轉換後只有仍能逐字對齊時，才畫原詞的讀音。
-        let displayed = text.graphemes(true);
-        if displayed.clone().count() != readings.len() {
-            return Vec::new();
+    pub(super) fn readings_for_match(item: &Match, text: &str) -> Vec<Option<Arc<str>>> {
+        match item {
+            Match::Jyutping(item) => align_readings(vec![item.reading.clone()], text),
+            Match::Smart(item) => smart_readings(item, text),
+            _ => Vec::new(),
         }
-        for (reading, grapheme) in readings.iter_mut().zip(displayed) {
-            if !grapheme.starts_with(|ch| ch == '〇' || crate::dictionary::is_han_ideograph(ch)) {
-                *reading = None;
-            }
-        }
-        if readings.iter().all(Option::is_none) {
-            readings.clear();
-        }
-        readings
     }
 
     pub(super) fn refresh(&mut self) {
@@ -94,8 +72,7 @@ impl Session {
         {
             self.clipboard_snapshot = None;
         }
-        self.lookup_failed = false;
-        self.smart_exhausted = false;
+        self.lookup_failure = None;
         self.composition.recovery = None;
         self.remote_strokes = None;
         self.matches = (if let Some(matches) = self.homophone_results() {
@@ -154,7 +131,7 @@ impl Session {
                 self.simplification,
                 context,
             ) else {
-                self.lookup_failed = true;
+                self.lookup_failure = Some(LookupFailure::Unavailable);
                 return (Vec::new(), 0);
             };
             self.order_remote_matches(base, raw)
@@ -169,7 +146,7 @@ impl Session {
         let history = self.lookup_context();
         if let Some(dictionaries) = &self.dictionaries {
             let Some(dictionary) = dictionaries.table(mode) else {
-                self.lookup_failed = true;
+                self.lookup_failure = Some(LookupFailure::Unavailable);
                 return Vec::new();
             };
             let entries = dictionary.lookup_with_prediction(
@@ -199,7 +176,7 @@ impl Session {
         let Ok(entries) =
             crate::broker::lookup(mode, raw, self.limit_chars, self.simplification, history)
         else {
-            self.lookup_failed = true;
+            self.lookup_failure = Some(LookupFailure::Unavailable);
             return Vec::new();
         };
         self.remote_matches(entries, raw)
@@ -304,6 +281,41 @@ impl Session {
             Match::Generated { text, .. } => Cow::Borrowed(text),
         }
     }
+}
+
+pub(super) fn smart_readings(candidate: &Candidate, text: &str) -> Vec<Option<Arc<str>>> {
+    let readings = candidate
+        .parts
+        .iter()
+        .flat_map(|part| {
+            let mut syllables = part
+                .reading
+                .as_deref()
+                .unwrap_or_default()
+                .split_whitespace();
+            part.original
+                .chars()
+                .map(move |_| syllables.next().map(Arc::from))
+        })
+        .collect();
+    align_readings(readings, text)
+}
+
+fn align_readings(mut readings: Vec<Option<Arc<str>>>, text: &str) -> Vec<Option<Arc<str>>> {
+    // 繁簡轉換後只有仍能逐字對齊時，才畫原詞的讀音。
+    let displayed = text.graphemes(true);
+    if displayed.clone().count() != readings.len() {
+        return Vec::new();
+    }
+    for (reading, grapheme) in readings.iter_mut().zip(displayed) {
+        if !grapheme.starts_with(|ch| ch == '〇' || crate::dictionary::is_han_ideograph(ch)) {
+            *reading = None;
+        }
+    }
+    if readings.iter().all(Option::is_none) {
+        readings.clear();
+    }
+    readings
 }
 
 pub(super) fn ordered_jyutping(

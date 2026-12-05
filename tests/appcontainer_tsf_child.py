@@ -176,13 +176,7 @@ def main():
     if sys.stdin.readline().strip() != "snapshot checked":
         raise RuntimeError("測試未確認候選快照隔離")
 
-    ole = c.WinDLL("ole32")
-    ole.CoInitializeEx.argtypes = [t.PTR, t.DWORD]
-    ole.CoInitializeEx.restype = t.HR
-    ole.CoCreateInstance.argtypes = [c.POINTER(t.Guid), t.PTR, t.DWORD, c.POINTER(t.Guid), t.PPTR]
-    ole.CoCreateInstance.restype = t.HR
-    ole.CoRegisterClassObject.argtypes = [c.POINTER(t.Guid), t.PTR, t.DWORD, t.DWORD, c.POINTER(t.DWORD)]
-    ole.CoRegisterClassObject.restype = t.HR
+    ole = t.load_ole32()
     check("CoInitializeEx", ole.CoInitializeEx(None, 2))
     dll = c.WinDLL(str(Path(dll_path)))
     dll.DllGetClassObject.argtypes = [c.POINTER(t.Guid), c.POINTER(t.Guid), t.PPTR]

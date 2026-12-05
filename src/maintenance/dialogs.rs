@@ -16,7 +16,7 @@ use windows_sys::Win32::UI::Controls::{
 };
 
 use super::{data, events, require_normal_user, spawn_self, windows, RELEASE};
-use crate::win32::LocalTime;
+use crate::win32::local_time;
 use crate::{broker, project_files, update};
 
 pub(super) fn scheduled_update(root: &Path) -> Result<(), String> {
@@ -58,10 +58,10 @@ fn about(root: &Path, directory: &Path) -> Result<(), String> {
 fn export() -> Result<(), String> {
     require_normal_user()?;
     let folder = project_files::downloads_folder().ok();
-    let time = LocalTime::now();
+    let time = local_time();
     let filename = format!(
         "OxideIme-{:04}{:02}{:02}-{:02}{:02}{:02}.jsonl",
-        time.year, time.month, time.day, time.hour, time.minute, time.second,
+        time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond,
     );
     if let Some(file) = picker::save_log(folder.as_deref(), &filename)? {
         let mut contents = Vec::new();

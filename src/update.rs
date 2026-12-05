@@ -182,12 +182,7 @@ fn jyutping(update: &Update<'_>) -> Result<Updated, Failure> {
 pub(super) fn rebuild_jyutping(csv: &Path, words: &Path, destination: &Path) -> Result<(), String> {
     let contents = jyutping::build(&read_source(csv)?, &read_source(words)?)?;
     // 開發用匯出只接受新路徑。正式更新由資料保護流程發佈。
-    crate::project_files::write_staged(
-        destination,
-        contents.as_bytes(),
-        crate::project_files::publish_new,
-    )
-    .map_err(message)
+    crate::project_files::write_new_file(destination, contents.as_bytes()).map_err(message)
 }
 
 pub(super) fn rebuild_jyutping_words(
@@ -201,12 +196,7 @@ pub(super) fn rebuild_jyutping_words(
         &read_source(essay)?,
         &read_source(characters)?,
     )?;
-    crate::project_files::write_staged(
-        destination,
-        contents.as_bytes(),
-        crate::project_files::publish_new,
-    )
-    .map_err(message)
+    crate::project_files::write_new_file(destination, contents.as_bytes()).map_err(message)
 }
 
 fn read_source(path: &Path) -> Result<String, String> {
@@ -222,12 +212,7 @@ pub(super) fn rebuild_ranking(
         .join("dictionaries")
         .join(public_data::NAER_COUNTS);
     let contents = ranking::build(&read_source(source)?, &read_source(&corpus)?)?;
-    crate::project_files::write_staged(
-        destination,
-        contents.as_bytes(),
-        crate::project_files::publish_new,
-    )
-    .map_err(message)
+    crate::project_files::write_new_file(destination, contents.as_bytes()).map_err(message)
 }
 
 fn cangjie_yaml(source: &str, sha: &str) -> Result<String, String> {
@@ -404,19 +389,10 @@ impl Report {
         self.0.iter().any(|group| group.status.failed())
     }
 
-    #[cfg(test)]
-    pub(crate) fn popup_summary(&self) -> String {
-        self.render(GroupStatus::popup_text)
-    }
-
     fn record(&self) -> String {
-        self.render(GroupStatus::record)
-    }
-
-    fn render(&self, text: fn(&GroupStatus) -> String) -> String {
         self.0
             .iter()
-            .map(|group| format!("{}　{}\n", group.label, text(&group.status)))
+            .map(|group| format!("{}　{}\n", group.label, group.status.record()))
             .collect()
     }
 
@@ -585,8 +561,8 @@ mod tests {
             },
         ]);
 
-        assert_eq!(report.popup_summary(), "倉頡　已套用\n筆劃　已是最新\n");
         assert_eq!(report.0[0].status.popup_text(), "已套用");
+        assert_eq!(report.0[1].status.popup_text(), "已是最新");
         assert_eq!(report.record().matches(revision).count(), 2);
     }
 
@@ -615,15 +591,18 @@ mod tests {
             },
         ]);
 
-        let summary = report.popup_summary();
-        assert!(!summary.contains("0123456789abcdef"), "{summary}");
-        assert!(!summary.contains("0x80004005"), "{summary}");
-        assert!(summary.contains("粵拼　更新失敗，已保留上一版"));
-        assert!(summary.contains("未能下載來源資料"));
-        assert!(summary.contains("繁轉簡　未能完成復原"));
-        assert!(summary.contains("簡轉繁　未執行更新"));
-        assert!(summary.contains("無法讀取定期更新設定"));
-        assert!(summary.contains("common-rank.txt"));
+        let [failure, recovery, not_run, changed] =
+            std::array::from_fn(|index| report.0[index].status.popup_text());
+        for text in [&failure, &recovery, &not_run, &changed] {
+            assert!(!text.contains("0123456789abcdef"), "{text}");
+            assert!(!text.contains("0x80004005"), "{text}");
+        }
+        assert!(failure.starts_with("更新失敗，已保留上一版"));
+        assert!(failure.contains("未能下載來源資料"));
+        assert!(recovery.starts_with("未能完成復原"));
+        assert!(not_run.starts_with("未執行更新"));
+        assert!(not_run.contains("無法讀取定期更新設定"));
+        assert!(changed.contains(public_data::RANKING));
         assert_eq!(report.record().matches(detail).count(), 3);
     }
 
@@ -635,7 +614,9 @@ mod tests {
         // 空基準讓其他已選組別在下載前停下。
         fs::write(data.join(".initialized"), r#"{"format":1,"sha256":{}}"#).unwrap();
         let report = run(&root, |_| {}).unwrap();
-        assert!(report.popup_summary().contains("常用字及字頻　已停用更新"));
+        assert!(report.0.iter().any(|group| {
+            group.label == "常用字及字頻" && group.status.popup_text() == "已停用更新"
+        }));
         crate::tests::remove_fixture(&root);
     }
 
@@ -656,9 +637,15 @@ mod tests {
             GroupStatus::Changed(names) if names == &[public_data::RANKING, public_data::NAER_COUNTS]
         ));
         assert!(report
-            .popup_summary()
-            .contains("常用字及字頻　已取消此組更新"));
-        assert!(report.popup_summary().contains("繁轉簡　已停用更新"));
+            .0
+            .last()
+            .unwrap()
+            .status
+            .popup_text()
+            .starts_with("已取消此組更新"));
+        assert!(report.0.iter().any(|group| {
+            group.label == "繁轉簡" && group.status.popup_text() == "已停用更新"
+        }));
         crate::tests::remove_fixture(&root);
     }
 
@@ -678,8 +665,10 @@ mod tests {
         let report = run(&root, |progress| seen.push(progress.label)).unwrap();
         assert!(report.failed());
         assert_eq!(seen, settings::LABELS);
-        assert!(report.popup_summary().contains(public_data::STROKE));
-        assert!(report.popup_summary().contains("筆劃　已取消此組更新"));
+        let stroke_result = report.0.iter().find(|group| group.label == "筆劃").unwrap();
+        let text = stroke_result.status.popup_text();
+        assert!(text.starts_with("已取消此組更新"));
+        assert!(text.contains(public_data::STROKE));
         assert_eq!(fs::read(stroke).unwrap(), b"edited");
         crate::tests::remove_fixture(&root);
     }

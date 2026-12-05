@@ -1,59 +1,16 @@
 //! 候選窗及工作列圖示共用的 Windows 繪字及 32 位元點陣圖。
-use std::mem::offset_of;
+use std::mem::size_of;
 use std::ptr;
 
+pub(super) use windows_sys::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateFontW, DeleteDC, DeleteObject, GdiFlush, SelectObject, SetBkMode,
+    SetTextColor,
+};
+use windows_sys::Win32::Graphics::Gdi::{
+    CreateDIBSection, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+};
+
 use super::ffi::{Raw, Rect};
-
-#[repr(C)]
-struct BitmapInfo {
-    size: u32,
-    width: i32,
-    height: i32,
-    planes: u16,
-    bit_count: u16,
-    compression: u32,
-    image_size: u32,
-    x_pixels_per_meter: i32,
-    y_pixels_per_meter: i32,
-    colors_used: u32,
-    colors_important: u32,
-    color: u32,
-}
-
-#[link(name = "gdi32")]
-extern "system" {
-    pub(super) fn CreateCompatibleDC(dc: Raw) -> Raw;
-    pub(super) fn DeleteDC(dc: Raw) -> i32;
-    pub(super) fn SelectObject(dc: Raw, object: Raw) -> Raw;
-    pub(super) fn DeleteObject(object: Raw) -> i32;
-    pub(super) fn GdiFlush() -> i32;
-    pub(super) fn CreateFontW(
-        height: i32,
-        width: i32,
-        escapement: i32,
-        orientation: i32,
-        weight: i32,
-        italic: u32,
-        underline: u32,
-        strikeout: u32,
-        charset: u32,
-        out_precision: u32,
-        clip_precision: u32,
-        quality: u32,
-        pitch_and_family: u32,
-        face: *const u16,
-    ) -> Raw;
-    pub(super) fn SetTextColor(dc: Raw, color: u32) -> u32;
-    pub(super) fn SetBkMode(dc: Raw, mode: i32) -> i32;
-    fn CreateDIBSection(
-        dc: Raw,
-        info: *const BitmapInfo,
-        usage: u32,
-        bits: *mut Raw,
-        section: Raw,
-        offset: u32,
-    ) -> Raw;
-}
 
 #[link(name = "user32")]
 extern "system" {
@@ -77,22 +34,20 @@ impl Dib {
         if width <= 0 || height <= 0 || i64::from(width) * i64::from(height) > 32_000_000 {
             return None;
         }
-        let info = BitmapInfo {
-            size: offset_of!(BitmapInfo, color) as u32,
-            width,
-            height: -height,
-            planes: 1,
-            bit_count: 32,
-            compression: 0, // BI_RGB
-            image_size: 0,
-            x_pixels_per_meter: 0,
-            y_pixels_per_meter: 0,
-            colors_used: 0,
-            colors_important: 0,
-            color: 0,
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
         };
         let mut bits = ptr::null_mut();
-        let handle = CreateDIBSection(dc, &info, 0, &mut bits, ptr::null_mut(), 0);
+        let handle = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
         if handle.is_null() || bits.is_null() {
             if !handle.is_null() {
                 DeleteObject(handle);

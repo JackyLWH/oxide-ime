@@ -245,7 +245,7 @@ impl BrokerState {
             return Err("候選數量過多".into());
         }
         let non_jyutping_exact = if operation == Operation::SmartLookup && !jyutping {
-            matches.partition_point(|&item| dictionary.is_exact_code(mode, item, code))
+            dictionary.exact_match_count(mode, &matches, code)
         } else {
             0
         };

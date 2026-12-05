@@ -67,9 +67,9 @@ impl Dictionaries {
             converter,
             &self.ranking,
         );
-        let is_exact =
-            |item: &DictionaryMatch| self.cangjie.entries[item.entry].jyutping_shortcut() == code;
-        let mut custom_exact = custom.partition_point(is_exact);
+        let mut custom_exact = self
+            .cangjie
+            .exact_match_count(InputMode::Jyutping, &custom, code);
         if !custom.is_empty() && !ordinary.is_empty() {
             let mut seen: HashSet<Arc<str>> = ordinary[..ordinary_exact]
                 .iter()

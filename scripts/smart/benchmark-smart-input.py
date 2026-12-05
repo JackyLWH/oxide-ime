@@ -7,7 +7,7 @@ import random
 import re
 from pathlib import Path
 
-from smart_corpora import ORAL_SOURCE_WEIGHTS, load_corpus
+from smart_corpora import ORAL_SOURCE_WEIGHTS, ROOT, load_corpus
 
 
 def load_codes(templates):
@@ -117,7 +117,7 @@ def main():
         parser.error("--extra-training 需要 --unseen-only")
     if args.unseen_only and not args.corpora.is_file():
         parser.error("--unseen-only 需要 corpus.jsonl 的訓練片段")
-    templates = Path(__file__).resolve().parents[1] / "assets" / "templates"
+    templates = ROOT / "assets" / "templates"
     codes = load_codes(templates)
     cases = []
     for split in (args.split,) if args.split else ("dev", "test"):

@@ -1,6 +1,6 @@
 [package]
 name = "oxide-ime"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -37,6 +37,7 @@ windows-sys = { version = "0.61.2", default-features = false, features = [
     "Win32_System_EventLog",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Time",
     "Win32_UI_Controls",

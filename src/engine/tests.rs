@@ -557,6 +557,28 @@ fn invalid_smart_tail_preserves_the_best_prefix_until_space() {
 }
 
 #[test]
+fn recovering_an_invalid_middle_keeps_the_suffix_and_prefix_readings() {
+    smart::with_test_decoder(|| {
+        let mut session = smart_session(InputMode::Jyutping);
+        type_keys(&mut session, "nei'hou'ra");
+        session.handle(Key::MoveCaret(true));
+        assert_eq!(session.ui_text(0).as_deref(), Some("你好　「輸入錯誤」"));
+        assert_eq!(
+            session.handle(Key::Space).edit,
+            Edit::Preedit("你好a".into())
+        );
+        assert_eq!(session.raw_text(), "nei'houa");
+        let rows = session.candidates();
+        assert!(!rows.is_empty());
+        for row in rows {
+            assert!(row.text.starts_with("你好"));
+            assert_eq!(row.readings[0].as_deref(), Some("nei5"));
+            assert_eq!(row.readings[1].as_deref(), Some("hou2"));
+        }
+    });
+}
+
+#[test]
 fn confirmed_prefix_changes_jyutping_ranking_inside_the_match_group() {
     smart::with_test_decoder(|| {
         let mut session = smart_session(InputMode::Jyutping);

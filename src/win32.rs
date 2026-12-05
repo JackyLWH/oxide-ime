@@ -5,7 +5,8 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
-use windows_sys::Win32::Foundation::{LocalFree, HLOCAL};
+use windows_sys::Win32::Foundation::{LocalFree, HLOCAL, SYSTEMTIME};
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
@@ -23,25 +24,10 @@ impl Drop for LocalMemory {
     }
 }
 
-#[repr(C)]
-#[derive(Default)]
-pub(crate) struct LocalTime {
-    pub(crate) year: u16,
-    pub(crate) month: u16,
-    day_of_week: u16,
-    pub(crate) day: u16,
-    pub(crate) hour: u16,
-    pub(crate) minute: u16,
-    pub(crate) second: u16,
-    milliseconds: u16,
-}
-
-impl LocalTime {
-    pub(crate) fn now() -> Self {
-        let mut time = Self::default();
-        unsafe { GetLocalTime(&mut time) };
-        time
-    }
+pub(crate) fn local_time() -> SYSTEMTIME {
+    let mut time = SYSTEMTIME::default();
+    unsafe { GetLocalTime(&mut time) };
+    time
 }
 
 pub(crate) fn wide(text: &str) -> Vec<u16> {
@@ -60,9 +46,4 @@ pub(crate) fn hidden_command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
     command.creation_flags(CREATE_NO_WINDOW);
     command
-}
-
-#[link(name = "kernel32")]
-extern "system" {
-    fn GetLocalTime(time: *mut LocalTime);
 }

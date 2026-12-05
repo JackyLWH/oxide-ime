@@ -160,20 +160,16 @@ pub(crate) fn installed_language() -> Result<InputLanguage, HResult> {
 }
 
 unsafe fn machine_registered(language: InputLanguage) -> Result<bool, HResult> {
-    match Key::open(HKLM, &language.profile_key(), 0x0101) {
-        Ok(_) => Ok(true),
-        Err(2 | 3) => Ok(false),
-        Err(code) => Err(win32_error(code)),
-    }
+    Key::open_optional(HKLM, &language.profile_key(), 0x0101)
+        .map(|key| key.is_some())
+        .map_err(win32_error)
 }
 
 unsafe fn user_enabled(language: InputLanguage) -> Result<bool, HResult> {
     // GetProfile 可能仍回傳本程序的舊快取。只讀取 Windows 剛寫入的用戶狀態。
-    match Key::open(HKCU, &language.profile_key(), 0x0101) {
-        Ok(key) => Ok(key.dword("Enable").unwrap_or_default() != 0),
-        Err(2 | 3) => Ok(false),
-        Err(code) => Err(win32_error(code)),
-    }
+    Key::open_optional(HKCU, &language.profile_key(), 0x0101)
+        .map(|key| key.is_some_and(|key| key.dword("Enable").unwrap_or_default() != 0))
+        .map_err(win32_error)
 }
 
 pub(crate) fn enable_profile_for_user(language: InputLanguage) -> Result<(), HResult> {

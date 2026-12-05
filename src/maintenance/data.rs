@@ -149,7 +149,7 @@ fn write_new(path: &Path, contents: &[u8]) -> Result<(), String> {
     }
     let parent = path.parent().ok_or("無法取得上層資料目錄")?;
     fs::create_dir_all(parent).map_err(error)?;
-    match project_files::write_staged(path, contents, project_files::publish_new) {
+    match project_files::write_new_file(path, contents) {
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists && path.is_file() => Ok(()),
         result => result.map_err(error),
     }

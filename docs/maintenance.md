@@ -9,7 +9,7 @@ pwsh -NoProfile -File .\scripts\build-release.ps1 -Offline
 pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline
 ~~~
 
-第一條建置 x64／x86 DLL、字庫 Broker 和維護程式。第二條已包含相同建置，再產生 `outputs/OxideIme-Setup-v2.0.exe`。發行版本及檔名由 [release-version.txt](../release-version.txt) 決定。Cargo 相依套件尚未下載時，省略 `-Offline`。`work/build/` 的編譯及封裝快取可重新產生。
+第一條建置 x64／x86 DLL、字庫 Broker 和維護程式。第二條已包含相同建置，再產生 `outputs/OxideIme-Setup-vX.Y.exe`。發行版本及檔名由 [release-version.txt](../release-version.txt) 決定。Cargo 相依套件尚未下載時，省略 `-Offline`。`work/build/` 的編譯及封裝快取可重新產生。
 
 公開發佈時從相應的 Git 標籤建置，將同版本的公開安裝包上傳至 Releases。
 
@@ -65,7 +65,7 @@ python -B scripts/generate-help.py --font 'C:\Fonts\NotoSansCJKhk-Bold.otf' --ou
 | --- | --- |
 | 倉頡 | 維護程式 `--stage-cangjie <輸出目錄>` 取得同一 Cangjie3-Plus 修訂的字庫及 MIT 授權。核對後放入 `assets/templates/cangjie3.dict.yaml`。 |
 | 筆劃 | 使用 Rime Stroke 的 `stroke.dict.yaml`。更新前核對詞條及五類筆劃碼，保留來源次序。 |
-| 粵拼 | `--rebuild-jyutping <char.csv> <詞音 YAML> <輸出檔案>` 重建單字庫。`scripts/build-smart-data.py` 使用 CanCLID 與 Rime Cantonese 來源重建詞庫。更新器同批發佈兩份粵拼 JSON。 [重建資料來源](../licenses/智能組句資料來源.md) |
+| 粵拼 | `--rebuild-jyutping <char.csv> <詞音 YAML> <輸出檔案>` 重建單字庫。`scripts/smart/build-smart-data.py` 使用 CanCLID 與 Rime Cantonese 來源重建詞庫。更新器同批發佈兩份粵拼 JSON。 [重建資料來源](../licenses/智能組句資料來源.md) |
 | 繁轉簡 | 使用 OpenCC 官方的 `TSCharacters.txt` 和 `TSPhrases.txt`。 |
 | 簡轉繁 | 用 OpenCC `STPhrases.txt` 和同文堂規則重建詞組 JSON。先套用指定選詞。其餘有兩個候選的詞組採用 OpenCC 第一個候選，三個或以上須在 `STPhrasesMultiOverrideHK.json` 指定。 |
 | 常用字及字頻 | 粵典字頻佔 65%，國教院 112 年語料佔 35%。各語料先以 Unicode 17.0 NFC 歸一化，排除低於 0.0003% 的字，再各自重新正規化及加權。同分按 Unicode 碼位排序。 [排名來源與雜湊](../licenses/common-ranking-manifest.json) |
@@ -139,8 +139,8 @@ python -B tests/tsf_smart_test.py "$build/oxide_ime.dll" "$build/oxide-ime-broke
 評測用獨立資料核對倉頡、速成、粵拼的首選、前九項、字錯率及解碼延遲。模型選擇用 `--split dev`，最後驗收用 `--split test`。`--unseen-only` 排除目標全文曾出現在訓練片段的案例。比較模型時可加 `--extra-training` 排除基準模型的訓練片段，並用 `--exclude-cases` 排除已用於驗證的目標全文。
 
 ~~~powershell
-python -B scripts/train-smart-model.py --offline --prepare-only
-python -B scripts/benchmark-smart-input.py work/candidate-model/expanded/corpus.jsonl work/smart-tests/cases.json --split test
+python -B scripts/smart/train-smart-model.py --offline --prepare-only
+python -B scripts/smart/benchmark-smart-input.py work/candidate-model/expanded/corpus.jsonl work/smart-tests/cases.json --split test
 $env:OXIDE_SMART_BENCHMARK = (Resolve-Path work/smart-tests/cases.json).Path
 cargo test --locked --offline --release --lib benchmark_held_out_sentences -- --ignored --nocapture
 ~~~
@@ -156,6 +156,7 @@ cargo test --locked --offline --release --lib benchmark_held_out_sentences -- --
 | [src/broker/](../src/broker/) | 命名管道、查詢協議、字庫及跨宿主狀態。 |
 | [src/maintenance/](../src/maintenance/) 及 [src/update/](../src/update/) | 安裝登錄、登入程序、維護視窗、公開字庫及程式更新。 |
 | `src/project_files.rs`、`src/public_data.rs`、`src/win32.rs` | 路徑、共用資料格式與快取，以及 Windows API 輔助。 |
-| [scripts/](../scripts/) 及 [tests/](../tests/) | 建置與診斷原始碼及隔離宿主。開發登錄以 `register.ps1`、`update-dll.ps1`、`unregister.ps1` 委派給 Maintenance。 |
+| [scripts/](../scripts/) 及 [tests/](../tests/) | 建置、診斷及隔離宿主。開發版安裝或覆蓋安裝用 `register.ps1`，解除登錄用 `unregister.ps1`。 |
+| [scripts/smart/](../scripts/smart/) | 組句詞庫重建、模型訓練及評測。 |
 | [assets/](../assets/) 及 [data/](../data/) | 安裝範本、模型、操作圖及開發資料。 |
 | `outputs/`、`work/`、`backups/` | 發行產物、建置快取與過程紀錄、必要備份。固定上游快照分別在 `work/candidate-model/sources/` 和 `work/smart-data/sources/`。 |

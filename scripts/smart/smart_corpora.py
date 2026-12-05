@@ -17,7 +17,7 @@ from xml.etree import ElementTree
 from zipfile import ZipFile
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 WORK = ROOT / "work" / "candidate-model"
 LEGICOST = "https://huggingface.co/datasets/Borrison/hk-legicost/resolve/340bd1917399d31286108bd8b8182686b9e8fa79/data/"
 WIKINEWS_DUMP = "zhwikinews-20261101-pages-articles.xml.bz2"

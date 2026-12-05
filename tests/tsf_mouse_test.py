@@ -15,7 +15,7 @@ import tsf_real_store_test as t
 u = c.WinDLL("user32", use_last_error=True)
 k = c.WinDLL("kernel32", use_last_error=True)
 k.FreeLibrary.argtypes = [t.PTR]
-ole = c.WinDLL("ole32")
+ole = t.load_ole32()
 u.CreateDesktopW.argtypes = [c.c_wchar_p, t.PTR, t.PTR, t.DWORD, t.DWORD, t.PTR]
 u.CreateDesktopW.restype = t.PTR
 u.SetThreadDesktop.argtypes = [t.PTR]
@@ -34,12 +34,6 @@ u.GetKeyboardState.argtypes = [c.POINTER(c.c_ubyte)]
 u.SetKeyboardState.argtypes = [c.POINTER(c.c_ubyte)]
 callback_type = c.WINFUNCTYPE(c.c_int, t.PTR, c.c_ssize_t)
 u.EnumThreadWindows.argtypes = [t.DWORD, callback_type, c.c_ssize_t]
-ole.CoInitializeEx.argtypes = [t.PTR, t.DWORD]
-ole.CoInitializeEx.restype = t.HR
-ole.CoCreateInstance.argtypes = [c.POINTER(t.Guid), t.PTR, t.DWORD, c.POINTER(t.Guid), t.PPTR]
-ole.CoCreateInstance.restype = t.HR
-ole.CoRegisterClassObject.argtypes = [c.POINTER(t.Guid), t.PTR, t.DWORD, t.DWORD, c.POINTER(t.DWORD)]
-ole.CoRegisterClassObject.restype = t.HR
 
 
 class Point(c.Structure):

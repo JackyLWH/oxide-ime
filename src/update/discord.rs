@@ -4,7 +4,7 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::Stdio;
 
-use crate::win32::{hidden_command, LocalTime};
+use crate::win32::{hidden_command, local_time};
 
 use super::files::write_atomic;
 use super::message;
@@ -142,10 +142,10 @@ pub(super) fn notify_s2t(
         return Ok(None);
     };
     notify_new_choices(&setting.join(SENT_FILE), choices, |changes| {
-        let now = LocalTime::now();
+        let now = local_time();
         let date = format!(
             "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-            now.year, now.month, now.day, now.hour, now.minute, now.second
+            now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond
         );
         let host = option_env!("OXIDE_IME_DISCORD_HOST")
             .map(str::to_owned)

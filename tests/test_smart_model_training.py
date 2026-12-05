@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts" / "smart"
 sys.path.insert(0, str(SCRIPTS))
 
 from smart_corpora import Document, clean_text, deduplicate, is_published_news, moztw, tatoeba, write_corpus

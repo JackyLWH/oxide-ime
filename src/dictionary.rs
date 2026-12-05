@@ -188,7 +188,17 @@ impl Dictionary {
         })
     }
 
-    pub(crate) fn is_exact_code(&self, mode: InputMode, item: DictionaryMatch, code: &str) -> bool {
+    /// 已排序的結果以完整匹配開頭，後面才是預測匹配。
+    pub(crate) fn exact_match_count(
+        &self,
+        mode: InputMode,
+        matches: &[DictionaryMatch],
+        code: &str,
+    ) -> usize {
+        matches.partition_point(|&item| self.is_exact_code(mode, item, code))
+    }
+
+    fn is_exact_code(&self, mode: InputMode, item: DictionaryMatch, code: &str) -> bool {
         let entry = &self.entries[item.entry];
         match mode {
             InputMode::Jyutping => entry.jyutping_shortcut() == code,

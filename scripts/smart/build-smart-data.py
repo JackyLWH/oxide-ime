@@ -11,7 +11,7 @@ from tempfile import NamedTemporaryFile
 from urllib.request import Request, urlopen
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 RIME_REVISION = "259f0e48bba840c3a2e0d117539e96937f3d89bc"
 RIME_URL = f"https://raw.githubusercontent.com/rime/rime-cantonese/{RIME_REVISION}"
 DICTIONARY = "jyut6ping3.words.dict.yaml"
