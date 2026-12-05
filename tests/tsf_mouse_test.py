@@ -1057,7 +1057,8 @@ def main():
     if "--worker" in sys.argv:
         run_cases(source, regression)
         return
-    work = Path(__file__).resolve().parent.parent / "work"
+    project = Path(__file__).resolve().parent.parent
+    work = project / "work"
     work.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="tsf-mouse-", dir=work) as name:
         root = Path(name)
@@ -1075,6 +1076,7 @@ def main():
         )
         (dictionaries / "common-rank.txt").write_text("你\n", encoding="utf-8")
         (dictionaries / "stroke.dict.yaml").write_text("...\n你\tpspzzpn\n", encoding="utf-8")
+        shutil.copytree(project / "assets" / "templates" / "t2s", dictionaries / "t2s")
         # 固定第一候選，將公用字庫的排序驗證留給實際字庫測試。
         (dictionaries / "jyut6ping3.chars.dict.csv.json").write_text('{"我":{"ngo5":"預設"}}', encoding="utf-8")
         dll = root / "outputs" / "rust_ime_fixture.dll"

@@ -524,16 +524,6 @@ extern "system" {
     ) -> HResult;
 }
 
-#[link(name = "kernel32")]
-extern "system" {
-    pub fn GetModuleFileNameW(module: Raw, filename: *mut u16, size: u32) -> u32;
-}
-
-#[link(name = "user32")]
-extern "system" {
-    pub fn GetKeyState(key: i32) -> i16;
-}
-
 pub unsafe fn vtable<T>(object: Raw) -> &'static T {
     &**(object as *const *const T)
 }

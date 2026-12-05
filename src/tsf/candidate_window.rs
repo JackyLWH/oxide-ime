@@ -277,12 +277,6 @@ unsafe extern "system" fn window_proc(
             }
             return 0;
         }
-        if message == WM_OXIDE_EVENT {
-            if let Some(handler) = (*model).event_handler {
-                handler((*model).click_owner, wparam, lparam);
-            }
-            return 0;
-        }
         if message == WM_TIMER && wparam == 1 {
             hide_window(window);
             if let Some(handler) = (*model).timer_handler {
@@ -293,7 +287,7 @@ unsafe extern "system" fn window_proc(
             }
             return 0;
         }
-        if message == WM_TIMER {
+        if message == WM_TIMER || message == WM_OXIDE_EVENT {
             if let Some(handler) = (*model).event_handler {
                 handler((*model).click_owner, wparam, lparam);
             }

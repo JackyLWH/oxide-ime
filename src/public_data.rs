@@ -1,6 +1,11 @@
-//! 資料目錄、初始範本及宿主快取。
+//! 資料目錄、初始範本、字庫格式及宿主快取。
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
+
+use serde::de::{self, MapAccess, Visitor};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::diagnostics::{self, Level};
 use crate::project_files::{self, FileStamp};
@@ -37,6 +42,49 @@ pub(crate) const DICTIONARY_NAMES: &[&str] = &[
     RANKING,
 ];
 pub(crate) const MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+// JSON 物件嘅欄位次序就係同級候選嘅次序。
+pub(crate) struct Ordered<T>(pub Vec<(String, T)>);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Ordered<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Object<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
+            type Value = Ordered<T>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("字庫 JSON 物件")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut rows: Vec<(String, T)> = Vec::new();
+                let mut keys = None;
+                while let Some((key, value)) = map.next_entry::<String, T>()? {
+                    // 大部分詞語只有一個讀音，從第二個欄位起才建立查重集合。
+                    if let Some((first, _)) = rows.first() {
+                        let keys = keys.get_or_insert_with(|| HashSet::from([first.clone()]));
+                        if !keys.insert(key.clone()) {
+                            return Err(de::Error::custom("字庫 JSON 有重複欄位"));
+                        }
+                    }
+                    rows.push((key, value));
+                }
+                Ok(Ordered(rows))
+            }
+        }
+        deserializer.deserialize_map(Object(std::marker::PhantomData))
+    }
+}
+
+impl<T: Serialize> Serialize for Ordered<T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (key, value) in &self.0 {
+            map.serialize_entry(key, value)?;
+        }
+        map.end()
+    }
+}
 
 pub(crate) fn template_names() -> impl Iterator<Item = &'static str> {
     DICTIONARY_NAMES
@@ -184,4 +232,31 @@ fn read_array<I, T, const N: usize>(
         *slot = Some(read(input)?);
     }
     Some(values.map(|value| value.expect("已讀取所有檔案")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Ordered;
+
+    #[test]
+    fn ordered_dictionary_preserves_reading_order_and_rejects_duplicate_keys() {
+        type Words = Ordered<Ordered<u32>>;
+        let document = r#"{"乙":{"jyut6":5,"jyut3":5},"甲":{"gaap3":10}}"#;
+        let words: Words = serde_json::from_str(document).unwrap();
+        assert_eq!(serde_json::to_string(&words).unwrap(), document);
+        for duplicate in [
+            r#"{"乙":{"jyut6":5},"甲":{"gaap3":10},"乙":{"jyut3":5}}"#,
+            r#"{"乙":{"jyut6":5,"jyut3":5,"jyut6":5}}"#,
+        ] {
+            assert!(serde_json::from_str::<Words>(duplicate).is_err());
+        }
+        let invalid_tail = r#"{"甲":{"gaap3":10},"甲":{"gaap3":20},"乙":{"jyut6":null}}"#;
+        let error = serde_json::from_str::<Words>(invalid_tail)
+            .err()
+            .expect("重複詞條應使解析失敗");
+        assert!(
+            error.to_string().starts_with("字庫 JSON 有重複欄位"),
+            "{error}"
+        );
+    }
 }

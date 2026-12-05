@@ -6,12 +6,10 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Bound::{Included, Unbounded};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use serde::de::{self, MapAccess, Visitor};
-use serde::ser::SerializeMap;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
 use crate::dictionary::{allowed_text, Ranking};
-use crate::public_data::{self, Cache};
+use crate::public_data::{self, Cache, Ordered};
 use crate::simplify::Converter;
 
 pub(crate) use fuzzy::Fuzzy;
@@ -45,45 +43,6 @@ impl Status {
             Self::Rare => 2,
             Self::Obsolete => 3,
         }
-    }
-}
-
-// JSON 物件嘅欄位次序就係同級候選嘅次序。
-pub(crate) struct Ordered<T>(pub Vec<(String, T)>);
-
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for Ordered<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Object<T>(std::marker::PhantomData<T>);
-        impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
-            type Value = Ordered<T>;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("字庫 JSON 物件")
-            }
-
-            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
-                let mut rows = Vec::new();
-                let mut keys = HashSet::new();
-                while let Some((key, value)) = map.next_entry::<String, T>()? {
-                    if !keys.insert(key.clone()) {
-                        return Err(de::Error::custom("字庫 JSON 有重複欄位"));
-                    }
-                    rows.push((key, value));
-                }
-                Ok(Ordered(rows))
-            }
-        }
-        deserializer.deserialize_map(Object(std::marker::PhantomData))
-    }
-}
-
-impl<T: Serialize> Serialize for Ordered<T> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(self.0.len()))?;
-        for (key, value) in &self.0 {
-            map.serialize_entry(key, value)?;
-        }
-        map.end()
     }
 }
 
@@ -336,18 +295,19 @@ pub(crate) fn reverse(
         .collect()
 }
 
+pub(crate) const TONE_KEYS: [&str; 6] = ["v", "x", "q", "vv", "xx", "qq"];
+
 fn typed_reading(code: &str) -> (&str, Option<u8>) {
-    [
-        ("vv", b'4'),
-        ("xx", b'5'),
-        ("qq", b'6'),
-        ("v", b'1'),
-        ("x", b'2'),
-        ("q", b'3'),
-    ]
-    .into_iter()
-    .find_map(|(suffix, tone)| code.strip_suffix(suffix).map(|stem| (stem, Some(tone))))
-    .unwrap_or((code, None))
+    // 先匹配兩個字元的聲調後綴。
+    TONE_KEYS
+        .into_iter()
+        .enumerate()
+        .rev()
+        .find_map(|(tone, suffix)| {
+            code.strip_suffix(suffix)
+                .map(|stem| (stem, Some(b'1' + tone as u8)))
+        })
+        .unwrap_or((code, None))
 }
 
 impl Fuzzy {
@@ -369,34 +329,35 @@ fn ranked_jyutping<'a>(
     ranking: &Ranking,
 ) -> impl Iterator<Item = (bool, &'a Reading)> {
     let (stem, tone) = typed_reading(code);
-    let mut entries = Vec::new();
+    let mut best = HashMap::new();
     if !stem.is_empty() && stem.bytes().all(|byte| byte.is_ascii_lowercase()) {
         for (spelling, readings) in fuzzy
             .aliases
             .range::<str, _>((Included(stem), Unbounded))
             .take_while(|(spelling, _)| spelling.starts_with(stem))
         {
+            let prediction = spelling != stem;
             for entry in readings {
                 let last = entry.reading.as_bytes()[entry.reading.len() - 1];
                 if (use_fuzzy || entry.stem() == spelling) && tone.is_none_or(|tone| tone == last) {
-                    entries.push((
-                        spelling != stem,
-                        ranking.rank(&entry.text),
-                        entry.order,
-                        entry,
-                    ));
+                    // 同字嘅字頻相同，用匹配類型同原始次序揀保留嘅讀音。
+                    let hit = (prediction, entry.as_ref());
+                    let saved = best.entry(entry.text.as_ref()).or_insert(hit);
+                    if (prediction, entry.order) < (saved.0, saved.1.order) {
+                        *saved = hit;
+                    }
                 }
             }
         }
     }
+    let mut entries: Vec<_> = best
+        .into_values()
+        .map(|(prediction, entry)| (prediction, ranking.rank(&entry.text), entry.order, entry))
+        .collect();
     entries.sort_unstable_by_key(|&(prediction, rank, order, _)| (prediction, rank, order));
-    let mut seen = HashSet::new();
     entries
         .into_iter()
-        .filter_map(move |(prediction, _, _, entry)| {
-            seen.insert(entry.text.as_ref())
-                .then_some((prediction, entry.as_ref()))
-        })
+        .map(|(prediction, _, _, entry)| (prediction, entry))
 }
 
 pub(crate) fn jyutping_candidates(

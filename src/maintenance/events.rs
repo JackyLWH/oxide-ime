@@ -50,8 +50,8 @@ fn open_channel(channel: &str) -> io::Result<Handle> {
     Handle::open(unsafe { EvtOpenChannelConfig(0, wide(channel).as_ptr(), 0) })
 }
 
-fn enabled(channel: &str) -> io::Result<bool> {
-    let config = open_channel(channel)?;
+pub(super) fn detailed_enabled() -> io::Result<bool> {
+    let config = open_channel(DIAGNOSTIC)?;
     let mut value = EVT_VARIANT::default();
     let mut used = 0;
     check(unsafe {
@@ -70,16 +70,10 @@ fn enabled(channel: &str) -> io::Result<bool> {
     Ok(unsafe { value.Anonymous.BooleanVal != 0 })
 }
 
-pub(crate) fn detailed_enabled() -> io::Result<bool> {
-    enabled(DIAGNOSTIC)
-}
-
-pub(super) fn set_detailed(enabled: bool) -> io::Result<()> {
+pub(super) fn enable_detailed() -> io::Result<()> {
     let config = open_channel(DIAGNOSTIC)?;
     let value = EVT_VARIANT {
-        Anonymous: EVT_VARIANT_0 {
-            BooleanVal: i32::from(enabled),
-        },
+        Anonymous: EVT_VARIANT_0 { BooleanVal: 1 },
         Type: EvtVarTypeBoolean as u32,
         Count: 0,
     };

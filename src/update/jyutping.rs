@@ -3,7 +3,8 @@ use std::collections::{HashMap, HashSet};
 
 use fancy_regex::Regex;
 
-use crate::homophone::{valid_reading, Data, Ordered, Status};
+use crate::homophone::{valid_reading, Data, Status};
+use crate::public_data::Ordered;
 use crate::smart::{valid_word_syllable, word_length};
 
 type Readings = Vec<(String, Status)>;

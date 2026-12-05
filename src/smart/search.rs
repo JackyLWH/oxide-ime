@@ -409,25 +409,12 @@ impl Search<'_> {
     }
 
     fn local(&mut self, start: usize) -> Result<Vec<Sentence>, SearchLimit> {
-        let end = if let Some(locked) = self.request.locked.iter().find(|part| part.start == start)
-        {
-            locked.end
-        } else {
-            self.request
-                .locked
-                .iter()
-                .find(|part| part.start > start)
-                .map_or(self.request.code.len(), |part| part.start)
+        let (end, exact_span) = match self.request.next_lock(start) {
+            Some(part) if part.start < start => return Ok(Vec::new()),
+            Some(part) if part.start == start => (part.end, true),
+            Some(part) => (part.start, false),
+            None => (self.request.code.len(), false),
         };
-        if self
-            .request
-            .locked
-            .iter()
-            .any(|part| part.start < start && start < part.end)
-        {
-            return Ok(Vec::new());
-        }
-        let exact_span = self.request.locked.iter().any(|part| part.start == start);
         let mut choices = self.word_paths(start, end)?;
         let suffix = self.complete_suffixes()?;
         choices.retain(|word| {
@@ -451,7 +438,7 @@ impl Search<'_> {
         reachable[length] = true;
         for start in (0..length).rev() {
             self.budget.check_time()?;
-            let next_lock = self.request.locked.iter().find(|part| part.end > start);
+            let next_lock = self.request.next_lock(start);
             reachable[start] = match next_lock {
                 Some(part) if part.start == start => reachable[self.next(part.end)],
                 Some(part) if part.start < start => false,
@@ -479,7 +466,7 @@ impl Search<'_> {
             if incoming.iter().all(Vec::is_empty) {
                 continue;
             }
-            let next = self.request.locked.iter().find(|part| part.end > start);
+            let next = self.request.next_lock(start);
             let edges = match next {
                 Some(part) if part.start == start => self.locked_word(part).into_iter().collect(),
                 Some(part) if part.start < start => continue,
@@ -508,10 +495,8 @@ impl Search<'_> {
                             && candidate.words.len() == 1
                             && candidate.words[0].path.length > 1
                             && !candidate.prediction;
-                        candidate
-                            .prediction
-                            .cmp(&prediction)
-                            .then(direct.cmp(&candidate_direct))
+                        direct
+                            .cmp(&candidate_direct)
                             .then_with(|| score.total_cmp(&candidate.score))
                     };
                     let index = entries.partition_point(|candidate| order(candidate).is_le());
@@ -585,7 +570,7 @@ impl Search<'_> {
         choice[length] = Some((0.0, false, None));
         for start in (0..length).rev() {
             self.budget.check_time()?;
-            let lock = self.request.locked.iter().find(|part| part.end > start);
+            let lock = self.request.next_lock(start);
             let stop = lock.map_or(length, |part| part.start);
             if let Some(part) = lock.filter(|part| part.start == start) {
                 if let Some(word) = self.locked_word(part) {

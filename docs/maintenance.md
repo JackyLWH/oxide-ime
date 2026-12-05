@@ -4,6 +4,8 @@
 | --- | --- |
 | `src/engine.rs`、`src/engine/` | 組字狀態、候選查詢及 F4 選項。Z／X 回查及選取歷史在 `homophones.rs`，讀音索引在 `src/homophone.rs`。 |
 | `src/dictionary.rs`、`src/dictionary/` | 碼表載入、索引、候選排序及字庫快取。`mode.rs` 維護輸入方案、筆劃按鍵，以及倉頡、速成和筆劃的字根對照。 |
+| `src/smart/` | 共用智能組句、粵拼切分、詞表索引及模型評分。 |
+| `src/public_data.rs` | 公用資料檔名、保留原欄位次序的字庫 JSON 解析及資料快取。 |
 | `src/tsf/` | DLL 的 COM 匯出、Windows 輸入服務及原生介面。 |
 | `src/tsf/service/` | 輸入服務的焦點、按鍵、組字和候選呈現。`keys/dispatch.rs` 接收按鍵回呼，`input.rs` 處理組字編輯及重試。 |
 | `src/broker/` | 字庫服務的命名管道、通訊協議、客戶端及工作階段狀態。 |
@@ -17,17 +19,14 @@
 | `tests/` | Windows、AppContainer 及 RIME 的隔離測試和樣本。 |
 | `licenses/` | 安裝程式加入 `C:\Program Files\OxideIME\licenses\` 的授權與來源說明。 |
 | `outputs/` | 正式發佈的 DLL、字庫服務、開發用維護程式及安裝包。 |
-| `work/` | 上游快照、回歸樣本及驗證原始輸出。編譯快取放在 `work/build/`，診斷原始檔放在 `work/diagnostics/`。 |
+| `work/` | 上游原始快照、回歸樣本及驗證原始輸出。`work/build/` 是可重建的編譯及封裝快取。模型和組句詞庫的固定原始快照分別在 `work/candidate-model/sources/` 和 `work/smart-data/sources/`。 |
 | `backups/` | 已封存的安裝包及必要備份。 |
 
 ## 建置
 
 版本由 `release-version.txt` 指定。需要 x64／x86 Rust MSVC 目標、MSVC 和含有 `rc.exe` 和 `mc.exe` 的 Windows SDK。安裝程式使用 Inno Setup 7.1 或以上，可用 `scoop install extras/inno-setup` 安裝。需要離線使用已取得的 Cargo 相依套件時加 `-Offline`。
 
-~~~powershell
-pwsh -NoProfile -File .\scripts\build-release.ps1 -Offline
-pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline
-~~~
+使用 `pwsh -NoProfile -File .\scripts\build-release.ps1 -Offline` 建置 DLL、Broker 及 Maintenance。如要同時產生安裝包，執行 `pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline`，當中已包含相同的發行建置。
 
 安裝包包含四個發行元件、`assets/models/hk-candidate.bin`、授權、`assets/templates/` 的完整字庫範本及五張圖片資源。模型與程式元件安裝在 `C:\Program Files\OxideIME\bin`。安裝程式核對範本清單後發佈至受保護的 `C:\Program Files\OxideIME\templates`。一般權限的 Maintenance 在首次初始化時將範本複製到使用者資料的 `dictionaries/`，並將原始 PNG 寫入 `assets/`。覆蓋安裝會更新圖片和安裝範本，並發佈尚未記錄的新增範本。既有檔案、設定及使用者已刪除的字庫保留原有狀態。
 
@@ -45,8 +44,8 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline -PrivateDiscord
 
 - 倉頡沿用 Maintenance 的 `--stage-cangjie <work/快照目錄>`，從 Cangjie3-Plus 的同一 Git 提交取得字庫及 MIT 授權。將核對過的字典放入 `assets/templates/cangjie3.dict.yaml`。
 - 筆劃取自 Rime Stroke 的 stroke.dict.yaml。更新前驗證詞條及五類筆劃碼，保留整份碼表及原表次序。
-- 粵拼單字庫用 Maintenance 的 `--rebuild-jyutping <char.csv> <jyut6ping3.words.dict.yaml> <新輸出檔案>`。用同一批來源執行 `Documents/tools` 中的 CSV 轉換及補音工具，核對兩份輸出，再替換範本。組句詞庫由 `scripts/build-smart-data.py` 以固定公開來源重建。手動及定期的「粵拼」更新取 CanCLID 原始字音，以及 Rime Cantonese 同一修訂的詞音及詞頻表，再重建並同批發佈兩份粵拼 JSON。 [組句詞庫重建](../licenses/智能組句資料來源.md)
-- 同文堂的詞組表使用 `Documents/tongwentang/tools/dictionary.py build --output <work/新輸出檔案>`，從 OpenCC 詞組來源重建。可用該工具的 `check --dictionary <範本路徑>` 驗證。手改過的單字表與自訂 JSON 使用同文堂原檔。定期更新會以 OpenCC 官方 `STPhrases.txt` 和 `data/dictionaries/build/s2t-rules/` 的同文堂規則重建詞組。同文堂的指定選詞優先。其餘詞組如有兩個候選，採用 OpenCC 第一個候選，再套用同文堂的字形規則。三個或更多候選仍需在 `STPhrasesMultiOverrideHK.json` 指定選詞。這組更新僅發佈詞組 JSON。
+- 粵拼單字庫用 Maintenance 的 `--rebuild-jyutping <char.csv> <jyut6ping3.words.dict.yaml> <新輸出檔案>` 重建。組句詞庫由 `scripts/build-smart-data.py` 以固定公開來源重建。手動及定期的「粵拼」更新取 CanCLID 原始字音，以及 Rime Cantonese 同一修訂的詞音及詞頻表，再重建並同批發佈兩份粵拼 JSON。 [組句詞庫重建](../licenses/智能組句資料來源.md)
+- 簡轉繁更新以 OpenCC 官方 `STPhrases.txt` 和 `dictionaries/build/s2t-rules/` 的同文堂規則重建及發佈詞組 JSON。同文堂的指定選詞優先。其餘詞組如有兩個候選，採用 OpenCC 第一個候選，再套用同文堂的字形規則。三個或更多候選仍需在 `STPhrasesMultiOverrideHK.json` 指定選詞。
 - 繁轉簡兩份 OpenCC TXT 可透過公用資料更新取得。
 - 常用字更新以粵典最新字頻佔 65%，國家教育研究院 112 年語料佔 35%。兩份來源分別以 Unicode 17.0 NFC 合併漢字，排除低於各自漢字總字頻 0.0003% 的字頻，再按保留總量標準化及加權。同分時按 Unicode 碼位排序。 [來源與檔案雜湊](../licenses/common-ranking-manifest.json)
 - 「常用字及字頻」更新預設停用。使用者可在首次安裝或「定期更新設定」勾選啟用。手動及定期更新均依儲存的選項執行，覆蓋安裝會保留原有設定。
@@ -100,10 +99,12 @@ Maintenance 發佈新字體時會保留所有同名現有檔案及登錄。代�
 ## 驗證
 
 ~~~powershell
-cargo test --locked --offline --lib
-cargo test --locked --offline --target i686-pc-windows-msvc --lib
+cargo test --locked --offline --all-targets -- --test-threads=1
+cargo test --locked --offline --target i686-pc-windows-msvc --all-targets -- --test-threads=1
 cargo clippy --locked --offline --all-targets -- -D warnings
 cargo clippy --locked --offline --target i686-pc-windows-msvc --all-targets -- -D warnings
+python -B -m unittest discover -s tests -p 'test_*.py'
+pwsh -NoProfile -File .\tests\lol_readonly_trace_test.ps1
 pwsh -NoProfile -File .\tests\tsf_xaml_test.ps1 -FixtureOnly
 pwsh -NoProfile -File .\tests\tsf_x86_test.ps1 -FixtureOnly
 ~~~
@@ -114,12 +115,13 @@ pwsh -NoProfile -File .\tests\tsf_x86_test.ps1 -FixtureOnly
 . .\scripts\release-info.ps1
 $release = Get-ImeRelease
 python -B .\tests\tsf_real_store_test.py $release.Dll
-pwsh -NoProfile -File .\tests\tsf_xaml_test.ps1 -FixtureOnly -LongText .\work\regression\zs.txt
 python -B .\tests\tsf_privacy_test.py $release.Dll
 python -B .\tests\tsf_scope_test.py $release.Dll
 python -B .\tests\tsf_mouse_test.py $release.Dll
 python -B .\tests\tsf_uiless_activation_test.py $release.Dll
 ~~~
+
+如需用指定合成長文測試 XAML 上屏，可傳入 UTF-8 文字檔，例如 `pwsh -NoProfile -File .\tests\tsf_xaml_test.ps1 -FixtureOnly -LongText .\work\sample.txt`。
 
 AppContainer 驗證使用 `integration-fixtures` 組建。此測試功能產生合成剪貼簿和專用接口，僅供隔離測試。
 

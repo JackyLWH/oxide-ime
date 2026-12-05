@@ -26,6 +26,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_DELETE, FILE_SHARE_READ, MOVEFILE_WRITE_THROUGH, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::{
+    LibraryLoader::GetModuleFileNameW,
     Registry::{RegGetValueW, RRF_RT_REG_SZ},
     Threading::OpenMutexW,
 };
@@ -43,7 +44,7 @@ pub(crate) fn dll_path() -> Result<String, HResult> {
         return Err(ffi::E_UNEXPECTED);
     }
     let mut path = vec![0u16; 32768];
-    let len = unsafe { ffi::GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) };
+    let len = unsafe { GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) };
     let len = len as usize;
     if len == 0 || len >= path.len() {
         return Err(ffi::E_FAIL);

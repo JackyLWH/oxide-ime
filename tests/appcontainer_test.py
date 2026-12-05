@@ -390,7 +390,10 @@ def main():
                 "---\n...\n日\ta\n日\tabca\n曰\ta\n昌\taa\n逸\tynau\n髮\ts\n𠀀\tsx\n你\tonf\n",
                 encoding="utf-8",
             )
-            shutil.copy2(ROOT / "assets/templates/stroke.dict.yaml", data)
+            templates = ROOT / "assets/templates"
+            shutil.copy2(templates / "stroke.dict.yaml", data)
+            shutil.copy2(templates / "common-rank.txt", data)
+            shutil.copytree(templates / "t2s", data / "t2s")
             # 固定粵拼及同音搜尋的候選，測試只使用這份隔離資料。
             (data / "jyut6ping3.chars.dict.csv.json").write_text(
                 '{"日":{"jat6":"預設"},"逸":{"jat6":"預設"},"我":{"ngo5":"預設"},"昂":{"ngong5":"預設"}}',

@@ -178,6 +178,12 @@ impl Request {
                 .windows(2)
                 .all(|pair| pair[0].end <= pair[1].start)
     }
+
+    fn next_lock(&self, position: usize) -> Option<&Segment> {
+        // 已驗證嘅鎖定片段按碼位排列，互不重疊。
+        let index = self.locked.partition_point(|part| part.end <= position);
+        self.locked.get(index)
+    }
 }
 
 impl Candidate {
@@ -383,15 +389,23 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_locked_jyutping_word_keeps_all_of_its_readings() {
+    fn separated_jyutping_locks_keep_their_readings() {
         let request = Request {
-            code: "nganvv'hongvv'sinq".into(),
-            locked: vec![Segment {
-                start: 0,
-                end: 13,
-                original: "銀行".into(),
-                reading: Some("ngan4 hong4".into()),
-            }],
+            code: "nganvv'hongvv'sinq'wuixx".into(),
+            locked: vec![
+                Segment {
+                    start: 0,
+                    end: 13,
+                    original: "銀行".into(),
+                    reading: Some("ngan4 hong4".into()),
+                },
+                Segment {
+                    start: 19,
+                    end: 24,
+                    original: "會".into(),
+                    reading: Some("wui5".into()),
+                },
+            ],
             position: None,
             include_base: false,
             include_readings: true,
@@ -411,6 +425,7 @@ pub(crate) mod tests {
         assert!(first.text.starts_with("銀行"));
         assert_eq!(first.parts[0].reading.as_deref(), Some("ngan4 hong4"));
         assert_eq!(first.parts[1].reading.as_deref(), Some("sin3"));
+        assert_eq!(first.parts[2], request.locked[1]);
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! 將 Windows 按鍵轉成輸入引擎辨識的操作。
 pub(super) mod dispatch;
 
-use super::ffi;
 use crate::engine::Key;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetMessageTime;
 
 #[derive(Clone, Copy, Default)]
@@ -28,12 +28,12 @@ impl Modifiers {
 pub(super) fn modifiers() -> Modifiers {
     unsafe {
         Modifiers {
-            shift: ffi::GetKeyState(0x10) < 0,
-            ctrl: ffi::GetKeyState(0x11) < 0,
-            alt: ffi::GetKeyState(0x12) < 0,
-            win: ffi::GetKeyState(0x5b) < 0 || ffi::GetKeyState(0x5c) < 0,
-            caps: ffi::GetKeyState(0x14) & 1 != 0,
-            num_lock: ffi::GetKeyState(0x90) & 1 != 0,
+            shift: GetKeyState(0x10) < 0,
+            ctrl: GetKeyState(0x11) < 0,
+            alt: GetKeyState(0x12) < 0,
+            win: GetKeyState(0x5b) < 0 || GetKeyState(0x5c) < 0,
+            caps: GetKeyState(0x14) & 1 != 0,
+            num_lock: GetKeyState(0x90) & 1 != 0,
         }
     }
 }

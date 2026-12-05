@@ -519,7 +519,7 @@ fn register(
         events::install_manifest(manifest, exe)?;
         if installed {
             if !events::detailed_enabled().unwrap_or(false) {
-                events::set_detailed(true)
+                events::enable_detailed()
                     .map_err(|error| format!("無法開啟 Oxide IME 詳細事件通道（{error}）"))?;
             }
             let mut command = OsString::from("\"");

@@ -84,11 +84,11 @@ impl Spellings {
             }
             let query = &code[start..end];
             let exact = self.exact.get(query).map_or(&[][..], Vec::as_slice);
-            let predicted = self
-                .prefixes
-                .get(query)
-                .filter(|_| end == code.len())
-                .map_or(&[][..], Vec::as_slice);
+            let predicted = if end == code.len() {
+                self.prefixes.get(query).map_or(&[][..], Vec::as_slice)
+            } else {
+                &[]
+            };
             for (items, prediction) in [(exact, false), (predicted, true)] {
                 budget.check_time()?;
                 hits.extend(
@@ -139,7 +139,7 @@ impl JyutpingCodes {
         self.readings.push(reading.into());
         let (tone, bytes) = reading.as_bytes().split_last()?;
         let correct = &reading[..bytes.len()];
-        let suffix = ["v", "x", "q", "vv", "xx", "qq"][usize::from(tone - b'1')];
+        let suffix = homophone::TONE_KEYS[usize::from(tone - b'1')];
         self.add_stem(correct, symbol, suffix, false);
         for alias in fuzzy
             .codes(reading)

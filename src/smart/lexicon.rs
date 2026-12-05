@@ -3,7 +3,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::dictionary::{allowed_text, is_han_ideograph, Dictionary, Ranking};
-use crate::homophone::{Fuzzy, Ordered};
+use crate::homophone::Fuzzy;
+use crate::public_data::Ordered;
 
 use super::model::CharModel;
 use super::spelling::{JyutpingCodes, Spellings};

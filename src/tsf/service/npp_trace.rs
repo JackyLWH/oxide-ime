@@ -1,5 +1,5 @@
 //! Notepad++ 採證只記錄兩種約定操作的 TSF 處理狀態。
-use super::ffi::{self, Raw};
+use super::ffi::Raw;
 use super::keys::{dispatch::KeyDecision, KeyMessage};
 use super::{scintilla, TextService};
 use crate::diagnostics::{self, Level};
@@ -7,6 +7,7 @@ use crate::win32::{wide, GetAncestor, GetFocus, GetForegroundWindow};
 use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, SetLastError, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{GetCurrentProcessId, OpenEventW, WaitForSingleObject};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 
 const GA_ROOT: u32 = 2;
 const SYNCHRONIZE: u32 = 0x0010_0000;
@@ -85,7 +86,7 @@ impl Probe {
         if !enabled() {
             return None;
         }
-        let ctrl = ffi::GetKeyState(0x11) < 0;
+        let ctrl = GetKeyState(0x11) < 0;
         let kind = probe_kind(message.key, ctrl)?;
         let editor = scintilla::focused_editor()?;
         if GetAncestor(editor, GA_ROOT) != GetForegroundWindow() {

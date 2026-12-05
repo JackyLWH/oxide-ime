@@ -574,20 +574,14 @@ impl Session {
         if !self.accepts(key) {
             return Outcome::pass();
         }
-        if key == Key::Menu {
-            self.menu_open = !self.menu_open;
-            return Outcome::handled(Edit::None);
-        }
-        if key == Key::ToggleSimplification {
-            return self.toggle_option(Switch::Simplification);
-        }
-        if self.menu_open {
-            return self.handle_menu(key);
-        }
         match key {
+            Key::Menu => {
+                self.menu_open = !self.menu_open;
+                Outcome::handled(Edit::None)
+            }
+            Key::ToggleSimplification => self.toggle_option(Switch::Simplification),
+            key if self.menu_open => self.handle_menu(key),
             Key::ToggleMode => self.toggle_ascii(),
-            Key::ToggleSimplification => unreachable!(),
-            Key::Menu => unreachable!(),
             Key::Numpad(ch) if !self.stroke_input() || stroke_code_for_key(ch).is_none() => {
                 Outcome::handled(Edit::None)
             }

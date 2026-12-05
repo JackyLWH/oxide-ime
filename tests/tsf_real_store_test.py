@@ -914,10 +914,18 @@ def main():
     if stage5:
         before_blocked = store.content()
         writes = store.write_count
-        for key in [0x09, 0x21, 0x22, 0x30, 0x33, *range(0x60, 0x70), 0x73, 0xbe, 0xbf]:
+        blocked = [0x09, 0x21, 0x22, 0x30, 0x33, *range(0x60, 0x70), 0xbe, 0xbf]
+        if not reworked:
+            blocked.append(0x73)
+        for key in blocked:
             press(key)
             if store.content() != before_blocked or store.write_count != writes:
                 raise RuntimeError(f"組字期間被禁止的按鍵 {key:#x} 改動了文字")
+        if reworked:
+            press(0x73)  # 組字時可開啟設定，關閉後繼續選字。
+            press(0x73)
+            if store.content() != before_blocked or store.write_count != writes:
+                raise RuntimeError("開關 F4 設定不應改動組字文字")
         if key_event(4, 0x14) != 0:
             raise RuntimeError("組字期間 Caps Lock 未交由系統處理")
         press(0x27)
