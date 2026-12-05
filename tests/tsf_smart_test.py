@@ -242,7 +242,7 @@ def exercise(dll, asset_mode, sample_count, appcontainer, peer):
             host.menu("粵拼", "關")
             host.press(ESC)
             host.check_code("sik", "食")
-            for scheme, state in (("倉頡", "開"), ("速成", "關"), ("筆劃", "開")):
+            for scheme, state in (("倉頡", "開"), ("速成", "關"), ("筆劃", "關")):
                 host.press(F4)
                 host.press(ord("7"))
                 host.press(F4)
@@ -274,7 +274,7 @@ def check_inputs(host, asset_mode, sample_count, appcontainer):
     host.menu("倉頡", "開")
     host.press(ord("7"))  # 倉頡 → 速成
     host.press(F4)
-    host.menu("速成", "開", "關")
+    host.menu("速成", "開", "開")
     host.press(ESC)
     host.check_code("of", "你")
     check_pending_separator(host, "of")
@@ -345,7 +345,7 @@ def check_inputs(host, asset_mode, sample_count, appcontainer):
     host.menu("速成", "關")
     host.press(ord("7"))  # 速成 → 筆劃
     host.press(F4)
-    host.menu("筆劃", "關")
+    host.menu("筆劃", "開")
     host.press(ESC)
     before = host.store.content()
     for key in (0x68, 0x65, 0x67, 0x67):
@@ -353,6 +353,7 @@ def check_inputs(host, asset_mode, sample_count, appcontainer):
     host.commit(before, "日", ord("1"))
     check_stroke_prediction(host, asset_mode)
     host.menu("筆劃", "開")
+    host.press(ord("8"))  # 保留關閉狀態供重啟後驗證。
     host.press(ord("7"))  # 筆劃 → 粵拼
     host.press(F4)
     host.menu("粵拼", "開")
@@ -403,6 +404,9 @@ def check_search_limit(host, code):
 
 def check_stroke_prediction(host, asset_mode):
     code = "ukuuk"
+    host.menu("筆劃", "開")
+    host.press(ord("8"))
+    host.press(F4)
     host.type_keys(code)
     baseline = host.previews()
     assert "擬" in baseline, baseline
@@ -413,7 +417,6 @@ def check_stroke_prediction(host, asset_mode):
     host.type_keys(code)
     assert host.previews() == baseline, "沒有前文卻重排了筆劃候選"
     host.press(ESC)
-
     model = asset_mode == "all-assets"
     for interrupt in (None, SPACE, LEFT, "focus"):
         host.check_code("uiojiuuiikuuuoj", "模")
@@ -466,6 +469,9 @@ def check_quick_prediction(host, asset_mode):
         host.press(ESC)
         return candidates
 
+    host.menu("速成", "關", "開")
+    host.press(ord("9"))
+    host.press(F4)
     baseline = choices(after_context=True)
     assert "擬" in baseline, baseline
     host.menu("速成", "關", "關")

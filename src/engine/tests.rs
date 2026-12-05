@@ -161,9 +161,9 @@ fn f4_remembers_each_input_schemes_prediction_setting() {
     session.handle(Key::Select(7));
     assert_eq!(row(&session), "智能組句　關");
     session.handle(Key::Select(6));
-    assert_eq!(row(&session), "候選預測　關");
-    session.handle(Key::Select(7));
     assert_eq!(row(&session), "候選預測　開");
+    session.handle(Key::Select(7));
+    assert_eq!(row(&session), "候選預測　關");
     session.handle(Key::Select(6));
     assert_eq!(row(&session), "智能組句　開");
     session.handle(Key::Select(6));
@@ -171,7 +171,7 @@ fn f4_remembers_each_input_schemes_prediction_setting() {
     session.handle(Key::Select(6));
     assert_eq!(row(&session), "智能組句　關");
     session.handle(Key::Select(6));
-    assert_eq!(row(&session), "候選預測　開");
+    assert_eq!(row(&session), "候選預測　關");
 }
 
 #[test]
@@ -199,13 +199,13 @@ fn quick_prediction_uses_context_without_changing_smart_sentences_or_stroke() {
     type_keys(&mut session, "dk");
     assert_eq!(session.handle(Key::Space).edit, Edit::Commit("模".into()));
     type_keys(&mut session, "qo");
-    assert_eq!(visible(&session), baseline);
+    assert_eq!(visible(&session), ["擬", "在", "自訂"]);
     session.handle(Key::Escape);
     session.handle(Key::Menu);
     assert_eq!(session.ui_count(), 9);
-    assert_eq!(session.ui_text(8).as_deref(), Some("候選預測　關"));
-    session.handle(Key::Select(8));
     assert_eq!(session.ui_text(8).as_deref(), Some("候選預測　開"));
+    session.handle(Key::Select(8));
+    assert_eq!(session.ui_text(8).as_deref(), Some("候選預測　關"));
     assert_eq!(session.ui_text(7).as_deref(), Some("智能組句　開"));
     session.handle(Key::Select(7));
     assert_eq!(session.ui_text(7).as_deref(), Some("智能組句　關"));
@@ -214,6 +214,9 @@ fn quick_prediction_uses_context_without_changing_smart_sentences_or_stroke() {
     type_keys(&mut session, "qo");
     assert_eq!(visible(&session), baseline);
     session.handle(Key::Escape);
+    session.handle(Key::Menu);
+    session.handle(Key::Select(8));
+    session.handle(Key::Menu);
     type_keys(&mut session, "dk");
     assert_eq!(session.handle(Key::Space).edit, Edit::Commit("模".into()));
     type_keys(&mut session, "qo");
@@ -227,7 +230,7 @@ fn quick_prediction_uses_context_without_changing_smart_sentences_or_stroke() {
     session.handle(Key::Menu);
     session.handle(Key::Select(6));
     assert_eq!(session.ui_count(), 8);
-    assert_eq!(session.ui_text(7).as_deref(), Some("候選預測　關"));
+    assert_eq!(session.ui_text(7).as_deref(), Some("候選預測　開"));
     assert!(session.ui_set_selection(8).is_none());
 }
 
@@ -287,10 +290,6 @@ fn stroke_prediction_needs_recent_oxide_commits_and_preserves_match_groups() {
             .filter_map(|index| session.ui_text(index))
             .collect::<Vec<_>>()
     };
-    assert_eq!(visible(&session), ["在", "擬", "私用", "的"]);
-    session.handle(Key::Menu);
-    session.handle(Key::Select(7));
-    session.handle(Key::Menu);
     assert_eq!(visible(&session), ["在", "擬", "私用", "的"]);
     session.handle(Key::Escape);
     type_keys(&mut session, "k");

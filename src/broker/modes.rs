@@ -20,6 +20,7 @@ const QUICK_SMART_DISABLED: u32 = 0x200;
 const JYUTPING_SMART_DISABLED: u32 = 0x400;
 const STROKE_PREDICTION: u32 = 0x800;
 const QUICK_PREDICTION: u32 = 0x1000;
+const DEFAULT_PREFERENCES: u32 = STROKE_PREDICTION | QUICK_PREDICTION;
 const PREDICTION_FLAGS: u32 = CANGJIE_SMART
     | QUICK_SMART_DISABLED
     | JYUTPING_SMART_DISABLED
@@ -28,8 +29,14 @@ const PREDICTION_FLAGS: u32 = CANGJIE_SMART
 const LIVE: u32 = ASCII | SIMPLIFIED;
 const PREFERENCES: u32 = INPUT_MODE | FUZZY_DISABLED | PREDICTION_FLAGS;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Prediction(u32);
+
+impl Default for Prediction {
+    fn default() -> Self {
+        Self(DEFAULT_PREFERENCES)
+    }
+}
 
 impl Prediction {
     const fn flag(mode: InputMode) -> u32 {
@@ -134,6 +141,10 @@ fn saved_preferences(bits: u32) -> u32 {
         0
     };
     (bits | inherited) & PREFERENCES
+}
+
+fn preferences_or_default(saved: Option<u32>, live: u32) -> u32 {
+    saved.map_or(DEFAULT_PREFERENCES | (live & INPUT_MODE), saved_preferences)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -272,10 +283,12 @@ pub(crate) fn startup_modes(root: &Path) -> Result<Modes, String> {
         let path = format!(r"Logons\{}", current_logon_sid().ok()?);
         unsafe { Key::open(settings.0, &path, QUERY_VIEW).ok()? }.dword("Modes")
     });
-    let preferences = settings
-        .as_ref()
-        .and_then(|settings| settings.dword("Preferences"))
-        .map_or_else(|| live.unwrap_or_default() & INPUT_MODE, saved_preferences);
+    let preferences = preferences_or_default(
+        settings
+            .as_ref()
+            .and_then(|settings| settings.dword("Preferences")),
+        live.unwrap_or_default(),
+    );
     Ok(Modes::from_bits(
         (live.unwrap_or(startup) & LIVE) | preferences | (startup * STARTUP_ASCII),
     ))
@@ -303,14 +316,11 @@ impl ModeStore {
                 startup
             }
         };
-        let preferences = match settings.dword("Preferences") {
-            Some(preferences) => saved_preferences(preferences),
-            None => {
-                let preferences = live & INPUT_MODE;
-                settings.set_dword("Preferences", preferences)?;
-                preferences
-            }
-        };
+        let saved = settings.dword("Preferences");
+        let preferences = preferences_or_default(saved, live);
+        if saved.is_none() {
+            settings.set_dword("Preferences", preferences)?;
+        }
         Ok(Self {
             settings,
             startup_file,
@@ -364,23 +374,31 @@ mod tests {
 
     #[test]
     fn prediction_defaults_and_saved_preferences_are_independent_of_active_scheme() {
-        let bits = SIMPLIFIED | FUZZY_DISABLED | (1 << INPUT_MODE_SHIFT);
+        let preferences = preferences_or_default(None, 1 << INPUT_MODE_SHIFT);
+        let bits = SIMPLIFIED | FUZZY_DISABLED | preferences;
         let state = Modes::from_bits(bits).prediction;
+        assert_eq!(state, Prediction::default());
         assert!(!state.enabled(InputMode::Cangjie));
         assert!(state.enabled(InputMode::Quick));
         assert!(state.enabled(InputMode::Jyutping));
-        assert!(!state.enabled(InputMode::Stroke));
-        assert!(!state.quick_candidates());
+        assert!(state.enabled(InputMode::Stroke));
+        assert!(state.quick_candidates());
         let disabled = ModeAction::ToggleQuickSmart.update_live(bits);
         let mixed = ModeAction::ToggleStrokePrediction
             .update_live(ModeAction::ToggleCangjieSmart.update_live(disabled));
         let mixed = ModeAction::ToggleQuickPrediction.update_live(mixed);
-        let reloaded = Modes::from_bits(saved_preferences(mixed));
+        let reloaded = Modes::from_bits(preferences_or_default(Some(mixed), 0));
         assert!(reloaded.prediction.enabled(InputMode::Cangjie));
         assert!(!reloaded.prediction.enabled(InputMode::Quick));
         assert!(reloaded.prediction.enabled(InputMode::Jyutping));
-        assert!(reloaded.prediction.enabled(InputMode::Stroke));
-        assert!(reloaded.prediction.quick_candidates());
+        assert!(!reloaded.prediction.enabled(InputMode::Stroke));
+        assert!(!reloaded.prediction.quick_candidates());
+        let quick_only = preferences_or_default(Some(QUICK_PREDICTION), 0);
+        assert!(Modes::from_bits(quick_only).prediction.quick_candidates());
+        assert!(!Modes::from_bits(quick_only)
+            .prediction
+            .enabled(InputMode::Stroke));
+        assert_eq!(preferences_or_default(Some(0), 0), 0);
         assert_eq!(Modes::from_bits(mixed).bits(), mixed);
         assert_eq!(Modes::from_bits(disabled).legacy_bits(true), 0x22);
         assert_eq!(Modes::from_bits(disabled).modern_bits(false), 0xa2);
