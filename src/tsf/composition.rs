@@ -405,6 +405,23 @@ unsafe fn caret_at_end(range: Raw, cookie: u32) -> Option<ComPtr> {
     (hr >= 0).then_some(caret)
 }
 
+unsafe fn preedit_caret(range: Raw, cookie: u32, from_end: usize) -> Option<ComPtr> {
+    let caret = caret_at_end(range, cookie)?;
+    if from_end == 0 {
+        return Some(caret);
+    }
+    let move_by = -i32::try_from(from_end).ok()?;
+    let mut moved = 0;
+    let range = caret.as_raw();
+    let vtable = ffi::vtable::<RangeVtbl>(range);
+    let hr = (vtable.shift_start)(range, cookie, move_by, &mut moved, ptr::null());
+    if hr < 0 || moved != move_by {
+        return None;
+    }
+    let hr = (vtable.collapse)(range, cookie, 0); // TF_ANCHOR_START
+    (hr >= 0).then_some(caret)
+}
+
 unsafe fn set_caret(context: Raw, cookie: u32, caret: Raw) -> HResult {
     set_selection(context, cookie, caret, 0) // TF_AE_NONE
 }
@@ -908,7 +925,7 @@ pub(crate) unsafe fn apply(
             }
             Ok(None)
         }
-        Edit::Preedit(text) => {
+        Edit::Preedit(preedit) => {
             let fresh = !(*state).is_active();
             if fresh {
                 if let Some(prepared) = (*state).multiline.clone() {
@@ -926,7 +943,7 @@ pub(crate) unsafe fn apply(
                     return Err(hr);
                 }
             };
-            let encoded: Rc<[u16]> = text.encode_utf16().collect();
+            let encoded: Rc<[u16]> = preedit.text.encode_utf16().collect();
             if !is_current() || (*state).object() != object {
                 if fresh {
                     finish(state, object, cookie);
@@ -934,35 +951,70 @@ pub(crate) unsafe fn apply(
                 return Err(ffi::E_FAIL);
             }
             let _hold = ComPtr::retain(object);
-            if let Some(state) = (*state).writing_state(object) {
-                state.writing = Some(CompositionWrite::Preedit(Rc::clone(&encoded)));
-            }
-            let hr = set_range_text(range.as_raw(), cookie, &encoded);
-            if let Some(state) = (*state).writing_state(object) {
-                state.writing = None;
-                if hr >= 0 {
-                    state.preedit = Some(encoded);
+            let unchanged = (*state)
+                .writing_state(object)
+                .and_then(|text| text.preedit.as_deref())
+                .is_some_and(|previous| previous == encoded.as_ref());
+            if !unchanged {
+                if let Some(state) = (*state).writing_state(object) {
+                    state.writing = Some(CompositionWrite::Preedit(Rc::clone(&encoded)));
                 }
-            }
-            if (*state).object() != object {
-                if let Err(error) = cancel_external(state, object, cookie) {
-                    diagnostics::result("edit", "cancel_after_preedit", error);
+                let hr = set_range_text(range.as_raw(), cookie, &encoded);
+                if let Some(state) = (*state).writing_state(object) {
+                    state.writing = None;
+                    if hr >= 0 {
+                        state.preedit = Some(encoded);
+                    }
                 }
-            }
-            if hr < 0 {
-                if fresh {
-                    finish(state, object, cookie);
+                if (*state).object() != object {
+                    if let Err(error) = cancel_external(state, object, cookie) {
+                        diagnostics::result("edit", "cancel_after_preedit", error);
+                    }
                 }
-                return Err(hr);
+                if hr < 0 {
+                    if fresh {
+                        finish(state, object, cookie);
+                    }
+                    return Err(hr);
+                }
             }
             drop((*state).multiline.take());
             if (*state).object() == object {
                 if let Ok(updated_range) = composition_range(object) {
                     // 屬性只影響顯示；已寫入的字根仍然只送出一次。
-                    apply_display_attribute(state, object, context, cookie, updated_range.as_raw());
+                    if !unchanged {
+                        apply_display_attribute(
+                            state,
+                            object,
+                            context,
+                            cookie,
+                            updated_range.as_raw(),
+                        );
+                    }
                     if is_current() && (*state).object() == object {
-                        if let Some(caret) = caret_at_end(updated_range.as_raw(), cookie) {
-                            set_caret(context, cookie, caret.as_raw());
+                        let hr =
+                            preedit_caret(updated_range.as_raw(), cookie, preedit.caret_from_end)
+                                .map_or(ffi::E_FAIL, |caret| {
+                                    let place = || set_caret(context, cookie, caret.as_raw());
+                                    let hr = place();
+                                    if hr < 0
+                                        && !unchanged
+                                        && preedit.caret_from_end != 0
+                                        && is_current()
+                                        && (*state).object() == object
+                                    {
+                                        // 已寫入新文字，喺同一 edit session 再試設定插入點。
+                                        place()
+                                    } else {
+                                        hr
+                                    }
+                                });
+                        if hr < 0 {
+                            diagnostics::result("edit", "set_preedit_caret", hr);
+                            if unchanged {
+                                // 沒有寫入文字時，保留上一個已套用的引擎狀態。
+                                return Err(hr);
+                            }
                         }
                         return Ok(anchor_at_start(context, cookie, updated_range.as_raw()));
                     }

@@ -92,6 +92,13 @@ pub(super) struct Scoring<'a> {
 }
 
 impl Scoring<'_> {
+    pub fn initial_history(&self, context: CandidateContext) -> u64 {
+        context.chars().fold(BEGIN, |history, ch| {
+            let symbol = self.data.symbol(ch).unwrap_or(UNKNOWN);
+            (history << 16 | u64::from(symbol)) & self.data.history_mask
+        })
+    }
+
     pub fn word(&self, history: u64, symbols: &[u16; MAX_WORD], prior: f32) -> (u64, f32) {
         let (history, probability) = self.data.score_word(history, symbols);
         (

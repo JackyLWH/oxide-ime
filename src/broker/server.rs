@@ -208,6 +208,7 @@ impl BrokerState {
                 flags & JYUTPING_NO_FUZZY == 0,
                 limit,
                 converter.as_deref(),
+                candidate_context,
             );
             (
                 Some(result.ordinary),
@@ -344,7 +345,7 @@ impl BrokerState {
                 flags,
                 mode,
                 operation: Operation::SmartLookup,
-                candidate_context: CandidateContext::default(),
+                candidate_context: request.context,
             };
             let stats = self.lookup_snapshot(
                 client,
@@ -364,7 +365,7 @@ impl BrokerState {
         } else {
             (0, 0)
         };
-        let decoded = if let Some(decoder) = decoder.filter(|_| Instant::now() < search_deadline) {
+        let decoded = if let Some(decoder) = decoder {
             decoder.decode(
                 mode,
                 &request,
@@ -493,7 +494,9 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
     let max_length = match operation {
         ConvertClipboard => MAX_BODY,
         SmartLookup => MAX_SMART_REQUEST,
-        Lookup | LookupWithPadding | StrokePageLookup if flags & LOOKUP_CONTEXT != 0 => {
+        Lookup | LookupWithPadding | StrokePageLookup | JyutpingLookup
+            if flags & LOOKUP_CONTEXT != 0 =>
+        {
             MAX_CONTEXT_REQUEST
         }
         _ => MAX_PREFIX,
@@ -541,7 +544,8 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
                             && mode.accepts_lookup(keys)
                     } else {
                         (flags & LOOKUP_CONTEXT == 0
-                            || (operation != LegacyLookup && *mode == InputMode::Quick))
+                            || (operation != LegacyLookup
+                                && matches!(mode, InputMode::Cangjie | InputMode::Quick)))
                             && (operation != LegacyLookup || *mode == InputMode::Cangjie)
                             && mode.accepts_code(keys)
                     }
@@ -679,18 +683,21 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
             0
         }
         JyutpingLookup
-            if flags & !(7 | JYUTPING_MATCH_ORDER | JYUTPING_READINGS) == 0
-                && InputMode::Jyutping.accepts_lookup(&payload) =>
+            if flags & !(7 | JYUTPING_MATCH_ORDER | JYUTPING_READINGS | LOOKUP_CONTEXT) == 0 =>
         {
-            let input = std::str::from_utf8(&payload).map_err(|_| "拼音查詢無效")?;
+            let (keys, candidate_context) = decode_lookup_context(flags, &payload)?;
+            if !InputMode::Jyutping.accepts_lookup(keys) {
+                return Err("拼音查詢無效".into());
+            }
+            let code = std::str::from_utf8(keys).map_err(|_| "拼音查詢無效")?;
             state.lookup(
                 &client,
                 LookupQuery {
-                    code: input,
+                    code,
                     flags,
                     mode: InputMode::Jyutping,
                     operation,
-                    candidate_context: CandidateContext::default(),
+                    candidate_context,
                 },
                 &mut body,
             )?

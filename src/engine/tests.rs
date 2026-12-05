@@ -444,24 +444,309 @@ fn smart_selection_notifies_tsf_when_the_displayed_boundaries_change() {
 }
 
 #[test]
-fn smart_separator_preserves_the_current_local_choice() {
+fn cursor_queries_only_the_codes_to_its_left_and_preserves_the_suffix() {
+    smart::with_test_decoder(|| {
+        let mut session = smart_session(InputMode::Jyutping);
+        type_keys(&mut session, "nei'hou");
+        let whole = session.candidates();
+        let mut left = smart_session(InputMode::Jyutping);
+        type_keys(&mut left, "nei'ho");
+        assert_ne!(whole, left.candidates());
+
+        session.handle(Key::MoveCaret(true));
+        assert_eq!(session.candidates(), left.candidates());
+        assert_eq!(session.raw_text(), "nei'hou");
+        session.handle(Key::Backspace);
+        assert_eq!(session.raw_text(), "nei'hu");
+        session.handle(Key::Letter('o'));
+        assert_eq!(session.raw_text(), "nei'hou");
+        session.handle(Key::MoveCaret(false));
+        assert_eq!(session.candidates(), whole);
+    });
+}
+
+#[test]
+fn confirming_the_cursor_prefix_does_not_commit_until_the_suffix_is_chosen() {
+    smart::with_test_decoder(|| {
+        let mut session = smart_session(InputMode::Jyutping);
+        type_keys(&mut session, "nei'hou");
+        session.handle(Key::MoveCaret(true));
+        let left = (0..session.ui_count())
+            .find(|&index| session.ui_text(index).as_deref() == Some("你可"))
+            .expect("只用 nei'ho 查字");
+        session.ui_set_selection(left);
+        assert_eq!(
+            session.handle(Key::Space).edit,
+            Edit::Preedit("你可u".into())
+        );
+        assert!(session
+            .candidates()
+            .iter()
+            .all(|candidate| candidate.text.starts_with("你可")));
+        let right = (0..session.ui_count())
+            .find(|&index| session.ui_text(index).as_deref() == Some("你可屋"))
+            .expect("右邊嘅 u 仍可選屋");
+        assert_eq!(
+            session.handle(Key::SelectCandidate(right)).edit,
+            Edit::Commit("你可屋".into())
+        );
+    });
+}
+
+#[test]
+fn cursor_and_backspace_can_reopen_a_confirmed_part_without_losing_other_codes() {
+    smart::with_test_decoder(|| {
+        let make_partial = || {
+            let mut session = smart_session(InputMode::Jyutping);
+            type_keys(&mut session, "nei'hou");
+            session.handle(Key::MoveCaret(true));
+            let left = (0..session.ui_count())
+                .find(|&index| session.ui_text(index).as_deref() == Some("你可"))
+                .expect("可確認左邊嘅你可");
+            session.handle(Key::SelectCandidate(left));
+            session
+        };
+        let mut session = make_partial();
+        session.handle(Key::MoveCaret(true));
+        assert_eq!(session.ui_count(), 0, "游標左邊未有待選字碼");
+        session.handle(Key::MoveCaret(true));
+        assert_eq!(session.raw_text(), "nei'hou");
+        assert!(session
+            .candidates()
+            .iter()
+            .any(|candidate| candidate.text == "你可"));
+        assert_eq!(session.handle(Key::Escape).edit, Edit::Discard);
+        assert!(!session.is_composing());
+
+        let mut session = make_partial();
+        assert_eq!(
+            session.handle(Key::Backspace).edit,
+            Edit::Preedit("你可".into())
+        );
+        assert_eq!(session.ui_count(), 1);
+        assert_eq!(session.ui_text(0).as_deref(), Some("你可"));
+        assert_eq!(
+            session.clone().handle(Key::Space).edit,
+            Edit::Commit("你可".into())
+        );
+        session.handle(Key::Backspace);
+        assert_eq!(session.raw_text(), "nei'h");
+    });
+}
+
+#[test]
+fn invalid_smart_tail_preserves_the_best_prefix_until_space() {
+    smart::with_test_decoder(|| {
+        let mut session = smart_session(InputMode::Jyutping);
+        type_keys(&mut session, "nei'hou'r");
+        assert_eq!(session.ui_count(), 1);
+        assert_eq!(session.ui_text(0).as_deref(), Some("你好　「輸入錯誤」"));
+        assert_eq!(session.raw_text(), "nei'hou'r");
+        assert_eq!(session.handle(Key::Space).edit, Edit::Commit("你好".into()));
+        assert!(!session.is_composing());
+
+        type_keys(&mut session, "nei'hou'n");
+        assert!(
+            session
+                .candidates()
+                .iter()
+                .any(|row| !row.text.ends_with("「輸入錯誤」")),
+            "未打完嘅有效音節仍可查字"
+        );
+    });
+}
+
+#[test]
+fn confirmed_prefix_changes_jyutping_ranking_inside_the_match_group() {
+    smart::with_test_decoder(|| {
+        let mut session = smart_session(InputMode::Jyutping);
+        session.dictionaries.as_mut().unwrap().ranking =
+            Arc::new(Ranking::parse("而\n以\n").unwrap());
+        let index = |session: &Session, text: &str| {
+            (0..session.ui_count())
+                .position(|index| session.ui_text(index).as_deref() == Some(text))
+                .unwrap_or_else(|| panic!("候選缺少 {text}"))
+        };
+        type_keys(&mut session, "ji");
+        let before = index(&session, "以");
+        session.handle(Key::Escape);
+
+        type_keys(&mut session, "nei'hoji");
+        session.handle(Key::MoveCaret(true));
+        session.handle(Key::MoveCaret(true));
+        session.handle(Key::SelectCandidate(index(&session, "你可")));
+        assert_eq!(session.preedit(), "你可ji");
+        let after = index(&session, "你可以");
+        assert!(after < before, "以嘅排名由 {before} 變為 {after}");
+        assert!(session
+            .candidates()
+            .iter()
+            .all(|row| row.text.starts_with("你可")));
+    });
+}
+
+#[test]
+fn diagnostic_space_commits_only_confirmed_text_on_limit_or_disconnection() {
+    let make_partial = || {
+        smart::with_test_decoder(|| {
+            let mut session = smart_session(InputMode::Jyutping);
+            type_keys(&mut session, "nei'hou");
+            session.handle(Key::MoveCaret(true));
+            let index = (0..session.ui_count())
+                .position(|index| session.ui_text(index).as_deref() == Some("你可"))
+                .unwrap();
+            session.handle(Key::SelectCandidate(index));
+            session.handle(Key::Backspace);
+            session
+        })
+    };
+
+    smart::with_test_decoder(|| {
+        let mut session = make_partial();
+        type_keys(&mut session, "y");
+        assert_eq!(session.ui_text(0).as_deref(), Some("你可　「輸入錯誤」"));
+        assert_eq!(session.preedit(), "你可y");
+        assert_eq!(session.handle(Key::Space).edit, Edit::Commit("你可".into()));
+    });
+
+    let mut timed_out = make_partial();
+    smart::with_test_decode_time(std::time::Duration::ZERO, || {
+        type_keys(&mut timed_out, "yr");
+        assert_eq!(timed_out.ui_text(0).as_deref(), Some("你可　「已達上限」"));
+        assert_eq!(timed_out.raw_text(), "nei'hoyr");
+        assert_eq!(
+            timed_out.handle(Key::Space).edit,
+            Edit::Commit("你可".into())
+        );
+    });
+
+    let mut session = make_partial();
+    // 測試離開 fixture 後，組句服務無回應。原碼要留到用戶確認。
+    type_keys(&mut session, "yr");
+    assert_eq!(session.ui_text(0).as_deref(), Some("你可　「字庫未連線」"));
+    assert_eq!(session.raw_text(), "nei'hoyr");
+    assert_eq!(session.handle(Key::Space).edit, Edit::Commit("你可".into()));
+    assert!(!session.is_composing());
+}
+
+#[test]
+fn ordinary_shape_composition_can_be_edited_and_selected_in_parts() {
+    let dictionary = Dictionary::parse([("base", "...\n日\ta\n月\tb\n明\tab\n")]).unwrap();
+    let mut session = Session::new(Arc::new(dictionary));
+    session.ascii_mode = false;
+    type_keys(&mut session, "ab");
+    assert_eq!(session.ui_text(0).as_deref(), Some("明"));
+    session.handle(Key::MoveCaret(true));
+    assert_eq!(session.ui_text(0).as_deref(), Some("日"));
+    assert_eq!(
+        session.handle(Key::Space).edit,
+        Edit::Preedit("日月".into())
+    );
+    assert_eq!(session.ui_text(0).as_deref(), Some("日月"));
+    assert_eq!(session.handle(Key::Space).edit, Edit::Commit("日月".into()));
+}
+
+#[test]
+fn staged_multiline_candidate_uses_a_single_line_preedit_and_commits_in_full() {
+    let mut session = chinese();
+    type_keys(&mut session, "zza");
+    session.handle(Key::MoveCaret(true));
+    let index = (0..session.ui_count())
+        .position(|index| session.ui_text(index).as_deref() == Some("第一行↵第二行"))
+        .unwrap();
+    let selected = session.handle(Key::SelectCandidate(index));
+    assert_eq!(selected.edit, Edit::Preedit("第一行↵第二行日".into()));
+    assert_eq!(session.ui_text(0).as_deref(), Some("第一行↵第二行日"));
+    assert_eq!(
+        session.handle(Key::Space).edit,
+        Edit::CommitCandidate("第一行\n第二行日".into())
+    );
+}
+
+#[test]
+fn editing_preserves_manual_separators_and_uses_remaining_valid_codes() {
+    smart::with_test_decoder(|| {
+        let mut session = smart_session(InputMode::Jyutping);
+        type_keys(&mut session, "nei'ho'hou");
+        for _ in 0..4 {
+            session.handle(Key::MoveCaret(true));
+        }
+        for _ in 0..2 {
+            session.handle(Key::Backspace);
+        }
+        assert_eq!(session.raw_text(), "nei''hou");
+        for _ in 0..4 {
+            session.handle(Key::MoveCaret(false));
+        }
+        assert_eq!(session.ui_text(0).as_deref(), Some("你好"));
+
+        session.reset_preedit();
+        type_keys(&mut session, "nei'hou");
+        for _ in 0..4 {
+            session.handle(Key::MoveCaret(true));
+        }
+        let index = (0..session.ui_count())
+            .position(|index| session.ui_text(index).as_deref() == Some("你"))
+            .unwrap();
+        session.handle(Key::SelectCandidate(index));
+        assert_eq!(session.preedit(), "你hou");
+        for _ in 0..3 {
+            session.handle(Key::Backspace);
+        }
+        assert_eq!(session.ui_text(0).as_deref(), Some("你"));
+        assert_eq!(session.handle(Key::Space).edit, Edit::Commit("你".into()));
+    });
+}
+
+#[test]
+fn a_partial_double_tone_still_matches_an_incomplete_tail_syllable() {
+    smart::with_test_decoder(|| {
+        let mut session = smart_session(InputMode::Jyutping);
+        session.fuzzy_enabled = false;
+        type_keys(&mut session, "nyunx");
+        assert!(
+            (0..session.ui_count()).any(|index| session.ui_text(index).as_deref() == Some("暖"))
+        );
+
+        session.reset_preedit();
+        type_keys(&mut session, "nei'nyunxx");
+        session.handle(Key::MoveCaret(true));
+        assert_eq!(session.raw_text(), "nei'nyunxx");
+        assert!(!session.matches.is_empty(), "{:?}", session.candidates());
+    });
+}
+
+#[test]
+fn homophone_search_and_caret_editing_keep_the_confirmed_prefix() {
+    let dictionary = Dictionary::parse([("base", "...\n日\ta\n月\tb\n明\tab\n")]).unwrap();
+    let mut session = Session::new(Arc::new(dictionary));
+    session.ascii_mode = false;
+    type_keys(&mut session, "ab");
+    session.handle(Key::MoveCaret(true));
+    session.handle(Key::Space);
+    session.handle(Key::Letter('z'));
+    assert_eq!(session.preedit(), "日月z");
+    let results = session.candidates();
+    assert!(session.homophone_anchor().is_some());
+    session.handle(Key::MoveCaret(true));
+    assert_eq!(session.ui_text(0).as_deref(), Some("日月"));
+    session.handle(Key::MoveCaret(false));
+    assert_eq!(session.candidates(), results);
+}
+
+#[test]
+fn smart_separator_preserves_the_current_choice() {
     smart::with_test_decoder(|| {
         let mut session = smart_session(InputMode::Quick);
         type_keys(&mut session, "ofvd");
         let sentence = (0..session.ui_count())
             .find(|&index| session.ui_text(index).as_deref() == Some("你好"))
             .unwrap();
-        session.ui_set_selection(sentence);
-        session.handle(Key::AdjustSegment(true));
-        assert!(session.picking_segment());
-        let index = (0..session.ui_count())
-            .find(|&index| session.ui_text(index).as_deref() == Some("她"))
-            .unwrap();
+        let index = (sentence + 1) % session.ui_count();
         session.ui_set_selection(index);
         let before = session.candidates();
         session.handle(Key::Symbol('\''));
         assert_eq!(session.raw_text(), "ofvd'");
-        assert!(session.picking_segment());
         assert_eq!(session.ui_selection(), Some(index));
         assert_eq!(session.candidates(), before);
     });
@@ -526,67 +811,17 @@ fn cangjie_smart_falls_back_on_short_misses_and_runs_alongside_long_predictions(
 }
 
 #[test]
-fn smart_local_choice_preserves_uncommitted_text_until_confirmation() {
-    smart::with_test_decoder(|| {
-        let mut session = smart_session(InputMode::Quick);
-        type_keys(&mut session, "ofvd");
-        let find = |session: &Session, text: &str| {
-            (0..session.ui_count()).find(|&index| session.ui_text(index).as_deref() == Some(text))
-        };
-        let sentence = find(&session, "你好").expect("可選你好");
-        session.ui_set_selection(sentence);
-        let choice = session.handle(Key::AdjustSegment(true));
-        assert!(matches!(choice.edit, Edit::Preedit(ref text) if text.contains('〔')));
-        let different = find(&session, "她").expect("可修正單字");
-        let choice = session.handle(Key::SelectCandidate(different));
-        assert!(matches!(choice.edit, Edit::Preedit(ref text) if text.ends_with('她')));
-        let sentence = find(&session, "你她").expect("整句沿用已選字");
-        assert_eq!(
-            session.handle(Key::SelectCandidate(sentence)).edit,
-            Edit::Commit("你她".into())
-        );
-        assert!(!session.is_composing());
-    });
-}
-
-#[test]
-fn smart_can_undo_a_fixed_segment_and_preserves_raw_code_on_disable() {
+fn editor_preserves_original_codes_on_disable() {
     smart::with_test_decoder(|| {
         let mut session = smart_session(InputMode::Quick);
         type_keys(&mut session, "a'b");
         assert_eq!(session.ui_text(0).as_deref(), Some("日月"));
-        session.handle(Key::AdjustSegment(true));
-        assert!(matches!(session.handle(Key::Space).edit, Edit::Preedit(_)));
-        session.handle(Key::Backspace);
+        session.handle(Key::MoveCaret(true));
         assert_eq!(session.raw_text(), "a'b");
-        assert_eq!(session.ui_text(0).as_deref(), Some("日月"));
         session.toggle_option(Switch::Prediction);
         assert_eq!(session.handle(Key::Enter).edit, Edit::Commit("a'b".into()));
         type_keys(&mut session, "ofvd");
         assert!(session.matches.is_empty());
-    });
-}
-
-#[test]
-fn smart_can_reopen_a_locked_whole_word_to_choose_again() {
-    smart::with_test_decoder(|| {
-        let mut session = smart_session(InputMode::Jyutping);
-        type_keys(&mut session, "sikfaan");
-        let index_for = |session: &Session| {
-            (0..session.ui_count())
-                .find(|&index| session.ui_text(index).as_deref() == Some("食飯"))
-                .expect("食飯為可選候選")
-        };
-        session.ui_set_selection(index_for(&session));
-        session.handle(Key::AdjustSegment(false));
-        assert!(matches!(
-            session
-                .handle(Key::SelectCandidate(index_for(&session)))
-                .edit,
-            Edit::Preedit(_)
-        ));
-        assert!(session.handle(Key::AdjustSegment(false)).handled);
-        assert!(session.picking_segment());
     });
 }
 
@@ -1360,13 +1595,13 @@ fn homophone_preedit_follows_the_active_mode_and_original_character() {
         assert_eq!(session.ui_text(0).as_deref(), Some("国"));
         assert_eq!(
             session.handle(Key::Letter('z')).edit,
-            Edit::Preedit(format!("{source_roots}z")),
+            Edit::Preedit(format!("{source_roots}z").into()),
             "{mode:?} Z"
         );
         assert_eq!(session.ui_text(0).as_deref(), Some("国 \"gwok3\" 嘅同音字"));
         assert_eq!(
             session.handle(Key::Letter('x')).edit,
-            Edit::Preedit(format!("{source_roots}zx")),
+            Edit::Preedit(format!("{source_roots}zx").into()),
             "{mode:?} X"
         );
         assert_eq!(
@@ -1377,7 +1612,7 @@ fn homophone_preedit_follows_the_active_mode_and_original_character() {
         assert_eq!(session.ui_selection(), Some(1));
         assert_eq!(
             session.handle(Key::Letter('z')).edit,
-            Edit::Preedit(format!("{nested_roots}zxz")),
+            Edit::Preedit(format!("{nested_roots}zxz").into()),
             "{mode:?} 巢狀 Z"
         );
         assert_eq!(session.handle(Key::Space).edit, Edit::Commit("或".into()));

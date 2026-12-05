@@ -148,7 +148,7 @@ impl Decoder {
         let prefer_full =
             mode == InputMode::Jyutping && request.position.is_none() && request.locked.is_empty();
         let decoded = match search.run(spellings, use_fuzzy, prefer_full, converter, model) {
-            Ok(candidates) => Decoded::Complete(candidates),
+            Ok(decoded) => decoded,
             Err(limit) => Decoded::Exhausted(limit),
         };
         crate::diagnostics::event(
@@ -162,7 +162,7 @@ impl Decoder {
                 (
                     "limit",
                     match &decoded {
-                        Decoded::Complete(_) => 0,
+                        Decoded::Complete(_) | Decoded::InvalidTail { .. } => 0,
                         Decoded::Exhausted(limit) => *limit as i64,
                     },
                 ),
@@ -180,7 +180,7 @@ impl Search<'_> {
         prefer_full_syllables: bool,
         converter: Option<&Converter>,
         model: Option<Scoring<'_>>,
-    ) -> Result<Vec<Candidate>, SearchLimit> {
+    ) -> Result<Decoded, SearchLimit> {
         let request = self.request;
         let code = &request.code;
         self.budget.check_time()?;
@@ -197,8 +197,8 @@ impl Search<'_> {
         if prefer_full_syllables {
             prefer_complete_syllables(code, &mut self.hits, &self.budget)?;
         }
-        let sentences = if let Some(start) = request.position {
-            self.local(start)?
+        let (sentences, recovered) = if let Some(start) = request.position {
+            (self.local(start)?, false)
         } else {
             self.sentences(model)?
         };
@@ -232,6 +232,10 @@ impl Search<'_> {
                 direct,
                 prediction: item.prediction,
             };
+            if recovered && candidate.valid_prefix(request) {
+                self.budget.check_time()?;
+                return Ok(Decoded::InvalidTail { prefix: candidate });
+            }
             if candidate.valid(request) {
                 candidates.push(candidate);
                 if candidates.len() == MAX_RESULTS {
@@ -240,7 +244,7 @@ impl Search<'_> {
             }
         }
         self.budget.check_time()?;
-        Ok(candidates)
+        Ok(Decoded::Complete(candidates))
     }
 }
 
@@ -453,18 +457,29 @@ impl Search<'_> {
         Ok(reachable)
     }
 
-    fn sentences(&mut self, model: Option<Scoring<'_>>) -> Result<Vec<Sentence>, SearchLimit> {
+    fn sentences(
+        &mut self,
+        model: Option<Scoring<'_>>,
+    ) -> Result<(Vec<Sentence>, bool), SearchLimit> {
         let length = self.request.code.len();
         let mut at = vec![[Vec::new(), Vec::new()]; length + 1];
         at[0][0].push(Sentence {
-            history: BEGIN,
+            history: model
+                .as_ref()
+                .map_or(BEGIN, |scorer| scorer.initial_history(self.request.context)),
             ..Sentence::default()
         });
+        let mut recoverable = None;
         for start in 0..length {
             self.budget.check_time()?;
             let incoming = std::mem::take(&mut at[start]);
             if incoming.iter().all(Vec::is_empty) {
                 continue;
+            }
+            if start != 0 && self.request.recover_tail {
+                if let Some(best) = incoming[0].first() {
+                    recoverable = Some(best.clone());
+                }
             }
             let next = self.request.next_lock(start);
             let edges = match next {
@@ -522,14 +537,23 @@ impl Search<'_> {
         self.budget.check_time()?;
         let [exact, predictions] = std::mem::take(&mut at[length]);
         if exact.is_empty() && predictions.is_empty() {
-            return Ok(self.single_path()?.into_iter().collect());
+            if let Some(path) = self.single_path()? {
+                return Ok((
+                    vec![path]
+                        .into_iter()
+                        .filter(|path| path.words.len() > 1)
+                        .collect(),
+                    false,
+                ));
+            }
+            return Ok((recoverable.into_iter().collect(), true));
         }
         let exact_limit = if predictions.is_empty() {
             BEAM
         } else {
             MAX_RESULTS - 9
         };
-        Ok(exact
+        let full = exact
             .into_iter()
             .take(exact_limit)
             .chain(predictions)
@@ -540,7 +564,8 @@ impl Search<'_> {
                         .first()
                         .is_some_and(|&word| self.term(word).text.chars().count() > 1)
             })
-            .collect())
+            .collect();
+        Ok((full, false))
     }
 
     fn locked_word(&self, part: &Segment) -> Option<Word> {
@@ -619,7 +644,7 @@ impl Search<'_> {
             position = self.next(word.path.end());
             words.push(word);
         }
-        Ok((words.len() > 1).then_some(Sentence {
+        Ok((!words.is_empty()).then_some(Sentence {
             words,
             score,
             prediction,

@@ -79,10 +79,8 @@ fn benchmark_held_out_sentences() {
         };
         let request = Request {
             code: case.code.clone(),
-            locked: Vec::new(),
-            position: None,
-            include_base: false,
             include_readings: mode == InputMode::Jyutping,
+            ..Request::default()
         };
         let release = decoder.scoring(mode).unwrap();
         let production = [(
@@ -155,10 +153,8 @@ fn benchmark_held_out_sentences() {
     ] {
         let request = Request {
             code,
-            locked: Vec::new(),
-            position: None,
-            include_base: false,
             include_readings: mode == InputMode::Jyutping,
+            ..Request::default()
         };
         let started = Instant::now();
         let candidates = decoder.decode(
@@ -177,6 +173,12 @@ fn benchmark_held_out_sentences() {
             }
             super::Decoded::Exhausted(limit) => {
                 println!("長輸入 {mode:?}：{elapsed:.2} ms，已達上限（{limit:?}）");
+            }
+            super::Decoded::InvalidTail { prefix } => {
+                println!(
+                    "長輸入 {mode:?}：{elapsed:.2} ms，前段涵蓋 {} 個字",
+                    prefix.parts.len()
+                );
             }
         }
     }

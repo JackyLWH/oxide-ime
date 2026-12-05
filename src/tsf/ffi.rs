@@ -345,7 +345,10 @@ pub struct RangeVtbl {
     pub base: UnknownVtbl,
     pub get_text: unsafe extern "system" fn(Raw, u32, u32, *mut u16, u32, *mut u32) -> HResult,
     pub set_text: unsafe extern "system" fn(Raw, u32, u32, *const u16, i32) -> HResult,
-    pub before_is_empty: [usize; 9],
+    pub before_shift_start: [usize; 3],
+    pub shift_start:
+        unsafe extern "system" fn(Raw, u32, i32, *mut i32, *const std::ffi::c_void) -> HResult,
+    pub before_is_empty: [usize; 5],
     pub is_empty: unsafe extern "system" fn(Raw, u32, *mut i32) -> HResult,
     pub collapse: unsafe extern "system" fn(Raw, u32, i32) -> HResult,
     pub before_compare_start: [usize; 2],

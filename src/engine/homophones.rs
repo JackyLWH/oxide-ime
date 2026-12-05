@@ -30,7 +30,7 @@ pub(super) struct HomophoneFrame {
 impl Session {
     pub(super) fn homophone_preedit(&self, prefix: &str) -> Option<String> {
         let anchor = self.homophone_anchor()?;
-        if self.matches.is_empty() && self.raw.len() <= 6 {
+        if self.matches.is_empty() && self.left_code().len() <= 6 {
             return None;
         }
         let suffix = self.raw[anchor.command_start..].to_ascii_lowercase();
@@ -38,6 +38,9 @@ impl Session {
     }
 
     pub(super) fn homophone_anchor(&self) -> Option<&HomophoneAnchor> {
+        if self.composition.has_suffix() {
+            return None;
+        }
         self.homophone_frames.last()?.anchor.as_deref()
     }
 
@@ -61,26 +64,24 @@ impl Session {
     }
 
     pub(super) fn advance_homophone(&mut self, ch: char) {
-        while self.homophone_frames.len() < self.raw.len() {
+        let start = self.composition.start();
+        while self.homophone_frames.len() < self.raw.len() - start {
             self.homophone_frames.push(HomophoneFrame::default());
         }
-        if !self.raw.is_empty() {
+        if self.raw.len() > start {
             self.remember_homophone_selection();
         }
         let previous = self.homophone_frames.last();
         let mut next = HomophoneFrame::default();
+        let raw = &self.raw[start..];
         if self.punctuation.is_none() {
             if let Some(previous) = previous {
                 let key = ch.to_ascii_lowercase();
                 // 單獨輸入 xz 時照倉頡碼查字。尾 z 與同音搜尋重疊時優先查同音。
                 let ordinary_stroke = self.input_mode == InputMode::Stroke
-                    && self
-                        .raw
-                        .chars()
-                        .all(|key| stroke_code_for_key(key).is_some());
-                let ordinary_code = !self.raw.eq_ignore_ascii_case("x")
-                    && self
-                        .raw
+                    && raw.chars().all(|key| stroke_code_for_key(key).is_some());
+                let ordinary_code = !raw.eq_ignore_ascii_case("x")
+                    && raw
                         .bytes()
                         .all(|byte| (b'a'..=b'y').contains(&byte.to_ascii_lowercase()));
                 if key == 'z' && (previous.anchor.is_some() || ordinary_stroke || ordinary_code) {
@@ -198,8 +199,8 @@ impl Session {
     }
 
     pub(super) fn homophone_results(&self) -> Option<Vec<Match>> {
+        let anchor = self.homophone_anchor()?;
         let frame = self.homophone_frames.last()?;
-        let anchor = frame.anchor.as_deref()?;
         let tone_index = frame.tone_index;
         let entries = if let Some(dictionaries) = &self.dictionaries {
             let fuzzy = self

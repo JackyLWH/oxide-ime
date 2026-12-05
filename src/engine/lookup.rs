@@ -2,6 +2,7 @@
 use super::{preview, Command, Match, Session};
 use crate::dictionary::{stroke_code_for_key, DictionaryMatch, InputMode, JyutpingMatches};
 use crate::homophone::JyutpingCandidate;
+use crate::smart::CandidateContext;
 use std::{borrow::Cow, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -30,9 +31,29 @@ impl Session {
         if self.input_mode != InputMode::Jyutping {
             return Vec::new();
         }
-        let mut readings: Vec<_> = match self.matches.get(index) {
-            Some(Match::Jyutping(item)) => vec![item.reading.clone()],
-            Some(Match::Smart(item)) => item
+        let prefix = self.composition.prefix();
+        let mut readings: Vec<_> = self.composition.readings().collect();
+        if let (Some(item), Some(suffix)) = (self.matches.get(index), text.strip_prefix(&prefix)) {
+            let suffix_readings = self.readings_for_match(item, suffix);
+            if suffix_readings.is_empty() && !readings.is_empty() {
+                readings.extend(suffix.graphemes(true).map(|_| None));
+            } else {
+                readings.extend(suffix_readings);
+            }
+        }
+        if !readings.is_empty()
+            && (readings.len() != text.graphemes(true).count()
+                || readings.iter().all(Option::is_none))
+        {
+            readings.clear();
+        }
+        readings
+    }
+
+    pub(super) fn readings_for_match(&self, item: &Match, text: &str) -> Vec<Option<Arc<str>>> {
+        let mut readings: Vec<_> = match item {
+            Match::Jyutping(item) => vec![item.reading.clone()],
+            Match::Smart(item) => item
                 .parts
                 .iter()
                 .flat_map(|part| {
@@ -65,12 +86,8 @@ impl Session {
     }
 
     pub(super) fn refresh(&mut self) {
-        let code = self.raw.to_ascii_lowercase();
-        let raw = if self.smart_mode() {
-            code.strip_suffix('\'').unwrap_or(&code)
-        } else {
-            &code
-        };
+        let code = self.left_code().to_ascii_lowercase();
+        let raw = code.as_str();
         if !Command::ClipboardRaw.code(self.input_mode).starts_with(raw)
             || raw.is_empty()
             || self.punctuation.is_some()
@@ -79,6 +96,7 @@ impl Session {
         }
         self.lookup_failed = false;
         self.smart_exhausted = false;
+        self.composition.recovery = None;
         self.remote_strokes = None;
         self.matches = (if let Some(matches) = self.homophone_results() {
             matches
@@ -99,6 +117,11 @@ impl Session {
         if raw.is_empty() {
             return (Vec::new(), 0);
         }
+        let context = if self.smart_mode() {
+            self.composition.context()
+        } else {
+            CandidateContext::default()
+        };
         if let Some(dictionaries) = &self.dictionaries {
             let fuzzy = self
                 .fuzzy
@@ -115,6 +138,7 @@ impl Session {
                 self.fuzzy_enabled,
                 self.limit_chars,
                 self.converter(),
+                context,
             );
             ordered_jyutping(
                 ordinary,
@@ -128,6 +152,7 @@ impl Session {
                 self.fuzzy_enabled,
                 self.limit_chars,
                 self.simplification,
+                context,
             ) else {
                 self.lookup_failed = true;
                 return (Vec::new(), 0);
@@ -141,11 +166,7 @@ impl Session {
             return Vec::new();
         }
         let mode = self.input_mode;
-        let history = if self.prediction.context_enabled(mode) {
-            self.candidate_context
-        } else {
-            Default::default()
-        };
+        let history = self.lookup_context();
         if let Some(dictionaries) = &self.dictionaries {
             let Some(dictionary) = dictionaries.table(mode) else {
                 self.lookup_failed = true;
@@ -182,6 +203,18 @@ impl Session {
             return Vec::new();
         };
         self.remote_matches(entries, raw)
+    }
+
+    pub(super) fn lookup_context(&self) -> CandidateContext {
+        if self.composition.start() != 0
+            && (self.smart_mode() || self.prediction.context_enabled(self.input_mode))
+        {
+            self.composition.context()
+        } else if self.prediction.context_enabled(self.input_mode) {
+            self.candidate_context
+        } else {
+            CandidateContext::default()
+        }
     }
 
     fn local_matches(&mut self, entries: Vec<DictionaryMatch>, raw: &str) -> Vec<Match> {

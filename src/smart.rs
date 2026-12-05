@@ -26,13 +26,13 @@ use spelling::Spellings;
 pub(crate) const MAX_RESULTS: usize = 27;
 pub(crate) const CANGJIE_SINGLE_MAX: usize = 5;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CandidateContext([char; 2]);
 
 impl CandidateContext {
     pub(crate) const MAX_BYTES: usize = 8;
 
-    pub(crate) fn is_empty(self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.0[1] == '\0'
     }
 
@@ -64,6 +64,11 @@ impl CandidateContext {
             _ => None,
         }
     }
+
+    fn valid(self) -> bool {
+        (self.0[0] == '\0' && self.0[1] == '\0')
+            || ((self.0[0] == '\0' || is_han_ideograph(self.0[0])) && is_han_ideograph(self.0[1]))
+    }
 }
 
 pub(crate) fn words_path(root: &Path) -> Result<PathBuf, String> {
@@ -72,7 +77,7 @@ pub(crate) fn words_path(root: &Path) -> Result<PathBuf, String> {
         .join(public_data::JYUTPING_WORDS))
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Request {
     pub code: String,
     pub locked: Vec<Segment>,
@@ -80,6 +85,10 @@ pub(crate) struct Request {
     pub include_base: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_readings: bool,
+    #[serde(default, skip_serializing_if = "CandidateContext::is_empty")]
+    pub context: CandidateContext,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recover_tail: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +119,7 @@ pub(crate) enum SearchLimit {
 pub(crate) enum Decoded {
     Complete(Vec<Candidate>),
     Exhausted(SearchLimit),
+    InvalidTail { prefix: Candidate },
 }
 
 impl Default for Decoded {
@@ -122,7 +132,7 @@ impl Decoded {
     pub(crate) fn candidates(&self) -> &[Candidate] {
         match self {
             Self::Complete(candidates) => candidates,
-            Self::Exhausted(_) => &[],
+            Self::Exhausted(_) | Self::InvalidTail { .. } => &[],
         }
     }
 }
@@ -138,11 +148,13 @@ pub(crate) fn eligible(mode: InputMode, code: &str) -> bool {
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte == b'\'')
         && !code.starts_with('\'')
-        && !code.contains("''")
 }
 
-fn after_separator(code: &str, end: usize) -> usize {
-    end + usize::from(code.as_bytes().get(end) == Some(&b'\''))
+pub(crate) fn after_separator(code: &str, end: usize) -> usize {
+    end + code.as_bytes()[end..]
+        .iter()
+        .take_while(|&&byte| byte == b'\'')
+        .count()
 }
 
 impl Segment {
@@ -165,6 +177,8 @@ impl Segment {
 impl Request {
     pub(crate) fn valid(&self, mode: InputMode) -> bool {
         eligible(mode, &self.code)
+            && self.context.valid()
+            && (!self.recover_tail || (self.position.is_none() && self.locked.is_empty()))
             && self.position.is_none_or(|position| {
                 self.code
                     .as_bytes()
@@ -188,6 +202,25 @@ impl Request {
 
 impl Candidate {
     pub(crate) fn valid(&self, request: &Request) -> bool {
+        self.valid_path(request)
+            && (request.position.is_some()
+                || self
+                    .parts
+                    .last()
+                    .is_some_and(|part| part.end == request.code.len()))
+    }
+
+    pub(crate) fn valid_prefix(&self, request: &Request) -> bool {
+        request.recover_tail
+            && !self.prediction
+            && self.valid_path(request)
+            && self
+                .parts
+                .last()
+                .is_some_and(|part| part.end < request.code.len())
+    }
+
+    fn valid_path(&self, request: &Request) -> bool {
         let code = &request.code;
         let Some(first) = self.parts.first() else {
             return false;
@@ -202,8 +235,6 @@ impl Candidate {
                 .parts
                 .windows(2)
                 .all(|pair| after_separator(code, pair[0].end) == pair[1].start)
-            && (request.position.is_some()
-                || self.parts.last().is_some_and(|part| part.end == code.len()))
     }
 }
 
@@ -309,6 +340,7 @@ pub(crate) mod tests {
                 position: None,
                 include_base: false,
                 include_readings: false,
+                ..Request::default()
             },
             fuzzy,
             false,
@@ -409,6 +441,7 @@ pub(crate) mod tests {
             position: None,
             include_base: false,
             include_readings: true,
+            ..Request::default()
         };
         let result = decoder().decode(
             InputMode::Jyutping,
@@ -476,6 +509,7 @@ pub(crate) mod tests {
                 position: None,
                 include_base: false,
                 include_readings: false,
+                ..Request::default()
             };
             let result = decoder().decode(mode, &request, false, false, None, Instant::now());
             assert!(
@@ -521,6 +555,7 @@ pub(crate) mod tests {
             position: None,
             include_base: false,
             include_readings: false,
+            ..Request::default()
         };
         for mode in [InputMode::Cangjie, InputMode::Quick] {
             let result = decoder.decode(
@@ -547,6 +582,7 @@ pub(crate) mod tests {
             position: Some(0),
             include_base: false,
             include_readings: false,
+            ..Request::default()
         };
         let result = decoder().decode(
             InputMode::Jyutping,

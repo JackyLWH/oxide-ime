@@ -17,7 +17,7 @@ use crate::diagnostics::{self, Level, WarningLimit};
 use crate::dictionary::{InputMode, JyutpingMatches};
 use crate::homophone::{valid_syllable, JyutpingCandidate};
 use crate::project_files;
-use crate::smart::{CandidateContext, Decoded, Request, MAX_RESULTS};
+use crate::smart::{CandidateContext, Decoded, Request, SearchLimit, MAX_RESULTS};
 
 enum RequestError {
     ResponseTimeout,
@@ -82,7 +82,6 @@ fn request_from(
         Operation::Modes if flags & !INDEPENDENT_MODES == 0 => Duration::from_millis(30),
         Operation::Modes => Duration::from_millis(150),
         Operation::ConvertClipboard => Duration::from_secs(5),
-        Operation::SmartLookup => SMART_TIMEOUT,
         _ => TIMEOUT,
     };
     request_with_timeout(name, operation, flags, payload, expected_pid, timeout)
@@ -176,11 +175,18 @@ fn exchange(
         .then(|| write_all(&pipe, payload, deadline).err())
         .flatten();
     let mut header = [0u8; 16];
+    let response_error = |error| {
+        if smart && Instant::now() >= deadline {
+            RequestError::ResponseTimeout
+        } else {
+            RequestError::response(error)
+        }
+    };
     *phase = 3;
     if let Err(error) = read_all(&pipe, &mut header, deadline) {
         return Err(match upload_error {
             Some(error) => RequestError::Failed(error.into()),
-            None => RequestError::response(error),
+            None => response_error(error),
         });
     }
     if &header[..4] != MAGIC {
@@ -200,7 +206,7 @@ fn exchange(
     }
     let mut body = vec![0; length];
     *phase = 4;
-    read_all(&pipe, &mut body, deadline).map_err(RequestError::response)?;
+    read_all(&pipe, &mut body, deadline).map_err(response_error)?;
     if smart && Instant::now() >= deadline {
         return Err(RequestError::ResponseTimeout);
     }
@@ -404,15 +410,16 @@ pub(crate) fn lookup(
     let flags = u8::from(limit) | (u8::from(simplified) << 1) | ((mode as u8) << LOOKUP_MODE_SHIFT);
     let original_flags = flags | (u8::from(mode == InputMode::Stroke) * RAW_STROKE_KEYS);
     let (flags, payload) = encode_lookup_context(original_flags, prefix, history);
-    let (count, body) = if mode == InputMode::Quick && !history.is_empty() {
-        request_lookup_extension(
-            Operation::Lookup,
-            (flags, &payload),
-            (original_flags, prefix.as_bytes()),
-        )
-    } else {
-        request(client_pipe_name()?, Operation::Lookup, flags, &payload)
-    }?;
+    let (count, body) =
+        if matches!(mode, InputMode::Cangjie | InputMode::Quick) && !history.is_empty() {
+            request_lookup_extension(
+                Operation::Lookup,
+                (flags, &payload),
+                (original_flags, prefix.as_bytes()),
+            )
+        } else {
+            request(client_pipe_name()?, Operation::Lookup, flags, &payload)
+        }?;
     decode_candidates(&body, count, 0)
 }
 
@@ -512,14 +519,16 @@ pub(crate) fn jyutping(
     use_fuzzy: bool,
     limit: bool,
     simplified: bool,
+    context: CandidateContext,
 ) -> Result<JyutpingMatches<RemoteCandidates>, String> {
     let flags = u8::from(limit)
         | (u8::from(simplified) << 1)
         | (u8::from(!use_fuzzy) * JYUTPING_NO_FUZZY)
         | JYUTPING_MATCH_ORDER;
+    let (extended, payload) = encode_lookup_context(flags | JYUTPING_READINGS, code, context);
     let (count, body) = request_lookup_extension(
         Operation::JyutpingLookup,
-        (flags | JYUTPING_READINGS, code.as_bytes()),
+        (extended, &payload),
         (flags, code.as_bytes()),
     )?;
     decode_jyutping_candidates(&body, count)
@@ -596,8 +605,31 @@ pub(crate) fn smart_lookup(
     if payload.len() > MAX_SMART_REQUEST {
         return Err("智能組句查詢過長".into());
     }
-    let (count, body) = request(client_pipe_name()?, Operation::SmartLookup, flags, &payload)?;
-    decode_smart_candidates(mode, query, &body, count)
+    let result = request_with_timeout(
+        client_pipe_name()?,
+        Operation::SmartLookup,
+        flags,
+        &payload,
+        None,
+        SMART_TIMEOUT,
+    );
+    decode_smart_reply(mode, query, result)
+}
+
+fn decode_smart_reply(
+    mode: InputMode,
+    query: &Request,
+    result: Result<(usize, Vec<u8>), RequestError>,
+) -> Result<SmartResponse, String> {
+    match result {
+        Ok((count, body)) => decode_smart_candidates(mode, query, &body, count),
+        // 只有已送出查詢之後等覆逾時，先算用盡組句預算。
+        Err(RequestError::ResponseTimeout) => Ok(SmartResponse {
+            base: None,
+            decoded: Decoded::Exhausted(SearchLimit::Time),
+        }),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn decode_smart_candidates(
@@ -638,6 +670,9 @@ fn decode_smart_candidates(
         return Err("智能組句普通候選資料無效".into());
     };
     let decoded: Decoded = serde_json::from_slice(json).map_err(|_| "智能組句資料無效")?;
+    if matches!(&decoded, Decoded::InvalidTail { prefix } if !prefix.valid_prefix(query)) {
+        return Err("智能組句前段範圍無效".into());
+    }
     let candidates = decoded.candidates();
     if candidates.len() > MAX_RESULTS || candidates.iter().any(|candidate| !candidate.valid(query))
     {
@@ -702,6 +737,7 @@ mod tests {
             position: None,
             include_base: false,
             include_readings: false,
+            ..Request::default()
         };
         for (body, expired) in [(b"\"time\"".as_slice(), true), (b"[]", false)] {
             let mut response = vec![0; 8];
@@ -711,6 +747,32 @@ mod tests {
                 .decoded;
             assert_eq!(matches!(decoded, Decoded::Exhausted(_)), expired);
         }
+    }
+
+    #[test]
+    fn smart_response_timeout_and_disconnection_are_distinct() {
+        let query = Request {
+            code: "neihou".into(),
+            ..Request::default()
+        };
+        let timeout = decode_smart_reply(
+            InputMode::Jyutping,
+            &query,
+            Err(RequestError::ResponseTimeout),
+        )
+        .unwrap();
+        assert!(matches!(
+            timeout.decoded,
+            Decoded::Exhausted(SearchLimit::Time)
+        ));
+        assert!(timeout.base.is_none());
+
+        assert!(decode_smart_reply(
+            InputMode::Jyutping,
+            &query,
+            Err(RequestError::Failed("無法連線".into())),
+        )
+        .is_err());
     }
 
     #[test]
@@ -728,6 +790,7 @@ mod tests {
             position: None,
             include_base: true,
             include_readings: false,
+            ..Request::default()
         };
         let response = decode_smart_candidates(InputMode::Quick, &request, &body, 2).unwrap();
         let base = response.base.unwrap();
@@ -751,6 +814,7 @@ mod tests {
             position: None,
             include_base: false,
             include_readings: false,
+            ..Request::default()
         };
         assert!(decode_smart_candidates(InputMode::Quick, &request, &body, 0).is_err());
     }

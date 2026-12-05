@@ -1,19 +1,20 @@
 //! 組字狀態、按鍵及候選，供原生 TSF 與隔離測試共用。
+mod composition;
 mod homophones;
 mod lookup;
 mod options;
 mod smart;
 
+use composition::Composition;
+pub(crate) use composition::Preedit;
 use homophones::HomophoneFrame;
 use options::Switch;
 pub(crate) use options::{SwitchView, SWITCH_ROWS};
-use smart::SmartComposition;
 
 use crate::broker::Prediction;
 use crate::commands::{self, Command, CommandProvider};
 use crate::dictionary::{
-    cangjie_roots, stroke_code_for_key, stroke_root, Dictionaries, Dictionary, DictionaryMatch,
-    InputMode,
+    stroke_code_for_key, Dictionaries, Dictionary, DictionaryMatch, InputMode,
 };
 use crate::punctuation::{self, Mapping};
 use crate::smart::CandidateContext;
@@ -57,7 +58,7 @@ pub(crate) enum Key {
     Select(usize),
     SelectCandidate(usize),
     FinalizeCandidate(usize),
-    AdjustSegment(bool),
+    MoveCaret(bool),
     Previous,
     Next,
     Block,
@@ -66,9 +67,9 @@ pub(crate) enum Key {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Edit {
     None,
-    CandidatesRefreshed(Option<String>),
+    CandidatesRefreshed(Option<Preedit>),
     Inspect,
-    Preedit(String),
+    Preedit(Preedit),
     Commit(String),
     CommitCandidate(String),
     /// TSF 在獨立編輯工作階段結束預編輯，供下一個工作階段插入多行文字。
@@ -166,7 +167,7 @@ pub(crate) struct Session {
     homophone_frames: Vec<HomophoneFrame>,
     command_provider: Arc<dyn CommandProvider>,
     clipboard_snapshot: Option<Option<Arc<commands::ClipboardSnapshot>>>,
-    smart: SmartComposition,
+    composition: Composition,
 }
 
 impl Session {
@@ -217,7 +218,7 @@ impl Session {
             homophone_frames: Vec::new(),
             command_provider: Arc::new(commands::WindowsCommands { sandboxed }),
             clipboard_snapshot: None,
-            smart: SmartComposition::default(),
+            composition: Composition::default(),
         }
     }
 
@@ -304,9 +305,6 @@ impl Session {
         if !self.prediction.uses_context() {
             self.clear_candidate_context();
         }
-        if !self.smart_mode() {
-            self.clear_smart();
-        }
         if changed && self.is_composing() {
             self.refresh();
         }
@@ -368,10 +366,12 @@ impl Session {
             return Some(format!("{name}　{state}"));
         }
         if index == 0 && self.shows_lookup_message() {
-            return Some(self.lookup_message().to_owned());
+            return Some(self.lookup_message());
         }
         if let Some(strokes) = &self.remote_strokes {
-            return strokes.ui_preview(index);
+            return strokes
+                .ui_preview(index)
+                .map(|text| self.with_confirmed(&text));
         }
         self.candidate_text(index)
     }
@@ -436,7 +436,7 @@ impl Session {
         }
         if self.shows_lookup_message() {
             return vec![CandidateView {
-                text: self.lookup_message().to_owned(),
+                text: self.lookup_message(),
                 selected: true,
                 readings: Vec::new(),
             }];
@@ -470,21 +470,36 @@ impl Session {
                 .get(index)
                 .map(|text| (*text).to_owned())
         } else if let Some(strokes) = &self.remote_strokes {
-            strokes.preview(index)
+            strokes
+                .preview(index)
+                .map(|text| self.with_confirmed(&text))
+        } else if self.confirmed_only() {
+            (index == 0).then(|| self.composition.prefix())
         } else {
             self.matches
                 .get(index)
-                .map(|entry| self.match_display(entry))
+                .map(|entry| self.with_confirmed(&self.match_display(entry)))
         }
+    }
+
+    fn with_confirmed(&self, text: &str) -> String {
+        let mut prefix = self.composition.prefix();
+        prefix.push_str(text);
+        prefix
+    }
+
+    fn confirmed_only(&self) -> bool {
+        self.composition.start() != 0 && self.composition.start() == self.raw.len()
     }
 
     fn shows_lookup_message(&self) -> bool {
         self.current_count() == 0
-            && self.is_composing()
+            && !self.left_code().is_empty()
             && (self.smart_exhausted
                 || self.lookup_failed
                 || !self.long_shape_code()
-                || (self.smart_mode() && self.raw.contains('\''))
+                || self.smart_mode()
+                || self.composition.start() != 0
                 || self.homophone_anchor().is_some()
                 || matches!(self.input_mode, InputMode::Stroke | InputMode::Jyutping))
     }
@@ -498,7 +513,7 @@ impl Session {
         } else {
             6
         };
-        self.raw.len() > threshold
+        self.left_code().len() > threshold
     }
 
     fn current_selection(&self) -> usize {
@@ -509,6 +524,8 @@ impl Session {
     fn current_count(&self) -> usize {
         if let Some(punctuation) = self.punctuation_candidates() {
             punctuation.choices.len()
+        } else if self.confirmed_only() {
+            1
         } else {
             self.remote_strokes
                 .as_ref()
@@ -530,8 +547,8 @@ impl Session {
     }
 
     pub(crate) fn accepts(&self, key: Key) -> bool {
-        if let Key::AdjustSegment(_) = key {
-            return self.can_adjust_segment();
+        if let Key::MoveCaret(_) = key {
+            return self.can_move_caret();
         }
         if matches!(key, Key::ToggleMode | Key::ToggleSimplification | Key::Menu) || self.menu_open
         {
@@ -586,27 +603,8 @@ impl Session {
                 Outcome::handled(Edit::None)
             }
             Key::Letter(ch) | Key::Numpad(ch) => self.append_key(ch),
-            Key::AdjustSegment(previous) => self.adjust_segment(previous),
-            Key::Backspace => {
-                if self.raw.is_empty() {
-                    return self.cancel_composition(Edit::Cancel);
-                }
-                let undone = self.undo_local_choice();
-                if !undone {
-                    self.raw.pop();
-                    self.homophone_frames.pop();
-                    self.retain_valid_locks();
-                }
-                self.refresh();
-                if !undone {
-                    self.restore_homophone_selection();
-                }
-                if self.is_composing() {
-                    Outcome::handled(Edit::Preedit(self.preedit()))
-                } else {
-                    Outcome::handled(Edit::Cancel)
-                }
-            }
+            Key::MoveCaret(left) => self.move_caret(left),
+            Key::Backspace => self.backspace(),
             Key::Escape => self.cancel_composition(Edit::Discard),
             Key::Enter => {
                 let raw = self.raw_text();
@@ -620,13 +618,12 @@ impl Session {
             Key::Space => {
                 if !self.is_composing() {
                     self.insert_symbol(' ')
-                } else if self.current_count() == 0 && self.has_locked_segments() {
-                    Outcome::handled(Edit::None)
-                } else if self.current_count() == 0 {
-                    self.reset_preedit();
-                    Outcome::handled(Edit::Cancel)
-                } else {
+                } else if self.current_count() > 0 {
                     self.commit_index(self.current_selection())
+                } else if self.left_code().is_empty() && self.composition.has_suffix() {
+                    Outcome::handled(Edit::None)
+                } else {
+                    self.space_on_message()
                 }
             }
             Key::Select(position) => {
@@ -638,13 +635,10 @@ impl Session {
                     Outcome::handled(Edit::None)
                 }
             }
-            Key::SelectCandidate(index) if index < self.current_count() => self.commit_index(index),
-            Key::FinalizeCandidate(index) if index < self.current_count() => {
-                if self.picking_segment() {
-                    self.pick_segment(index, true)
-                } else {
-                    self.commit_index(index)
-                }
+            Key::SelectCandidate(index) | Key::FinalizeCandidate(index)
+                if index < self.current_count() =>
+            {
+                self.commit_index(index)
             }
             Key::SelectCandidate(_) | Key::FinalizeCandidate(_) => Outcome::handled(Edit::None),
             Key::Previous => self.change_selection(self.current_selection().saturating_sub(1)),
@@ -668,20 +662,23 @@ impl Session {
         if self.ascii_mode {
             return self.insert_symbol(ch);
         }
-        if !self.smart_mode() && self.raw.len() >= crate::dictionary::MAX_CODE_LEN {
+        if !self.smart_mode()
+            && self.raw.len() - self.composition.start() >= crate::dictionary::MAX_CODE_LEN
+        {
             return Outcome::handled(Edit::None);
         }
         // 末尾的分隔符等候下一個字，沿用目前候選及選取位置。
         let separator = ch == '\'';
-        self.extend_smart_composition(separator);
-        if self.input_mode != InputMode::Jyutping {
+        if self.composition.has_suffix() {
+            self.homophone_frames.clear();
+        } else if self.input_mode != InputMode::Jyutping {
             self.advance_homophone(ch);
         }
-        self.raw.push(ch);
-        if !separator {
+        self.insert_code(ch);
+        if !separator || self.composition.has_suffix() {
             self.refresh();
         }
-        Outcome::handled(Edit::Preedit(self.preedit()))
+        self.update_preedit()
     }
 
     fn toggle_ascii(&mut self) -> Outcome {
@@ -715,20 +712,18 @@ impl Session {
                     choices,
                     selected: 0,
                 });
-                Outcome::handled(Edit::Preedit(choices[0].to_owned()))
+                self.update_preedit()
             }
             None => Outcome::pass(),
         }
     }
 
     fn change_selection(&mut self, index: usize) -> Outcome {
-        let previous = self.smart_preedit();
+        let previous = self.preedit_view();
         self.set_current_selection(index);
-        if self.picking_segment()
-            || self.punctuation_candidates().is_some()
-            || previous != self.smart_preedit()
-        {
-            Outcome::handled(Edit::Preedit(self.preedit()))
+        let preedit = self.preedit_view();
+        if previous != preedit {
+            Outcome::handled(Edit::Preedit(preedit))
         } else if self
             .remote_strokes
             .as_ref()
@@ -741,21 +736,22 @@ impl Session {
     }
 
     fn commit_index(&mut self, index: usize) -> Outcome {
-        if self.picking_segment() {
-            return self.pick_segment(index, false);
+        if self.confirmed_only() {
+            return self.finish_candidate("", false);
         }
-        let mut text = self.selected_punctuation().to_owned();
-        let mut batch_candidate = false;
         if let Some(punctuation) = self.punctuation_candidates() {
-            text = punctuation.choices[index].to_owned();
-        } else if let Some(strokes) = &self.remote_strokes {
+            let text = punctuation.choices[index].into();
+            self.reset_preedit();
+            return Outcome::handled(Edit::Commit(text));
+        }
+        let (text, batch) = if let Some(strokes) = &self.remote_strokes {
             match crate::broker::resolve(strokes.snapshot, index as u32) {
-                Ok(selected) => text.push_str(&selected),
+                Ok(selected) => (selected, false),
                 Err(_) => return self.refresh_remote_selection(),
             }
         } else {
             let item = &self.matches[index];
-            batch_candidate = match item {
+            let batch = match item {
                 Match::Local(item) => self.local_dictionary().is_custom(*item),
                 Match::Remote { .. } => self.input_mode == InputMode::Jyutping,
                 Match::Generated {
@@ -764,46 +760,56 @@ impl Session {
                 } => true,
                 _ => false,
             };
-            match item {
-                Match::Local(_)
-                | Match::Smart(_)
-                | Match::Jyutping(_)
-                | Match::Homophone { .. }
-                | Match::Generated { .. } => text.push_str(&self.match_text(item)),
+            let text = match item {
                 Match::Remote {
                     snapshot, index, ..
                 } => match crate::broker::resolve(*snapshot, *index) {
-                    Ok(selected) => text.push_str(&selected),
+                    Ok(selected) => selected,
                     Err(_) => return self.refresh_remote_selection(),
                 },
-            }
-        }
-        self.reset_preedit();
-        Outcome::handled(if batch_candidate {
-            Edit::CommitCandidate(text)
+                _ => self.match_text(item).into_owned(),
+            };
+            (text, batch)
+        };
+        if self.composition.has_suffix() {
+            let readings = self
+                .matches
+                .get(index)
+                .map_or_else(Vec::new, |item| self.readings_for_match(item, &text));
+            let remote = matches!(self.matches.get(index), Some(Match::Remote { .. }));
+            self.confirm_part(text, readings, batch, remote)
         } else {
-            Edit::Commit(text)
-        })
+            self.finish_candidate(&text, batch)
+        }
     }
 
     fn refresh_remote_selection(&mut self) -> Outcome {
         // 服務重啟或快照淘汰後重新查碼。由使用者確認新版排序再選一次。
-        let previous = self.preedit();
+        let previous = self.preedit_view();
         self.refresh();
-        let preedit = self.preedit();
+        let preedit = self.preedit_view();
         Outcome::handled(Edit::CandidatesRefreshed(
             (previous != preedit).then_some(preedit),
         ))
     }
 
-    fn lookup_message(&self) -> &'static str {
-        if self.smart_exhausted {
+    fn lookup_message(&self) -> String {
+        let message = if self.smart_exhausted {
             "「已達上限」"
         } else if self.lookup_failed {
             "「字庫未連線」"
         } else {
             "「輸入錯誤」"
+        };
+        let mut text = self.composition.prefix();
+        if let Some(prefix) = &self.composition.recovery {
+            text.push_str(&prefix.text);
         }
+        if !text.is_empty() {
+            text.push('　');
+        }
+        text.push_str(message);
+        text
     }
 
     fn cancel_composition(&mut self, edit: Edit) -> Outcome {
@@ -826,35 +832,12 @@ impl Session {
         self.selected = 0;
         self.homophone_frames.clear();
         self.clipboard_snapshot = None;
-        self.clear_smart();
+        self.composition = Composition::default();
     }
 
+    #[cfg(test)]
     fn preedit(&self) -> String {
-        let prefix = self.selected_punctuation();
-        if let Some(smart) = self.smart_preedit() {
-            return format!("{prefix}{smart}");
-        }
-        if self.input_mode == InputMode::Jyutping {
-            return format!("{prefix}{}", self.raw.to_ascii_lowercase());
-        }
-        if self.raw.is_empty() {
-            return prefix.to_owned();
-        }
-        if let Some(preedit) = self.homophone_preedit(prefix) {
-            return preedit;
-        }
-        if self.input_mode == InputMode::Stroke {
-            let strokes: Option<String> = self
-                .raw
-                .chars()
-                .map(|key| stroke_code_for_key(key).map(stroke_root))
-                .collect();
-            return format!("{prefix}{}", strokes.as_deref().unwrap_or(&self.raw));
-        }
-        if self.matches.is_empty() && self.long_shape_code() {
-            return format!("{prefix}{}", self.raw);
-        }
-        format!("{prefix}{}", cangjie_roots(&self.raw))
+        self.preedit_view().text
     }
 }
 

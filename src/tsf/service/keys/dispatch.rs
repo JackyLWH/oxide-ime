@@ -227,9 +227,9 @@ unsafe fn observe_key_down(
         && !mods.alt
         && !mods.win
         && !message.is_keypad_navigation()
-        && session.can_adjust_segment()
+        && session.can_move_caret()
     {
-        Key::AdjustSegment(key == 0x25)
+        Key::MoveCaret(key == 0x25)
     } else {
         translate_key(
             key,

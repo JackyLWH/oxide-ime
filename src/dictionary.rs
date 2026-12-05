@@ -392,9 +392,12 @@ impl Dictionary {
                 );
             }
         }
-        if let Some(scores) = matches!(mode, InputMode::Quick | InputMode::Stroke)
-            .then(|| ContextScores::current(history))
-            .flatten()
+        if let Some(scores) = matches!(
+            mode,
+            InputMode::Cangjie | InputMode::Quick | InputMode::Stroke
+        )
+        .then(|| ContextScores::current(history))
+        .flatten()
         {
             ordered.sort_by_cached_key(|&(prediction, priority, rank, index)| {
                 let score = if priority == CandidatePriority::Ordinary {

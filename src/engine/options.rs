@@ -155,7 +155,6 @@ impl Session {
             Switch::Fuzzy => self.fuzzy_enabled = !self.fuzzy_enabled,
             Switch::Prediction => {
                 self.prediction.toggle(self.input_mode);
-                self.clear_smart();
             }
             Switch::QuickPrediction => self.prediction.toggle_quick_candidates(),
             Switch::InputMode => {
@@ -182,7 +181,7 @@ impl Session {
             )
         {
             self.refresh();
-            Outcome::handled(Edit::Preedit(self.preedit()))
+            self.update_preedit()
         } else {
             Outcome::handled(Edit::None)
         }

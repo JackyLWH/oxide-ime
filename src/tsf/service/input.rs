@@ -284,7 +284,7 @@ fn prepare_key(source: &Session, key: Key, queued: bool) -> Option<Transition> {
                 | Key::Space
                 | Key::Previous
                 | Key::Next
-                | Key::AdjustSegment(_)
+                | Key::MoveCaret(_)
                 | Key::Symbol('\'')
         )
     {

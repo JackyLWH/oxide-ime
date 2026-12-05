@@ -39,15 +39,27 @@ impl Dictionaries {
         use_fuzzy: bool,
         limit_chars: bool,
         converter: Option<&crate::simplify::Converter>,
+        context: crate::smart::CandidateContext,
     ) -> JyutpingMatches<Vec<DictionaryMatch>> {
-        let (mut ordinary, ordinary_exact) = crate::homophone::jyutping_candidates(
-            fuzzy,
-            code,
-            use_fuzzy,
-            &self.ranking,
-            limit_chars,
-            converter,
-        );
+        let lookup = |code| {
+            crate::homophone::jyutping_candidates(
+                fuzzy,
+                code,
+                use_fuzzy,
+                &self.ranking,
+                limit_chars,
+                converter,
+                context,
+            )
+        };
+        let (mut ordinary, ordinary_exact) = lookup(code);
+        if ordinary.is_empty() {
+            if let Some(tone @ ('v' | 'x' | 'q')) = code.chars().last() {
+                if !code[..code.len() - 1].ends_with(tone) {
+                    ordinary = lookup(&format!("{code}{tone}")).0;
+                }
+            }
+        }
         let mut custom = self.cangjie.lookup(
             InputMode::Jyutping,
             code,

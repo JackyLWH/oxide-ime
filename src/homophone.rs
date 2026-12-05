@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::dictionary::{allowed_text, Ranking};
 use crate::public_data::{self, Cache, Ordered};
 use crate::simplify::Converter;
+use crate::smart::{CandidateContext, ContextScores};
 
 pub(crate) use fuzzy::Fuzzy;
 
@@ -290,7 +291,7 @@ pub(crate) fn reverse(
     use_fuzzy: bool,
     ranking: &Ranking,
 ) -> Vec<(String, String)> {
-    ranked_jyutping(fuzzy, code, use_fuzzy, ranking)
+    ranked_jyutping(fuzzy, code, use_fuzzy, ranking, None)
         .map(|(_, entry)| (entry.text.to_string(), String::new()))
         .collect()
 }
@@ -327,6 +328,7 @@ fn ranked_jyutping<'a>(
     code: &str,
     use_fuzzy: bool,
     ranking: &Ranking,
+    context: Option<ContextScores>,
 ) -> impl Iterator<Item = (bool, &'a Reading)> {
     let (stem, tone) = typed_reading(code);
     let mut best = HashMap::new();
@@ -354,7 +356,18 @@ fn ranked_jyutping<'a>(
         .into_values()
         .map(|(prediction, entry)| (prediction, ranking.rank(&entry.text), entry.order, entry))
         .collect();
-    entries.sort_unstable_by_key(|&(prediction, rank, order, _)| (prediction, rank, order));
+    if let Some(scores) = context {
+        entries.sort_by_cached_key(|&(prediction, rank, order, entry)| {
+            (
+                prediction,
+                scores.weighted_rank(rank, &entry.text),
+                rank,
+                order,
+            )
+        });
+    } else {
+        entries.sort_unstable_by_key(|&(prediction, rank, order, _)| (prediction, rank, order));
+    }
     entries
         .into_iter()
         .map(|(prediction, _, _, entry)| (prediction, entry))
@@ -367,9 +380,16 @@ pub(crate) fn jyutping_candidates(
     ranking: &Ranking,
     limit_chars: bool,
     converter: Option<&Converter>,
+    context: CandidateContext,
 ) -> (Vec<JyutpingCandidate>, usize) {
-    let entries = ranked_jyutping(fuzzy, code, use_fuzzy, ranking)
-        .filter(|(_, entry)| !limit_chars || allowed_text(&entry.text));
+    let entries = ranked_jyutping(
+        fuzzy,
+        code,
+        use_fuzzy,
+        ranking,
+        ContextScores::current(context),
+    )
+    .filter(|(_, entry)| !limit_chars || allowed_text(&entry.text));
     let mut seen = HashSet::<Arc<str>>::new();
     let mut candidates = Vec::new();
     let mut exact = 0;

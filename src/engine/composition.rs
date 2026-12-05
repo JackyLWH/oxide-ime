@@ -1,0 +1,306 @@
+//! 組字游標使用原碼位置，已揀片段保留文字同原碼範圍，直到最後上屏。
+use std::sync::Arc;
+
+use crate::dictionary::{cangjie_roots, stroke_code_for_key, stroke_root, InputMode};
+use crate::smart::{Candidate, CandidateContext};
+use unicode_segmentation::UnicodeSegmentation;
+
+use super::{preview, Edit, Match, Outcome, Session};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Preedit {
+    pub text: String,
+    pub caret_from_end: usize,
+}
+
+impl<T: Into<String>> From<T> for Preedit {
+    fn from(text: T) -> Self {
+        Self {
+            text: text.into(),
+            caret_from_end: 0,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Confirmed {
+    end: usize,
+    text: String,
+    display: Option<String>,
+    readings: Vec<Option<Arc<str>>>,
+    batch: bool,
+    context: CandidateContext,
+}
+
+impl Confirmed {
+    fn displayed(&self) -> &str {
+        self.display.as_deref().unwrap_or(&self.text)
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Composition {
+    confirmed: Vec<Arc<Confirmed>>,
+    /// None 代表原碼最尾。自動顯示嘅分隔符唔佔碼位。
+    caret: Option<usize>,
+    pub(super) recovery: Option<Arc<Candidate>>,
+}
+
+impl Composition {
+    pub(super) fn start(&self) -> usize {
+        self.confirmed.last().map_or(0, |part| part.end)
+    }
+
+    pub(super) fn caret(&self, raw: &str) -> usize {
+        self.caret.unwrap_or(raw.len())
+    }
+
+    pub(super) fn has_suffix(&self) -> bool {
+        self.caret.is_some()
+    }
+
+    pub(super) fn prefix(&self) -> String {
+        self.confirmed.iter().map(|part| part.displayed()).collect()
+    }
+
+    pub(super) fn context(&self) -> CandidateContext {
+        self.confirmed
+            .last()
+            .map_or_else(CandidateContext::default, |part| part.context)
+    }
+
+    pub(super) fn needs_batch_commit(&self) -> bool {
+        self.confirmed.iter().any(|part| part.batch)
+    }
+
+    pub(super) fn readings(&self) -> impl Iterator<Item = Option<Arc<str>>> + '_ {
+        self.confirmed
+            .iter()
+            .flat_map(|part| part.readings.iter().cloned())
+    }
+
+    fn set_caret(&mut self, index: usize, raw_len: usize) {
+        self.caret = (index < raw_len).then_some(index);
+    }
+}
+
+impl Session {
+    pub(crate) fn can_move_caret(&self) -> bool {
+        !self.ascii_mode && !self.menu_open && !self.raw.is_empty()
+    }
+
+    pub(super) fn left_code(&self) -> &str {
+        let left = &self.raw[self.lookup_start()..self.composition.caret(&self.raw)];
+        if self.smart_mode() {
+            left.trim_end_matches('\'')
+        } else {
+            left
+        }
+    }
+
+    fn lookup_start(&self) -> usize {
+        let start = self.composition.start();
+        let left = &self.raw[start..self.composition.caret(&self.raw)];
+        // 刪碼後可能只剩分隔鍵。保留原碼供復原，查碼略過開首的分隔符。
+        if self.smart_mode() || start != 0 {
+            start + left.len() - left.trim_start_matches('\'').len()
+        } else {
+            start
+        }
+    }
+
+    pub(super) fn move_caret(&mut self, left: bool) -> Outcome {
+        let caret = self.composition.caret(&self.raw);
+        let index = if left {
+            if caret > self.composition.start() {
+                caret - 1
+            } else if self.composition.confirmed.pop().is_some() {
+                self.homophone_frames.clear();
+                caret
+            } else {
+                return Outcome::handled(Edit::None);
+            }
+        } else if caret < self.raw.len() {
+            caret + 1
+        } else {
+            return Outcome::handled(Edit::None);
+        };
+        self.composition.set_caret(index, self.raw.len());
+        self.refresh();
+        self.update_preedit()
+    }
+
+    pub(super) fn insert_code(&mut self, ch: char) {
+        let caret = self.composition.caret(&self.raw);
+        self.raw.insert(caret, ch);
+        self.composition.set_caret(caret + 1, self.raw.len());
+    }
+
+    pub(super) fn backspace(&mut self) -> Outcome {
+        if self.raw.is_empty() {
+            return self.cancel_composition(Edit::Cancel);
+        }
+        let caret = self.composition.caret(&self.raw);
+        if caret == self.composition.start() && self.composition.confirmed.pop().is_none() {
+            return Outcome::handled(Edit::None);
+        }
+        let tail = !self.composition.has_suffix();
+        self.raw.remove(caret - 1);
+        self.composition.set_caret(caret - 1, self.raw.len());
+        if tail {
+            self.homophone_frames.pop();
+        } else {
+            self.homophone_frames.clear();
+        }
+        self.refresh();
+        if tail {
+            self.restore_homophone_selection();
+        }
+        if self.is_composing() {
+            self.update_preedit()
+        } else {
+            Outcome::handled(Edit::Cancel)
+        }
+    }
+
+    pub(super) fn confirm_part(
+        &mut self,
+        text: String,
+        mut readings: Vec<Option<Arc<str>>>,
+        batch: bool,
+        preview_only: bool,
+    ) -> Outcome {
+        let mut context = self.composition.context();
+        context.record(&text);
+        // 預編輯只顯示單行縮略，長詞同剪貼簿內容留待正式上屏。
+        let display = (preview_only || batch || text.contains(['\r', '\n']))
+            .then(|| preview(&text, self.input_mode));
+        if self.input_mode == InputMode::Jyutping && readings.is_empty() {
+            let visible = display.as_deref().unwrap_or(&text);
+            readings.resize(visible.graphemes(true).count(), None);
+        }
+        let caret = self.composition.caret(&self.raw);
+        let end = crate::smart::after_separator(&self.raw, caret);
+        self.composition.confirmed.push(Arc::new(Confirmed {
+            end,
+            text,
+            display,
+            readings,
+            batch,
+            context,
+        }));
+        self.composition.caret = None;
+        self.homophone_frames.clear();
+        self.refresh();
+        self.update_preedit()
+    }
+
+    pub(super) fn finish_candidate(&mut self, suffix: &str, batch: bool) -> Outcome {
+        let mut text = self.selected_punctuation().to_owned();
+        for part in &self.composition.confirmed {
+            text.push_str(&part.text);
+        }
+        text.push_str(suffix);
+        let batch = batch || self.composition.needs_batch_commit();
+        self.reset_preedit();
+        Outcome::handled(if text.is_empty() {
+            Edit::Cancel
+        } else if batch {
+            Edit::CommitCandidate(text)
+        } else {
+            Edit::Commit(text)
+        })
+    }
+
+    pub(super) fn space_on_message(&mut self) -> Outcome {
+        if self.smart_exhausted || self.lookup_failed {
+            // 超時及未連線時，只提交已由用戶揀定嘅片段。
+            return if self.composition.start() == 0 {
+                self.cancel_composition(Edit::Cancel)
+            } else {
+                self.finish_candidate("", false)
+            };
+        }
+        let recovery = self.composition.recovery.clone();
+        if self.composition.has_suffix() {
+            let caret = self.composition.caret(&self.raw);
+            let start = self.composition.start();
+            let end = recovery.as_ref().map_or(start, |prefix| {
+                // 候選範圍相對於查碼字串，確認邊界前嘅分隔符仍然係原碼。
+                self.lookup_start() + prefix.parts.last().expect("前段必有碼").end
+            });
+            self.raw.drain(end..caret);
+            self.composition.set_caret(end, self.raw.len());
+            if let Some(prefix) = recovery {
+                let readings =
+                    self.readings_for_match(&Match::Smart((*prefix).clone()), &prefix.text);
+                self.confirm_part(prefix.text.clone(), readings, false, false)
+            } else {
+                self.composition.caret = None;
+                self.homophone_frames.clear();
+                self.refresh();
+                self.update_preedit()
+            }
+        } else if recovery.is_some() || self.composition.start() != 0 {
+            self.finish_candidate(recovery.as_ref().map_or("", |prefix| &prefix.text), false)
+        } else {
+            self.cancel_composition(Edit::Cancel)
+        }
+    }
+
+    pub(super) fn update_preedit(&self) -> Outcome {
+        Outcome::handled(Edit::Preedit(self.preedit_view()))
+    }
+
+    pub(super) fn preedit_view(&self) -> Preedit {
+        let punctuation = self.selected_punctuation();
+        let mut text = punctuation.to_owned();
+        text.push_str(&self.composition.prefix());
+        if let Some(text) = self.homophone_preedit(&text) {
+            return text.into();
+        }
+        let start = self.composition.start();
+        let caret = self.composition.caret(&self.raw);
+        let code_start = self.lookup_start();
+        let show_raw = self.matches.is_empty()
+            && self.long_shape_code()
+            && !matches!(self.input_mode, InputMode::Jyutping | InputMode::Stroke);
+        let display = |code: &str| match self.input_mode {
+            InputMode::Jyutping => code.to_ascii_lowercase(),
+            InputMode::Stroke => code
+                .chars()
+                .map(|key| stroke_code_for_key(key).map(stroke_root))
+                .collect::<Option<String>>()
+                .unwrap_or_else(|| code.to_owned()),
+            _ if show_raw => code.to_owned(),
+            _ => cangjie_roots(code),
+        };
+        let parts = match self.matches.get(self.selected) {
+            Some(Match::Smart(candidate)) => &candidate.parts[..],
+            _ => self
+                .composition
+                .recovery
+                .as_ref()
+                .map_or(&[][..], |item| &item.parts[..]),
+        };
+        let mut last = start;
+        for part in parts.iter().skip(1) {
+            let index = code_start + part.start;
+            if index > last && index < caret {
+                text.push_str(&display(&self.raw[last..index]));
+                if !self.raw[..index].ends_with('\'') && !self.raw[index..].starts_with('\'') {
+                    text.push('\'');
+                }
+                last = index;
+            }
+        }
+        text.push_str(&display(&self.raw[last..caret]));
+        let right = display(&self.raw[caret..]);
+        let caret_from_end = right.encode_utf16().count();
+        text.push_str(&right);
+        Preedit {
+            text,
+            caret_from_end,
+        }
+    }
+}

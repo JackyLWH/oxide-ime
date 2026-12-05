@@ -33,10 +33,17 @@ pub(super) struct Spellings {
 
 impl Spellings {
     pub(super) fn insert_shape(&mut self, code: &str, character: char) {
-        self.insert(code, character as u32, false, false, true);
+        self.insert(code, character as u32, false, false, Some(1));
     }
 
-    fn insert(&mut self, code: &str, symbol: u32, fuzzy: bool, abbreviated: bool, prefixes: bool) {
+    fn insert(
+        &mut self,
+        code: &str,
+        symbol: u32,
+        fuzzy: bool,
+        abbreviated: bool,
+        prefix_start: Option<usize>,
+    ) {
         let entry = Entry {
             symbol,
             fuzzy,
@@ -44,8 +51,8 @@ impl Spellings {
         };
         self.longest = self.longest.max(code.len());
         self.exact.entry(code.into()).or_default().push(entry);
-        if prefixes {
-            for end in 1..code.len() {
+        if let Some(start) = prefix_start {
+            for end in start..code.len() {
                 self.prefixes
                     .entry(code[..end].into())
                     .or_default()
@@ -168,8 +175,15 @@ impl JyutpingCodes {
     }
 
     fn add_forms(&mut self, stem: &str, symbol: u32, suffix: &str, fuzzy: bool, short: bool) {
-        self.spellings.insert(stem, symbol, fuzzy, short, !short);
         self.spellings
-            .insert(&format!("{stem}{suffix}"), symbol, fuzzy, short, false);
+            .insert(stem, symbol, fuzzy, short, (!short).then_some(1));
+        // 雙鍵聲調嘅第一鍵可以係尾音節嘅未完成碼。
+        self.spellings.insert(
+            &format!("{stem}{suffix}"),
+            symbol,
+            fuzzy,
+            short,
+            Some(stem.len() + 1),
+        );
     }
 }
