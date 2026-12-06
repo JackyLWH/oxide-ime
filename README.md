@@ -1,13 +1,13 @@
 # Oxide IME
 
-Oxide IME 係一款用 Rust 同 Windows 原生 Text Services Framework（TSF）開發嘅中文輸入法，支援倉頡三代、速成、筆劃同粵拼。候選查詢、智能組句、同音搜尋同文字轉換都喺本機處理。
+Oxide IME 係一款用 Rust 同 Windows 原生 Text Services Framework（TSF）開發嘅中文輸入法，支援倉頡三代、速成、筆劃及粵拼。候選查詢、智能組句、同音搜尋及文字轉換都喺本機處理。
 
-## 安裝同開始輸入
+## 安裝及開始輸入
 
-適用於 x64 Windows 10（組建 19041 或更新版本）同 Windows 11，支援喺 64 位元同 32 位元應用程式輸入。
+適用於 x64 Windows 10（組建 19041 或更新版本）及 Windows 11，支援喺 64 位元同 32 位元應用程式輸入。
 
 1. 下載後執行相應版本嘅 `OxideIme-Setup-vX.Y.exe`：[GitHub Releases](https://github.com/JackyLWH/oxide-ime/releases)
-2. 選擇香港或台灣繁體中文。安裝時可以自訂資料目錄同詞庫更新項目，亦可以選擇安裝電腦未有嘅 TeX Gyre Termes、TW-Kai 或 Noto Color Emoji。
+2. 選擇香港或台灣繁體中文。安裝時可以自訂資料目錄及詞庫更新項目，亦可以選擇安裝電腦未有嘅 TeX Gyre Termes、TW-Kai 或 Noto Color Emoji。
 3. 喺輸入框撳 **Win+Space** 選擇 Oxide IME。工作列顯示「英」時，單獨撳 **Shift** 切換到中文。撳 **F4**，揀第 **7** 項循環切換輸入方案。
 
 喺工作列嘅 **中／英** 圖示撳右鍵，揀「使用說明」，即可離線查看四張操作圖。[通用操作](assets/help/通用操作.png) · [倉頡／速成](assets/help/倉頡／速成操作.png) · [筆劃](assets/help/筆劃操作.png) · [粵拼](assets/help/粵拼操作.png)
@@ -19,7 +19,7 @@ Oxide IME 係一款用 Rust 同 Windows 原生 Text Services Framework（TSF）�
 | 倉頡 | 倉頡三代取碼。智能組句預設關閉，可以喺 F4 第 8 項開啟。 | 2 |
 | 速成 | 取倉頡首尾碼，可以連打詞句。智能組句同候選預測都預設開啟，可喺 F4 分別開關。 | 9 |
 | 筆劃 | 用 `U I O J K` 或小鍵盤 `7 8 9 4 5` 輸入橫、豎、撇、點、折。`L` 或小鍵盤 `6` 可以配對任何一筆。候選預測預設開啟。 | 9 |
-| 粵拼 | 支援全拼、簡拼同混合輸入，候選上方會顯示實際配對到嘅讀音。智能組句預設開啟。 | 9 |
+| 粵拼 | 支援全拼、簡拼及混合輸入，候選上方會顯示實際配對到嘅讀音。智能組句預設開啟。 | 9 |
 
 撳空格、主鍵盤上排數字或用滑鼠揀候選。組字期間撳 **Ctrl+←／→** 可以逐碼移動游標，撳住就會連續移動。新字碼會插喺游標位置，撳 **Backspace** 可以刪除左邊一碼。
 
@@ -31,7 +31,7 @@ Oxide IME 係一款用 Rust 同 Windows 原生 Text Services Framework（TSF）�
 
 四種方案都支援 `ztime` 同 `zdate`。要查看剪貼簿候選，喺倉頡、速成同筆劃用 `zv`，喺粵拼用 `zc`。繁體模式會直接輸出原文，撳 **Ctrl+/** 可以切換到打繁出簡。
 
-## 詞庫、更新同卸載
+## 詞庫、更新及卸載
 
 - 程式會安裝喺 `C:\Program Files\OxideIME`。資料預設放喺 `%LOCALAPPDATA%\OxideIME`，可以喺中／英圖示嘅右鍵選單揀「開啟資料目錄」，查看實際位置。
 - 四種方案共用 `dictionaries/custom.dict.yaml`。自訂詞條每行用 Tab 分隔文字同字碼，長文可以用 `\n` 表示換行。
@@ -39,13 +39,13 @@ Oxide IME 係一款用 Rust 同 Windows 原生 Text Services Framework（TSF）�
 - 覆蓋安裝會更新操作圖，同時保留使用者詞庫同設定。**完整重置字庫** 會用安裝範本取代整個 `dictionaries`，包括自訂詞條。
 - 卸載時預設會保留資料。可分別選擇清理 Oxide IME 管理嘅資料，同移除有代裝紀錄而未被替換過嘅字體。
 
-## 開發同排查
+## 開發及排查
 
-- 發行建置、安裝路徑、字庫同模型重建、操作圖生成同回歸測試。[開發及維護](docs/maintenance.md)
-- 事件記錄、問題重現、Notepad++、Chromium 同 LoL 相容性。[日誌及問題排查](docs/diagnostics.md)
+- 發行建置、安裝路徑、字庫同模型重建、操作圖生成及回歸測試。[開發及維護](docs/maintenance.md)
+- 事件記錄、問題重現、Notepad++、Chromium 及 LoL 相容性。[日誌及問題排查](docs/diagnostics.md)
 
-## 授權同貢獻者
+## 授權及貢獻者
 
-Oxide IME 本身採用 MIT 授權。隨附嘅第三方函式庫、公用資料、模型語料同字體，各自按相應嘅授權條款使用。[MIT 授權](LICENSE) · [第三方授權與資料來源](licenses/) · [智能組句資料來源](licenses/智能組句資料來源.md)
+Oxide IME 本身採用 MIT 授權。隨附嘅第三方函式庫、公用資料、模型語料及字體，各自按相應嘅授權條款使用。[MIT 授權](LICENSE) · [第三方授權與資料來源](licenses/) · [智能組句資料來源](licenses/智能組句資料來源.md)
 
 Oxide IME 嘅所有程式碼都由 [OpenAI Codex](https://github.com/openai/codex) 提供。
