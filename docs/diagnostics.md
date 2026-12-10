@@ -37,6 +37,20 @@ JSONL 每行一筆，較新的事件在前。一般匯出包含 UTC 時間、Oxi
 
 Oxide 將明確標記為密碼或 PIN 的欄位交給應用程式處理，並略過該次按鍵診斷。Chromium 的密碼欄用 `IS_PRIVATE` 與停用 TSF 鍵盤的訊號一併辨認。只帶 `IS_PRIVATE` 的普通無痕欄位仍可組字。若無法取得或辨認輸入範圍，沿用一般組字行為。 [Microsoft TSF 鍵盤標記](https://learn.microsoft.com/en-us/windows/win32/tsf/predefined-compartments) · [Chromium TSF Bridge](https://chromium.googlesource.com/chromium/src/+/HEAD/ui/base/ime/win/tsf_bridge.cc)
 
+### Notepad++ 啟動時短暫顯示「繁體／US」
+
+當 Windows 同時有香港 Oxide 同「繁體中文（香港特別行政區）／US」，重新開啟 Notepad++ 時，右下角可能短暫顯示「繁體／US」，再顯示返 Oxide。「繁體／US」係獨立鍵盤配置，唔係 Oxide 嘅中英模式。
+
+| 對照操作 | 觀察結果 |
+| --- | --- |
+| 香港 Oxide，保留香港 US，從工作列或桌面捷徑重開 Notepad++ | 短暫顯示「繁體／US」 |
+| 香港 Oxide，最小化再切返已開啟嘅視窗 | 未見閃動 |
+| 香港 Oxide，暫時移除香港 US，再重開 Notepad++ | 未見閃動 |
+| 改用 Oxide 台灣設定檔，重開 Notepad++ | 未見閃動 |
+| 改用小狼毫，從工作列重開 Notepad++ | 未見閃動 |
+
+遇到相同現象，可暫時移除「繁體／US」，保留香港 Oxide，再用相同步驟重開程式作對照。TSF 追蹤未見 Oxide 比小狼毫明顯遲啟用，但未能確定 Windows 為何短暫顯示「繁體／US」。
+
 ### Notepad++ 複製後首鍵直接上屏
 
 既往實測在首鍵直接上屏時未錄得該鍵的組字回呼，第二鍵在相同編輯區恢復組字。開啟再關閉 Windows「觸控鍵盤」後，當次實測恢復。微軟亦記錄這類複製後首鍵意外上屏與觸控鍵盤有關，重新登入後可能復發。遇到相同症狀可先採證，再開關觸控鍵盤做一次對照。 [Microsoft Windows 支援說明](https://jpwinsup.github.io/blog/2025/07/15/UserInterfaceAndApps/LanguageSupport_IME/first_key_finalized_after_copy/)
