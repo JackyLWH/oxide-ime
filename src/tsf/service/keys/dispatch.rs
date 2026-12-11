@@ -1,8 +1,8 @@
 //! TSF 按鍵回呼、宿主編輯判斷及 Shift 放開時序。
 use std::ptr;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use super::{modifiers, shift_key, translate_key, KeyMessage, ShiftTap};
+use super::{modifiers, shift_key, translate_key, KeyMessage, ShiftTap, SHIFT_TAP_WAIT};
 use crate::engine::Key;
 use crate::tsf::ffi::{self, ComPtr, Guid, HResult, Raw};
 use crate::tsf::ui_element::CandidateUi;
@@ -17,7 +17,6 @@ use super::super::{
 };
 
 pub(in crate::tsf::service) const FINISH_SHIFT_TAP: usize = 7;
-const SHIFT_TAP_WAIT_MS: u32 = 25;
 
 pub(in crate::tsf::service) struct DeferredShiftTap {
     context: ComPtr,
@@ -286,12 +285,12 @@ unsafe fn observe_shift_up(
                 (*service).deferred_shift = Some(DeferredShiftTap {
                     focus: FocusStamp::capture(service),
                     context: ComPtr::retain(context),
-                    ready_at: Instant::now() + Duration::from_millis(u64::from(SHIFT_TAP_WAIT_MS)),
+                    ready_at: Instant::now() + SHIFT_TAP_WAIT,
                 });
                 // 先讓佇列中的鍵盤訊息到達。無法建立計時器時由下一鍵判斷。
                 (*service)
                     .window
-                    .start_event_timer(FINISH_SHIFT_TAP, SHIFT_TAP_WAIT_MS);
+                    .start_event_timer(FINISH_SHIFT_TAP, SHIFT_TAP_WAIT.as_millis() as u32);
             }
             return false;
         }

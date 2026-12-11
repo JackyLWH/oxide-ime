@@ -2,6 +2,7 @@
 pub(super) mod dispatch;
 
 use crate::engine::Key;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetMessageTime;
 
@@ -106,7 +107,10 @@ impl KeyMessage {
     }
 }
 
+pub(super) const SHIFT_TAP_WAIT: Duration = Duration::from_millis(25);
+
 struct PendingShiftRelease {
+    at: Instant,
     sides: u8,
     time: i32,
     toggle: bool,
@@ -172,6 +176,7 @@ impl ShiftTap {
         // Windows 放開 Shift 時會先送出相同的訊息，再送數字鍵盤的導航鍵。
         let toggle = self.wants_release(message, mods);
         let pending = self.pending.get_or_insert(PendingShiftRelease {
+            at: Instant::now(),
             sides: 0,
             time: message.time,
             toggle,
@@ -181,12 +186,16 @@ impl ShiftTap {
     }
 
     pub(super) fn before_message(&mut self, message: KeyMessage, down: bool) -> Option<bool> {
-        let same_time = self.pending.as_ref()?.time == message.time;
+        let pending = self.pending.as_ref()?;
+        let same_time = pending.time == message.time;
         if same_time && !down && message.is_native_shift_release() {
             // 保留同一訊息的第二個 TSF 回呼及雙 Shift 的相鄰放開。
             return None;
         }
-        self.finish_release(same_time && down && message.is_keypad_navigation())
+        // Windows 喺小鍵盤按落同放開時都可能補送 Shift 放開。
+        // TSF 重複試探用訊息時間辨認，合成小鍵盤時序用實際到達時間辨認。
+        let keypad = message.is_keypad_navigation() && pending.at.elapsed() < SHIFT_TAP_WAIT;
+        self.finish_release(keypad)
     }
 
     pub(super) fn finish_release(&mut self, keypad: bool) -> Option<bool> {
@@ -371,6 +380,138 @@ mod tests {
         assert_eq!(tap.finish_release(false), Some(false));
         tap.press(shift_down(40), mods);
         assert_eq!(tap.defer_release(shift_up(50), mods), Some(true));
+    }
+
+    #[test]
+    fn overlapping_keypad_releases_do_not_toggle_shift_mode() {
+        let mods = Modifiers {
+            num_lock: true,
+            ..Modifiers::default()
+        };
+        let mut tap = ShiftTap::default();
+        // Replay the Windows VM messages for Shift held across Numpad1 + Numpad2.
+        let events = [
+            (10, 0x10, 0x002a_0001),
+            (20, 0x10, 0xc02a_0001),
+            (20, 0x23, 0x004f_0001),
+            (20, 0x10, 0x002a_0001),
+            (20, 0x10, 0xc02a_0001),
+            (20, 0x28, 0x0050_0001),
+            (30, 0x10, 0x002a_0001),
+            (30, 0x10, 0xc02a_0001),
+            (30, 0x23, 0xc04f_0001),
+            (30, 0x10, 0x002a_0001),
+            (30, 0x10, 0xc02a_0001),
+            (30, 0x28, 0xc050_0001),
+            (40, 0x10, 0x002a_0001),
+            (40, 0x10, 0xc02a_0001),
+        ];
+        for (time, key, flags) in events {
+            let down = flags & (1u32 << 31) == 0;
+            let message = KeyMessage {
+                key,
+                time,
+                flags: flags as i32 as isize,
+            };
+            assert_ne!(
+                tap.before_message(message, down),
+                Some(true),
+                "{key:#x}, {flags:#x}"
+            );
+            if shift_key(key) {
+                if down {
+                    tap.press(message, mods);
+                } else {
+                    tap.defer_release(message, mods);
+                }
+            } else if down {
+                tap.cancel_tap();
+            }
+        }
+        assert_ne!(tap.finish_release(false), Some(true));
+
+        // A later real Shift tap must still work.
+        let message = KeyMessage {
+            key: 0x10,
+            flags: 0x002a_0001,
+            time: 50,
+        };
+        tap.press(message, mods);
+        let release = KeyMessage {
+            flags: 0xc02a_0001u32 as i32 as isize,
+            time: 60,
+            ..message
+        };
+        assert_eq!(tap.defer_release(release, mods), Some(true));
+        assert_eq!(tap.finish_release(false), Some(true));
+    }
+
+    #[test]
+    fn keypad_chord_does_not_require_equal_tsf_message_times() {
+        let mods = Modifiers {
+            num_lock: true,
+            ..Modifiers::default()
+        };
+        let traces: &[(&str, &[(i32, usize, u32)])] = &[
+            (
+                "Explorer.EXE",
+                &[
+                    (2936140, 16, 0xc02a0001),
+                    (2936359, 35, 0x4f0001),
+                    (2936421, 35, 0xc04f0001),
+                    (2936484, 16, 0x2a0002),
+                    (2937031, 16, 0xc02a0001),
+                ],
+            ),
+            (
+                "notepad++.exe",
+                &[
+                    (2943437, 16, 0xc02a0001),
+                    (2943453, 35, 0x4f0001),
+                    (2943515, 35, 0xc04f0001),
+                    (2943578, 16, 0x2a0002),
+                    (2944343, 16, 0xc02a0001),
+                ],
+            ),
+        ];
+        for &(host, events) in traces {
+            let mut tap = ShiftTap::default();
+            tap.press(
+                KeyMessage {
+                    key: 0x10,
+                    flags: 0x002a_0001,
+                    time: 1,
+                },
+                mods,
+            );
+            for &(time, key, flags) in events {
+                let down = flags & (1 << 31) == 0;
+                let message = KeyMessage {
+                    key,
+                    flags: flags as i32 as isize,
+                    time,
+                };
+                assert_ne!(
+                    tap.before_message(message, down),
+                    Some(true),
+                    "{host} at {time}"
+                );
+                if shift_key(key) {
+                    if down {
+                        tap.press(message, mods);
+                    } else {
+                        tap.defer_release(message, mods);
+                    }
+                } else if down {
+                    tap.cancel_tap();
+                }
+            }
+            assert_ne!(
+                tap.finish_release(false),
+                Some(true),
+                "{host} on real Shift release"
+            );
+        }
     }
 
     fn translate_key(

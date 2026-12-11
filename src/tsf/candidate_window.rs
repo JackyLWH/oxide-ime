@@ -7,7 +7,8 @@ mod layout;
 mod paint;
 mod placement;
 use layout::{CandidateFont, PANEL_FONT_POINTS};
-use placement::{fit_toast, monitor_work_area};
+use placement::{fit_to_monitor, fit_toast, monitor_work_area};
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 
 use std::cell::RefCell;
 use std::ptr;
@@ -316,7 +317,16 @@ unsafe extern "system" fn window_proc(
     DefWindowProcW(window, message, wparam, lparam)
 }
 
+struct PaintedCandidates {
+    items: Vec<CandidateView>,
+    page: usize,
+    owner: isize,
+    dpi: u32,
+    work_area: Rect,
+}
+
 pub(crate) struct CandidateWindow {
+    painted: Option<PaintedCandidates>,
     window: Raw,
     styled_fonts: Option<(i32, Vec<CandidateFont>)>,
     anchor: Option<Rect>,
@@ -334,6 +344,7 @@ enum WindowContent {
 impl CandidateWindow {
     pub(crate) fn new() -> Self {
         Self {
+            painted: None,
             window: ptr::null_mut(),
             styled_fonts: None,
             anchor: None,
@@ -369,6 +380,7 @@ impl CandidateWindow {
     }
 
     pub(crate) fn hide(&mut self) {
+        self.painted = None;
         if self.has_window() {
             unsafe { hide_window(self.window) };
         }
@@ -470,13 +482,30 @@ impl CandidateWindow {
         page: usize,
         anchor: Option<Rect>,
     ) {
+        self.remember_anchor(anchor);
+        if self.reuse_paint(candidates, page) {
+            return;
+        }
         let items = candidate_items(candidates);
-        self.update_items(
+        if self.update_items(
             &items,
             WindowContent::Candidates(page),
             &candidate_label(&items, page),
             anchor,
-        );
+        ) {
+            if let Some(work_area) = self
+                .anchor
+                .and_then(|rect| unsafe { monitor_work_area(rect) })
+            {
+                self.painted = Some(PaintedCandidates {
+                    items: candidates.to_vec(),
+                    page,
+                    owner: unsafe { GetWindowLongPtrW(self.window, GWLP_HWNDPARENT) },
+                    dpi: unsafe { GetDpiForWindow(self.window) },
+                    work_area,
+                });
+            }
+        }
     }
 
     pub(crate) fn update_switches(&mut self, switches: &[SwitchView], anchor: Option<Rect>) {
@@ -534,37 +563,82 @@ impl CandidateWindow {
         }
     }
 
+    fn reuse_paint(&self, candidates: &[CandidateView], page: usize) -> bool {
+        let (Some(painted), Some(anchor), Some((layout_dpi, _))) =
+            (&self.painted, self.anchor, &self.styled_fonts)
+        else {
+            return false;
+        };
+        if painted.page != page || painted.items != candidates {
+            return false;
+        }
+        let Some(rect) = self.visible_rect() else {
+            return false;
+        };
+        unsafe {
+            let owner = GetWindowLongPtrW(self.window, GWLP_HWNDPARENT);
+            if painted.owner != owner
+                || focused_owner().is_some_and(|focus| focus != owner)
+                || painted.dpi == 0
+                || painted.dpi != GetDpiForWindow(self.window)
+                || monitor_work_area(anchor) != Some(painted.work_area)
+            {
+                return false;
+            }
+            let (width, height) = (self.model.width, self.model.height);
+            if rect.right - rect.left != width || rect.bottom - rect.top != height {
+                return false;
+            }
+            let gap = ((6 * layout_dpi + 48) / 96).max(1);
+            let (x, y) = fit_to_monitor(anchor, width, height, gap, Some(painted.work_area));
+            if (x, y) != (rect.left, rect.top) {
+                if SetWindowPos(
+                    self.window,
+                    ptr::null_mut(),
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER,
+                ) == 0
+                {
+                    return false;
+                }
+                NotifyWinEvent(0x8029, self.window, -4, 0);
+            }
+            true
+        }
+    }
+
     fn update_items(
         &mut self,
         items: &[PanelItem<'_>],
         content: WindowContent,
         accessible: &str,
         anchor: Option<Rect>,
-    ) {
+    ) -> bool {
+        self.painted = None;
         self.remember_anchor(anchor);
         if items.is_empty() {
             self.hide();
-            return;
+            return false;
         }
         unsafe {
             if !self.ensure_window() {
-                return;
+                return false;
             }
-            let focus = GetFocus();
-            if !focus.is_null() {
-                let ancestor = GetAncestor(focus, 2); // GA_ROOT
-                let owner = if ancestor.is_null() { focus } else { ancestor };
-                if GetWindowLongPtrW(self.window, GWLP_HWNDPARENT) != owner as isize {
-                    SetWindowLongPtrW(self.window, GWLP_HWNDPARENT, owner as isize);
+            if let Some(owner) = focused_owner() {
+                if GetWindowLongPtrW(self.window, GWLP_HWNDPARENT) != owner {
+                    SetWindowLongPtrW(self.window, GWLP_HWNDPARENT, owner);
                 }
             }
             let dc = GetDC(self.window);
             if dc.is_null() {
-                return;
+                return false;
             }
             let Some((x, y)) = self.layout(items, content, dc) else {
                 self.hide();
-                return;
+                return false;
             };
             let (width, height) = (self.model.width, self.model.height);
             let mut current = Rect::default();
@@ -636,6 +710,7 @@ impl CandidateWindow {
             }
             // 新顯示的視窗仍要處理 Windows 自行安排的 WM_PAINT。
             UpdateWindow(self.window);
+            IsWindowVisible(self.window) != 0
         }
     }
 
@@ -647,6 +722,7 @@ impl CandidateWindow {
             // Windows 會隨擁有者一併銷毀彈窗，宿主重建控制項後需重新建立。
             crate::diagnostics::event(crate::diagnostics::Level::Detail, "window", "recreate", &[]);
         }
+        self.painted = None;
         self.rounded = false;
         self.model.layered = true;
         self.window = CreateWindowExW(
@@ -725,6 +801,15 @@ impl CandidateWindow {
         );
         true
     }
+}
+
+unsafe fn focused_owner() -> Option<isize> {
+    let focus = GetFocus();
+    if focus.is_null() {
+        return None;
+    }
+    let root = GetAncestor(focus, 2); // GA_ROOT
+    Some(if root.is_null() { focus } else { root } as isize)
 }
 
 impl Drop for CandidateWindow {

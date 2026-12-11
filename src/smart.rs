@@ -575,6 +575,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn jyutping_exact_dictionary_word_survives_abbreviated_search() {
+        let decoder = decoder();
+        for code in ["dnlm", "diuneiloumou"] {
+            let request = Request {
+                code: code.into(),
+                include_readings: true,
+                ..Request::default()
+            };
+            let result = decoder.decode(
+                InputMode::Jyutping,
+                &request,
+                false,
+                false,
+                None,
+                Instant::now() + Duration::from_secs(2),
+            );
+            assert_eq!(
+                result
+                    .candidates()
+                    .first()
+                    .map(|candidate| candidate.text.as_str()),
+                Some("\u{5c4c}\u{4f60}\u{8001}\u{6bcd}"),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
     fn local_jyutping_does_not_leave_an_unattached_tone_key() {
         let request = Request {
             code: "sikqqfaanqq".into(),

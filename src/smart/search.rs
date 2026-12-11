@@ -1,7 +1,7 @@
 //! 有界詞格搜尋。原碼位置、詞頻和模型分數分開保存。
 use std::cmp::Ordering;
-use std::collections::HashSet;
-use std::time::Instant;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use crate::dictionary::InputMode;
 use crate::simplify::Converter;
@@ -15,6 +15,30 @@ use super::{
 
 const BEAM: usize = 24;
 const WORD_BEAM: usize = 64;
+const EXACT_WORD_BUDGET: Duration = Duration::from_millis(3);
+
+fn matching_hits<'a>(
+    hits: &'a [Hit],
+    children: &HashMap<u32, usize>,
+) -> impl Iterator<Item = Hit> + 'a {
+    let mut ranges = std::array::from_fn::<_, 4, _>(|_| 0..0);
+    let count = if children.len() <= ranges.len() && hits.len() > children.len() * 4 {
+        for (range, &symbol) in ranges.iter_mut().zip(children.keys()) {
+            *range = hits.partition_point(|hit| hit.symbol < symbol)
+                ..hits.partition_point(|hit| hit.symbol <= symbol);
+        }
+        ranges[..children.len()].sort_unstable_by_key(|range| range.start);
+        children.len()
+    } else {
+        ranges[0] = 0..hits.len();
+        1
+    };
+    ranges
+        .into_iter()
+        .take(count)
+        .flatten()
+        .map(|index| hits[index])
+}
 
 pub(super) struct Budget(Instant);
 
@@ -200,7 +224,7 @@ impl Search<'_> {
         let (sentences, recovered) = if let Some(start) = request.position {
             (self.local(start)?, false)
         } else {
-            self.sentences(model)?
+            self.sentences(model, prefer_full_syllables)?
         };
         let mut seen = HashSet::new();
         let mut candidates = Vec::new();
@@ -317,25 +341,11 @@ impl Search<'_> {
         for _ in 0..MAX_WORD {
             next.clear();
             for (position, path) in paths.drain(..) {
-                let hits = &self.hits[position];
                 let children = &self.lexicon.nodes[path.node].children;
-                let mut ranges = std::array::from_fn::<_, 4, _>(|_| 0..0);
-                let count = if children.len() <= ranges.len() && hits.len() > children.len() * 4 {
-                    for (range, &symbol) in ranges.iter_mut().zip(children.keys()) {
-                        *range = hits.partition_point(|hit| hit.symbol < symbol)
-                            ..hits.partition_point(|hit| hit.symbol <= symbol);
-                    }
-                    ranges[..children.len()].sort_unstable_by_key(|range| range.start);
-                    children.len()
-                } else {
-                    ranges[0] = 0..hits.len();
-                    1
-                };
-                for (step, index) in ranges[..count].iter().cloned().flatten().enumerate() {
+                for (step, hit) in matching_hits(&self.hits[position], children).enumerate() {
                     if step % 128 == 0 {
                         self.budget.check_time()?;
                     }
-                    let hit = hits[index];
                     if hit.end as usize > stop {
                         continue;
                     }
@@ -457,9 +467,68 @@ impl Search<'_> {
         Ok(reachable)
     }
 
+    fn exact_dictionary_words(&self) -> Vec<Word> {
+        let length = self.request.code.len();
+        let deadline = (Instant::now() + EXACT_WORD_BUDGET).min(self.budget.0);
+        let mut suffix = vec![MAX_WORD + 1; length + 1];
+        suffix[length] = 0;
+        for start in (0..length).rev() {
+            if Instant::now() >= deadline {
+                return Vec::new();
+            }
+            for hit in self.hits[start].iter().filter(|hit| !hit.prediction) {
+                suffix[start] = suffix[start].min(1 + suffix[self.next(hit.end as usize)]);
+            }
+        }
+        if suffix[0] > MAX_WORD {
+            return Vec::new();
+        }
+
+        let mut words = Vec::new();
+        let mut stack = vec![(0, WordPath::default())];
+        'paths: while let Some((position, path)) = stack.pop() {
+            let children = &self.lexicon.nodes[path.node].children;
+            for (step, hit) in matching_hits(&self.hits[position], children).enumerate() {
+                if step % 128 == 0 && Instant::now() >= deadline {
+                    break 'paths;
+                }
+                if hit.prediction {
+                    continue;
+                }
+                let Some(&child) = children.get(&hit.symbol) else {
+                    continue;
+                };
+                let extended = path.extend(child, hit);
+                let after = self.next(extended.end());
+                let node = &self.lexicon.nodes[child];
+                if after == length && extended.length > 1 {
+                    words.extend(
+                        node.terms
+                            .iter()
+                            .copied()
+                            .filter(|&term| !self.limit || self.decoder.terms[term].allowed)
+                            .take(32)
+                            .map(|term| Word {
+                                start: 0,
+                                term,
+                                path: extended,
+                            }),
+                    );
+                } else if after < length
+                    && usize::from(extended.length) + suffix[after] <= MAX_WORD
+                    && !node.children.is_empty()
+                {
+                    stack.push((after, extended));
+                }
+            }
+        }
+        words
+    }
+
     fn sentences(
         &mut self,
         model: Option<Scoring<'_>>,
+        exact_dictionary: bool,
     ) -> Result<(Vec<Sentence>, bool), SearchLimit> {
         let length = self.request.code.len();
         let mut at = vec![[Vec::new(), Vec::new()]; length + 1];
@@ -469,6 +538,12 @@ impl Search<'_> {
                 .map_or(BEGIN, |scorer| scorer.initial_history(self.request.context)),
             ..Sentence::default()
         });
+        // 完整詞條先走限時查找，免得全碼命中喺中途畀 64 條路徑嘅剪枝淘汰。
+        let mut exact_words = if exact_dictionary {
+            self.exact_dictionary_words()
+        } else {
+            Vec::new()
+        };
         let mut recoverable = None;
         for start in 0..length {
             self.budget.check_time()?;
@@ -482,11 +557,15 @@ impl Search<'_> {
                 }
             }
             let next = self.request.next_lock(start);
-            let edges = match next {
+            let mut edges = match next {
                 Some(part) if part.start == start => self.locked_word(part).into_iter().collect(),
                 Some(part) if part.start < start => continue,
                 _ => self.word_paths(start, next.map_or(length, |part| part.start))?,
             };
+            if start == 0 && !exact_words.is_empty() {
+                edges.append(&mut exact_words);
+                edges = self.rank_words(edges);
+            }
             // 按抵達位置保留最好的歷史，整句確認只使用已覆蓋全碼的路徑。
             for word in edges {
                 self.budget.check_time()?;

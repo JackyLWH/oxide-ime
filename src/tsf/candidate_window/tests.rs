@@ -993,3 +993,55 @@ fn an_oversized_sentence_wraps_inside_its_candidate_item() {
         assert_eq!(String::from_utf16(&flattened).unwrap(), original);
     }
 }
+
+#[test]
+fn identical_candidates_skip_paint_and_move_with_the_first_code() {
+    let mut window = CandidateWindow::new();
+    let mut items = [CandidateView {
+        text: "模擬".into(),
+        readings: vec![Some(Arc::from("mou4")), Some(Arc::from("ji5"))],
+        selected: true,
+    }];
+    let anchor = Rect {
+        left: 100,
+        top: 40,
+        right: 101,
+        bottom: 60,
+    };
+    window.update(&items, 0, Some(anchor));
+    assert!(window.model.layered);
+    let initial = window.visible_rect().expect("候選框已顯示");
+    let paints = window.model.paint_events.get();
+
+    window.update(&items, 0, None);
+    assert_eq!(window.visible_rect(), Some(initial));
+    assert_eq!(window.model.paint_events.get(), paints);
+
+    window.relocate(Rect {
+        top: 90,
+        bottom: 110,
+        ..anchor
+    });
+    window.update(&items, 0, None);
+    let moved = window.visible_rect().expect("候選框仍可見");
+    assert_eq!((moved.left, moved.top), (initial.left, initial.top + 50));
+    assert_eq!(window.model.paint_events.get(), paints);
+
+    items[0].selected = false;
+    window.update(&items, 0, None);
+    assert!(window.model.paint_events.get() > paints);
+    let paints = window.model.paint_events.get();
+    window.update(&items, 1, None);
+    assert!(window.model.paint_events.get() > paints);
+
+    items[0].readings[0] = Some(Arc::from("mou2"));
+    let paints = window.model.paint_events.get();
+    window.update(&items, 1, None);
+    assert!(window.model.paint_events.get() > paints);
+
+    window.hide();
+    let paints = window.model.paint_events.get();
+    window.update(&items, 1, None);
+    assert!(window.visible_rect().is_some());
+    assert!(window.model.paint_events.get() > paints);
+}
