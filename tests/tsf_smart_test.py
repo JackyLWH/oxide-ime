@@ -30,6 +30,7 @@ UI_SINK = t.guid("ea1ea136-19df-11d7-a6d2-00065b84435c")
 COM_SOURCE = t.guid("4ea48a35-60ae-446f-8fd6-e6a8d82459f7")
 DOCUMENT_EVENTS = t.guid("aa80e80e-2021-11d2-93e0-0060b067b86e")
 ESC, ENTER, SPACE, BACKSPACE, LEFT, RIGHT, F4, APOSTROPHE = 0x1B, 13, 32, 8, 0x25, 0x27, 0x73, 0xDE
+UP, DOWN = 0x26, 0x28
 PRIVATE_TEXT = "智能組句隔離測試私人長詞條應當完整提交\n測試尾行"
 SMART_CASES = (
     ("ofvd", "你好"), ("a'b", "日月"), ("sikfaan", "食飯"),
@@ -150,7 +151,7 @@ class TsfHost:
             except AssertionError as error:
                 raise AssertionError(f"{error}，第 {index}／{len(code)} 鍵，測試程序 PID {os.getpid()}") from error
 
-    def ctrl_arrow(self, key, count=1, handled=True):
+    def arrow(self, key, count=1, handled=True, *, control=False):
         user32 = c.WinDLL("user32", use_last_error=True)
         keys = c.c_ubyte * 256
         user32.GetKeyboardState.argtypes = [c.POINTER(c.c_ubyte)]
@@ -158,15 +159,15 @@ class TsfHost:
         saved = keys()
         if not user32.GetKeyboardState(saved):
             raise c.WinError(c.get_last_error())
-        ctrl = keys.from_buffer_copy(saved)
-        ctrl[0x11] = 0x80
-        if not user32.SetKeyboardState(ctrl):
+        modifiers = keys.from_buffer_copy(saved)
+        modifiers[0x11] = 0x80 if control else 0
+        if not user32.SetKeyboardState(modifiers):
             raise c.WinError(c.get_last_error())
         try:
-            flags = 0x01000001 | ({LEFT: 0x4B, RIGHT: 0x4D}[key] << 16)
+            flags = 0x01000001 | ({LEFT: 0x4B, RIGHT: 0x4D, UP: 0x48, DOWN: 0x50}[key] << 16)
             for _ in range(count):
-                assert self.event(4, key, flags) == 1, "Ctrl+方向鍵未通過 TSF 預判"
-                assert bool(self.event(6, key, flags)) == handled, "Ctrl+方向鍵處理結果有誤"
+                assert self.event(4, key, flags) == 1, "方向鍵未通過 TSF 預判"
+                assert bool(self.event(6, key, flags)) == handled, "方向鍵處理結果有誤"
                 flags |= 0x40000000
             assert bool(self.event(5, key, flags | 0x80000000)) == handled
             assert bool(self.event(7, key, flags | 0x80000000)) == handled
@@ -381,6 +382,7 @@ def check_inputs(host, asset_mode, sample_count, appcontainer):
                            ("haangvv'louqq", "行路")):
             host.check_code(code, text)
         check_jyutping_edits(host)
+        check_boundary_and_page_keys(host)
         before = host.store.content()
         host.type_keys("neivhoux")
         assert "你好" not in host.previews(), "明示錯調仍出現你好"
@@ -461,7 +463,7 @@ def check_stroke_prediction(host, asset_mode):
     host.type_keys(code)
     assert host.store.content() == composing, "編輯鎖獲准前已改寫文件"
     host.store.grant_deferred_write()
-    host.press(LEFT)
+    host.press(UP)
     candidates = host.previews()
     if model:
         assert candidates.index("擬") < baseline.index("擬"), (baseline, candidates)
@@ -508,7 +510,7 @@ def check_quick_prediction(host, asset_mode):
     host.type_keys("qo")
     assert host.store.content() == preedit
     host.store.grant_deferred_write()
-    host.press(LEFT)
+    host.press(UP)
     assert host.previews() == predicted, (predicted, host.previews())
     host.press(ESC)
     assert host.store.content() == before + "模"
@@ -574,7 +576,7 @@ def check_private(host):
 def check_quick_edits(host):
     before = host.store.content()
     host.type_keys("ofvd")
-    host.ctrl_arrow(LEFT, count=2)
+    host.arrow(LEFT, count=2)
     assert_preedit(host, before, "人火女木", len("人火"))
     items = host.previews()
     assert "你" in items, items
@@ -588,9 +590,9 @@ def check_quick_edits(host):
 
     before = host.store.content()
     host.type_keys("ofvd")
-    host.ctrl_arrow(LEFT)
+    host.arrow(LEFT)
     host.store.reject_selection_once = True
-    host.ctrl_arrow(LEFT)
+    host.arrow(LEFT)
     assert not host.store.reject_selection_once
     assert_preedit(host, before, "人火女木", len("人火"))
     host.press(ESC)
@@ -611,10 +613,10 @@ def check_jyutping_edits(host):
     host.type_keys("nei'hou")
     writes = host.store.write_count
     host.store.reject_selection_once = True
-    host.ctrl_arrow(LEFT, handled=False)
+    host.arrow(LEFT, handled=False)
     assert_preedit(host, before, "nei'hou", len("nei'hou"))
     assert not host.store.reject_selection_once
-    host.ctrl_arrow(LEFT)
+    host.arrow(LEFT)
     assert_preedit(host, before, "nei'hou", len("nei'ho"))
     assert host.store.write_count == writes, "只移動游標時重寫咗預編輯"
     host.select(host.previews(27).index("你可"))
@@ -622,10 +624,10 @@ def check_jyutping_edits(host):
     assert_preedit(host, before, "你可u", len("你可u"))
     assert all(candidate.startswith("你可") for candidate in host.previews())
 
-    host.ctrl_arrow(LEFT)
+    host.arrow(LEFT)
     assert_preedit(host, before, "你可u", len("你可"))
     assert not host.previews()
-    host.ctrl_arrow(LEFT)
+    host.arrow(LEFT)
     assert_preedit(host, before, "nei'hou", len("nei'ho"))
     host.press(BACKSPACE)
     assert_preedit(host, before, "nei'hu", len("nei'h"))
@@ -639,7 +641,7 @@ def check_jyutping_edits(host):
 
     before = host.store.content()
     host.type_keys("nei'hou")
-    host.ctrl_arrow(LEFT)
+    host.arrow(LEFT)
     host.choose("你可")
     host.press(BACKSPACE)
     host.press(BACKSPACE)
@@ -648,7 +650,7 @@ def check_jyutping_edits(host):
     assert host.store.content() == before
 
     host.type_keys("nei'hou")
-    host.ctrl_arrow(LEFT)
+    host.arrow(LEFT)
     host.choose("你可")
     host.press(ESC)
     assert host.store.content() == before and not host.previews()
@@ -662,7 +664,7 @@ def check_jyutping_edits(host):
     original = host.previews(27).index("以")
     host.press(ESC)
     host.type_keys("nei'hoji")
-    host.ctrl_arrow(LEFT, count=2)
+    host.arrow(LEFT, count=2)
     host.choose("你可")
     assert_preedit(host, before, "你可ji", len("你可ji"))
     adjusted = host.previews(27).index("你可以")
@@ -670,6 +672,50 @@ def check_jyutping_edits(host):
     host.press(ESC)
     assert host.store.content() == before
     print(f"PASS　逐碼游標、分段揀字同錯尾保留。加前文前後，以嘅順位係 {original + 1} → {adjusted + 1}。", flush=True)
+
+
+def check_boundary_and_page_keys(host):
+    before = host.store.content()
+    host.type_keys("dnlm")
+    assert host.previews()[0] == "屌你老母", host.previews()
+    host.press(ESC)
+    assert host.store.content() == before
+    code = "nei'hou'ngo'dei'jau'sik'faan"
+    points = [index + 1 for index, char in enumerate(code) if char == "'"]
+    host.type_keys(code)
+    host.arrow(LEFT, control=True)
+    assert_preedit(host, before, code, points[-1])
+    host.arrow(LEFT, control=True, count=len(points))
+    assert_preedit(host, before, code, 0)
+    titles = []
+    for point in [*points, len(code)]:
+        host.arrow(RIGHT, control=True)
+        assert_preedit(host, before, code, point)
+        candidates = host.previews()
+        assert candidates, (point, code)
+        titles.append(candidates[0])
+    assert all(a != b for a, b in zip(titles, titles[1:])), titles
+    host.press(ESC)
+    assert host.store.content() == before
+
+    host.type_keys("a")
+    with host.ui(CANDIDATE_LIST) as candidates:
+        selection = t.DWORD()
+        host.arrow(DOWN, control=True)
+        check("GetSelection", t.call(candidates, 10, [c.POINTER(t.DWORD)], c.byref(selection)))
+        assert selection.value == 9, selection.value
+        host.arrow(UP)
+        check("GetSelection", t.call(candidates, 10, [c.POINTER(t.DWORD)], c.byref(selection)))
+        assert selection.value == 8, selection.value
+        host.arrow(DOWN)
+        check("GetSelection", t.call(candidates, 10, [c.POINTER(t.DWORD)], c.byref(selection)))
+        assert selection.value == 9, selection.value
+        host.arrow(UP, control=True)
+        check("GetSelection", t.call(candidates, 10, [c.POINTER(t.DWORD)], c.byref(selection)))
+        assert selection.value == 0, selection.value
+    host.press(ESC)
+    assert host.store.content() == before
+    print(f"PASS　{len(code)} 碼連續 Ctrl+右、候選刷新及逐項／整頁瀏覽。", flush=True)
 
 
 def check_latency(host, count, cases):

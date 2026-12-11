@@ -180,6 +180,7 @@ impl Session {
                     | Switch::QuickPrediction
             )
         {
+            self.composition.invalidate_boundaries();
             self.refresh();
             self.update_preedit()
         } else {

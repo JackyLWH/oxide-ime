@@ -59,6 +59,8 @@ pub(crate) enum Key {
     SelectCandidate(usize),
     FinalizeCandidate(usize),
     MoveCaret(bool),
+    MoveBoundary(bool),
+    MovePage(bool),
     Previous,
     Next,
     Block,
@@ -241,6 +243,7 @@ impl Session {
         let changed = !same_table || !Arc::ptr_eq(&current.ranking, &dictionaries.ranking);
         *current = dictionaries;
         if changed && !self.raw.is_empty() {
+            self.composition.invalidate_boundaries();
             self.refresh();
         }
     }
@@ -310,6 +313,7 @@ impl Session {
             self.clear_candidate_context();
         }
         if changed && self.is_composing() {
+            self.composition.invalidate_boundaries();
             self.refresh();
         }
     }
@@ -607,6 +611,8 @@ impl Session {
             }
             Key::Letter(ch) | Key::Numpad(ch) => self.append_key(ch),
             Key::MoveCaret(left) => self.move_caret(left),
+            Key::MoveBoundary(left) => self.move_boundary(left),
+            Key::MovePage(up) => self.move_candidate_page(up),
             Key::Backspace => self.backspace(),
             Key::Escape => self.cancel_composition(Edit::Discard),
             Key::Enter => {
@@ -721,7 +727,26 @@ impl Session {
         }
     }
 
+    fn move_candidate_page(&mut self, up: bool) -> Outcome {
+        let page = self.page();
+        let size = self.page_size();
+        let last = self.current_count().saturating_sub(1) / size;
+        let target = if up {
+            page.saturating_sub(1)
+        } else {
+            (page + 1).min(last)
+        };
+        if target == page {
+            Outcome::handled(Edit::None)
+        } else {
+            self.change_selection(target * size)
+        }
+    }
+
     fn change_selection(&mut self, index: usize) -> Outcome {
+        if index != self.current_selection() {
+            self.composition.invalidate_boundaries();
+        }
         let previous = self.preedit_view();
         self.set_current_selection(index);
         let preedit = self.preedit_view();

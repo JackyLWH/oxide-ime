@@ -34,6 +34,28 @@ impl Session {
             && self.current_count() > 0
     }
 
+    pub(super) fn decode_boundaries(&self, raw: &str) -> Option<Vec<usize>> {
+        let code = raw.to_ascii_lowercase();
+        if !smart::eligible(self.input_mode, &code) || self.smart_reserved_command(&code) {
+            return None;
+        }
+        let request = Request {
+            code,
+            context: self.composition.context(),
+            ..Request::default()
+        };
+        let response = request_smart(self, &request).ok()?;
+        let candidate = response.decoded.candidates().first()?;
+        Some(
+            candidate
+                .parts
+                .iter()
+                .skip(1)
+                .map(|part| part.start)
+                .collect(),
+        )
+    }
+
     pub(super) fn lookup_smart(&mut self, raw: &str) -> Option<Vec<Match>> {
         if !self.smart_mode()
             || self.punctuation.is_some()
@@ -213,6 +235,7 @@ fn request_smart(session: &Session, request: &Request) -> Result<SmartResponse, 
 #[cfg(test)]
 thread_local! {
     static TEST_DECODER: std::cell::Cell<Option<(&'static smart::Decoder, std::time::Duration)>> = const { std::cell::Cell::new(None) };
+    static TEST_QUERIES: std::cell::RefCell<Option<Vec<(String, bool)>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -233,11 +256,25 @@ pub(super) fn with_test_decode_time<T>(budget: std::time::Duration, run: impl Fn
 }
 
 #[cfg(test)]
+pub(super) fn with_test_queries(run: impl FnOnce()) -> Vec<(String, bool)> {
+    let mut queries = Vec::new();
+    TEST_QUERIES
+        .with_borrow_mut(|slot| assert!(slot.replace(std::mem::take(&mut queries)).is_none()));
+    run();
+    TEST_QUERIES.with_borrow_mut(|slot| slot.take().unwrap())
+}
+
+#[cfg(test)]
 fn request_smart_fixture(session: &Session, request: &Request) -> Result<SmartResponse, String> {
     use std::time::Instant;
     let Some((decoder, budget)) = TEST_DECODER.get() else {
         return Err("測試未啟用組句資料".into());
     };
+    TEST_QUERIES.with_borrow_mut(|queries| {
+        if let Some(queries) = queries {
+            queries.push((request.code.clone(), request.include_readings));
+        }
+    });
     Ok(SmartResponse {
         base: None,
         decoded: decoder.decode(

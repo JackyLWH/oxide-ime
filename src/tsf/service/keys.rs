@@ -263,6 +263,7 @@ pub(super) fn translate_key(
     composing: bool,
     menu_open: bool,
     stroke_input: bool,
+    keypad_navigation: bool,
 ) -> Option<Key> {
     let Modifiers {
         shift,
@@ -286,6 +287,14 @@ pub(super) fn translate_key(
     if stroke_input && !menu_open && !ctrl && !shift && !alt && !win && (0x64..=0x69).contains(&key)
     {
         return Some(Key::Numpad((b'0' + (key - 0x60) as u8) as char));
+    }
+    if composing && !menu_open && !shift && !alt && !win && !keypad_navigation {
+        match (ctrl, key) {
+            (false, 0x25 | 0x27) => return Some(Key::MoveCaret(key == 0x25)),
+            (true, 0x25 | 0x27) => return Some(Key::MoveBoundary(key == 0x25)),
+            (true, 0x26 | 0x28) => return Some(Key::MovePage(key == 0x26)),
+            _ => {}
+        }
     }
     if composing {
         // Caps Lock 必須交給系統切換狀態；單獨 Shift 由 key sink 處理。
@@ -344,6 +353,50 @@ pub(super) fn translate_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composing_plain_horizontal_arrows_move_the_raw_caret() {
+        for (vk, left) in [(0x25, true), (0x27, false)] {
+            assert_eq!(
+                translate_key(vk, Modifiers::default(), true, false),
+                Some(Key::MoveCaret(left))
+            );
+        }
+    }
+
+    #[test]
+    fn directional_shortcuts_have_distinct_compose_and_menu_actions() {
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        for (key, expected) in [
+            (0x25, Key::MoveBoundary(true)),
+            (0x27, Key::MoveBoundary(false)),
+            (0x26, Key::MovePage(true)),
+            (0x28, Key::MovePage(false)),
+        ] {
+            assert_eq!(translate_key(key, ctrl, true, false), Some(expected));
+            assert_ne!(translate_key(key, ctrl, true, true), Some(expected));
+            assert_eq!(translate_key(key, ctrl, false, false), None);
+            assert_eq!(
+                super::translate_key(key, ctrl, true, false, false, true),
+                Some(Key::Block)
+            );
+        }
+        assert_eq!(
+            translate_key(0x26, Modifiers::default(), true, false),
+            Some(Key::Previous)
+        );
+        assert_eq!(
+            translate_key(0x28, Modifiers::default(), true, false),
+            Some(Key::Next)
+        );
+        assert_eq!(
+            translate_key(0x25, Modifiers::default(), true, true),
+            Some(Key::Previous)
+        );
+    }
 
     #[test]
     fn releasing_shift_before_the_keypad_key_does_not_toggle_mode() {
@@ -520,7 +573,7 @@ mod tests {
         composing: bool,
         menu_open: bool,
     ) -> Option<Key> {
-        super::translate_key(key, modifiers, composing, menu_open, false)
+        super::translate_key(key, modifiers, composing, menu_open, false, false)
     }
 
     #[test]
@@ -655,18 +708,18 @@ mod tests {
             let digit = (b'0' + (key - 0x60) as u8) as char;
             for composing in [false, true] {
                 assert_eq!(
-                    super::translate_key(key, Modifiers::default(), composing, false, true),
+                    super::translate_key(key, Modifiers::default(), composing, false, true, false),
                     Some(Key::Numpad(digit))
                 );
             }
             assert_eq!(
-                super::translate_key(key - 0x30, Modifiers::default(), true, false, true),
+                super::translate_key(key - 0x30, Modifiers::default(), true, false, true, false),
                 Some(Key::Select(key - 0x61))
             );
         }
         assert_eq!(
-            super::translate_key(0x25, Modifiers::default(), true, false, true),
-            Some(Key::Previous)
+            super::translate_key(0x25, Modifiers::default(), true, false, true, false),
+            Some(Key::MoveCaret(true))
         );
     }
 }

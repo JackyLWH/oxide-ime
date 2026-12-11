@@ -466,6 +466,187 @@ fn cursor_queries_only_the_codes_to_its_left_and_preserves_the_suffix() {
 }
 
 #[test]
+fn right_boundary_reuses_full_code_splits_and_only_refreshes_candidate_prefixes() {
+    smart::with_test_decoder(|| {
+        let code = "nei'hou'ngo'dei'jau'sik'faan";
+        let mut session = smart_session(InputMode::Jyutping);
+        type_keys(&mut session, code);
+        let splits: Vec<_> = code.match_indices('\'').map(|(i, _)| i + 1).collect();
+        let leave = smart::with_test_queries(|| {
+            session.handle(Key::MoveBoundary(true));
+            assert_eq!(
+                session.composition.caret(&session.raw),
+                *splits.last().unwrap()
+            );
+        });
+        assert!(
+            leave.iter().all(|(raw, _)| raw.len() < code.len()),
+            "{leave:?}"
+        );
+
+        // 改完碼後，第一個右跳需要重新拆全段，之後每次只需刷新左段候選。
+        while session.composition.caret(&session.raw) > 2 {
+            session.handle(Key::MoveCaret(true));
+        }
+        session.handle(Key::Backspace);
+        session.handle(Key::Letter('e'));
+        let mut displayed = Vec::new();
+        let queries = smart::with_test_queries(|| {
+            for &next in splits.iter().chain([code.len()].iter()) {
+                session.handle(Key::MoveBoundary(false));
+                assert_eq!(session.composition.caret(&session.raw), next);
+                assert_eq!(session.raw, code);
+                assert_eq!(session.preedit(), code);
+                displayed.push(session.ui_text(0).expect("左段候選已刷新"));
+            }
+        });
+        assert!(
+            displayed.windows(2).all(|pair| pair[0] != pair[1]),
+            "{displayed:?}"
+        );
+        let whole: Vec<_> = queries.iter().filter(|(_, readings)| !readings).collect();
+        assert_eq!(whole, [&(code.to_owned(), false)], "{queries:?}");
+        let prefixes: Vec<_> = queries
+            .iter()
+            .filter(|(_, readings)| *readings)
+            .map(|(raw, _)| raw.as_str())
+            .collect();
+        let expected: Vec<_> = splits
+            .iter()
+            .chain([code.len()].iter())
+            .map(|&point| code[..point].trim_end_matches('\''))
+            .collect();
+        assert_eq!(prefixes, expected);
+        println!(
+            "長碼 {} 碼，{} 次右跳，{} 次拆全段，其餘只查左段。",
+            code.len(),
+            splits.len() + 1,
+            whole.len()
+        );
+    });
+}
+
+#[test]
+fn left_boundary_keeps_confirmed_prefix_and_never_solves_the_suffix() {
+    smart::with_test_decoder(|| {
+        let mut session = smart_session(InputMode::Jyutping);
+        type_keys(&mut session, "nei'hou'ngo'dei");
+        for _ in 0..3 {
+            session.handle(Key::MoveBoundary(true));
+        }
+        assert_eq!(session.left_code(), "nei");
+        let you = (0..session.ui_count())
+            .find(|&index| session.ui_text(index).as_deref() == Some("你"))
+            .unwrap();
+        session.handle(Key::SelectCandidate(you));
+        assert_eq!(session.composition.start(), 4);
+        let queries = smart::with_test_queries(|| {
+            for _ in 0..4 {
+                session.handle(Key::MoveBoundary(true));
+            }
+        });
+        assert!(queries.iter().all(|(_, readings)| *readings), "{queries:?}");
+        assert_eq!(session.composition.caret(&session.raw), 4);
+        assert_eq!(session.raw, "nei'hou'ngo'dei");
+        assert!(session.preedit().starts_with('你'));
+        assert_eq!(session.ui_count(), 0);
+    });
+}
+
+#[test]
+fn boundary_cache_is_invalidated_by_selection_and_fuzzy_change() {
+    smart::with_test_decoder(|| {
+        let mut session = smart_session(InputMode::Jyutping);
+        type_keys(&mut session, "nei'hou'ngo'dei");
+        session.handle(Key::MoveCaret(true));
+        session.handle(Key::Previous);
+        session.handle(Key::MoveBoundary(true));
+        assert!(session.current_count() > 1);
+        session.handle(Key::Next);
+        let queries = smart::with_test_queries(|| {
+            session.handle(Key::MoveBoundary(false));
+        });
+        assert!(
+            queries.contains(&("nei'hou'ngo'dei".into(), false)),
+            "{queries:?}"
+        );
+
+        session.handle(Key::MoveBoundary(true));
+        session.toggle_option(super::options::Switch::Fuzzy);
+        let queries = smart::with_test_queries(|| {
+            session.handle(Key::MoveBoundary(false));
+        });
+        assert!(
+            queries.contains(&("nei'hou'ngo'dei".into(), false)),
+            "{queries:?}"
+        );
+    });
+}
+
+#[test]
+fn boundary_keys_do_nothing_with_smart_disabled_or_fall_back_at_timeout() {
+    let mut session = smart_session(InputMode::Jyutping);
+    smart::with_test_decoder(|| {
+        type_keys(&mut session, "nei'hou'ngo");
+        session.handle(Key::MoveCaret(true));
+        session.toggle_option(super::options::Switch::Prediction);
+        let position = session.composition.caret(&session.raw);
+        for direction in [true, false] {
+            assert_eq!(
+                session.handle(Key::MoveBoundary(direction)).edit,
+                Edit::None
+            );
+            assert_eq!(session.composition.caret(&session.raw), position);
+        }
+        session.toggle_option(super::options::Switch::Prediction);
+    });
+    smart::with_test_decode_time(std::time::Duration::ZERO, || {
+        let queries = smart::with_test_queries(|| {
+            session.handle(Key::MoveBoundary(false));
+        });
+        assert_eq!(session.composition.caret(&session.raw), session.raw.len());
+        assert_eq!(session.raw, "nei'hou'ngo");
+        assert_eq!(queries[0], (session.raw.clone(), false));
+    });
+
+    smart::with_test_decoder(|| {
+        let mut invalid = smart_session(InputMode::Jyutping);
+        type_keys(&mut invalid, "nei'hou'r");
+        invalid.handle(Key::MoveCaret(true));
+        invalid.handle(Key::MoveBoundary(false));
+        assert_eq!(invalid.composition.caret(&invalid.raw), invalid.raw.len());
+        assert_eq!(invalid.raw, "nei'hou'r");
+    });
+}
+
+#[test]
+fn candidate_navigation_steps_across_pages_and_can_jump_to_the_next_page() {
+    let mut session = smart_session(InputMode::Jyutping);
+    session.limit_chars = false;
+    type_keys(&mut session, "a");
+    let page_size = session.page_size();
+    assert!(session.current_count() > page_size);
+    assert_eq!(session.current_selection(), 0);
+    session.handle(Key::MovePage(false));
+    assert_eq!(
+        (session.page(), session.current_selection()),
+        (1, page_size)
+    );
+    session.handle(Key::Previous);
+    assert_eq!(
+        (session.page(), session.current_selection()),
+        (0, page_size - 1)
+    );
+    session.handle(Key::Next);
+    assert_eq!(
+        (session.page(), session.current_selection()),
+        (1, page_size)
+    );
+    session.handle(Key::MovePage(true));
+    assert_eq!((session.page(), session.current_selection()), (0, 0));
+}
+
+#[test]
 fn confirming_the_cursor_prefix_does_not_commit_until_the_suffix_is_chosen() {
     smart::with_test_decoder(|| {
         let mut session = smart_session(InputMode::Jyutping);
@@ -1528,6 +1709,22 @@ fn homophone_sessions_keep_source_comments_and_check_exact_tones() {
         .iter()
         .any(|item| matches!(item, Match::Homophone { text, .. } if &**text == "一")));
     assert_eq!(make_session("azxxxx").candidates()[0].text, "「輸入錯誤」");
+}
+
+#[test]
+fn smart_left_boundary_without_a_split_can_leave_homophone_view() {
+    smart::with_test_decoder(|| {
+        let mut session = smart_session(InputMode::Cangjie);
+        type_keys(&mut session, "az");
+        let source = session.ui_text(0).unwrap();
+        assert!(source.starts_with("日 \"jat6"));
+        session.handle(Key::MoveBoundary(true));
+        assert_eq!(session.composition.caret(&session.raw), 0);
+        assert_eq!(session.raw, "az");
+        session.handle(Key::MoveCaret(false));
+        session.handle(Key::MoveCaret(false));
+        assert_eq!(session.ui_text(0).as_deref(), Some(source.as_str()));
+    });
 }
 
 #[test]

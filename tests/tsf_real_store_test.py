@@ -685,6 +685,7 @@ def main():
     formal = re.fullmatch(r"oxide_ime_v(\d+)\.\d+(?:\.\d+)?(?:_x86)?\.dll", dll_path.name.lower())
     release_name = release_dll().stem
     reworked = dll_path.stem.lower() in (release_name, release_name + "_x86")
+    next_candidate = 0x28 if formal and int(formal.group(1)) >= 3 else 0x27
     ranked = reworked or (formal and int(formal.group(1)) >= 2)
     completion = "時" if formal else "昌"
     moon_completion = "同" if formal else "㸓"
@@ -933,8 +934,8 @@ def main():
                 raise RuntimeError("開關 F4 設定不應改動組字文字")
         if key_event(4, 0x14) != 0:
             raise RuntimeError("組字期間 Caps Lock 未交由系統處理")
-        press(0x27)
-        press(0x27)  # 方向鍵選到下一頁
+        press(next_candidate)
+        press(next_candidate)  # 方向鍵選到下一頁
     else:
         press(0x22)  # PageDown
     press(0x31)
@@ -1008,8 +1009,8 @@ def main():
         press(ord(letter.upper()))
     for _ in range(index // 2):
         if stage5:
-            press(0x27)
-            press(0x27)
+            press(next_candidate)
+            press(next_candidate)
         else:
             press(0x22)
     before_write = store.write_count
@@ -1028,8 +1029,8 @@ def main():
         for letter in long_code:
             press(ord(letter.upper()))
         for _ in range(index // 2):
-            press(0x27)
-            press(0x27)
+            press(next_candidate)
+            press(next_candidate)
         store.rewind_multiline = True
         before_write = store.write_count
         press(0x31 + index % 2)
@@ -1054,8 +1055,8 @@ def main():
                 for letter in long_code:
                     press(ord(letter.upper()))
                 for _ in range(index // 2):
-                    press(0x27)
-                    press(0x27)
+                    press(next_candidate)
+                    press(next_candidate)
 
             select_multiline_candidate()
             store.reject_next_insert = True

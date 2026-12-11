@@ -1,8 +1,8 @@
 //! 組字游標使用原碼位置，已揀片段保留文字同原碼範圍，直到最後上屏。
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use crate::dictionary::{cangjie_roots, stroke_code_for_key, stroke_root, InputMode};
-use crate::smart::{Candidate, CandidateContext};
+use crate::smart::{Candidate, CandidateContext, Segment};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{preview, Edit, Match, Outcome, Session};
@@ -44,6 +44,8 @@ pub(super) struct Composition {
     /// None 代表原碼最尾。自動顯示嘅分隔符唔佔碼位。
     caret: Option<usize>,
     pub(super) recovery: Option<Arc<Candidate>>,
+    // 全段未確認原碼嘅絕對碼位。游標移動後仍可用於右邊尚未查候選嘅位置。
+    boundaries: Option<Arc<[usize]>>,
 }
 
 impl Composition {
@@ -83,6 +85,10 @@ impl Composition {
             .flat_map(|part| part.readings.iter().cloned())
     }
 
+    pub(super) fn invalidate_boundaries(&mut self) {
+        self.boundaries = None;
+    }
+
     fn set_caret(&mut self, index: usize, raw_len: usize) {
         self.caret = (index < raw_len).then_some(index);
     }
@@ -119,6 +125,7 @@ impl Session {
             if caret > self.composition.start() {
                 caret - 1
             } else if self.composition.confirmed.pop().is_some() {
+                self.composition.invalidate_boundaries();
                 self.homophone_frames.clear();
                 caret
             } else {
@@ -129,14 +136,100 @@ impl Session {
         } else {
             return Outcome::handled(Edit::None);
         };
-        self.composition.set_caret(index, self.raw.len());
+        self.move_to(index)
+    }
+
+    pub(super) fn move_boundary(&mut self, left: bool) -> Outcome {
+        if !self.can_move_caret() || !self.smart_mode() {
+            return Outcome::handled(Edit::None);
+        }
+        let caret = self.composition.caret(&self.raw);
+        let end = self.raw.len();
+        let position = if left {
+            let start = self.lookup_start();
+            self.preedit_parts()
+                .iter()
+                .skip(1)
+                .rev()
+                .map(|part| start + part.start)
+                .find(|&point| point < caret)
+                .unwrap_or_else(|| self.composition.start())
+        } else if caret == end {
+            end
+        } else {
+            if self.composition.boundaries.is_none() {
+                let span = self.unconfirmed_span();
+                self.composition.boundaries = self
+                    .decode_boundaries(&self.raw[span.clone()])
+                    .map(|points| points.into_iter().map(|point| span.start + point).collect());
+            }
+            self.composition
+                .boundaries
+                .as_deref()
+                .and_then(|points| points.get(points.partition_point(|&point| point <= caret)))
+                .copied()
+                .unwrap_or(end)
+        };
+        if position == caret {
+            Outcome::handled(Edit::None)
+        } else {
+            self.move_to(position)
+        }
+    }
+
+    fn move_to(&mut self, position: usize) -> Outcome {
+        // 離開原碼末尾時可用已揀中嘅全段候選，避免下次右跳再查成段。
+        if !self.composition.has_suffix()
+            && position < self.raw.len()
+            && self.composition.boundaries.is_none()
+            && self.smart_mode()
+        {
+            let span = self.unconfirmed_span();
+            if let Some(Match::Smart(candidate)) = self.matches.get(self.selected) {
+                if candidate
+                    .parts
+                    .last()
+                    .is_some_and(|part| part.end == span.len())
+                {
+                    self.composition.boundaries = Some(
+                        candidate
+                            .parts
+                            .iter()
+                            .skip(1)
+                            .map(|part| span.start + part.start)
+                            .collect(),
+                    );
+                }
+            }
+        }
+        self.composition.set_caret(position, self.raw.len());
         self.refresh();
         self.update_preedit()
+    }
+
+    fn unconfirmed_span(&self) -> Range<usize> {
+        let start = self.composition.start();
+        let raw = &self.raw[start..];
+        let trimmed = raw.trim_start_matches('\'');
+        let start = start + raw.len() - trimmed.len();
+        start..start + trimmed.trim_end_matches('\'').len()
+    }
+
+    fn preedit_parts(&self) -> &[Segment] {
+        match self.matches.get(self.selected) {
+            Some(Match::Smart(candidate)) => &candidate.parts,
+            _ => self
+                .composition
+                .recovery
+                .as_ref()
+                .map_or(&[], |item| &item.parts),
+        }
     }
 
     pub(super) fn insert_code(&mut self, ch: char) {
         let caret = self.composition.caret(&self.raw);
         self.raw.insert(caret, ch);
+        self.composition.invalidate_boundaries();
         self.composition.set_caret(caret + 1, self.raw.len());
     }
 
@@ -150,6 +243,7 @@ impl Session {
         }
         let tail = !self.composition.has_suffix();
         self.raw.remove(caret - 1);
+        self.composition.invalidate_boundaries();
         self.composition.set_caret(caret - 1, self.raw.len());
         if tail {
             self.homophone_frames.pop();
@@ -194,6 +288,7 @@ impl Session {
             context,
         }));
         self.composition.caret = None;
+        self.composition.invalidate_boundaries();
         self.homophone_frames.clear();
         self.refresh();
         self.update_preedit()
@@ -234,6 +329,7 @@ impl Session {
                 self.lookup_start() + prefix.parts.last().expect("前段必有碼").end
             });
             self.raw.drain(end..caret);
+            self.composition.invalidate_boundaries();
             self.composition.set_caret(end, self.raw.len());
             if let Some(prefix) = recovery {
                 let readings = super::lookup::smart_readings(&prefix, &prefix.text);
@@ -278,14 +374,7 @@ impl Session {
             _ if show_raw => code.to_owned(),
             _ => cangjie_roots(code),
         };
-        let parts = match self.matches.get(self.selected) {
-            Some(Match::Smart(candidate)) => &candidate.parts[..],
-            _ => self
-                .composition
-                .recovery
-                .as_ref()
-                .map_or(&[][..], |item| &item.parts[..]),
-        };
+        let parts = self.preedit_parts();
         let mut last = start;
         for part in parts.iter().skip(1) {
             let index = code_start + part.start;

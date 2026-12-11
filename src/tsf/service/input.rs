@@ -285,6 +285,8 @@ fn prepare_key(source: &Session, key: Key, queued: bool) -> Option<Transition> {
                 | Key::Previous
                 | Key::Next
                 | Key::MoveCaret(_)
+                | Key::MoveBoundary(_)
+                | Key::MovePage(_)
                 | Key::Symbol('\'')
         )
     {

@@ -507,7 +507,7 @@ def main():
         assert oleauto.SysStringLen(value) > 0
         oleauto.SysFreeString(value)
     enumerated = time.perf_counter()
-    press(0x27)
+    press(0x28)
     flags = t.DWORD()
     check("Host selection change flags", t.call(candidates, 7, [c.POINTER(t.DWORD)], c.byref(flags)))
     print(f"UI-less stroke: {count.value} previews, publish {(published-started)*1000:.2f} ms, enumerate {(enumerated-enumerate_started)*1000:.2f} ms, selection flags 0x{flags.value:02x}", flush=True)
@@ -556,7 +556,7 @@ def main():
     t.release(candidates)
     t.release(element)
     for _ in range(9):
-        press(0x27)
+        press(0x28)
     press(ord("1"))
     assert store.content() == before + page_two, "第二頁首項預覽和上屏結果應一致"
     before = store.content()

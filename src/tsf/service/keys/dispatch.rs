@@ -220,15 +220,6 @@ unsafe fn observe_key_down(
         && (session.menu_open || (!session.ascii_mode && session.is_composing()))
     {
         Key::Menu
-    } else if matches!(key, 0x25 | 0x27)
-        && mods.ctrl
-        && !mods.shift
-        && !mods.alt
-        && !mods.win
-        && !message.is_keypad_navigation()
-        && session.can_move_caret()
-    {
-        Key::MoveCaret(key == 0x25)
     } else {
         translate_key(
             key,
@@ -236,6 +227,7 @@ unsafe fn observe_key_down(
             session.is_composing(),
             session.menu_open,
             session.stroke_input(),
+            message.is_keypad_navigation(),
         )
         .ok_or(KeyDecision::Unmapped)?
     };
@@ -246,6 +238,7 @@ unsafe fn observe_key_down(
                     choice.map_or(Key::Block, Key::SelectCandidate)
                 })
         }
+        Key::MoveCaret(_) if !session.can_move_caret() => Key::Block,
         _ => action,
     };
     session
