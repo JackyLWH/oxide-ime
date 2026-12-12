@@ -1,4 +1,4 @@
-//! 動態命令；剪貼簿只由目前宿主以 Windows 權限讀取，永不透過字庫服務讀取。
+//! 動態命令。候選由宿主讀取剪貼簿，全域快捷鍵則由 Maintenance 讀取。
 use crate::conversion::{replace_prefixes, PhraseTable};
 use crate::dictionary::InputMode;
 #[cfg(not(feature = "integration-fixtures"))]
@@ -8,6 +8,17 @@ use std::ptr;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 use std::{borrow::Cow, collections::HashMap};
+
+pub(crate) const CLIPBOARD_HOTKEY: &str = "__oxide_send_input_clipboard_raw__";
+
+// 先認出保留欄，連格式有誤的設定也交由 Maintenance 處理，以免整份詞庫載入失敗。
+pub(crate) fn is_clipboard_setting(line: &str) -> bool {
+    line.trim_start()
+        .strip_prefix(CLIPBOARD_HOTKEY)
+        .is_some_and(|tail| {
+            tail.is_empty() || tail.starts_with(char::is_whitespace) || tail.starts_with(['=', ':'])
+        })
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Command {
@@ -19,10 +30,10 @@ pub(crate) enum Command {
 
 impl Command {
     pub(crate) const MARKERS: [(&'static str, Self); 4] = [
-        ("__rime_clipboard_raw__", Self::ClipboardRaw),
-        ("__rime_clipboard_s2t__", Self::ClipboardConverted),
-        ("__rime_time__", Self::Time),
-        ("__rime_date__", Self::Date),
+        ("__oxide_clipboard_raw__", Self::ClipboardRaw),
+        ("__oxide_clipboard_s2t__", Self::ClipboardConverted),
+        ("__oxide_time__", Self::Time),
+        ("__oxide_date__", Self::Date),
     ];
 
     pub(crate) fn from_marker(text: &str) -> Option<Self> {

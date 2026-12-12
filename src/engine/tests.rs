@@ -31,7 +31,7 @@ fn quick_clipboard_follows_every_public_match_and_keeps_yaml_order() {
         }
     }
     let base = "...\n甲\tzaaav\n乙\tzaav\n";
-    let custom = "...\n私人詞條\tzv\n__rime_clipboard_raw__\tzv\n__rime_clipboard_s2t__\tzv\n私人預測\tzva\n";
+    let custom = "...\n私人詞條\tzv\n__oxide_clipboard_raw__\tzv\n__oxide_clipboard_s2t__\tzv\n私人預測\tzva\n";
     let dict = Arc::new(Dictionary::parse([("base", base), ("custom", custom)]).unwrap());
     let make_session = || {
         let mut session = Session::new(dict.clone());
@@ -1122,7 +1122,7 @@ fn cangjie_completes_both_tables_before_predictions() {
 #[test]
 fn quick_uses_both_tables_and_commits_page_two_in_full() {
     let base = "...\n吧\to\n你\tonf\n他\tof\n但\toabf\n倆\toakf\n俄\tohqf\n仁\toaxf\n代\toif\n件\tohqdf\n任\tohgf\n";
-    let custom = "...\n自訂長文超過四字\\n下一行\tofextra\n你\tof\n__rime_time__\tztime\n";
+    let custom = "...\n自訂長文超過四字\\n下一行\tofextra\n你\tof\n__oxide_time__\tztime\n";
     let dictionary = Arc::new(Dictionary::parse([("base", base), ("custom", custom)]).unwrap());
     let ranking = Arc::new(Ranking::parse("你\n他\n任\n").unwrap());
     let mut session = Session::local(Dictionaries {
@@ -1984,7 +1984,7 @@ fn dynamic_commands_keep_snapshot_order_and_full_clipboard_text() {
         }
     }
 
-    let table = "---\n...\n其他\tz\n__rime_clipboard_raw__\tzv\n__rime_clipboard_s2t__\tzv\n__rime_time__\tztime\n__rime_date__\tzdate\n";
+    let table = "---\n...\n其他\tz\n__oxide_clipboard_raw__\tzv\n__oxide_clipboard_s2t__\tzv\n__oxide_time__\tztime\n__oxide_date__\tzdate\n";
     let provider = Arc::new(FakeCommands(AtomicUsize::new(0)));
     let mut session = Session::new(Arc::new(Dictionary::parse([("test", table)]).unwrap()));
     session.ascii_mode = false;
@@ -2058,7 +2058,7 @@ fn unavailable_or_identical_clipboard_candidates_are_handled_like_rime() {
             String::new()
         }
     }
-    let table = "---\n...\n__rime_clipboard_raw__\tzv\n__rime_clipboard_s2t__\tzv\n";
+    let table = "---\n...\n__oxide_clipboard_raw__\tzv\n__oxide_clipboard_s2t__\tzv\n";
     let dictionary =
         Arc::new(Dictionary::parse([("base", "...\n日\ta\n"), ("custom", table)]).unwrap());
     let view = Dictionaries {
@@ -2116,7 +2116,7 @@ fn clipboard_text_can_equal_the_error_label_or_contain_supplementary_characters(
             String::new()
         }
     }
-    let table = "---\n...\n__rime_clipboard_raw__\tzv\n";
+    let table = "---\n...\n__oxide_clipboard_raw__\tzv\n";
     let dictionary = Arc::new(Dictionary::parse([("test", table)]).unwrap());
     for raw in ["「輸入錯誤」", "𠀀🙂\n第二行"] {
         let mut session = Session::new(dictionary.clone());
@@ -2155,7 +2155,7 @@ fn dynamic_command_candidates_match_isolated_rime() {
             .join(DICTIONARY_FILES[0]),
     )
     .unwrap();
-    let custom = "---\n...\n__rime_clipboard_raw__\tzv\n__rime_clipboard_s2t__\tzv\n__rime_time__\tztime\n__rime_date__\tzdate\n";
+    let custom = "---\n...\n__oxide_clipboard_raw__\tzv\n__oxide_clipboard_s2t__\tzv\n__oxide_time__\tztime\n__oxide_date__\tzdate\n";
     let dictionary =
         Arc::new(Dictionary::parse([("base", base.as_str()), ("custom", custom)]).unwrap());
     let mut case = None;

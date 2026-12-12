@@ -423,7 +423,7 @@ mod tests {
         reset_at(&root, templates()).unwrap();
         assert_eq!(
             fs::read(root.join("dictionaries/custom.dict.yaml")).unwrap(),
-            b"---\n...\n__rime_clipboard_raw__\tzv\n__rime_clipboard_s2t__\tzv\n__rime_time__\tztime\n__rime_date__\tzdate\n"
+            b"---\n...\n__oxide_clipboard_raw__\tzv\n__oxide_clipboard_s2t__\tzv\n__oxide_time__\tztime\n__oxide_date__\tzdate\n"
         );
         assert!(!root.join("dictionaries/other").exists());
         let baseline: serde_json::Value =

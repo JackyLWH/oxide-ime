@@ -244,6 +244,15 @@ impl Dictionary {
                 if line.is_empty() || line.starts_with('#') {
                     continue;
                 }
+                if table > 0
+                    && (crate::commands::is_clipboard_setting(line)
+                        || line
+                            .trim_start()
+                            .strip_prefix('#')
+                            .is_some_and(crate::commands::is_clipboard_setting))
+                {
+                    continue;
+                }
                 let Some((text, code)) = line.split_once('\t') else {
                     invalid_row(table, line_number + 1, 1);
                     return Err(format!("{name} 第 {} 行缺少編碼欄位", line_number + 1));
@@ -696,6 +705,38 @@ mod tests {
         match session.handle(Key::Space).edit {
             Edit::Commit(text) | Edit::CommitCandidate(text) => text,
             edit => panic!("私人詞條未上屏：{edit:?}"),
+        }
+    }
+
+    #[test]
+    fn clipboard_hotkey_is_never_a_candidate_or_a_dictionary_error() {
+        for setting in [
+            "__oxide_send_input_clipboard_raw__\tAlt+V",
+            "__oxide_send_input_clipboard_raw__\tabc",
+            "__oxide_send_input_clipboard_raw__ Ctrl+1",
+            "__oxide_send_input_clipboard_raw__",
+            "  # __oxide_send_input_clipboard_raw__\tAlt+V",
+        ] {
+            let custom = format!("---\n...\n{setting}\n掌\tabc\n");
+            let dict = Dictionary::parse([("base", "...\n日\ta\n"), ("custom", &custom)]).unwrap();
+            assert_eq!(dict.custom_entries().len(), 1);
+            assert_eq!(&*dict.custom_entries()[0].text, "掌");
+        }
+    }
+
+    #[test]
+    fn clipboard_and_clock_commands_require_the_exact_oxide_names() {
+        for (suffix, command) in [
+            ("clipboard_raw", Command::ClipboardRaw),
+            ("clipboard_s2t", Command::ClipboardConverted),
+            ("time", Command::Time),
+            ("date", Command::Date),
+        ] {
+            assert_eq!(
+                Command::from_marker(&format!("__oxide_{suffix}__")),
+                Some(command)
+            );
+            assert_eq!(Command::from_marker(&format!("__rime_{suffix}__")), None);
         }
     }
 

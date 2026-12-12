@@ -452,7 +452,7 @@ mod tests {
         assert_eq!(commands("ztime"), [Command::Time]);
         assert_eq!(commands("zdate"), [Command::Date]);
 
-        std::fs::write(&custom, "...\n__rime_clipboard_raw__\tzv\n私人原碼\tzv\n").unwrap();
+        std::fs::write(&custom, "...\n__oxide_clipboard_raw__\tzv\n私人原碼\tzv\n").unwrap();
         let dictionary = store.refresh().unwrap();
         let lookup =
             |code| dictionary.lookup(InputMode::Jyutping, code, true, None, &Ranking::default());

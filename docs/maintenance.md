@@ -32,6 +32,15 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline
 
 正式安裝以受保護的 Maintenance 執行兩種位元架構的 `regsvr32.exe` 登錄 DLL，並以 `wevtutil.exe` 管理事件資訊清單。登入維護程序會啟動及監察 Broker。Broker 通訊會核對對方的 Windows 工作階段與執行檔位置。
 
+公開版 `custom.dict.yaml` 範本只啟用以下四個候選指令。兩欄之間係一個 Tab。剪貼簿指令喺粵拼會自動用 `zc`，其他方案沿用 `zv`。刪除或註釋任何一行，對應嘅候選就會停用。
+
+~~~text
+__oxide_clipboard_raw__	zv
+__oxide_clipboard_s2t__	zv
+__oxide_time__	ztime
+__oxide_date__	zdate
+~~~
+
 安裝程式登記香港及台灣繁體中文的 TSF 設定檔，並把選定設定檔加入目前帳戶的鍵盤清單。指定香港時會補上所需語言並確認 `0C04` 項目。自動安裝可傳入 `/INPUTLANGUAGE=hk` 或 `/INPUTLANGUAGE=tw`。可用 `tests/tsf_profile_registration_test.ps1 -Language hk` 核對登記，台灣使用 `-Language tw`。
 
 安裝程式結束碼 `10` 表示未完成檔案核對或登錄，`11` 表示使用者資料初始化延後至登入時重試，`12` 表示未能啟用所選 Windows 鍵盤項目。

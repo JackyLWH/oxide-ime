@@ -20,8 +20,8 @@ if ($header -cnotmatch '^# Cangjie3-Plus，來源修訂 [0-9a-f]{40}$' -or
 }
 $commands = @(
     '---', '...',
-    "__rime_clipboard_raw__`tzv", "__rime_clipboard_s2t__`tzv",
-    "__rime_time__`tztime", "__rime_date__`tzdate"
+    "__oxide_clipboard_raw__`tzv", "__oxide_clipboard_s2t__`tzv",
+    "__oxide_time__`tztime", "__oxide_date__`tzdate"
 )
 $custom = [IO.File]::ReadAllLines((Join-Path $templates 'custom.dict.yaml'))
 if (($custom -join "`n") -cne ($commands -join "`n")) {

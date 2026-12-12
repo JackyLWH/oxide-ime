@@ -18,8 +18,8 @@ import winreg
 ROOT = Path(__file__).resolve().parent.parent
 PTR = c.c_void_p
 COMMAND_MARKERS = (
-    "__rime_clipboard_raw__\tzv\n__rime_clipboard_s2t__\tzv\n"
-    "__rime_time__\tztime\n__rime_date__\tzdate\n"
+    "__oxide_clipboard_raw__\tzv\n__oxide_clipboard_s2t__\tzv\n"
+    "__oxide_time__\tztime\n__oxide_date__\tzdate\n"
 )
 
 

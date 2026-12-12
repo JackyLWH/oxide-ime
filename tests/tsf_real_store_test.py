@@ -657,8 +657,8 @@ def run_with_fixture(dll_path):
         if "--lua-fixture" in sys.argv:
             if b"RustImeSyntheticClipboardFixture" not in dll_path.read_bytes():
                 raise RuntimeError("Lua 功能測試必須使用合成剪貼簿測試 DLL")
-            markers = ("__rime_clipboard_raw__\tzv\n__rime_clipboard_s2t__\tzv\n"
-                       "__rime_time__\tztime\n__rime_date__\tzdate\n")
+            markers = ("__oxide_clipboard_raw__\tzv\n__oxide_clipboard_s2t__\tzv\n"
+                       "__oxide_time__\tztime\n__oxide_date__\tzdate\n")
             conversion = fixture / "data" / "dictionaries" / "s2t"
             conversion.mkdir()
             (conversion / "custom.json").write_text('{"简体":"繁體"}', encoding="utf-8")
