@@ -453,56 +453,6 @@ fn format_delay(millis: u64) -> String {
     }
 }
 
-#[cfg(feature = "private-discord")]
-pub(super) fn discord(setting: &Path) -> Result<(), String> {
-    use crate::update::discord::{valid_webhook, SETTINGS_FILE};
-    use std::io::Read;
-
-    const DIALOG: u16 = 103;
-    const URL: i32 = 130;
-    const MAX_LENGTH: usize = 512;
-
-    let path = setting.join(SETTINGS_FILE);
-    let mut stored = String::new();
-    let error = |_| "無法讀取 Discord 設定。請檢查資料目錄的讀取權限。".to_owned();
-    match fs::File::open(&path) {
-        Ok(file) => {
-            file.take(MAX_LENGTH as u64 + 1)
-                .read_to_string(&mut stored)
-                .map_err(error)?;
-            if stored.len() > MAX_LENGTH {
-                stored.clear();
-            }
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-        Err(other) => return Err(error(other)),
-    }
-    show(DIALOG, |window, message, wparam, _| {
-        match (message, command(wparam)) {
-            (WM_INITDIALOG, _) => {
-                send(window, URL, EM_LIMITTEXT, MAX_LENGTH, 0);
-                set_text(window, URL, stored.trim_start_matches('\u{feff}').trim());
-                send(window, URL, EM_SETSEL, 0, -1);
-                Ok(1)
-            }
-            (WM_COMMAND, IDOK) => {
-                let value = edit_text(window, URL);
-                let value = value.trim();
-                if !value.is_empty() && !valid_webhook(value) {
-                    return Err("請輸入完整的 Discord Webhook 網址。".into());
-                }
-                fs::create_dir_all(setting)
-                    .map_err(|_| "無法儲存 Discord 設定。請檢查資料目錄的寫入權限。")?;
-                save(&path, value.as_bytes())
-                    .map_err(|_| "無法儲存 Discord 設定。請檢查資料目錄的寫入權限。")?;
-                accept(window)
-            }
-            _ => Ok(0),
-        }
-    })?;
-    Ok(())
-}
-
 fn command(wparam: WPARAM) -> i32 {
     (wparam & 0xffff) as i32
 }

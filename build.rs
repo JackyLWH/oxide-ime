@@ -39,9 +39,6 @@ fn compile_resource(rc: &Path, source: &Path, output: &Path, directory: &Path) {
         for folder in ["um", "shared"] {
             compiler.arg("/I").arg(include.join(folder));
         }
-        if std::env::var_os("CARGO_FEATURE_PRIVATE_DISCORD").is_some() {
-            compiler.args(["/D", "OXIDE_PRIVATE_DISCORD"]);
-        }
     }
     let status = compiler
         .arg(format!("/fo{}", output.display()))

@@ -13,12 +13,6 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline
 
 公開發佈時從相應的 Git 標籤建置，將同版本的公開安裝包上傳至 Releases。
 
-### 自用安裝包
-
-以 `pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline -PrivateDiscord` 建置。產物置於 `work/private-discord/outputs/`，檔名以 `-Private.exe` 結尾。公開安裝包採用預設建置。
-
-自用版可從中／英右鍵選單的「輸入 Discord Webhook 網址…」設定通知。網址以 UTF-8 純文字存於使用者資料的 `setting/discord-webhook.txt`，留空可停用通知。通知顯示新識別到的公開詞組及選詞結果。主機名稱預設取自 Windows，可在建置前以 `OXIDE_IME_DISCORD_HOST` 指定。
-
 ## 安裝、資料及解除安裝
 
 | 位置 | 內容 |

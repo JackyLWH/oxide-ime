@@ -1,7 +1,5 @@
 //! 由維護程序以登入者權限同步已選擇的公開來源。
 mod artifacts;
-#[cfg(feature = "private-discord")]
-pub(crate) mod discord;
 mod download;
 mod files;
 #[cfg(feature = "dictionary-build")]
@@ -11,7 +9,7 @@ mod jyutping;
 #[cfg(any(test, feature = "dictionary-build"))]
 mod ranking;
 pub(crate) mod release;
-#[cfg(any(test, feature = "dictionary-build", feature = "private-discord"))]
+#[cfg(any(test, feature = "dictionary-build"))]
 mod s2t;
 pub(crate) mod settings;
 

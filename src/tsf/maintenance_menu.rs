@@ -24,8 +24,6 @@ const ITEMS: &[Option<Item>] = &[
     item("更新詞庫", "UpdateDictionaries"),
     item("定期更新設定…", "UpdateSettings"),
     item("完整重置字庫…", "ResetDictionaries"),
-    #[cfg(feature = "private-discord")]
-    item("輸入 Discord Webhook 網址…", "DiscordSettings"),
     None,
     item("重新啟動輸入法", "Restart"),
     item("指定程式重啟設定…", "RestartSettings"),

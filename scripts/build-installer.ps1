@@ -1,11 +1,10 @@
 param(
     [string]$Version,
-    [switch]$Offline,
-    [switch]$PrivateDiscord
+    [switch]$Offline
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'release-info.ps1')
-$release = Get-ImeRelease $Version -PrivateDiscord:$PrivateDiscord
+$release = Get-ImeRelease $Version
 $compiler = (Get-Command ISCC.exe -ErrorAction Stop).Source
 $setupName = [IO.Path]::GetFileNameWithoutExtension($release.Setup)
 $work = Join-Path $release.Project "work\build\installers\$setupName"
@@ -40,7 +39,7 @@ foreach ($asset in @(
         throw "缺少安裝所需的圖像 $asset。"
     }
 }
-& (Join-Path $PSScriptRoot 'build-release.ps1') -Version $release.Version -Offline:$Offline -PrivateDiscord:$PrivateDiscord
+& (Join-Path $PSScriptRoot 'build-release.ps1') -Version $release.Version -Offline:$Offline
 # 編譯器核對雜湊及讀取成員時，必須使用同一次完成的發佈。
 $lock = [IO.File]::Open((Join-Path $release.Target '.oxide-release.lock'), 'Open', 'Read', 'None')
 try {

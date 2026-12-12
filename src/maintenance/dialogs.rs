@@ -133,11 +133,6 @@ pub(super) fn run(root: &Path, action: &str) -> Result<(), String> {
         }
         "Help" => help::show(&directory.join("assets")),
         "About" => about(root, &directory),
-        #[cfg(feature = "private-discord")]
-        "DiscordSettings" => {
-            require_normal_user()?;
-            settings::discord(&setting)
-        }
         _ => Err("無效的維護選項".into()),
     }
 }

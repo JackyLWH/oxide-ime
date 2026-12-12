@@ -2,8 +2,6 @@
 use std::collections::BTreeMap;
 
 use super::{digest, files, message, status, validate, Failure, Update, Updated};
-#[cfg(feature = "private-discord")]
-use crate::public_data;
 
 const REPO: &str = "JackyLWH/oxide-ime";
 const MANIFEST: &str = "assets/dictionary-build/manifest.json";
@@ -72,29 +70,7 @@ impl Snapshot {
             ))
         };
         let changed = self.install_group(update, names, verified, fetch)?;
-        let result = status(changed, &self.revision);
-        #[cfg(feature = "private-discord")]
-        if names == [public_data::S2T_PHRASES] {
-            // 舊有自用通知在確認 GitHub 兩種郵件送達前保留，不在用戶機重建詞表。
-            let notice = (|| -> Result<_, Failure> {
-                let choices = serde_json::from_str(&fetch("scripts/dictionaries/choices.json")?)
-                    .map_err(message)?;
-                Ok(super::discord::notify_s2t(
-                    update.setting,
-                    &update.source.curl,
-                    &choices,
-                )?)
-            })();
-            if notice.is_err() {
-                crate::diagnostics::event(
-                    crate::diagnostics::Level::Warning,
-                    "update",
-                    "s2t_discord_notify_failed",
-                    &[],
-                );
-            }
-        }
-        Ok(result)
+        Ok(status(changed, &self.revision))
     }
 }
 

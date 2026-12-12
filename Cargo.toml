@@ -51,8 +51,6 @@ yaml-rust2 = "0.10"
 [features]
 # 只有 GitHub Actions 及開發工作需要重建公開字庫。
 dictionary-build = ["dep:csv", "dep:unicode-normalization"]
-# 僅供自用安裝包啟用 Discord 設定及通知。
-private-discord = []
 # 僅供隔離整合測試，正式發行絕不啟用。
 integration-fixtures = []
 

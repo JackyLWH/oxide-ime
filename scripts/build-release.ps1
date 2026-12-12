@@ -1,11 +1,10 @@
 param(
     [string]$Version,
-    [switch]$Offline,
-    [switch]$PrivateDiscord
+    [switch]$Offline
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'release-info.ps1')
-$release = Get-ImeRelease $Version -PrivateDiscord:$PrivateDiscord
+$release = Get-ImeRelease $Version
 $target = $release.Target
 $sources = [ordered]@{
     Dll = 'x86_64-pc-windows-msvc\release\oxide_ime.dll'
@@ -69,7 +68,7 @@ function Restore-Release {
             @($state.Original | Where-Object { $_ -cnotin $sources.Keys }).Count -ne 0) {
             throw "無法辨識未完成的發佈紀錄：$journal"
         }
-        $previousRelease = Get-ImeRelease $state.Version -PrivateDiscord:$PrivateDiscord
+        $previousRelease = Get-ImeRelease $state.Version
         $previousFiles = @(Get-ReleaseFiles $previousRelease)
         for ($i = $previousFiles.Count - 1; $i -ge 0; $i--) {
             $file = $previousFiles[$i]
@@ -130,7 +129,6 @@ function Publish-Release {
 }
 
 $cargoArgs = @('build', '--release', '--locked', '--no-default-features', '--target-dir', $target)
-if ($PrivateDiscord) { $cargoArgs += @('--features', 'private-discord') }
 if ($Offline) { $cargoArgs += '--offline' }
 # 成品的 Rust panic 路徑使用固定前綴。單獨指定編譯旗標時仍保留靜態 CRT。
 $rustFlags = @('-C', 'target-feature=+crt-static')

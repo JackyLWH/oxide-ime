@@ -112,8 +112,6 @@ def verify_mode_menu(button):
         "重新啟動輸入法", "指定程式重啟設定…", "", "匯出日誌…", "清空 Oxide IME 日誌…", "",
         "使用說明", "檢查更新", "關於 Oxide IME",
     ]
-    if "--private-discord" in sys.argv:
-        expected.insert(6, "輸入 Discord Webhook 網址…")
     assert labels == expected
     assert [i for i, (_, flags, _) in enumerate(entries) if flags == 4] == [
         i for i, label in enumerate(expected) if not label
