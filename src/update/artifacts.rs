@@ -23,11 +23,21 @@ impl Snapshot {
         })
     }
 
-    fn group(
+    fn install_group(
         &self,
+        update: &Update<'_>,
         names: &[&str],
+        verified: &BTreeMap<String, String>,
         mut fetch: impl FnMut(&str) -> Result<String, Failure>,
-    ) -> Result<Vec<String>, Failure> {
+    ) -> Result<bool, Failure> {
+        // 先核對用戶檔案與基準，整組雜湊相同才可略過下載。
+        if names.iter().all(|name| {
+            self.hashes
+                .get(*name)
+                .is_some_and(|expected| verified.get(*name) == Some(expected))
+        }) {
+            return Ok(false);
+        }
         let mut contents = Vec::with_capacity(names.len());
         for name in names {
             let expected = self
@@ -41,23 +51,27 @@ impl Snapshot {
             contents.push(text);
         }
         validate(names, &contents)?;
-        Ok(contents)
+        let tables: Vec<_> = names
+            .iter()
+            .copied()
+            .zip(contents.iter().map(String::as_bytes))
+            .collect();
+        files::replace(update.data, update.setting, &tables)
     }
 
-    pub(super) fn apply(&self, update: &Update<'_>, names: &[&str]) -> Result<Updated, Failure> {
+    pub(super) fn apply(
+        &self,
+        update: &Update<'_>,
+        names: &[&str],
+        verified: &BTreeMap<String, String>,
+    ) -> Result<Updated, Failure> {
         let fetch = |path: &str| {
             update.source.get(&format!(
                 "https://raw.githubusercontent.com/{REPO}/{}/{path}",
                 self.revision
             ))
         };
-        let contents = self.group(names, fetch)?;
-        let tables: Vec<_> = names
-            .iter()
-            .copied()
-            .zip(contents.iter().map(String::as_bytes))
-            .collect();
-        let changed = files::replace(update.data, update.setting, &tables)?;
+        let changed = self.install_group(update, names, verified, fetch)?;
         let result = status(changed, &self.revision);
         #[cfg(feature = "private-discord")]
         if names == [public_data::S2T_PHRASES] {
@@ -81,5 +95,84 @@ impl Snapshot {
             }
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::public_data::{test_template, CHARACTERS, CUSTOM, PHRASES};
+    use std::fs;
+
+    #[test]
+    fn pinned_pair_must_download_and_validate_before_publication() {
+        let data = crate::tests::fixture_dir("pinned-download");
+        let setting = data.join("setting");
+        let dir = data.join("dictionaries");
+        fs::create_dir(&setting).unwrap();
+        fs::create_dir_all(dir.join("t2s")).unwrap();
+        let templates =
+            crate::project_files::templates(std::path::Path::new(env!("CARGO_MANIFEST_DIR")));
+        let baseline = files::initial_baseline_bytes(&templates).unwrap();
+        fs::write(data.join(".initialized"), &baseline).unwrap();
+        fs::write(dir.join(CUSTOM), "自訂").unwrap();
+        let pair = [CHARACTERS, PHRASES];
+        let original = pair.map(test_template);
+        for (name, text) in pair.iter().zip(&original) {
+            fs::write(dir.join(name), text).unwrap();
+        }
+        let update = Update {
+            data: &data,
+            setting: &setting,
+            source: super::super::Download::new(&setting).unwrap(),
+        };
+        let mut snapshot = Snapshot {
+            revision: "0".repeat(40),
+            hashes: BTreeMap::new(),
+        };
+        let new = original.each_ref().map(|s| format!("{s}\n# 驗證\n"));
+        for phase in 0..4 {
+            for (name, text) in pair.iter().zip(&new) {
+                snapshot
+                    .hashes
+                    .insert(name.to_string(), digest(text.as_bytes()).unwrap());
+            }
+            if phase == 2 {
+                snapshot
+                    .hashes
+                    .insert(PHRASES.into(), digest(b"invalid").unwrap());
+            }
+            let verified = files::check_sources(&data, &pair).unwrap();
+            let result = snapshot.install_group(&update, &pair, &verified, |path| {
+                if path == format!("assets/templates/{CHARACTERS}") {
+                    return Ok(new[0].clone());
+                }
+                assert_eq!(path, format!("assets/templates/{PHRASES}"));
+                match phase {
+                    0 => Err(Failure::Download("斷線".into())),
+                    1 | 2 => Ok("invalid".into()),
+                    _ => Ok(new[1].clone()),
+                }
+            });
+            let expected = if phase == 3 {
+                assert!(result.unwrap());
+                &new
+            } else {
+                assert!(result.is_err());
+                assert_eq!(fs::read(data.join(".initialized")).unwrap(), baseline);
+                &original
+            };
+            for (name, text) in pair.iter().zip(expected) {
+                assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), *text);
+            }
+            assert_eq!(fs::read_to_string(dir.join(CUSTOM)).unwrap(), "自訂");
+        }
+        let verified = files::check_sources(&data, &pair).unwrap();
+        assert!(!snapshot
+            .install_group(&update, &pair, &verified, |_| panic!(
+                "同組成品相同不應重新下載"
+            ))
+            .unwrap());
+        crate::tests::remove_fixture(&data);
     }
 }

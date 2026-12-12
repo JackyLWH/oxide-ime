@@ -381,12 +381,12 @@ fn update_enabled_groups(
         } else if recovery_blocked {
             GroupStatus::NotRun("上一組字庫尚未完成復原".into())
         } else {
-            match files::check_sources(&data, names).and_then(|()| {
+            match files::check_sources(&data, names).and_then(|verified| {
                 let snapshot = snapshot
                     .get_or_init(|| artifacts::Snapshot::fetch(&context))
                     .as_ref()
                     .map_err(Clone::clone)?;
-                snapshot.apply(&context, names)
+                snapshot.apply(&context, names, &verified)
             }) {
                 Ok(result) => GroupStatus::Success(result),
                 Err(Failure::Download(error)) => {

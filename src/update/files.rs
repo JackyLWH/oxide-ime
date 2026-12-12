@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
 
 use crate::maintenance::data as dictionary_reset;
-use crate::public_data::{template_names, DICTIONARY_NAMES, MAX_BYTES};
+use crate::public_data::{template_names, MAX_BYTES};
 use crate::tsf::ffi::Raw;
 use crate::win32::wide;
 
@@ -188,7 +188,7 @@ fn recover_locked(data: &Path, setting: &Path) -> Result<(), String> {
     let dictionaries = data.join("dictionaries");
     let marker = setting.join(PENDING);
     let Some(pending) = Publication::read(&dictionaries, &marker, |name| {
-        DICTIONARY_NAMES.contains(&name)
+        super::GROUP_FILES.iter().any(|group| group.contains(&name))
     })?
     else {
         return Ok(());
@@ -200,7 +200,10 @@ fn recover_locked(data: &Path, setting: &Path) -> Result<(), String> {
     pending.recover(committed)
 }
 
-pub(super) fn check_sources(data: &Path, names: &[&str]) -> Result<(), Failure> {
+pub(super) fn check_sources(
+    data: &Path,
+    names: &[&str],
+) -> Result<BTreeMap<String, String>, Failure> {
     let baseline = Baseline::read(data)?;
     let dictionaries = data.join("dictionaries");
     let mut rejected = Vec::new();
@@ -220,7 +223,7 @@ pub(super) fn check_sources(data: &Path, names: &[&str]) -> Result<(), Failure> 
         }
     }
     if rejected.is_empty() {
-        Ok(())
+        Ok(baseline.sha256)
     } else {
         Err(Failure::Changed(rejected))
     }
@@ -246,7 +249,7 @@ pub(super) fn replace(
                 if baseline.sha256.get(name) != Some(&before) {
                     rejected.push(name.to_owned());
                 } else if old != new {
-                    prepared.push((name, new, Some(before)));
+                    prepared.push((name, new, before));
                 }
             }
             Err(error)
@@ -338,30 +341,31 @@ mod tests {
         (data, setting, path)
     }
 
-    fn backup(setting: &Path) -> PathBuf {
-        setting.join(".dictionary-update-0.bak")
-    }
-
-    fn legacy_journal(setting: &Path, name: &str, before: &[u8], after: &[u8]) {
-        let changes = serde_json::json!([{
-            "name": name,
-            "before": digest(before).unwrap(),
-            "after": digest(after).unwrap(),
-        }]);
-        fs::write(backup(setting), before).unwrap();
-        fs::write(setting.join(PENDING), serde_json::to_vec(&changes).unwrap()).unwrap();
-    }
-
-    fn interrupt_legacy_update(setting: &Path, path: &Path) {
-        legacy_journal(setting, public_data::JYUTPING, b"original", b"update");
-        fs::write(path, b"update").unwrap();
+    fn interrupt_update(setting: &Path, name: &str, before: &[u8], after: &[u8]) -> PathBuf {
+        let dir = setting.parent().unwrap().join("dictionaries");
+        let marker = setting.join(PENDING);
+        let pending =
+            Publication::prepare(&dir, &marker, vec![(name, after, digest(before).unwrap())])
+                .unwrap();
+        pending.publish().unwrap();
+        let journal: serde_json::Value =
+            serde_json::from_slice(&fs::read(marker).unwrap()).unwrap();
+        dir.join(name)
+            .parent()
+            .unwrap()
+            .join(
+                journal["changes"][0]["stage"]["directory"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .join("original")
     }
 
     #[test]
     fn complete_baseline_recovers_on_initialisation_with_updates_disabled() {
         let (data, setting, path) = synthetic_data("audit-startup-recovery");
         fs::write(setting.join("update-interval.txt"), "0\r\n").unwrap();
-        interrupt_legacy_update(&setting, &path);
+        interrupt_update(&setting, public_data::JYUTPING, b"original", b"update");
         assert!(publication_reader(path.parent().unwrap()).is_err());
         crate::update::recover_pending(&data, &setting).unwrap();
         assert!(publication_reader(path.parent().unwrap()).is_ok());
@@ -373,7 +377,7 @@ mod tests {
     fn recovery_retries_after_the_publication_writer_releases_its_lock() {
         let (data, setting, path) = synthetic_data("pending-recovery-writer");
         let lock = writer(&setting).unwrap();
-        interrupt_legacy_update(&setting, &path);
+        interrupt_update(&setting, public_data::JYUTPING, b"original", b"update");
         assert!(!recover(&data, &setting).unwrap());
         crate::update::recover_pending(&data, &setting).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"update");
@@ -403,7 +407,7 @@ mod tests {
     #[test]
     fn rollback_preserves_an_atomic_save_after_its_final_comparison() {
         let (data, setting, path) = synthetic_data("audit-rollback-race");
-        interrupt_legacy_update(&setting, &path);
+        interrupt_update(&setting, public_data::JYUTPING, b"original", b"update");
         EDITOR.with(|editor| editor.replace(Some((path.clone(), b"editor"))));
         recover(&data, &setting).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"editor");
@@ -558,8 +562,7 @@ mod tests {
         assert!(!setting.join(PENDING).exists());
         drop(reader);
 
-        legacy_journal(&setting, public_data::CHARACTERS, original, new);
-        fs::write(&characters, new).unwrap();
+        let backup = interrupt_update(&setting, public_data::CHARACTERS, original, new);
         assert!(publication_reader(&dictionaries).is_err());
         let rank = dictionaries.join(public_data::RANKING);
         fs::write(&rank, test_template(public_data::RANKING)).unwrap();
@@ -575,7 +578,7 @@ mod tests {
             Err(Failure::Recovery(_)),
         ));
         assert_eq!(fs::read(setting.join(PENDING)).unwrap(), journal);
-        assert_eq!(fs::read(backup(&setting)).unwrap(), original);
+        assert_eq!(fs::read(backup).unwrap(), original);
         assert_eq!(
             fs::read_to_string(&rank).unwrap(),
             test_template(public_data::RANKING)

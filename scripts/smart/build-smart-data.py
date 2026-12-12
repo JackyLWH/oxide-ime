@@ -83,8 +83,13 @@ def main():
         readings = ROOT / "assets/templates/jyut6ping3.chars.dict.csv.json"
         if sha256(readings.read_bytes()).hexdigest() != PUBLIC_READINGS_SHA:
             raise ValueError("Public character readings differ from the documented snapshot")
-        revision = (ROOT / "release-version.txt").read_text(encoding="utf-8").strip()
-        maintenance = args.maintenance or ROOT / "outputs" / f"oxide_ime_maintenance_{revision}.exe"
+        maintenance = args.maintenance or ROOT / "work/build/cargo/release/oxide-ime-maintenance.exe"
+        if not args.maintenance:
+            command = ["cargo", "build", "--release", "--locked", "--features", "dictionary-build",
+                       "--bin", "oxide-ime-maintenance"]
+            if args.offline:
+                command.append("--offline")
+            subprocess.run(command, cwd=ROOT, check=True)
         args.output_dir.mkdir(parents=True, exist_ok=True)
         target = (args.output_dir / WORDS).resolve()
         with NamedTemporaryFile(dir=target.parent, delete=False) as staged:

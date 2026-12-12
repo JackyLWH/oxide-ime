@@ -26,24 +26,15 @@ struct Stage {
 #[derive(Deserialize, Serialize)]
 struct Change {
     name: String,
-    before: Option<String>,
+    before: String,
     after: String,
-    #[serde(default)]
-    stage: Option<Stage>,
+    stage: Stage,
 }
 
 #[derive(Deserialize, Serialize)]
 struct Journal {
     format: u32,
-    committed: bool,
     changes: Vec<Change>,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum OnDisk {
-    Current(Journal),
-    Legacy(Vec<Change>),
 }
 
 pub(super) struct Publication<'a> {
@@ -56,7 +47,7 @@ struct Paths {
     target: PathBuf,
     moved: PathBuf,
     staged: PathBuf,
-    temporary: Option<PathBuf>,
+    temporary: PathBuf,
 }
 
 fn stage_directory(parent: &Path) -> io::Result<(String, PathBuf)> {
@@ -129,7 +120,7 @@ impl<'a> Publication<'a> {
     pub(super) fn prepare(
         directory: &'a Path,
         marker: &'a Path,
-        entries: Vec<(&str, &[u8], Option<String>)>,
+        entries: Vec<(&str, &[u8], String)>,
     ) -> Result<Self, String> {
         // 整組須符合讀取器的大小及編碼限制，通過後才建立暫存檔。
         for &(name, contents, _) in &entries {
@@ -143,7 +134,6 @@ impl<'a> Publication<'a> {
             marker,
             journal: Journal {
                 format: FORMAT,
-                committed: false,
                 changes: Vec::with_capacity(entries.len()),
             },
         };
@@ -157,7 +147,7 @@ impl<'a> Publication<'a> {
                     name: name.into(),
                     before,
                     after,
-                    stage: Some(stage),
+                    stage,
                 });
             }
             pending.write_marker()
@@ -181,32 +171,21 @@ impl<'a> Publication<'a> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(message(error)),
         };
-        let on_disk: OnDisk = serde_json::from_slice(&bytes).map_err(message)?;
-        let journal = match on_disk {
-            OnDisk::Current(journal) if journal.format == FORMAT => journal,
-            OnDisk::Legacy(changes) => Journal {
-                format: 1,
-                committed: false,
-                changes,
-            },
-            _ => return Err("字庫更新復原紀錄的版本不符".into()),
-        };
+        let journal: Journal = serde_json::from_slice(&bytes).map_err(message)?;
+        if journal.format != FORMAT {
+            return Err("字庫更新復原紀錄的版本不符".into());
+        }
         if journal.changes.is_empty()
             || journal.changes.len() > 2
             || journal.changes.iter().enumerate().any(|(index, change)| {
                 !allowed(&change.name)
                     || journal.changes[..index].iter().any(|other| {
-                        other.name == change.name
-                            || other
-                                .stage
-                                .as_ref()
-                                .zip(change.stage.as_ref())
-                                .is_some_and(|(a, b)| a.directory == b.directory)
+                        other.name == change.name || other.stage.directory == change.stage.directory
                     })
-                    || match &change.stage {
-                        Some(stage) => journal.format != FORMAT || !valid_stage(stage),
-                        None => journal.format != 1 || change.before.is_none(),
-                    }
+                    || !valid_stage(&change.stage)
+                    || [&change.before, &change.after].iter().any(|hash| {
+                        hash.len() != 64 || !hash.bytes().all(|c| c.is_ascii_hexdigit())
+                    })
             })
         {
             return Err("字庫更新復原紀錄無效".into());
@@ -225,47 +204,35 @@ impl<'a> Publication<'a> {
             .map(|change| (change.name.as_str(), change.after.as_str()))
     }
 
-    fn paths(&self, index: usize, change: &Change) -> Paths {
+    fn paths(&self, change: &Change) -> Paths {
         let target = self.directory.join(&change.name);
-        let temporary = change
-            .stage
-            .as_ref()
-            .map(|stage| target.with_file_name(&stage.directory));
-        let (moved, staged) = if let Some(temporary) = &temporary {
-            (temporary.join("original"), temporary.join("staged"))
-        } else {
-            (
-                self.marker
-                    .with_file_name(format!(".dictionary-update-{index}.bak")),
-                target.with_file_name(format!(".dictionary-rollback-{index}.tmp")),
-            )
-        };
+        let temporary = target.with_file_name(&change.stage.directory);
         Paths {
             target,
-            moved,
-            staged,
+            moved: temporary.join("original"),
+            staged: temporary.join("staged"),
             temporary,
         }
     }
 
     pub(super) fn publish(&self) -> Result<(), Failure> {
-        for (index, change) in self.journal.changes.iter().enumerate() {
+        for change in self.journal.changes.iter() {
             let Paths {
                 target,
                 moved,
                 staged,
                 ..
-            } = self.paths(index, change);
+            } = self.paths(change);
             let edited = || Failure::Changed(vec![change.name.clone()]);
             #[cfg(test)]
             super::tests::save_from_editor(&target);
-            if let Some(before) = &change.before {
+            {
                 let current = match open_for_move(&target) {
                     Ok(file) => file,
                     Err(error) if is_absent_or_non_file(&error) => return Err(edited()),
                     Err(error) => return Err(format!("無法鎖定 {}：{error}", change.name).into()),
                 };
-                if !matches(&current, before)? {
+                if !matches(&current, &change.before)? {
                     return Err(edited());
                 }
                 move_open_file(&current, &moved)
@@ -283,11 +250,6 @@ impl<'a> Publication<'a> {
         Ok(())
     }
 
-    pub(super) fn mark_committed(&mut self) -> Result<(), String> {
-        self.journal.committed = true;
-        self.write_marker()
-    }
-
     fn write_marker(&self) -> Result<(), String> {
         write_atomic(
             self.marker,
@@ -296,9 +258,9 @@ impl<'a> Publication<'a> {
     }
 
     pub(super) fn recover(self, committed: bool) -> Result<(), String> {
-        if !committed && !self.journal.committed {
-            for (index, change) in self.journal.changes.iter().enumerate().rev() {
-                self.restore_change(change, self.paths(index, change))
+        if !committed {
+            for change in self.journal.changes.iter().rev() {
+                self.restore_change(change, self.paths(change))
                     .map_err(|error| format!("無法復原 {}：{error}", change.name))?;
             }
         }
@@ -330,7 +292,7 @@ impl<'a> Publication<'a> {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
                 Err(error) => return Err(message(error)),
             };
-            if let Some(expected) = change.stage.as_ref().and_then(|stage| stage.identity) {
+            if let Some(expected) = change.stage.identity {
                 if file_identity(&current).map_err(message)? != expected {
                     return Ok(());
                 }
@@ -342,39 +304,32 @@ impl<'a> Publication<'a> {
             }
             Some(current)
         };
-        let original = match &change.before {
-            Some(before) => match open_for_move(&moved) {
-                Ok(file) if matches(&file, before)? => Some(file),
-                Ok(_) => return Err("復原檔案校驗失敗".into()),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    return Err("缺少復原原檔".into());
-                }
-                Err(error) => return Err(message(error)),
-            },
-            None => None,
+        let original = match open_for_move(&moved) {
+            Ok(file) if matches(&file, &change.before)? => file,
+            Ok(_) => return Err("復原檔案校驗失敗".into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err("缺少復原原檔".into())
+            }
+            Err(error) => return Err(message(error)),
         };
         if let Some(current) = published {
             // 暫存名稱再度出現，表示還原中斷後可以補回已移走的原檔。
             move_open_file(&current, &staged).map_err(message)?;
         }
-        if let Some(original) = original {
-            if let Err(error) = move_open_file(&original, &target) {
-                if !destination_exists(&error, &target) {
-                    return Err(message(error));
-                }
+        if let Err(error) = move_open_file(&original, &target) {
+            if !destination_exists(&error, &target) {
+                return Err(message(error));
             }
         }
         Ok(())
     }
 
     fn clear_stages(&self) {
-        for (index, change) in self.journal.changes.iter().enumerate() {
-            let paths = self.paths(index, change);
+        for change in self.journal.changes.iter() {
+            let paths = self.paths(change);
             let _ = fs::remove_file(paths.moved);
             let _ = fs::remove_file(paths.staged);
-            if let Some(directory) = paths.temporary {
-                let _ = fs::remove_dir(directory);
-            }
+            let _ = fs::remove_dir(paths.temporary);
         }
     }
 }
@@ -387,7 +342,7 @@ mod tests {
 
     fn prepare<'a>(root: &'a Path, marker: &'a Path) -> Publication<'a> {
         fs::write(root.join(NAME), b"original").unwrap();
-        let entries = vec![(NAME, &b"update"[..], Some(digest(b"original").unwrap()))];
+        let entries = vec![(NAME, &b"update"[..], digest(b"original").unwrap())];
         Publication::prepare(root, marker, entries).unwrap()
     }
 
@@ -398,12 +353,27 @@ mod tests {
     }
 
     #[test]
+    fn recovery_rejects_unversioned_or_unstaged_changes() {
+        let root = crate::tests::fixture_dir("journal-version");
+        let marker = root.join("pending");
+        let changes = serde_json::json!([{"name":NAME, "before":digest(b"x").unwrap(), "after":digest(b"y").unwrap()}]);
+        for raw in [
+            changes.clone(),
+            serde_json::json!({"format":FORMAT,"committed":false,"changes":changes}),
+        ] {
+            fs::write(&marker, serde_json::to_vec(&raw).unwrap()).unwrap();
+            assert!(Publication::read(&root, &marker, |name| name == NAME).is_err());
+        }
+        crate::tests::remove_fixture(&root);
+    }
+
+    #[test]
     fn interrupted_publication_and_interrupted_rollback_fill_the_gap() {
         for rollback in [false, true] {
             let root = crate::tests::fixture_dir("journal-gap");
             let marker = root.join("pending");
             let pending = prepare(&root, &marker);
-            let paths = pending.paths(0, &pending.journal.changes[0]);
+            let paths = pending.paths(&pending.journal.changes[0]);
             let next = if rollback {
                 assert!(pending.publish().is_ok());
                 &paths.staged
@@ -428,7 +398,7 @@ mod tests {
         let root = crate::tests::fixture_dir("journal-racing-save");
         let marker = root.join("pending");
         let pending = prepare(&root, &marker);
-        let paths = pending.paths(0, &pending.journal.changes[0]);
+        let paths = pending.paths(&pending.journal.changes[0]);
         let original = open_for_move(&paths.target).unwrap();
         assert!(crate::project_files::replace_file(&paths.target, b"held").is_err());
         move_open_file(&original, &paths.moved).unwrap();
@@ -450,7 +420,7 @@ mod tests {
     fn recovery_leaves_later_deletions_and_retains_a_committed_snapshot() {
         let root = crate::tests::fixture_dir("journal-retry");
         let marker = root.join("pending");
-        let mut pending = prepare(&root, &marker);
+        let pending = prepare(&root, &marker);
         assert!(pending.publish().is_ok());
         fs::remove_file(root.join(NAME)).unwrap();
         drop(pending);
@@ -458,11 +428,10 @@ mod tests {
         assert!(!root.join(NAME).exists());
         assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
 
-        pending = prepare(&root, &marker);
+        let pending = prepare(&root, &marker);
         assert!(pending.publish().is_ok());
-        pending.mark_committed().unwrap();
         drop(pending);
-        read(&root, &marker).recover(false).unwrap();
+        read(&root, &marker).recover(true).unwrap();
         assert_eq!(fs::read(root.join(NAME)).unwrap(), b"update");
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
         crate::tests::remove_fixture(&root);
@@ -473,7 +442,7 @@ mod tests {
         let root = crate::tests::fixture_dir("journal-missing-original");
         let marker = root.join("pending");
         let pending = prepare(&root, &marker);
-        let paths = pending.paths(0, &pending.journal.changes[0]);
+        let paths = pending.paths(&pending.journal.changes[0]);
         pending.publish().unwrap_or_else(|_| panic!("發佈失敗"));
         let unavailable = root.join("unavailable");
         fs::rename(&paths.moved, &unavailable).unwrap();
@@ -496,7 +465,7 @@ mod tests {
         let root = crate::tests::fixture_dir("journal-unchecked-target");
         let marker = root.join("pending");
         let pending = prepare(&root, &marker);
-        let paths = pending.paths(0, &pending.journal.changes[0]);
+        let paths = pending.paths(&pending.journal.changes[0]);
         pending.publish().unwrap_or_else(|_| panic!("發佈失敗"));
         OpenOptions::new()
             .write(true)
@@ -524,7 +493,7 @@ mod tests {
         let root = crate::tests::fixture_dir("journal-unfilled-gap");
         let marker = root.join("pending");
         let pending = prepare(&root, &marker);
-        let paths = pending.paths(0, &pending.journal.changes[0]);
+        let paths = pending.paths(&pending.journal.changes[0]);
         let unavailable = root.join("unavailable");
         fs::rename(&paths.target, &unavailable).unwrap();
         let journal = fs::read(&marker).unwrap();
@@ -547,7 +516,7 @@ mod tests {
         let root = crate::tests::fixture_dir("journal-same-content");
         let marker = root.join("pending");
         let pending = prepare(&root, &marker);
-        let stage = pending.journal.changes[0].stage.as_ref().unwrap();
+        let stage = &pending.journal.changes[0].stage;
         if stage.identity.is_some() {
             assert!(pending.publish().is_ok());
             let target = root.join(NAME);

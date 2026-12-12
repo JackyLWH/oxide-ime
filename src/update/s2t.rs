@@ -127,6 +127,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn generator_reports_the_two_options_and_publishes_only_the_selected_value() {
+        let mut source = "升平\t升平 昇平\n".to_owned();
+        for number in 0..40_000 {
+            source.push_str(&format!("詞{number}\t詞{number}\n"));
+        }
+        let result = build(&source, ["{}", "[]", "[]"]).unwrap();
+        assert_eq!(result.choices["升平"].candidates, ["升平", "昇平"]);
+        assert_eq!(result.choices["升平"].output, "升平");
+        assert!(result.json.contains("\"升平\":\"升平\""));
+    }
+
+    #[test]
     fn rejects_rules_that_leave_an_invalid_phrase_value() {
         for replacements in [r#"[["文",""]]"#, r#"[["文","\u0000"]]"#] {
             let rules = Rules::parse(["{}", replacements, "[]"]).unwrap();

@@ -255,6 +255,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn generator_rejects_partial_upstream_files() {
+        let yaml = "---\n...\n甲乙\tgaap3 jyut6\n";
+        assert!(build("char,jyutping,pron_rank\n甲,gaap3,預設\n", yaml).is_err());
+        assert!(build_words(yaml, "甲乙\t12\n", r#"{"甲":{"gaap3":"預設"}}"#).is_err());
+    }
+
+    #[test]
     fn supplements_all_eligible_words_and_keeps_alternate_readings() {
         let characters: Vec<_> = ('一'..'龥').take(8_002).collect();
         let text: Vec<_> = characters.iter().map(|ch| format!("日{ch}")).collect();

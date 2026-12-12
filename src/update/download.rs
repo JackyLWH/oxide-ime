@@ -87,9 +87,8 @@ impl Download {
             if fs::metadata(&path).map_err(message)?.len() > public_data::MAX_BYTES {
                 return Err(format!("{url} 超過公用資料大小上限"));
             }
-            fs::read_to_string(&path)
-                .map(|text| text.replace("\r\n", "\n"))
-                .map_err(message)
+            // 必須核對 GitHub 上的原始位元組，雜湊前不改換行。
+            fs::read_to_string(&path).map_err(message)
         })();
         let _ = fs::remove_file(path);
         result.map_err(Failure::Download)
