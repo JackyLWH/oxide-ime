@@ -2,7 +2,7 @@ name: Oxide IME 字庫
 on:
   schedule:
     - cron: '17 21 * * 0'
-    - cron: '18 9 12 12 *' # 一次性排程故障驗收
+    - cron: '*/5 * * * *' # 暫時驗收，首次排程執行後移除
   workflow_dispatch:
     inputs:
       mode:
@@ -13,18 +13,35 @@ on:
         default: update
 
 permissions:
+  actions: read
   contents: write
 concurrency:
   group: oxide-public-dictionaries
   cancel-in-progress: false
 
 jobs:
+  scheduled-notice-test:
+    if: github.event.schedule == '*/5 * * * *' && github.repository == 'JackyLWH/oxide-ime'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: 只觸發一次原生排程失敗通知，不下載或寫入任何字庫
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$(date -u +%F)" != '2026-12-12' ]]; then exit 0; fi
+          prior=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/dictionaries.yml/runs?event=schedule&per_page=100" --jq '[.workflow_runs[] | select(.id < ${{ github.run_id }})] | length')
+          if [[ "$prior" == 0 ]]; then
+            echo "::error::Oxide IME 預期嘅排程通知驗收，未修改字庫"
+            exit 1
+          fi
   dictionaries:
-    if: github.ref == 'refs/heads/main' && github.repository == 'JackyLWH/oxide-ime'
+    if: github.ref == 'refs/heads/main' && github.repository == 'JackyLWH/oxide-ime' && github.event.schedule != '*/5 * * * *'
     runs-on: windows-latest
     timeout-minutes: 30
     env:
-      MODE: ${{ github.event.schedule == '18 9 12 12 *' && 'failure-test' || inputs.mode || 'update' }}
+      MODE: ${{ inputs.mode || 'update' }}
       PYTHONUTF8: '1'
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
