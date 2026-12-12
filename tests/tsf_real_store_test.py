@@ -642,8 +642,11 @@ def run_with_fixture(dll_path):
             shutil.copy2(templates / "cangjie3.dict.yaml", dictionaries)
             shutil.copy2(templates / "jyut6ping3.chars.dict.csv.json", dictionaries)
             shutil.copytree(templates / "t2s", dictionaries / "t2s")
-            # 固定翻頁測試的順序，避免隨公開字頻更新改變預期的提交文字。
-            (dictionaries / "common-rank.txt").write_text("時\n同\n我\n", encoding="utf-8")
+            # 固定翻頁及 azx 測試的排序。現行同音測試預期「逸」排在來源字「日」後。
+            ranking = "時\n同\n我\n"
+            if "--lua-fixture" in sys.argv and dll_path.stem in (release_dll().stem, release_dll().stem + "_x86"):
+                ranking += "逸\n"
+            (dictionaries / "common-rank.txt").write_text(ranking, encoding="utf-8")
         else:
             shutil.copy2(data_dir / "cangjie3.dict.yaml", dictionaries)
         copied_custom = fixture / "data" / "dictionaries" / "custom.dict.yaml"
@@ -658,7 +661,8 @@ def run_with_fixture(dll_path):
             if b"RustImeSyntheticClipboardFixture" not in dll_path.read_bytes():
                 raise RuntimeError("Lua 功能測試必須使用合成剪貼簿測試 DLL")
             markers = ("__oxide_clipboard_raw__\tzv\n__oxide_clipboard_s2t__\tzv\n"
-                       "__oxide_time__\tztime\n__oxide_date__\tzdate\n")
+                       "__oxide_time__\tztime\n__oxide_date__\tzdate\n"
+                       "__oxide_send_input_clipboard_raw__\tAlt+V\n")
             conversion = fixture / "data" / "dictionaries" / "s2t"
             conversion.mkdir()
             (conversion / "custom.json").write_text('{"简体":"繁體"}', encoding="utf-8")

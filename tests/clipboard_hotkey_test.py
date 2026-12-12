@@ -69,9 +69,12 @@ def scenario(window, host, custom):
             time.sleep(0.005)
 
     def focus():
-        user.SetForegroundWindow(window)
-        user.SetFocus(window)
-        pump()
+        for _ in range(10):
+            user.SetForegroundWindow(window)
+            user.SetFocus(window)
+            pump()
+            if user.GetForegroundWindow() == user.GetFocus() == window:
+                return
         assert user.GetForegroundWindow() == user.GetFocus() == window, "測試視窗未取得焦點，停送按鍵"
 
     def key(vk, up=False):
@@ -89,7 +92,7 @@ def scenario(window, host, custom):
         units = b"".join(unit.to_bytes(2, "little") for unit in chars)
         content = c.create_unicode_buffer(4096)
         user.GetWindowTextW(window, content, len(content))
-        assert units == expected.encode("utf-16-le"), f"WM_CHAR 長度不符，收到 {len(chars)} 個碼元"
+        assert units == expected.encode("utf-16-le"), f"WM_CHAR 應有 {len(expected.encode('utf-16-le'))//2} 個碼元，收到 {len(chars)} 個"
         assert content.value.replace("\r\n", "\n") == expected, "EDIT 內容不符"
 
     def once(*keys):
@@ -134,21 +137,31 @@ def scenario(window, host, custom):
         key(VK_ALT)
         key(ord("V"))
         check()
-        key(ord("V"))
-        check(0)
         key(ord("V"), True)
         pump(0.05)
         key(ord("V"))
         check()
+        # 合成按鍵唔會自行連發。用相同主鍵連續送 key-down，重現 Windows 鍵盤重複。
+        for _ in range(4):
+            key(ord("V"))
+            pump(0.04)
+        check(4)
         key(ord("V"), True)
+        check(0)
+        key(ord("V"))
+        key(ord("V"), True)
+        check()
         key(VK_ALT, True)
-        pump()
-        print("PASS 按住 Alt 再撳 V，每次一份原文，長按 V 不重複", flush=True)
+        check(0)
+        print("PASS 按住 Alt 可短撳、連發、鬆開停止、再撳，原文冇多餘 Enter", flush=True)
         save(MARKER + "\tCtrl+9")
         assert not occupied(ALT, "V") and occupied(CTRL, "9")
         once(VK_CTRL, ord("9"))
         print("PASS 同一程序儲存後換鍵，已放開舊鍵", flush=True)
         save(MARKER + "  Ctrl+8")
+        close_warning()
+        once(VK_CTRL, ord("9"))
+        save(MARKER + "Ctrl+8")
         close_warning()
         once(VK_CTRL, ord("9"))
         assert user.RegisterHotKey(None, 79, CTRL | ALT, ord("8"))
@@ -192,7 +205,8 @@ def main():
         env = os.environ.copy()
         env.pop("RUST_IME_TEST_LONG_CLIPBOARD", None)
         with subprocess.Popen([host_path, "--test-clipboard-hotkey"], env=env) as host:
-            window = user.CreateWindowExW(0, "EDIT", "", 0x10C00004, 120, 120, 450, 240,
+            # ES_MULTILINE | ES_AUTOVSCROLL，避免到達視窗底部時 EDIT 自行捨棄換行。
+            window = user.CreateWindowExW(0, "EDIT", "", 0x10C00044, 120, 120, 450, 240,
                                           None, None, None, None)
             try:
                 assert window

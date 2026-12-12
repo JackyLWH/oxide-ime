@@ -6,8 +6,8 @@ use std::{ptr, thread};
 use windows_sys::Win32::Foundation::{HWND, WAIT_FAILED};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, RegisterHotKey, SendInput, UnregisterHotKey, INPUT, INPUT_0, INPUT_KEYBOARD,
-    KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOD_ALT, MOD_CONTROL,
-    MOD_NOREPEAT, VK_LCONTROL, VK_LMENU, VK_RCONTROL, VK_RMENU,
+    KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOD_ALT, MOD_CONTROL, VK_CONTROL, VK_LCONTROL,
+    VK_MENU,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetGUIThreadInfo, MsgWaitForMultipleObjectsEx, PeekMessageW, GUITHREADINFO, MSG,
@@ -77,15 +77,7 @@ fn replace(current: &mut Option<Hotkey>, next: Option<Hotkey>) -> Result<(), &'s
         return Ok(());
     }
     if let Some(new) = next {
-        if unsafe {
-            RegisterHotKey(
-                ptr::null_mut(),
-                new.id(),
-                new.modifiers | MOD_NOREPEAT,
-                new.vk,
-            )
-        } == 0
-        {
+        if unsafe { RegisterHotKey(ptr::null_mut(), new.id(), new.modifiers, new.vk) } == 0 {
             return Err(
                 "剪貼簿快捷鍵已被佔用或 Windows 無法註冊。請在 custom.dict.yaml 選用其他組合。",
             );
@@ -116,19 +108,16 @@ pub(in crate::maintenance) fn listen(root: &Path) {
     let path = root.join("dictionaries").join(CUSTOM);
     let mut state = Shortcut::default();
     let mut next_read = std::time::Instant::now();
-    let mut held = None;
+    let mut burst_target = None;
     loop {
         let now = std::time::Instant::now();
         if now >= next_read {
             state.reload(&path);
             next_read = now + std::time::Duration::from_millis(125);
         }
-        // SendInput 亦會重置 MOD_NOREPEAT。只在觸發後檢查該主鍵是否鬆開。
-        if held.is_some_and(|vk| unsafe { GetAsyncKeyState(vk) } >= 0) {
-            held = None;
-        }
+        // 每個 Windows WM_HOTKEY 對應一次輸入，連發節奏由系統決定。
         let mut message = MSG::default();
-        while unsafe {
+        if unsafe {
             PeekMessageW(
                 &mut message,
                 ptr::null_mut(),
@@ -138,20 +127,22 @@ pub(in crate::maintenance) fn listen(root: &Path) {
             )
         } != 0
         {
-            if let Some(binding) = state
+            if state
                 .current
-                .filter(|key| key.id() as usize == message.wParam)
+                .is_some_and(|key| key.id() as usize == message.wParam)
             {
-                let vk = binding.vk as i32;
-                if held != Some(vk) {
-                    held = (unsafe { GetAsyncKeyState(vk) } < 0).then_some(vk);
-                    send_clipboard();
+                // 剪貼簿延遲回應期間可能已轉換視窗，不把排隊中的舊連發送去新焦點。
+                if let Some(target) = *burst_target.get_or_insert_with(focus) {
+                    if focus() == Some(target) {
+                        send_clipboard(target);
+                    }
                 }
             }
+            continue;
         }
-        let wait = if held.is_some() { 5 } else { 125 };
+        burst_target = None;
         if unsafe {
-            MsgWaitForMultipleObjectsEx(0, ptr::null(), wait, QS_HOTKEY, MWMO_INPUTAVAILABLE)
+            MsgWaitForMultipleObjectsEx(0, ptr::null(), 125, QS_HOTKEY, MWMO_INPUTAVAILABLE)
         } == WAIT_FAILED
         {
             log_session("clipboard_hotkey_wait_failed", false);
@@ -241,31 +232,20 @@ fn key(vk: u16, scan: u16, flags: u32) -> INPUT {
     }
 }
 
-fn send_clipboard() {
-    let Some(target) = focus() else { return };
+fn send_clipboard(target: HWND) {
     let Some(text) = read_clipboard() else { return };
-    const MODIFIERS: [u16; 4] = [VK_LMENU, VK_RMENU, VK_LCONTROL, VK_RCONTROL];
-    let mut events = Vec::with_capacity(1024 + 2 * MODIFIERS.len());
+    let mut events = Vec::with_capacity(1026);
     let mut chars = text.chars().peekable();
     while chars.peek().is_some() {
         events.clear();
-        // 撳住 Alt 時 Windows 會產生 WM_SYSCHAR。在同一批事件暫放並復原左右修飾鍵。
-        let held = MODIFIERS.map(|vk| unsafe { GetAsyncKeyState(i32::from(vk)) < 0 });
-        let modifiers = MODIFIERS.into_iter().zip(held).filter_map(|(vk, down)| {
-            down.then_some((
-                vk,
-                if matches!(vk, VK_RMENU | VK_RCONTROL) {
-                    KEYEVENTF_EXTENDEDKEY
-                } else {
-                    0
-                },
-            ))
-        });
-        events.extend(
-            modifiers
-                .clone()
-                .map(|(vk, flags)| key(vk, 0, flags | KEYEVENTF_KEYUP)),
-        );
+        // 單按住 Alt 時，文字會變成選單用的 WM_SYSCHAR。用同一批事件
+        // 暫時配合 Ctrl，避免反覆放開再按 Alt 令應用程式啟動選單。
+        let mask_alt = unsafe {
+            GetAsyncKeyState(VK_MENU.into()) < 0 && GetAsyncKeyState(VK_CONTROL.into()) >= 0
+        };
+        if mask_alt {
+            events.push(key(VK_LCONTROL, 0, 0));
+        }
         // 每批保留完整代理對，換行只按原文送出。
         for ch in chars.by_ref().take(256) {
             for &unit in ch.encode_utf16(&mut [0; 2]).iter() {
@@ -273,7 +253,9 @@ fn send_clipboard() {
                 events.push(key(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
             }
         }
-        events.extend(modifiers.rev().map(|(vk, flags)| key(vk, 0, flags)));
+        if mask_alt {
+            events.push(key(VK_LCONTROL, 0, KEYEVENTF_KEYUP));
+        }
         if focus() != Some(target) {
             return;
         }
@@ -344,6 +326,7 @@ mod tests {
         for tail in [
             "",
             "  Alt+V",
+            "Alt+V",
             ": Alt+V",
             "=Ctrl+A",
             "\tAlt+V\n__oxide_send_input_clipboard_raw__\tAlt+V",

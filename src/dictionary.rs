@@ -714,6 +714,7 @@ mod tests {
             "__oxide_send_input_clipboard_raw__\tAlt+V",
             "__oxide_send_input_clipboard_raw__\tabc",
             "__oxide_send_input_clipboard_raw__ Ctrl+1",
+            "__oxide_send_input_clipboard_raw__Alt+V",
             "__oxide_send_input_clipboard_raw__",
             "  # __oxide_send_input_clipboard_raw__\tAlt+V",
         ] {

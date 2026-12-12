@@ -16,7 +16,9 @@ pub(crate) fn is_clipboard_setting(line: &str) -> bool {
     line.trim_start()
         .strip_prefix(CLIPBOARD_HOTKEY)
         .is_some_and(|tail| {
-            tail.is_empty() || tail.starts_with(char::is_whitespace) || tail.starts_with(['=', ':'])
+            !tail.contains('\t')
+                || tail.starts_with(char::is_whitespace)
+                || tail.starts_with(['=', ':'])
         })
 }
 
