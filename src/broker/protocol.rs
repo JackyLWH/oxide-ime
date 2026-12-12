@@ -12,14 +12,10 @@ pub(super) const LOOKUP_MODE_SHIFT: u8 = 2;
 pub(super) const RAW_STROKE_KEYS: u8 = 0x10;
 pub(super) const LOOKUP_CONTEXT: u8 = 0x20;
 pub(super) const MAX_CONTEXT_REQUEST: usize = MAX_PREFIX + 1 + CandidateContext::MAX_BYTES;
-pub(super) const SMART_MODES: u8 = 0x20;
-pub(super) const MODERN_MODES: u8 = 0x40;
-pub(super) const EXTENDED_MODES: u8 = 0x80;
-pub(super) const INDEPENDENT_MODES: u8 = EXTENDED_MODES | MODERN_MODES | SMART_MODES;
+pub(super) const INDEPENDENT_MODES: u8 = 0xe0;
 pub(super) const HOMOPHONE_NO_FUZZY: u8 = 0x80;
 pub(super) const JYUTPING_NO_FUZZY: u8 = 4;
-pub(super) const JYUTPING_MATCH_ORDER: u8 = 8;
-pub(super) const JYUTPING_READINGS: u8 = 16;
+pub(super) const JYUTPING_ORDER_AND_READINGS: u8 = 0x18;
 pub(super) const TIMEOUT: Duration = Duration::from_millis(750);
 pub(super) const SMART_TIMEOUT: Duration = Duration::from_millis(50);
 pub(super) const SMART_SERVER_TIMEOUT: Duration = Duration::from_millis(45);
@@ -53,18 +49,15 @@ impl Status {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(super) enum Operation {
-    LegacyLookup = 0,
     Resolve = 1,
     Reverse = 3,
     Lookup = 4,
     ConvertClipboard = 5,
     ReverseMatch = 6,
-    Jyutping = 8,
     Homophones = 9,
     Modes = 10,
     StrokePageLookup = 11,
     StrokePage = 12,
-    LookupWithPadding = 13,
     JyutpingLookup = 14,
     SmartLookup = 15,
 }
@@ -74,18 +67,15 @@ impl TryFrom<u8> for Operation {
 
     fn try_from(value: u8) -> Result<Self, String> {
         let operation = match value {
-            0 => Self::LegacyLookup,
             1 => Self::Resolve,
             3 => Self::Reverse,
             4 => Self::Lookup,
             5 => Self::ConvertClipboard,
             6 => Self::ReverseMatch,
-            8 => Self::Jyutping,
             9 => Self::Homophones,
             10 => Self::Modes,
             11 => Self::StrokePageLookup,
             12 => Self::StrokePage,
-            13 => Self::LookupWithPadding,
             14 => Self::JyutpingLookup,
             15 => Self::SmartLookup,
             _ => return Err("查字要求無效".into()),
@@ -192,7 +182,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stroke_context_preserves_legacy_queries_and_limits_new_queries_to_two_han_characters() {
+    fn lookup_context_is_optional_and_limited_to_two_han_characters() {
         let (flags, payload) = encode_lookup_context(1, "u7", CandidateContext::default());
         assert_eq!(flags, 1);
         assert_eq!(&*payload, b"u7");
@@ -213,6 +203,13 @@ mod tests {
         let operation = Operation::try_from(15).expect("智能組句查詢操作");
         assert_ne!(operation, Operation::Lookup);
         assert_ne!(operation, Operation::JyutpingLookup);
+    }
+
+    #[test]
+    fn unassigned_operations_are_rejected() {
+        for operation in [0, 2, 7, 8, 13, 16, u8::MAX] {
+            assert!(Operation::try_from(operation).is_err());
+        }
     }
 
     #[test]

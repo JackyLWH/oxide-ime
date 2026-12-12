@@ -115,10 +115,10 @@ $kernel = [guid]'22fb2cd6-0e7b-422b-a0c7-2fad1fd0e716'
 $com = [guid]'bf406804-6afa-46e7-8a48-6c357e1d6d61'
 $loader = [guid]'b059b83f-d946-4b13-87ca-4292839dc2f2'
 $pageFaultProvider = [guid]'3d6fa8d3-fe05-11d0-9dda-00c04fd7ba7c'
-$imeProviders = [guid[]]@('e3736b92-a9a2-4e78-b611-4ea74ca506ea','9d7644e6-4f13-49a1-91cf-2f64c80c24b7')
+$imeProvider = [guid]'9d7644e6-4f13-49a1-91cf-2f64c80c24b7'
 $clsid = '4bd0700e-5dd1-4310-a9d2-f3d579d54730'
 $gameImage = '^(?:League of Legends|LeagueClient(?:Ux(?:Render)?)?|RiotClient(?:Services|Ux(?:Render)?)?|Riot Client)\.exe$'
-$imeImage = '(?:oxide|rust)_ime(?:_(?:stage\d{1,3}|v[1-9]\d*\.\d+(?:\.\d+)?)(?:_x86)?|_current)?\.dll'
+$imeImage = 'oxide_ime(?:_v[1-9]\d*\.\d+(?:\.\d+)?(?:_x86)?)?\.dll'
 $gamePids = [Collections.Generic.HashSet[int]]::new()
 $counts = @{}
 $events = [Collections.Generic.List[object]]::new()
@@ -365,8 +365,7 @@ foreach ($process in $observed) { [void]$gamePids.Add($process.Id) }
     "$($kernel.ToString('B')) 0x50 4",
     "$($com.ToString('B')) 0x2000000000000000 4",
     "$($loader.ToString('B')) 0xFFFFFFFFFFFFFFFF 5",
-    "$($imeProviders[0].ToString('B')) 0xFFFFFFFFFFFFFFFF 5",
-    "$($imeProviders[1].ToString('B')) 0xFFFFFFFFFFFFFFFF 5"
+    "$($imeProvider.ToString('B')) 0xFFFFFFFFFFFFFFFF 5"
 ), [Text.Encoding]::ASCII)
 
 $started = [DateTimeOffset]::UtcNow
@@ -418,7 +417,7 @@ try {
                     image_size = $fields.ImageSize
                 })
             }
-        } elseif ($event.ProviderId -in $imeProviders) {
+        } elseif ($event.ProviderId -eq $imeProvider) {
             $fields = Event-Fields ([xml]$event.ToXml())
             $hostName = [string]$fields.Host
             if ($hostName -match $gameImage) {

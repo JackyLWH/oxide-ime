@@ -77,53 +77,6 @@ pub extern "system" fn DllUnregisterServer() -> HResult {
     })
 }
 
-#[no_mangle]
-/// 更新已註冊文字服務的系統匣、UIElement、沉浸式或顯示屬性類別。
-///
-/// # Safety
-/// `command` 為空指標或指向有效的 NUL 結尾 UTF-16 字串。
-pub unsafe extern "system" fn DllInstall(install: i32, command: *const u16) -> HResult {
-    crate::tsf::panic_boundary::run("exports.DllInstall", ffi::E_FAIL, || unsafe {
-        let mut length = 0usize;
-        if !command.is_null() {
-            while length < 32 && *command.add(length) != 0 {
-                length += 1;
-            }
-            if length == 32 {
-                return ffi::E_INVALIDARG;
-            }
-        }
-        let argument = if command.is_null() {
-            String::new()
-        } else {
-            String::from_utf16_lossy(std::slice::from_raw_parts(command, length))
-        };
-        let category = match argument.to_ascii_lowercase().as_str() {
-            "" | "tray" => &ffi::GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
-            "uielement" => &ffi::GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
-            "immersive" => &ffi::GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
-            "displayattribute" => &ffi::GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
-            _ => return ffi::E_INVALIDARG,
-        };
-        let result = registration::install_capability(install != 0, category);
-        diagnostics::event(
-            if result < 0 {
-                diagnostics::Level::Error
-            } else {
-                diagnostics::Level::Info
-            },
-            "registration",
-            "capability",
-            &[
-                ("hresult", diagnostics::hresult(result)),
-                ("enable", i64::from(install != 0)),
-                ("category", i64::from(category.data1)),
-            ],
-        );
-        result
-    })
-}
-
 #[cfg(feature = "integration-fixtures")]
 #[no_mangle]
 pub extern "system" fn RustImeSyntheticClipboardFixture() -> i32 {

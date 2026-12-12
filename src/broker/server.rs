@@ -14,11 +14,11 @@ use super::pipe::{
     project_id, read_all, request_stop, stopped, write_all, Raw,
 };
 use super::protocol::{
-    add_text, decode_lookup_context, read_u32, Operation, Status, EXTENDED_MODES,
-    HOMOPHONE_NO_FUZZY, INDEPENDENT_MODES, JYUTPING_MATCH_ORDER, JYUTPING_NO_FUZZY,
-    JYUTPING_READINGS, LOOKUP_CONTEXT, LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY, MAX_CONTEXT_REQUEST,
-    MAX_COUNT, MAX_PREFIX, MAX_SMART_BASE, MAX_SMART_REQUEST, MODERN_MODES, RAW_STROKE_KEYS,
-    SMART_MODES, SMART_REPLY_RESERVE, SMART_SERVER_TIMEOUT, STROKE_PAGE_SIZE,
+    add_text, decode_lookup_context, read_u32, Operation, Status, HOMOPHONE_NO_FUZZY,
+    INDEPENDENT_MODES, JYUTPING_NO_FUZZY, JYUTPING_ORDER_AND_READINGS, LOOKUP_CONTEXT,
+    LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY, MAX_CONTEXT_REQUEST, MAX_COUNT, MAX_PREFIX, MAX_SMART_BASE,
+    MAX_SMART_REQUEST, RAW_STROKE_KEYS, SMART_REPLY_RESERVE, SMART_SERVER_TIMEOUT,
+    STROKE_PAGE_SIZE,
 };
 use super::smart::{
     write_response as write_smart_response, Cache as SmartCache, Options as SmartOptions,
@@ -229,14 +229,9 @@ impl BrokerState {
                 ),
             )
         };
-        if !matches!(
-            operation,
-            Operation::Lookup
-                | Operation::LookupWithPadding
-                | Operation::JyutpingLookup
-                | Operation::SmartLookup
-        ) {
-            // 舊操作只回傳詞條。宿主需要命令標記才能在自己的程序內產生結果。
+        let paged = operation == Operation::StrokePageLookup;
+        if paged {
+            // 分頁預覽不會在宿主內展開動態指令。
             matches.retain(|item| dictionary.command(*item).is_none());
         }
         let count = matches.len();
@@ -249,7 +244,6 @@ impl BrokerState {
         } else {
             0
         };
-        let paged = operation == Operation::StrokePageLookup;
         let mut snapshot = Snapshot {
             token: 0,
             client: client.clone(),
@@ -264,10 +258,6 @@ impl BrokerState {
         body.resize(snapshot_start + 8, 0);
         if paged {
             body.extend_from_slice(&(count as u32).to_le_bytes());
-        }
-        if operation == Operation::LookupWithPadding || jyutping {
-            // 舊 DLL 在文字前會讀取每項候選的一個位元組。留空仍可使用相同的管道格式。
-            body.resize(body.len() + count, 0);
         }
         let page_end = if paged {
             count.min(STROKE_PAGE_SIZE)
@@ -300,16 +290,11 @@ impl BrokerState {
             for item in &ordinary {
                 add_text(body, &item.text)?;
             }
-            if flags & JYUTPING_READINGS != 0 {
-                for item in ordinary {
-                    add_text(body, item.reading.as_deref().unwrap_or_default())?;
-                }
+            for item in ordinary {
+                add_text(body, &item.reading)?;
             }
-            if flags & JYUTPING_MATCH_ORDER != 0 {
-                // 舊 DLL 仍可使用原回應。新版才索取完整匹配區的長度。
-                body.extend_from_slice(&(match_order.0 as u32).to_le_bytes());
-                body.extend_from_slice(&(match_order.1 as u32).to_le_bytes());
-            }
+            body.extend_from_slice(&(match_order.0 as u32).to_le_bytes());
+            body.extend_from_slice(&(match_order.1 as u32).to_le_bytes());
         }
         Ok((page_end + ordinary_count, non_jyutping_exact))
     }
@@ -336,10 +321,8 @@ impl BrokerState {
             && request.code.len() <= MAX_PREFIX
             && mode.accepts_lookup(request.code.as_bytes())
         {
-            let flags = u8::from(options.limit)
-                | (u8::from(!options.use_fuzzy) * JYUTPING_NO_FUZZY)
-                | (u8::from(request.include_readings) * JYUTPING_READINGS)
-                | JYUTPING_MATCH_ORDER;
+            let flags =
+                u8::from(options.limit) | (u8::from(!options.use_fuzzy) * JYUTPING_NO_FUZZY);
             let query = LookupQuery {
                 code: &request.code,
                 flags,
@@ -494,9 +477,7 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
     let max_length = match operation {
         ConvertClipboard => MAX_BODY,
         SmartLookup => MAX_SMART_REQUEST,
-        Lookup | LookupWithPadding | StrokePageLookup | JyutpingLookup
-            if flags & LOOKUP_CONTEXT != 0 =>
-        {
+        Lookup | StrokePageLookup | JyutpingLookup if flags & LOOKUP_CONTEXT != 0 => {
             MAX_CONTEXT_REQUEST
         }
         _ => MAX_PREFIX,
@@ -532,48 +513,23 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
     );
     let mut body = Vec::new();
     let count = match operation {
-        LegacyLookup | Lookup | LookupWithPadding => {
+        Lookup => {
             let raw_stroke_keys = flags & RAW_STROKE_KEYS != 0;
-            let stroke_flags = RAW_STROKE_KEYS | LOOKUP_CONTEXT;
             let (keys, candidate_context) = decode_lookup_context(flags, &payload)?;
-            let mode = InputMode::from_id((flags & !stroke_flags) >> LOOKUP_MODE_SHIFT)
-                .filter(|mode| {
-                    if raw_stroke_keys {
-                        operation != LegacyLookup
-                            && *mode == InputMode::Stroke
-                            && mode.accepts_lookup(keys)
-                    } else {
-                        (flags & LOOKUP_CONTEXT == 0
-                            || (operation != LegacyLookup
-                                && matches!(mode, InputMode::Cangjie | InputMode::Quick)))
-                            && (operation != LegacyLookup || *mode == InputMode::Cangjie)
-                            && mode.accepts_code(keys)
-                    }
-                })
-                .ok_or("查字編碼無效")?;
+            let mode = InputMode::from_id(
+                (flags & !(RAW_STROKE_KEYS | LOOKUP_CONTEXT)) >> LOOKUP_MODE_SHIFT,
+            )
+            .filter(|mode| {
+                *mode != InputMode::Jyutping
+                    && raw_stroke_keys == (*mode == InputMode::Stroke)
+                    && mode.accepts_lookup(keys)
+            })
+            .ok_or("查字編碼無效")?;
             let code = std::str::from_utf8(keys).map_err(|_| "查字編碼無效")?;
-            let code = if mode == InputMode::Stroke && !raw_stroke_keys {
-                // 舊 DLL 送出碼表符號。用等價的小鍵盤編碼查原筆劃候選。
-                Cow::Owned(
-                    code.bytes()
-                        .map(|byte| match byte {
-                            b'h' => '7',
-                            b's' => '8',
-                            b'p' => '9',
-                            b'n' => '4',
-                            b'z' => '5',
-                            b'*' => '6',
-                            _ => unreachable!("筆劃碼已驗證"),
-                        })
-                        .collect::<String>(),
-                )
-            } else {
-                Cow::Borrowed(code)
-            };
             state.lookup(
                 &client,
                 LookupQuery {
-                    code: &code,
+                    code,
                     flags,
                     mode,
                     operation,
@@ -618,7 +574,9 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
             };
             snapshot.write_previews(&snapshot.matches[start..end], &mut body)?
         }
-        Resolve | ReverseMatch if length == 12 && flags <= 1 => {
+        Resolve | ReverseMatch
+            if length == 12 && (flags == 1 || (operation == Resolve && flags == 0)) =>
+        {
             let token = u64::from_le_bytes(payload[..8].try_into().expect("八位元組"));
             let index = read_u32(&payload[8..]) as usize;
             let Selection {
@@ -628,10 +586,7 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
                 converter,
             } = state.selected(&client, token, index)?;
             let text = if operation == ReverseMatch {
-                // 旗標 0 保留舊版 DLL 的反查結果。
-                Cow::Owned(
-                    dictionary.reverse(&dictionary.original(entry), (flags == 1).then_some(mode)),
-                )
+                Cow::Owned(dictionary.reverse(&dictionary.original(entry), mode))
             } else if flags == 1 {
                 dictionary.original(entry)
             } else {
@@ -646,7 +601,7 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
                 .filter(|mode| *mode != InputMode::Jyutping)
                 .ok_or("反查方案無效")?;
             let dictionary = state.dictionary(mode)?;
-            add_text(&mut body, &dictionary.reverse(text, Some(mode)))?;
+            add_text(&mut body, &dictionary.reverse(text, mode))?;
             1
         }
         ConvertClipboard => {
@@ -657,34 +612,17 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
             add_text(&mut body, &converted)?;
             1
         }
-        Modes if length == 0 => {
-            let smart = flags & (MODERN_MODES | SMART_MODES) == (MODERN_MODES | SMART_MODES);
-            let independent = flags & INDEPENDENT_MODES == INDEPENDENT_MODES;
+        Modes if length == 0 && flags & INDEPENDENT_MODES == INDEPENDENT_MODES => {
             let action = ModeAction::try_from(flags & !INDEPENDENT_MODES)?;
-            if (flags & SMART_MODES != 0 && !smart)
-                || (action.prediction_flag().is_some()
-                    && !independent
-                    && !(smart && action == ModeAction::ToggleCangjieSmart))
-            {
-                return reply(&pipe, Status::Invalid, 0, &[], deadline);
-            }
             let value = state
                 .modes
                 .lock()
                 .unwrap_or_else(|err| err.into_inner())
-                .apply(action, independent)?;
-            if independent {
-                body.extend_from_slice(&value.bits().to_le_bytes());
-            } else if flags & MODERN_MODES != 0 {
-                body.push(value.modern_bits(smart));
-            } else {
-                body.push(value.legacy_bits(flags & EXTENDED_MODES != 0));
-            }
+                .apply(action)?;
+            body.extend_from_slice(&value.bits().to_le_bytes());
             0
         }
-        JyutpingLookup
-            if flags & !(7 | JYUTPING_MATCH_ORDER | JYUTPING_READINGS | LOOKUP_CONTEXT) == 0 =>
-        {
+        JyutpingLookup if flags & !(7 | LOOKUP_CONTEXT) == JYUTPING_ORDER_AND_READINGS => {
             let (keys, candidate_context) = decode_lookup_context(flags, &payload)?;
             if !InputMode::Jyutping.accepts_lookup(keys) {
                 return Err("拼音查詢無效".into());
@@ -714,13 +652,9 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
                 Err(_) => return reply(&pipe, Status::Busy, 0, &[], deadline),
             }
         }
-        Jyutping | Homophones if length > 0 => {
+        Homophones if length > 0 => {
             let input = std::str::from_utf8(&payload).map_err(|_| "字音查詢編碼無效")?;
-            let jyutping = operation == Jyutping;
-            if jyutping && (flags > 1 || !input.bytes().all(|ch| ch.is_ascii_lowercase())) {
-                return Err("拼音查詢無效".into());
-            }
-            if !jyutping && input.chars().count() > 20 {
+            if input.chars().count() > 20 {
                 0
             } else {
                 let (fuzzy, ranking) = {
@@ -730,17 +664,13 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
                         .unwrap_or_else(|err| err.into_inner());
                     (dictionary.fuzzy(), dictionary.ranking())
                 };
-                let entries = if jyutping {
-                    crate::homophone::reverse(&fuzzy, input, flags == 0, &ranking)
-                } else {
-                    crate::homophone::lookup(
-                        &fuzzy,
-                        input,
-                        (flags & !HOMOPHONE_NO_FUZZY) as usize,
-                        flags & HOMOPHONE_NO_FUZZY == 0,
-                        &ranking,
-                    )
-                };
+                let entries = crate::homophone::lookup(
+                    &fuzzy,
+                    input,
+                    (flags & !HOMOPHONE_NO_FUZZY) as usize,
+                    flags & HOMOPHONE_NO_FUZZY == 0,
+                    &ranking,
+                );
                 let count = entries.len() * 2;
                 for (text, comment) in entries {
                     add_text(&mut body, &text)?;

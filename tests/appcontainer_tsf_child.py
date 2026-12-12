@@ -135,7 +135,7 @@ def main():
     if pipe == invalid:
         raise RuntimeError(f"沙盒無法連接測試字庫管道：{c.get_last_error()}")
     try:
-        request = c.create_string_buffer(b"RI01\x01\x00\x01\x00z")
+        request = c.create_string_buffer(b"RI01\x01\x04\x01\x00z")
         written = w.DWORD()
         if not kernel.WriteFile(pipe, request, 9, c.byref(written), None) or written.value != 9:
             raise RuntimeError("測試查詢傳送失敗")
@@ -149,11 +149,20 @@ def main():
             return bytes(result)
         magic, status, count, length = struct.unpack("<4sIII", read_exact(16))
         body = read_exact(length)
-        if magic != b"RI01" or status != 0 or count != 1 or "第二行".encode() in body:
+        if magic != b"RI01" or status != 0 or count != 5 or "第二行".encode() in body:
             raise RuntimeError("查字回應應只包含縮略文字")
-        snapshot, text_length = struct.unpack_from("<QI", body)
-        text = body[12:].decode("utf-8")
-        if not snapshot or text_length != len(body) - 12 or not text.endswith("…") or len(text) != 21:
+        snapshot = struct.unpack_from("<Q", body)[0]
+        entries, cursor = [], 8
+        for _ in range(count):
+            length = struct.unpack_from("<I", body, cursor)[0]
+            cursor += 4
+            entries.append(body[cursor:cursor + length].decode("utf-8"))
+            cursor += length
+        if cursor != len(body) or set(entries[1:]) != {
+            "__oxide_clipboard_raw__", "__oxide_clipboard_s2t__", "__oxide_date__", "__oxide_time__"
+        }:
+            raise RuntimeError("沙盒未收到完整動態指令")
+        if not snapshot or not entries[0].endswith("…") or len(entries[0]) != 21:
             raise RuntimeError("長詞條縮略文字或快照不正確")
     finally:
         kernel.CloseHandle(pipe)
@@ -162,7 +171,7 @@ def main():
     if pipe == invalid:
         raise c.WinError(c.get_last_error())
     try:
-        request = c.create_string_buffer(struct.pack("<4sBBHQI", b"RI01", 0, 6, 12, snapshot, 0))
+        request = c.create_string_buffer(struct.pack("<4sBBHQI", b"RI01", 1, 6, 12, snapshot, 0))
         written = w.DWORD()
         if not kernel.WriteFile(pipe, request, 20, c.byref(written), None) or written.value != 20:
             raise RuntimeError("反查請求傳送失敗")

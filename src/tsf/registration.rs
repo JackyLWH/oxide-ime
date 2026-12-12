@@ -523,29 +523,6 @@ unsafe fn remove_com_server(parent: Raw, class: &str, view: u32) -> Result<(), H
     Key::remove_tree(parent, class, view).map_err(win32_error)
 }
 
-/// 已安裝舊版時，只更新指定支援類別，不重建既有設定檔。
-pub unsafe fn install_capability(install: bool, category: *const ffi::Guid) -> HResult {
-    let result = (|| {
-        let _apartment = ComApartment::enter()?;
-        let category_mgr = categories()?;
-        let table = ffi::vtable::<CategoryMgrVtbl>(category_mgr.as_raw());
-        let hr = if install {
-            (table.register_category)(category_mgr.as_raw(), &CLSID, category, &CLSID)
-        } else {
-            (table.unregister_category)(category_mgr.as_raw(), &CLSID, category, &CLSID)
-        };
-        if hr < 0 {
-            Err(hr)
-        } else {
-            Ok(())
-        }
-    })();
-    match result {
-        Ok(()) => ffi::S_OK,
-        Err(hr) => hr,
-    }
-}
-
 unsafe fn unregister_inner() -> Result<(), HResult> {
     let _apartment = ComApartment::enter()?;
     for language in InputLanguage::ALL {

@@ -11,7 +11,6 @@ use super::pipe::{current_logon_sid, project_id, Raw};
 const ASCII: u32 = 1;
 const SIMPLIFIED: u32 = 2;
 const STARTUP_ASCII: u32 = 4;
-const LEGACY_SMART_DISABLED: u32 = 0x08;
 const INPUT_MODE_SHIFT: u32 = 5;
 const INPUT_MODE: u32 = 3 << INPUT_MODE_SHIFT;
 const FUZZY_DISABLED: u32 = 0x80;
@@ -109,42 +108,10 @@ impl Modes {
             | (u32::from(!self.fuzzy_enabled) * FUZZY_DISABLED)
             | self.prediction.0
     }
-
-    pub(super) fn from_modern_byte(bits: u8) -> Self {
-        let bits = u32::from(bits);
-        Self::from_bits((bits & (LIVE | STARTUP_ASCII)) | saved_preferences(bits))
-    }
-
-    pub(super) fn modern_bits(self, with_smart: bool) -> u8 {
-        (self.bits()
-            | (u32::from(
-                with_smart
-                    && self.input_mode.supports_smart()
-                    && !self.prediction.enabled(self.input_mode),
-            ) * LEGACY_SMART_DISABLED)) as u8
-    }
-
-    pub(super) fn legacy_bits(self, extended: bool) -> u8 {
-        let mask = if extended && self.input_mode != InputMode::Jyutping {
-            LIVE | STARTUP_ASCII | INPUT_MODE
-        } else {
-            LIVE | STARTUP_ASCII
-        };
-        (self.bits() & mask) as u8
-    }
 }
 
-fn saved_preferences(bits: u32) -> u32 {
-    let inherited = if bits & LEGACY_SMART_DISABLED != 0 {
-        QUICK_SMART_DISABLED | JYUTPING_SMART_DISABLED
-    } else {
-        0
-    };
-    (bits | inherited) & PREFERENCES
-}
-
-fn preferences_or_default(saved: Option<u32>, live: u32) -> u32 {
-    saved.map_or(DEFAULT_PREFERENCES | (live & INPUT_MODE), saved_preferences)
+fn preferences_or_default(saved: Option<u32>) -> u32 {
+    saved.unwrap_or(DEFAULT_PREFERENCES) & PREFERENCES
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -185,7 +152,7 @@ impl ModeAction {
         }
     }
 
-    pub(super) fn prediction_flag(self) -> Option<u32> {
+    fn prediction_flag(self) -> Option<u32> {
         match self {
             Self::ToggleCangjieSmart => Some(CANGJIE_SMART),
             Self::ToggleQuickSmart => Some(QUICK_SMART_DISABLED),
@@ -221,8 +188,6 @@ impl TryFrom<u8> for ModeAction {
             1 => Ok(Self::ToggleAscii),
             2 => Ok(Self::ToggleSimplification),
             3 => Ok(Self::ToggleStartup),
-            // 已載入的舊版宿主仍可讀取模式，臨時反查不再是共用狀態。
-            4..=6 => Ok(Self::Read),
             7 => Ok(Self::SetCangjie),
             8 => Ok(Self::SetQuick),
             9 => Ok(Self::SetStroke),
@@ -254,31 +219,19 @@ fn settings_path(root: &Path, id: u64) -> String {
     format!(r"{namespace}\{id:016x}")
 }
 
-fn startup_file(root: &Path) -> Result<Option<PathBuf>, String> {
-    let path = project_files::user_data(root)?.join("setting/startup-mode.txt");
-    Ok((project_files::installed(root) || path.is_file()).then_some(path))
+fn startup_file(root: &Path) -> Result<PathBuf, String> {
+    Ok(project_files::user_data(root)?.join("setting/startup-mode.txt"))
 }
 
-fn configured_startup(settings: Option<&Key>, file: Option<&Path>) -> u32 {
-    match file {
-        Some(path) => u32::from(
-            !project_files::read_text_bounded(path, 64).is_ok_and(|value| value.trim() == "zh"),
-        ),
-        None => {
-            settings
-                .and_then(|key| key.dword("StartupAscii"))
-                .unwrap_or(1)
-                & 1
-        }
-    }
+fn configured_startup(path: &Path) -> u32 {
+    u32::from(!project_files::read_text_bounded(path, 64).is_ok_and(|value| value.trim() == "zh"))
 }
 
 pub(crate) fn startup_modes(root: &Path) -> Result<Modes, String> {
     const QUERY_VIEW: u32 = 0x0101;
     let path = settings_path(root, project_id(root));
     let settings = unsafe { Key::open(HKCU, &path, QUERY_VIEW).ok() };
-    let file = startup_file(root)?;
-    let startup = configured_startup(settings.as_ref(), file.as_deref());
+    let startup = configured_startup(&startup_file(root)?);
     let live = settings.as_ref().and_then(|settings| {
         let path = format!(r"Logons\{}", current_logon_sid().ok()?);
         unsafe { Key::open(settings.0, &path, QUERY_VIEW).ok()? }.dword("Modes")
@@ -287,7 +240,6 @@ pub(crate) fn startup_modes(root: &Path) -> Result<Modes, String> {
         settings
             .as_ref()
             .and_then(|settings| settings.dword("Preferences")),
-        live.unwrap_or_default(),
     );
     Ok(Modes::from_bits(
         (live.unwrap_or(startup) & LIVE) | preferences | (startup * STARTUP_ASCII),
@@ -296,7 +248,7 @@ pub(crate) fn startup_modes(root: &Path) -> Result<Modes, String> {
 
 pub(super) struct ModeStore {
     settings: Key,
-    startup_file: Option<PathBuf>,
+    startup_file: PathBuf,
     startup: u32,
     login: Key,
     live: u32,
@@ -308,7 +260,7 @@ impl ModeStore {
         let settings = mode_key(HKCU, &settings_path(root, project_id), false)?;
         let sessions = mode_key(settings.0, "Logons", true)?;
         let login = mode_key(sessions.0, &current_logon_sid()?, true)?;
-        let startup = configured_startup(Some(&settings), startup_file.as_deref());
+        let startup = configured_startup(&startup_file);
         let live = match login.dword("Modes") {
             Some(live) => live,
             None => {
@@ -317,7 +269,7 @@ impl ModeStore {
             }
         };
         let saved = settings.dword("Preferences");
-        let preferences = preferences_or_default(saved, live);
+        let preferences = preferences_or_default(saved);
         if saved.is_none() {
             settings.set_dword("Preferences", preferences)?;
         }
@@ -330,27 +282,12 @@ impl ModeStore {
         })
     }
 
-    pub(super) fn apply(&mut self, action: ModeAction, independent: bool) -> Result<Modes, String> {
-        let action = if !independent && action == ModeAction::ToggleCangjieSmart {
-            let mode = Modes::from_bits(self.live).input_mode;
-            if mode.supports_smart() {
-                ModeAction::for_prediction(mode)
-            } else {
-                ModeAction::Read
-            }
-        } else {
-            action
-        };
+    pub(super) fn apply(&mut self, action: ModeAction) -> Result<Modes, String> {
         if matches!(action, ModeAction::ToggleStartup) {
-            let startup =
-                configured_startup(Some(&self.settings), self.startup_file.as_deref()) ^ 1;
-            if let Some(path) = &self.startup_file {
-                let contents = if startup == 1 { b"en\n" } else { b"zh\n" };
-                project_files::replace_file(path, contents)
-                    .map_err(|error| format!("無法儲存預設輸入模式（{error}）"))?;
-            } else {
-                self.settings.set_dword("StartupAscii", startup)?;
-            }
+            let startup = configured_startup(&self.startup_file) ^ 1;
+            let contents = if startup == 1 { b"en\n" } else { b"zh\n" };
+            project_files::replace_file(&self.startup_file, contents)
+                .map_err(|error| format!("無法儲存預設輸入模式（{error}）"))?;
             self.startup = startup;
         }
         let live = action.update_live(self.live);
@@ -373,9 +310,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn invalid_actions_cannot_read_or_change_modes() {
+        for action in [4, 5, 6, 17, u8::MAX] {
+            assert!(ModeAction::try_from(action).is_err());
+        }
+    }
+
+    #[test]
     fn prediction_defaults_and_saved_preferences_are_independent_of_active_scheme() {
-        let preferences = preferences_or_default(None, 1 << INPUT_MODE_SHIFT);
-        let bits = SIMPLIFIED | FUZZY_DISABLED | preferences;
+        let preferences = preferences_or_default(None);
+        let bits = SIMPLIFIED | FUZZY_DISABLED | preferences | (1 << INPUT_MODE_SHIFT);
         let state = Modes::from_bits(bits).prediction;
         assert_eq!(state, Prediction::default());
         assert!(!state.enabled(InputMode::Cangjie));
@@ -387,35 +331,20 @@ mod tests {
         let mixed = ModeAction::ToggleStrokePrediction
             .update_live(ModeAction::ToggleCangjieSmart.update_live(disabled));
         let mixed = ModeAction::ToggleQuickPrediction.update_live(mixed);
-        let reloaded = Modes::from_bits(preferences_or_default(Some(mixed), 0));
+        let reloaded = Modes::from_bits(preferences_or_default(Some(mixed)));
         assert!(reloaded.prediction.enabled(InputMode::Cangjie));
         assert!(!reloaded.prediction.enabled(InputMode::Quick));
         assert!(reloaded.prediction.enabled(InputMode::Jyutping));
         assert!(!reloaded.prediction.enabled(InputMode::Stroke));
         assert!(!reloaded.prediction.quick_candidates());
-        let quick_only = preferences_or_default(Some(QUICK_PREDICTION), 0);
+        let quick_only = preferences_or_default(Some(QUICK_PREDICTION));
         assert!(Modes::from_bits(quick_only).prediction.quick_candidates());
         assert!(!Modes::from_bits(quick_only)
             .prediction
             .enabled(InputMode::Stroke));
-        assert_eq!(preferences_or_default(Some(0), 0), 0);
+        assert_eq!(preferences_or_default(Some(0)), 0);
         assert_eq!(Modes::from_bits(mixed).bits(), mixed);
-        assert_eq!(Modes::from_bits(disabled).legacy_bits(true), 0x22);
-        assert_eq!(Modes::from_bits(disabled).modern_bits(false), 0xa2);
-        assert_eq!(Modes::from_bits(disabled).modern_bits(true), 0xaa);
-    }
-
-    #[test]
-    fn an_existing_disabled_shared_setting_applies_to_the_two_previously_enabled_defaults() {
-        let state = Modes::from_modern_byte(0x08).prediction;
-        for mode in [
-            InputMode::Cangjie,
-            InputMode::Quick,
-            InputMode::Jyutping,
-            InputMode::Stroke,
-        ] {
-            assert!(!state.enabled(mode), "{mode:?}");
-        }
+        assert_eq!(preferences_or_default(Some(0x08)), 0);
     }
 
     #[test]
@@ -438,10 +367,6 @@ mod tests {
         assert_eq!(Modes::from_bits(ascii).input_mode, InputMode::Jyutping);
         assert!(!Modes::from_bits(ascii).fuzzy_enabled);
         assert_eq!(Modes::from_bits(ascii).bits(), disabled | ASCII);
-        assert_eq!(
-            Modes::from_bits(ascii).legacy_bits(true),
-            (ASCII | SIMPLIFIED) as u8
-        );
     }
 
     #[test]

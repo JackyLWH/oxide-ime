@@ -6,10 +6,10 @@ use super::identity;
 use super::pipe::{client_pipe_name, open_client, pipe_name, read_all, write_all, TransferError};
 use super::protocol::{
     decode_response, decode_single, encode_lookup_context, read_u32, split_texts, Operation,
-    Status, HOMOPHONE_NO_FUZZY, INDEPENDENT_MODES, JYUTPING_MATCH_ORDER, JYUTPING_NO_FUZZY,
-    JYUTPING_READINGS, LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY, MAX_COUNT, MAX_PREFIX, MAX_SMART_BASE,
-    MAX_SMART_BODY, MAX_SMART_CANDIDATES, MAX_SMART_REQUEST, RAW_STROKE_KEYS, SMART_TIMEOUT,
-    STROKE_PAGE_SIZE, TIMEOUT,
+    Status, HOMOPHONE_NO_FUZZY, INDEPENDENT_MODES, JYUTPING_NO_FUZZY, JYUTPING_ORDER_AND_READINGS,
+    LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY, MAX_COUNT, MAX_PREFIX, MAX_SMART_BASE, MAX_SMART_BODY,
+    MAX_SMART_CANDIDATES, MAX_SMART_REQUEST, RAW_STROKE_KEYS, SMART_TIMEOUT, STROKE_PAGE_SIZE,
+    TIMEOUT,
 };
 use super::smart::Options as SmartOptions;
 use super::{ModeAction, Modes, SmartResponse};
@@ -49,26 +49,6 @@ fn request(
     payload: &[u8],
 ) -> Result<(usize, Vec<u8>), String> {
     request_from(name, operation, flags, payload, None)
-}
-
-fn request_lookup_extension(
-    operation: Operation,
-    extended: (u8, &[u8]),
-    original: (u8, &[u8]),
-) -> Result<(usize, Vec<u8>), String> {
-    let name = client_pipe_name()?;
-    let attempt = |(flags, payload), timeout| {
-        request_with_timeout(name, operation, flags, payload, None, timeout)
-    };
-    let deadline = Instant::now() + TIMEOUT;
-    match attempt(extended, TIMEOUT) {
-        Err(RequestError::Failed(_)) if Instant::now() < deadline => {
-            // 覆蓋安裝期間，舊 Broker 仍可回傳沒有新資料的原候選。
-            attempt(original, deadline.saturating_duration_since(Instant::now()))
-        }
-        result => result,
-    }
-    .map_err(String::from)
 }
 
 fn request_from(
@@ -273,7 +253,7 @@ impl RemoteStrokePages {
         let Ok(mut request) = self.ui_request.try_lock() else {
             return;
         };
-        // 舊版服務可能直接關閉連線，與暫時斷線無法區分。每個快照只再短暫嘗試一次。
+        // 暫時斷線時，每個快照只再短暫嘗試一次。
         if let Some(previews) = request.load(|timeout| self.request_previews(0, true, timeout)) {
             let _ = self.ui_previews.set(previews);
         }
@@ -408,33 +388,19 @@ pub(crate) fn lookup(
         return Err("查字編碼無效".into());
     }
     let flags = u8::from(limit) | (u8::from(simplified) << 1) | ((mode as u8) << LOOKUP_MODE_SHIFT);
-    let original_flags = flags | (u8::from(mode == InputMode::Stroke) * RAW_STROKE_KEYS);
-    let (flags, payload) = encode_lookup_context(original_flags, prefix, history);
-    let (count, body) =
-        if matches!(mode, InputMode::Cangjie | InputMode::Quick) && !history.is_empty() {
-            request_lookup_extension(
-                Operation::Lookup,
-                (flags, &payload),
-                (original_flags, prefix.as_bytes()),
-            )
-        } else {
-            request(client_pipe_name()?, Operation::Lookup, flags, &payload)
-        }?;
-    decode_candidates(&body, count, 0)
+    let flags = flags | (u8::from(mode == InputMode::Stroke) * RAW_STROKE_KEYS);
+    let (flags, payload) = encode_lookup_context(flags, prefix, history);
+    let (count, body) = request(client_pipe_name()?, Operation::Lookup, flags, &payload)?;
+    decode_candidates(&body, count)
 }
 
-fn decode_candidates(
-    body: &[u8],
-    count: usize,
-    reserved_bytes: usize,
-) -> Result<RemoteCandidates, String> {
+fn decode_candidates(body: &[u8], count: usize) -> Result<RemoteCandidates, String> {
     let (token, body) = body.split_at_checked(8).ok_or("候選資料不完整")?;
     let snapshot = u64::from_le_bytes(token.try_into().expect("八位元組"));
     if (snapshot == 0) != (count == 0) {
         return Err("候選快照無效".into());
     }
-    let text = body.get(reserved_bytes..).ok_or("候選資料不完整")?;
-    let entries = decode_response(text, count)?
+    let entries = decode_response(body, count)?
         .into_iter()
         .map(Arc::from)
         .collect();
@@ -462,13 +428,8 @@ pub(crate) fn reverse(text: &str, mode: InputMode) -> Result<String, String> {
     decode_single(&body, count, "反查字碼資料無效")
 }
 
-pub(crate) fn reverse_match(snapshot: u64, index: u32, mode: InputMode) -> Result<String, String> {
-    snapshot_text(
-        Operation::ReverseMatch,
-        snapshot,
-        index,
-        u8::from(mode != InputMode::Cangjie),
-    )
+pub(crate) fn reverse_match(snapshot: u64, index: u32) -> Result<String, String> {
+    snapshot_text(Operation::ReverseMatch, snapshot, index, 1)
 }
 
 pub(crate) fn modes(action: ModeAction) -> Result<Modes, String> {
@@ -488,30 +449,9 @@ fn mode_request(
         expected_pid,
     )?;
     match body.as_slice() {
-        [bits] if count == 0 && bits & 0x10 == 0 => Ok(Modes::from_modern_byte(*bits)),
         [_, _, _, _] if count == 0 => Ok(Modes::from_bits(read_u32(&body))),
         _ => Err("輸入模式狀態無效".into()),
     }
-}
-
-fn phonetic_request(
-    operation: Operation,
-    flags: u8,
-    input: &str,
-) -> Result<Vec<(String, String)>, String> {
-    if input.is_empty() || input.len() > MAX_PREFIX {
-        return Ok(Vec::new());
-    }
-    let (count, body) = request(client_pipe_name()?, operation, flags, input.as_bytes())?;
-    if count % 2 != 0 {
-        return Err("字音候選資料不完整".into());
-    }
-    Ok(decode_response(&body, count)?
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| (pair[0].to_string(), pair[1].to_string()))
-        .collect())
 }
 
 pub(crate) fn jyutping(
@@ -524,12 +464,13 @@ pub(crate) fn jyutping(
     let flags = u8::from(limit)
         | (u8::from(simplified) << 1)
         | (u8::from(!use_fuzzy) * JYUTPING_NO_FUZZY)
-        | JYUTPING_MATCH_ORDER;
-    let (extended, payload) = encode_lookup_context(flags | JYUTPING_READINGS, code, context);
-    let (count, body) = request_lookup_extension(
+        | JYUTPING_ORDER_AND_READINGS;
+    let (flags, payload) = encode_lookup_context(flags, code, context);
+    let (count, body) = request(
+        client_pipe_name()?,
         Operation::JyutpingLookup,
-        (extended, &payload),
-        (flags, code.as_bytes()),
+        flags,
+        &payload,
     )?;
     decode_jyutping_candidates(&body, count)
 }
@@ -554,31 +495,21 @@ fn decode_jyutping_candidates(
         .split_at_checked(private_size)
         .ok_or("粵拼候選資料不完整")?;
     let (texts, readings) = split_texts(ordinary, ordinary_count)?;
-    let readings = if readings.is_empty() {
-        Vec::new()
-    } else {
-        decode_response(readings, ordinary_count)?
-    };
-    if readings
-        .iter()
-        .any(|reading| !reading.is_empty() && !valid_syllable(reading))
-    {
+    let readings = decode_response(readings, ordinary_count)?;
+    if readings.iter().any(|reading| !valid_syllable(reading)) {
         return Err("粵拼候選讀音無效".into());
     }
     let ordinary = texts
         .into_iter()
-        .enumerate()
-        .map(|(index, text)| JyutpingCandidate {
+        .zip(readings)
+        .map(|(text, reading)| JyutpingCandidate {
             text: Arc::from(text),
-            reading: readings
-                .get(index)
-                .filter(|reading| !reading.is_empty())
-                .map(|&reading| Arc::from(reading)),
+            reading: Arc::from(reading),
         })
         .collect();
     Ok(JyutpingMatches {
         ordinary,
-        custom: decode_candidates(private, private_count, private_count)?,
+        custom: decode_candidates(private, private_count)?,
         ordinary_exact,
         custom_exact,
     })
@@ -659,7 +590,7 @@ fn decode_smart_candidates(
         Some(match mode {
             InputMode::Cangjie | InputMode::Quick => JyutpingMatches {
                 ordinary: Vec::new(),
-                custom: decode_candidates(base, count, 0)?,
+                custom: decode_candidates(base, count)?,
                 ordinary_exact: 0,
                 custom_exact,
             },
@@ -691,7 +622,24 @@ pub(crate) fn homophones(
 ) -> Result<Vec<(String, String)>, String> {
     let tone = tone.min((HOMOPHONE_NO_FUZZY - 1) as usize) as u8;
     let flags = tone | (u8::from(!use_fuzzy) * HOMOPHONE_NO_FUZZY);
-    phonetic_request(Operation::Homophones, flags, text)
+    if text.is_empty() || text.len() > MAX_PREFIX {
+        return Ok(Vec::new());
+    }
+    let (count, body) = request(
+        client_pipe_name()?,
+        Operation::Homophones,
+        flags,
+        text.as_bytes(),
+    )?;
+    if count % 2 != 0 {
+        return Err("字音候選資料不完整".into());
+    }
+    Ok(decode_response(&body, count)?
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| (pair[0].to_string(), pair[1].to_string()))
+        .collect())
 }
 
 pub(crate) fn convert_clipboard(text: &str) -> Result<String, String> {
@@ -728,6 +676,24 @@ pub(crate) fn check(expected_pid: Option<u32>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jyutping_requires_one_valid_reading_per_ordinary_candidate() {
+        let mut body = vec![0; 16];
+        body[4] = 8; // 無私人候選，只有空快照。
+        super::super::protocol::add_text(&mut body, "行").unwrap();
+        for reading in [None, Some(""), Some("hong"), Some("hong4")] {
+            let mut response = body.clone();
+            if let Some(reading) = reading {
+                super::super::protocol::add_text(&mut response, reading).unwrap();
+            }
+            response.extend_from_slice(&[0; 8]);
+            assert_eq!(
+                decode_jyutping_candidates(&response, 1).is_ok(),
+                reading == Some("hong4")
+            );
+        }
+    }
 
     #[test]
     fn smart_response_distinguishes_search_timeout_from_no_candidates() {

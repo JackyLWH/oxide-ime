@@ -20,7 +20,7 @@ function Get-IdNumber([string]$Value) {
 }
 
 function Get-ImeKind([string]$Image, $Registered) {
-    if ($Image -match '^(?:oxide|rust)_ime(?:_[a-z0-9.]+)*\.dll$') { return 'oxide' }
+    if ($Image -match '^oxide_ime(?:_v[1-9]\d*\.\d+(?:\.\d+)?(?:_x86)?)?\.dll$') { return 'oxide' }
     if ($Image -match '^weasel(?:x64|x86|arm64x?|t(?:x64|x86)?)?\.(?:dll|ime)$') { return 'rime' }
     foreach ($entry in $Registered) {
         if ($entry.ime -eq 'microsoft_cht' -and $entry.image -eq $Image -and $Image) { return $entry.ime }

@@ -583,7 +583,7 @@ impl Dictionary {
         self.entries[item.entry].custom
     }
 
-    pub(crate) fn reverse(&self, text: &str, mode: Option<InputMode>) -> String {
+    pub(crate) fn reverse(&self, text: &str, mode: InputMode) -> String {
         let mut entries = self
             .entries
             .iter()
@@ -595,12 +595,11 @@ impl Dictionary {
             .peekable();
         // 筆劃字庫把私人快捷碼排在公開筆劃碼後面。缺少筆劃碼時保留快捷鍵原文。
         let show_strokes =
-            mode == Some(InputMode::Stroke) && entries.peek().is_some_and(|entry| !entry.custom);
+            mode == InputMode::Stroke && entries.peek().is_some_and(|entry| !entry.custom);
         let mut seen = HashSet::new();
         let mut result = String::new();
         for entry in entries.take_while(|entry| !show_strokes || !entry.custom) {
-            let code = if mode == Some(InputMode::Quick) && !entry.custom && entry.command.is_none()
-            {
+            let code = if mode == InputMode::Quick && !entry.custom && entry.command.is_none() {
                 Cow::Owned(
                     entry
                         .quick()
@@ -748,7 +747,7 @@ mod tests {
             "---\r\n",
             "escape_leading_hash: true\r\n",
             "...\r\n",
-            "# 舊註解\theading\r\n",
+            "# 註解\theading\r\n",
             "\\# 審查筆記\\n第二行\theading\r\n",
             "\\\\#archive\tpath\r\n",
             "\\\\server\\share\tunc\r\n",
@@ -764,9 +763,9 @@ mod tests {
     }
 
     #[test]
-    fn legacy_dictionaries_preserve_hash_comments_and_literal_backslashes() {
+    fn default_hash_behavior_preserves_comments_and_literal_backslashes() {
         let base = "...\n日\ta\n";
-        let custom = "...\n# 舊註解\tpath\n\\#archive\tpath\n";
+        let custom = "...\n# 註解\tpath\n\\#archive\tpath\n";
         let dictionary = Arc::new(Dictionary::parse([("base", base), ("custom", custom)]).unwrap());
 
         assert_eq!(select_shortcut(dictionary, "path"), r"\#archive");

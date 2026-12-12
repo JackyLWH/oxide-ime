@@ -822,13 +822,13 @@ def wait_for_broker(broker, pipe, asset_mode):
 
 
 def check_jyutping_readings(pipe, asset_mode):
-    def match_entries(body, count, annotated):
+    def match_entries(body, count):
         private_count, private_size = struct.unpack_from("<II", body)
-        assert not private_count
+        assert not private_count and private_size == 8
         order = len(body) - 8
         cursor = 8 + private_size
         entries = []
-        for _ in range(count * (2 if annotated else 1)):
+        for _ in range(count * 2):
             length = struct.unpack_from("<I", body, cursor)[0]
             cursor += 4
             entries.append(body[cursor:cursor + length].decode("utf-8"))
@@ -839,11 +839,8 @@ def check_jyutping_readings(pipe, asset_mode):
     for code, reading in ((b"haangvv", "haang4"), (b"hongvv", "hong4")):
         status, count, body = pipe_request(pipe, 0x18, 14, code)
         assert status == 0
-        entries, readings = match_entries(body, count, True)
+        entries, readings = match_entries(body, count)
         assert readings[entries.index("行")] == reading
-        status, old_count, legacy = pipe_request(pipe, 0x08, 14, code)
-        assert status == 0
-        assert match_entries(legacy, old_count, False)[0] == entries
 
     if asset_mode != "no-words":
         request = {"code": "nganvv'hongvv", "locked": [], "position": None,
@@ -869,7 +866,7 @@ def check_jyutping_readings(pipe, asset_mode):
             "年輕士兵展現出色的軍事才華曾效力於多個歐洲國家"
         ), rows
         print(f"PASS　92 鍵粵拼長句，Broker 往返 {elapsed:.2f} ms", flush=True)
-    print("PASS　Broker 候選保留實際粵拼讀音，舊客戶端仍只收原候選文字。", flush=True)
+    print("PASS　Broker 候選保留實際粵拼讀音。", flush=True)
 
 
 def report_broker_memory(server):

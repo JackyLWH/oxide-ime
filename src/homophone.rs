@@ -57,7 +57,7 @@ struct Reading {
 
 pub(crate) struct JyutpingCandidate {
     pub text: Arc<str>,
-    pub reading: Option<Arc<str>>,
+    pub reading: Arc<str>,
 }
 
 impl Reading {
@@ -286,17 +286,6 @@ pub(crate) fn lookup(
     result
 }
 
-pub(crate) fn reverse(
-    fuzzy: &Fuzzy,
-    code: &str,
-    use_fuzzy: bool,
-    ranking: &Ranking,
-) -> Vec<(String, String)> {
-    ranked_jyutping(fuzzy, code, use_fuzzy, ranking, None)
-        .map(|(_, entry)| (entry.text.to_string(), String::new()))
-        .collect()
-}
-
 pub(crate) const TONE_KEYS: [&str; 6] = ["v", "x", "q", "vv", "xx", "qq"];
 
 fn typed_reading(code: &str) -> (&str, Option<u8>) {
@@ -397,7 +386,7 @@ pub(crate) fn jyutping_candidates(
     for (prediction, entry) in entries {
         let matched = |text| JyutpingCandidate {
             text,
-            reading: Some(entry.reading.clone()),
+            reading: entry.reading.clone(),
         };
         if let Some(converter) = converter {
             for text in converter.candidate_forms(&entry.text) {
@@ -436,13 +425,29 @@ mod tests {
         assert!(!multisyllable_matches(&fuzzy, &query[..1], "ngaa1 nei5"));
     }
 
+    fn jyutping_texts(fuzzy: &Fuzzy, code: &str, enabled: bool, ranking: &Ranking) -> Vec<String> {
+        jyutping_candidates(
+            fuzzy,
+            code,
+            enabled,
+            ranking,
+            false,
+            None,
+            CandidateContext::default(),
+        )
+        .0
+        .into_iter()
+        .map(|item| item.text.to_string())
+        .collect()
+    }
+
     #[test]
     fn shared_replacement_and_exact_reverse() {
         let ordinary = Fuzzy::standard();
         let reverse_contains = |fuzzy: &Fuzzy, code, enabled, text| {
-            reverse(fuzzy, code, enabled, &Ranking::default())
+            jyutping_texts(fuzzy, code, enabled, &Ranking::default())
                 .iter()
-                .any(|(value, _)| value == text)
+                .any(|value| value == text)
         };
         assert!(reverse_contains(&ordinary, "ngo", true, "我"));
         assert!(reverse_contains(&ordinary, "ngoxx", false, "我"));
@@ -516,20 +521,12 @@ mod tests {
         .unwrap();
         let fuzzy = Fuzzy::standard_for(Arc::new(data));
         let ranking = Ranking::parse("押\n呀\n").unwrap();
-        let results = reverse(&fuzzy, "aa", true, &ranking);
         assert_eq!(
-            results
-                .iter()
-                .map(|(text, _)| text.as_str())
-                .collect::<Vec<_>>(),
+            jyutping_texts(&fuzzy, "aa", true, &ranking),
             ["呀", "安", "押", "愛"]
         );
-        let results = reverse(&fuzzy, "aa", false, &ranking);
         assert_eq!(
-            results
-                .iter()
-                .map(|(text, _)| text.as_str())
-                .collect::<Vec<_>>(),
+            jyutping_texts(&fuzzy, "aa", false, &ranking),
             ["安", "押", "愛"]
         );
     }
@@ -553,8 +550,8 @@ mod tests {
             ("baaqq", "六"),
         ] {
             assert_eq!(
-                reverse(&fuzzy, code, true, &Ranking::default()),
-                [(text.into(), String::new())]
+                jyutping_texts(&fuzzy, code, true, &Ranking::default()),
+                [text]
             );
         }
     }
@@ -582,11 +579,11 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            texts(reverse(&fuzzy, "ngoxx", true, &ranking)),
+            jyutping_texts(&fuzzy, "ngoxx", true, &ranking),
             ["罕", "先", "次", "字", "末"]
         );
         assert_eq!(
-            texts(reverse(&fuzzy, "ngoxx", false, &ranking)),
+            jyutping_texts(&fuzzy, "ngoxx", false, &ranking),
             ["罕", "次", "字", "末"]
         );
         assert_eq!(

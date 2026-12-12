@@ -129,10 +129,10 @@ impl Session {
         let reverse = if let Some(dictionaries) = &self.dictionaries {
             dictionaries
                 .table(mode)
-                .map(|dictionary| dictionary.reverse(&source, Some(mode)))
+                .map(|dictionary| dictionary.reverse(&source, mode))
                 .unwrap_or_default()
         } else if let Some((snapshot, index)) = snapshot {
-            crate::broker::reverse_match(snapshot, index, mode).unwrap_or_default()
+            crate::broker::reverse_match(snapshot, index).unwrap_or_default()
         } else {
             crate::broker::reverse(&source, mode).unwrap_or_default()
         };

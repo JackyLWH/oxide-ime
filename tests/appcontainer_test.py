@@ -132,7 +132,7 @@ def get_pipe_name(kernel, root):
 
 
 def verify_foreign_snapshot_denied(pipe_name, token):
-    for operation in (1, 6):
+    for operation, flags in [(1, 0), (6, 1)]:
         for _ in range(30):
             try:
                 stream = open(pipe_name, "r+b", buffering=0)
@@ -144,7 +144,7 @@ def verify_foreign_snapshot_denied(pipe_name, token):
         else:
             raise RuntimeError("測試管道忙碌")
         with stream:
-            stream.write(struct.pack("<4sBBH", b"RI01", 0, operation, 12) + struct.pack("<QI", token, 0))
+            stream.write(struct.pack("<4sBBH", b"RI01", flags, operation, 12) + struct.pack("<QI", token, 0))
             try:
                 result = stream.read(16)
             except OSError as error:
@@ -372,7 +372,7 @@ def main():
             fixture = Path(tmp).resolve()
             outputs, data, tests, runtime = [fixture / name for name in ("outputs", "data", "tests", "runtime")]
             data /= "dictionaries"
-            for path in (outputs, data, tests):
+            for path in (outputs, data, data.parent / "setting", tests):
                 path.mkdir(parents=True)
             prepare_runtime(runtime, args.python_root)
             for name in ("appcontainer_tsf_child.py", "tsf_real_store_test.py"):

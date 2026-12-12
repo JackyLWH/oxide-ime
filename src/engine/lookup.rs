@@ -57,7 +57,7 @@ impl Session {
 
     pub(super) fn readings_for_match(item: &Match, text: &str) -> Vec<Option<Arc<str>>> {
         match item {
-            Match::Jyutping(item) => align_readings(vec![item.reading.clone()], text),
+            Match::Jyutping(item) => align_readings(vec![Some(item.reading.clone())], text),
             Match::Smart(item) => smart_readings(item, text),
             _ => Vec::new(),
         }
