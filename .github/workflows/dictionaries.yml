@@ -1,0 +1,82 @@
+name: Oxide IME 字庫
+on:
+  schedule:
+    - cron: '17 21 * * 0'
+    - cron: '18 9 12 12 *' # 一次性排程故障驗收
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        description: 更新字庫或單獨驗證通知
+        options: [update, smtp-test, failure-test]
+        required: true
+        default: update
+
+permissions:
+  contents: write
+concurrency:
+  group: oxide-public-dictionaries
+  cancel-in-progress: false
+
+jobs:
+  dictionaries:
+    if: github.ref == 'refs/heads/main' && github.repository == 'JackyLWH/oxide-ime'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      MODE: ${{ github.event.schedule == '18 9 12 12 *' && 'failure-test' || inputs.mode || 'update' }}
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+      - name: 核對來源內容
+        id: check
+        if: env.MODE != 'smtp-test'
+        run: python scripts/dictionaries/dictionaries.py check
+      - name: 建置字庫生成工具
+        if: steps.check.outputs.changed == 'true' || env.MODE == 'failure-test'
+        run: cargo build --release --locked --features dictionary-build --bin oxide-ime-maintenance
+      - name: 驗證拒絕損壞來源（預期此步失敗）
+        if: env.MODE == 'failure-test'
+        run: python scripts/dictionaries/dictionaries.py failure-test
+      - name: 重建及驗證成品
+        id: generate
+        if: env.MODE == 'update' && steps.check.outputs.changed == 'true'
+        run: python scripts/dictionaries/dictionaries.py generate
+      - name: 提交同一批成品與來源紀錄
+        if: steps.generate.outcome == 'success'
+        run: |
+          git add -- assets/templates assets/dictionary-build/manifest.json scripts/dictionaries/state.json scripts/dictionaries/choices.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 0) { exit 0 }
+          if ($LASTEXITCODE -ne 1) { exit $LASTEXITCODE }
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m '更新經驗證嘅公開字庫及來源紀錄'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git push origin HEAD:main
+      - name: 寄送多候選摘要或指定嘅測試郵件
+        if: env.MODE == 'smtp-test' || (env.MODE == 'update' && (steps.check.outputs.pending == 'true' || steps.generate.outputs.pending == 'true'))
+        id: mail
+        env:
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          SMTP_FROM: ${{ secrets.SMTP_FROM }}
+          SMTP_TO: ${{ secrets.SMTP_TO }}
+        run: |
+          if ($env:MODE -eq 'smtp-test') {
+            python scripts/dictionaries/dictionaries.py smtp-test
+          } else {
+            python scripts/dictionaries/dictionaries.py notify
+          }
+      - name: 記錄已寄出嘅候選
+        if: steps.mail.outputs.sent == 'true'
+        run: |
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m '記錄已通知嘅多候選詞組' -- scripts/dictionaries/state.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git pull --rebase origin main
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git push origin HEAD:main

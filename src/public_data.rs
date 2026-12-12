@@ -17,16 +17,10 @@ pub(crate) const S2T: [&str; 3] = ["s2t/custom.json", S2T_PHRASES, "s2t/s2t-char
 pub(crate) const JYUTPING: &str = "jyut6ping3.chars.dict.csv.json";
 pub(crate) const JYUTPING_WORDS: &str = "jyut6ping3.words.dict.csv.json";
 pub(crate) const RANKING: &str = "common-rank.txt";
-pub(crate) const NAER_COUNTS: &str = "build/naer-112-charcount.csv";
 pub(crate) const CANGJIE: &str = "cangjie3.dict.yaml";
 pub(crate) const CUSTOM: &str = "custom.dict.yaml";
 pub(crate) const STROKE: &str = "stroke.dict.yaml";
 pub(crate) const FUZZY: &str = "homophone.fuzzy.yaml";
-pub(crate) const S2T_RULES: [&str; 3] = [
-    "build/s2t-rules/STPhrasesMultiOverrideHK.json",
-    "build/s2t-rules/uncommon-fonts.json",
-    "build/s2t-rules/exclusions.json",
-];
 pub(crate) const DICTIONARY_NAMES: &[&str] = &[
     S2T[0],
     S2T[1],
@@ -87,11 +81,7 @@ impl<T: Serialize> Serialize for Ordered<T> {
 }
 
 pub(crate) fn template_names() -> impl Iterator<Item = &'static str> {
-    DICTIONARY_NAMES
-        .iter()
-        .copied()
-        .chain(S2T_RULES)
-        .chain([NAER_COUNTS])
+    DICTIONARY_NAMES.iter().copied()
 }
 
 #[cfg(test)]

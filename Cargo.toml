@@ -10,11 +10,11 @@ name = "oxide_ime"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-csv = "1.4.0"
+csv = { version = "1.4.0", optional = true }
 fancy-regex = "0.16"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-unicode-normalization = "=0.1.25"
+unicode-normalization = {version = "=0.1.25", optional = true}
 unicode-segmentation = "1.13.3"
 windows = { version = "0.62.2", default-features = false, features = [
     "Win32_Graphics_Direct2D",
@@ -49,10 +49,16 @@ windows-sys = { version = "0.61.2", default-features = false, features = [
 yaml-rust2 = "0.10"
 
 [features]
+# 只有 GitHub Actions 及開發工作需要重建公開字庫。
+dictionary-build = ["dep:csv", "dep:unicode-normalization"]
 # 僅供自用安裝包啟用 Discord 設定及通知。
 private-discord = []
 # 僅供隔離整合測試，正式發行絕不啟用。
 integration-fixtures = []
+
+[dev-dependencies]
+csv = "1.4.0"
+unicode-normalization = "=0.1.25"
 
 [profile.release]
 panic = "unwind"

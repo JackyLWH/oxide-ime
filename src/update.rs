@@ -1,11 +1,17 @@
 //! 由維護程序以登入者權限同步已選擇的公開來源。
+mod artifacts;
 #[cfg(feature = "private-discord")]
 pub(crate) mod discord;
 mod download;
 mod files;
+#[cfg(feature = "dictionary-build")]
+pub(crate) mod generate;
+#[cfg(any(test, feature = "dictionary-build"))]
 mod jyutping;
+#[cfg(any(test, feature = "dictionary-build"))]
 mod ranking;
 pub(crate) mod release;
+#[cfg(any(test, feature = "dictionary-build", feature = "private-discord"))]
 mod s2t;
 pub(crate) mod settings;
 
@@ -20,20 +26,22 @@ use crate::public_data;
 
 use crate::simplify::Converter;
 use download::Download;
-pub(crate) use files::{
-    digest, initial_baseline_bytes, publication_reader, seed_new_templates, write_atomic,
-};
+pub(crate) use files::{digest, initial_baseline_bytes, publication_reader, write_atomic};
 
-const OPENCC: &str = "BYVoid/OpenCC";
-const RIME: &str = "rime/rime-cantonese";
-const CANCLID: &str = "CanCLID/rime-cantonese-upstream";
-const CANGJIE: &str = "Arthurmcarthur/Cangjie3-Plus";
-const STROKE: &str = "rime/rime-stroke";
+const GROUP_FILES: [&[&str]; settings::GROUPS.len()] = [
+    &[public_data::CANGJIE],
+    &[public_data::STROKE],
+    &[public_data::JYUTPING, public_data::JYUTPING_WORDS],
+    &[public_data::CHARACTERS, public_data::PHRASES],
+    &[public_data::S2T_PHRASES],
+    &[public_data::RANKING],
+];
 
 fn message(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
+#[derive(Clone, Debug)]
 enum Failure {
     Changed(Vec<String>),
     Download(String),
@@ -108,157 +116,65 @@ struct Update<'a> {
     source: Download,
 }
 
-impl Update<'_> {
-    fn publish(&self, files: &[(&str, &[u8])]) -> Result<bool, Failure> {
-        files::replace(self.data, self.setting, files, &[])
+fn validate(names: &[&str], values: &[String]) -> Result<(), String> {
+    use public_data::*;
+    if values.len() != names.len()
+        || values
+            .iter()
+            .any(|text| text.len() as u64 > MAX_BYTES || text.contains('\0'))
+    {
+        return Err("字庫檔案不完整、含空字元或超過上限".into());
     }
-}
-
-fn opencc(update: &Update<'_>) -> Result<Updated, Failure> {
-    let source = update.source.latest(OPENCC, "master")?;
-    let characters = source.file("data/dictionary/TSCharacters.txt")?;
-    let phrases = source.file("data/dictionary/TSPhrases.txt")?;
-    Converter::new(&characters, &phrases)?;
-    let changed = update.publish(&[
-        (public_data::CHARACTERS, characters.as_bytes()),
-        (public_data::PHRASES, phrases.as_bytes()),
-    ])?;
-    Ok(status(changed, &source.sha))
-}
-
-fn s2t(update: &Update<'_>) -> Result<Updated, Failure> {
-    let rules = files::read_build_inputs(update.data, public_data::S2T_RULES)?;
-    let source = update.source.latest(OPENCC, "master")?;
-    let build = s2t::build(
-        &source.file("data/dictionary/STPhrases.txt")?,
-        rules.each_ref().map(String::as_str),
-    )?;
-    let inputs: [_; 3] = std::array::from_fn(|i| (public_data::S2T_RULES[i], rules[i].as_str()));
-    let changed = files::replace(
-        update.data,
-        update.setting,
-        &[(public_data::S2T_PHRASES, build.json.as_bytes())],
-        &inputs,
-    )?;
-    let report = status(changed, &source.sha);
-    #[cfg(feature = "private-discord")]
-    let report = {
-        let mut report = report;
-        let notice = discord::notify_s2t(update.setting, &update.source.curl, &build.choices);
-        match notice {
-            Ok(Some(count)) => report
-                .record
-                .push_str(&format!("。已向 Discord 通知 {count} 個雙候選詞組")),
-            Ok(None) => (),
-            Err(error) => {
-                diagnostics::event(Level::Warning, "update", "s2t_discord_notify_failed", &[]);
-                report
-                    .record
-                    .push_str(&format!("。Discord 通知未完成（{error}）"));
+    match names {
+        [CANGJIE] => {
+            if values[0].lines().count() < 70_000 {
+                return Err("倉頡碼表不完整".into());
+            }
+            Dictionary::parse([(CANGJIE, values[0].as_str())])?;
+        }
+        [STROKE] => validate_stroke(&values[0])?,
+        [JYUTPING, JYUTPING_WORDS] => {
+            crate::homophone::Data::from_public_json(&values[0])?;
+            let Ordered(words): Ordered<Ordered<u32>> =
+                serde_json::from_str(&values[1]).map_err(message)?;
+            if words.len() < 50_000
+                || words.iter().any(|(word, Ordered(readings))| {
+                    let Some(length) = crate::smart::word_length(word) else {
+                        return true;
+                    };
+                    readings.is_empty()
+                        || readings.iter().any(|(reading, _)| {
+                            reading.split(' ').count() != length
+                                || !reading.split(' ').all(crate::smart::valid_word_syllable)
+                        })
+                })
+            {
+                return Err("粵拼詞庫不完整或詞音無效".into());
             }
         }
-        report
-    };
-    Ok(report)
-}
-
-fn jyutping(update: &Update<'_>) -> Result<Updated, Failure> {
-    let rime = update.source.latest(RIME, "main")?;
-    let canclid = update.source.latest(CANCLID, "main")?;
-    let yaml = rime.file("jyut6ping3.words.dict.yaml")?;
-    let essay = rime.file("essay-cantonese.txt")?;
-    let characters = jyutping::build(&canclid.file("char.csv")?, &yaml)?;
-    let words = jyutping::build_words(&yaml, &essay, &characters)?;
-    let changed = update.publish(&[
-        (public_data::JYUTPING, characters.as_bytes()),
-        (public_data::JYUTPING_WORDS, words.as_bytes()),
-    ])?;
-    Ok(status(
-        changed,
-        &format!("Rime {}，CanCLID {}", rime.sha, canclid.sha),
-    ))
-}
-
-pub(super) fn rebuild_jyutping(csv: &Path, words: &Path, destination: &Path) -> Result<(), String> {
-    let contents = jyutping::build(&read_source(csv)?, &read_source(words)?)?;
-    // 開發用匯出只接受新路徑。正式更新由資料保護流程發佈。
-    crate::project_files::write_new_file(destination, contents.as_bytes()).map_err(message)
-}
-
-pub(super) fn rebuild_jyutping_words(
-    yaml: &Path,
-    essay: &Path,
-    characters: &Path,
-    destination: &Path,
-) -> Result<(), String> {
-    let contents = jyutping::build_words(
-        &read_source(yaml)?,
-        &read_source(essay)?,
-        &read_source(characters)?,
-    )?;
-    crate::project_files::write_new_file(destination, contents.as_bytes()).map_err(message)
-}
-
-fn read_source(path: &Path) -> Result<String, String> {
-    crate::project_files::read_text_bounded(path, public_data::MAX_BYTES).map_err(message)
-}
-
-pub(super) fn rebuild_ranking(
-    root: &Path,
-    source: &Path,
-    destination: &Path,
-) -> Result<(), String> {
-    let corpus = crate::project_files::user_data(root)?
-        .join("dictionaries")
-        .join(public_data::NAER_COUNTS);
-    let contents = ranking::build(&read_source(source)?, &read_source(&corpus)?)?;
-    crate::project_files::write_new_file(destination, contents.as_bytes()).map_err(message)
-}
-
-fn cangjie_yaml(source: &str, sha: &str) -> Result<String, String> {
-    let mut lines = source.trim_start_matches('\u{feff}').lines();
-    if lines.next() != Some("encode=UTF-8") {
-        return Err("Cangjie3-Plus 碼表編碼不符".into());
-    }
-    let mut lines = lines.skip_while(|line| *line != "[DATA]");
-    if lines.next().is_none() {
-        return Err("Cangjie3-Plus 缺少碼表正文".into());
-    }
-    let mut yaml =
-        format!("# Cangjie3-Plus，來源修訂 {sha}\n---\nname: cangjie3\nsort: original\n...\n");
-    let mut count = 0;
-    for line in lines.filter(|line| !line.is_empty()) {
-        let (code, text) = line
-            .split_once([' ', '\t'])
-            .ok_or("Cangjie3-Plus 缺少字詞")?;
-        // 全形空格也是一個字詞。
-        let text = text.trim_matches(|ch: char| ch.is_ascii_whitespace());
-        if code.is_empty()
-            || code.len() > 6
-            || !code.bytes().all(|b| b.is_ascii_lowercase())
-            || text.is_empty()
-            || text.contains(['\t', '\0'])
-        {
-            return Err("Cangjie3-Plus 碼表有無效詞條".into());
+        [CHARACTERS, PHRASES] => {
+            Converter::new(&values[0], &values[1])?;
         }
-        yaml.push_str(text);
-        yaml.push('\t');
-        yaml.push_str(code);
-        yaml.push('\n');
-        count += 1;
+        [S2T_PHRASES] => {
+            let Ordered(entries): Ordered<String> =
+                serde_json::from_str(&values[0]).map_err(message)?;
+            if entries.len() < 40_000
+                || entries.iter().any(|(key, value)| {
+                    key.is_empty() || value.is_empty() || key.contains('\0') || value.contains('\0')
+                })
+            {
+                return Err("簡轉繁詞組不完整或含無效詞條".into());
+            }
+        }
+        [RANKING] => {
+            if values[0].lines().count() < 1000 {
+                return Err("常用字表不完整".into());
+            }
+            crate::dictionary::Ranking::parse(&values[0])?;
+        }
+        _ => return Err("不支援的字庫組合".into()),
     }
-    if count < 70_000 {
-        return Err("Cangjie3-Plus 碼表不完整".into());
-    }
-    Dictionary::parse([(public_data::CANGJIE, yaml.as_str())])?;
-    Ok(yaml)
-}
-
-fn cangjie(update: &Update<'_>) -> Result<Updated, Failure> {
-    let source = update.source.latest(CANGJIE, "master")?;
-    let contents = cangjie_yaml(&source.file("cj3.txt")?, &source.sha)?;
-    let changed = update.publish(&[(public_data::CANGJIE, contents.as_bytes())])?;
-    Ok(status(changed, &source.sha))
+    Ok(())
 }
 
 fn validate_stroke(contents: &str) -> Result<(), String> {
@@ -284,27 +200,6 @@ fn validate_stroke(contents: &str) -> Result<(), String> {
     let base = Dictionary::parse([(public_data::CANGJIE, "...\n日\ta\n")])?;
     Dictionary::parse_stroke(contents, &base)?;
     Ok(())
-}
-
-fn stroke(update: &Update<'_>) -> Result<Updated, Failure> {
-    let source = update.source.latest(STROKE, "master")?;
-    let contents = source.file("stroke.dict.yaml")?;
-    validate_stroke(&contents)?;
-    let changed = update.publish(&[(public_data::STROKE, contents.as_bytes())])?;
-    Ok(status(changed, &source.sha))
-}
-
-pub(super) fn stage_cangjie(folder: &Path) -> Result<(), String> {
-    let _lock = exclusive(folder)?;
-    files::recover_snapshot(folder)?;
-    let download = Download::new(folder)?;
-    let source = download.latest(CANGJIE, "master")?;
-    let contents = cangjie_yaml(&source.file("cj3.txt")?, &source.sha)?;
-    let license = source.file("LICENSE")?;
-    if !license.starts_with("MIT License") {
-        return Err("Cangjie3-Plus 授權檔案與預期不符".into());
-    }
-    files::replace_snapshot(folder, contents.as_bytes(), license.as_bytes())
 }
 
 pub(crate) fn recover_pending(data: &Path, setting: &Path) -> Result<bool, String> {
@@ -432,29 +327,7 @@ fn update_enabled_groups(
     root: &Path,
     mut progress: impl FnMut(Progress),
 ) -> Result<Report, UpdateError> {
-    type Refresh = fn(&Update<'_>) -> Result<Updated, Failure>;
-    let groups: &[(&[&str], Refresh); settings::GROUPS.len()] = &[
-        (&[public_data::CANGJIE], cangjie),
-        (&[public_data::STROKE], stroke),
-        (
-            &[public_data::JYUTPING, public_data::JYUTPING_WORDS],
-            jyutping,
-        ),
-        (&[public_data::CHARACTERS, public_data::PHRASES], opencc),
-        (
-            &[
-                public_data::S2T_PHRASES,
-                public_data::S2T_RULES[0],
-                public_data::S2T_RULES[1],
-                public_data::S2T_RULES[2],
-            ],
-            s2t,
-        ),
-        (
-            &[public_data::RANKING, public_data::NAER_COUNTS],
-            ranking::update,
-        ),
-    ];
+    let snapshot = std::cell::OnceCell::new();
     let data = crate::project_files::user_data(root)
         .map_err(|error| UpdateError::new("無法取得資料目錄，請確認資料目錄設定", error))?;
     let setting = data.join("setting");
@@ -488,11 +361,11 @@ fn update_enabled_groups(
         .duration_since(UNIX_EPOCH)
         .map_err(|error| UpdateError::new("無法取得系統時間", error))?
         .as_secs();
-    let mut report = Report(Vec::with_capacity(groups.len()));
+    let mut report = Report(Vec::with_capacity(GROUP_FILES.len()));
     let mut recovery_blocked = false;
-    for (index, ((key, &(names, refresh)), enabled)) in settings::GROUPS
+    for (index, ((key, names), enabled)) in settings::GROUPS
         .into_iter()
-        .zip(groups)
+        .zip(GROUP_FILES)
         .zip(policy.selected)
         .enumerate()
     {
@@ -508,7 +381,13 @@ fn update_enabled_groups(
         } else if recovery_blocked {
             GroupStatus::NotRun("上一組字庫尚未完成復原".into())
         } else {
-            match files::check_sources(&data, names).and_then(|()| refresh(&context)) {
+            match files::check_sources(&data, names).and_then(|()| {
+                let snapshot = snapshot
+                    .get_or_init(|| artifacts::Snapshot::fetch(&context))
+                    .as_ref()
+                    .map_err(Clone::clone)?;
+                snapshot.apply(&context, names)
+            }) {
                 Ok(result) => GroupStatus::Success(result),
                 Err(Failure::Download(error)) => {
                     GroupStatus::Failed(UpdateError::new("未能下載來源資料，請稍後再試", error))
@@ -634,7 +513,7 @@ mod tests {
         assert!(report.failed());
         assert!(matches!(
             &report.0.last().unwrap().status,
-            GroupStatus::Changed(names) if names == &[public_data::RANKING, public_data::NAER_COUNTS]
+            GroupStatus::Changed(names) if names.as_slice() == [public_data::RANKING]
         ));
         assert!(report
             .0
@@ -679,35 +558,5 @@ mod tests {
         validate_stroke(stroke).unwrap();
         let small = stroke.lines().take(100).collect::<Vec<_>>().join("\n");
         assert!(validate_stroke(&small).is_err());
-    }
-
-    #[test]
-    fn failed_snapshot_publication_keeps_previous_license() {
-        let folder = crate::tests::fixture_dir("audit-snapshot-failure");
-        let dictionary = folder.join(public_data::CANGJIE);
-        fs::write(folder.join("LICENSE.txt"), b"previous license").unwrap();
-        fs::write(&dictionary, b"previous dictionary").unwrap();
-        let previous = OpenOptions::new()
-            .read(true)
-            .share_mode(1)
-            .open(&dictionary)
-            .unwrap();
-        assert!(
-            files::replace_snapshot(&folder, b"updated dictionary", b"updated license").is_err()
-        );
-        assert_eq!(
-            fs::read(folder.join("LICENSE.txt")).unwrap(),
-            b"previous license"
-        );
-        assert_eq!(fs::read(&dictionary).unwrap(), b"previous dictionary");
-        drop(previous);
-        files::replace_snapshot(&folder, b"updated dictionary", b"updated license").unwrap();
-        assert_eq!(
-            fs::read(folder.join("LICENSE.txt")).unwrap(),
-            b"updated license"
-        );
-        assert_eq!(fs::read(&dictionary).unwrap(), b"updated dictionary");
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
-        crate::tests::remove_fixture(&folder);
     }
 }

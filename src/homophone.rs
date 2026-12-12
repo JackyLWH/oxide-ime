@@ -28,6 +28,7 @@ pub(crate) enum Status {
 }
 
 impl Status {
+    #[cfg(any(test, feature = "dictionary-build"))]
     pub(crate) fn from_label(label: &str) -> Option<Self> {
         match label {
             "預設" => Some(Self::Default),

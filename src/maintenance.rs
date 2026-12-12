@@ -43,26 +43,23 @@ pub(super) fn run() -> Result<(), String> {
         }
         [command] if command == "--update-scheduled" => dialogs::scheduled_update(&root),
         [command, args @ ..] if command == "--events" => dialogs::event_command(args),
-        [command, csv, words, output] if command == "--rebuild-jyutping" => {
-            require_normal_user()?;
-            crate::update::rebuild_jyutping(Path::new(csv), Path::new(words), Path::new(output))
+        #[cfg(feature = "dictionary-build")]
+        [cmd, input, output, rules, choices] if cmd == "--build-dictionaries" => {
+            update::generate::run(
+                Path::new(input),
+                Path::new(output),
+                Path::new(rules),
+                Path::new(choices),
+            )
         }
-        [command, words, essay, characters, output] if command == "--rebuild-jyutping-words" => {
-            require_normal_user()?;
-            update::rebuild_jyutping_words(
+        #[cfg(feature = "dictionary-build")]
+        [cmd, words, essay, characters, output] if cmd == "--rebuild-jyutping-words" => {
+            update::generate::words(
                 Path::new(words),
                 Path::new(essay),
                 Path::new(characters),
                 Path::new(output),
             )
-        }
-        [command, counts, output] if command == "--rebuild-ranking" => {
-            require_normal_user()?;
-            update::rebuild_ranking(&root, Path::new(counts), Path::new(output))
-        }
-        [command, folder] if command == "--stage-cangjie" => {
-            require_normal_user()?;
-            crate::update::stage_cangjie(Path::new(folder))
         }
         [command, updates, rest @ ..] if command == "--initialize" => {
             require_normal_user()?;

@@ -1,0 +1,14 @@
+{
+  "cangjie3.dict.yaml": "625cb5347169b896a04a4f22e9ca25792cee0687065217223d7702e47fc779e2",
+  "common-rank.txt": "e63b30a6bf505863d000cf7c7241fdefb64da8d7cd8c94db9e6678f3e6d0388e",
+  "custom.dict.yaml": "7872bfd7ade855cda813c562a72c931e2d976c7b664a4c322e07af1ddfb596fe",
+  "homophone.fuzzy.yaml": "3aa8f3f6d0a3cf52d40ac4694a085460d45886df34e72a0e8508d401d2292aa8",
+  "jyut6ping3.chars.dict.csv.json": "f9db483f86658e06f608517502f54bcd3d43f9b7e57cf9e1b83143ef107b1a07",
+  "jyut6ping3.words.dict.csv.json": "cdce5f8b7e0a231cc421c987fbec773079c7b68b87bea2d821b66a05f4f4692d",
+  "s2t/custom.json": "c59588557d71b9861aefe6a8d74641fec94522ea1980fbcfc4a805cb62e9d921",
+  "s2t/s2t-char.min.json": "413d6cce12aee19c6007763841aaaf9afc1ac81c2746dad5b3426ca050a3b3ae",
+  "s2t/s2t-phrase.min.json": "9b4658bd07a117f16fe2f5dfdc5fc7e7a401da3c7bfe1b680a0a57aeea85ad3d",
+  "stroke.dict.yaml": "b3e93dce89c185f45c3d6e189b86b3a8626913352cc85e1094c786579a665791",
+  "t2s/TSCharacters.txt": "ebc0e9847905bc9909e1ac1cc93e312ef73117e679a97fb06b9285b67583f263",
+  "t2s/TSPhrases.txt": "a69ad0ccd6affdb8c4d7c325cc22d935db2000a7a46db5640e403816b95bbca7"
+}

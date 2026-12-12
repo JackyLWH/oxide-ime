@@ -1,10 +1,8 @@
 //! 按粵典及國家教育研究院的字頻重建常用字排名。
-use super::{message, status, Failure, Update, Updated};
-use crate::public_data;
+use super::message;
 use std::collections::HashMap;
 use unicode_normalization::UnicodeNormalization;
 
-const WORDS_HK: &str = "https://words.hk/faiman/analysis/charcount.json";
 const CUTOFF_PARTS_PER_MILLION: u128 = 3; // 0.0003%
 const WORDS_HK_WEIGHT: u128 = 65;
 const CORPUS_112_WEIGHT: u128 = 35;
@@ -109,22 +107,6 @@ pub(super) fn build(counts: &str, corpus: &str) -> Result<String, String> {
     let contents = combine(hk, tw)?;
     crate::dictionary::Ranking::parse(&contents)?;
     Ok(contents)
-}
-
-pub(super) fn update(update: &Update<'_>) -> Result<Updated, Failure> {
-    let [corpus] = super::files::read_build_inputs(update.data, [public_data::NAER_COUNTS])?;
-    let count = update.source.get(WORDS_HK)?;
-    let contents = build(&count, &corpus)?;
-    let changed = super::files::replace(
-        update.data,
-        update.setting,
-        &[(public_data::RANKING, contents.as_bytes())],
-        &[(public_data::NAER_COUNTS, &corpus)],
-    )?;
-    Ok(status(
-        changed,
-        "粵典字頻 65%，國家教育研究院 112 年語料 35%",
-    ))
 }
 
 #[cfg(test)]

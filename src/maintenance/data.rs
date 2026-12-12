@@ -69,9 +69,7 @@ fn initialise_at(data: &Path, templates: &Path, policy: &str) -> Result<Vec<Stri
     update::with_dictionary_reset(data, || {
         let dictionaries = data.join("dictionaries");
         if initialised(data)? {
-            return update::seed_new_templates(data, templates, |name, bytes| {
-                seed_dictionary(&dictionaries, name, bytes)
-            });
+            return Ok(Vec::new());
         }
         let baseline = update::initial_baseline_bytes(templates)?;
         let notices = seed_dictionaries(&dictionaries, templates)?;
@@ -310,6 +308,7 @@ mod tests {
             fs::read(data.join("setting/startup-mode.txt")).unwrap(),
             b"en\n"
         );
+        assert!(!data.join("dictionaries/build").exists());
         assert!(!root.join("docs").exists());
         crate::tests::remove_fixture(&root);
     }
@@ -336,7 +335,7 @@ mod tests {
                 );
             }
         }
-        let removed = dictionaries.join(crate::public_data::S2T_RULES[0]);
+        let removed = dictionaries.join(crate::public_data::S2T_PHRASES);
         fs::remove_file(&removed).unwrap();
         initialise_at(&data, templates(), "opencc\n").unwrap();
         assert!(!removed.exists());
@@ -345,45 +344,6 @@ mod tests {
             b"opencc\nranking\n"
         );
         crate::tests::remove_fixture(&root);
-    }
-
-    #[test]
-    fn reinstall_adds_new_templates_without_overwriting_existing_dictionaries() {
-        let data = crate::tests::fixture_dir("seed-new-public-data");
-        initialise_at(&data, templates(), "jyutping\n").unwrap();
-        let marker = data.join(BASELINE);
-        let mut baseline: serde_json::Value =
-            serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
-        let counts = crate::public_data::NAER_COUNTS;
-        let words = crate::public_data::JYUTPING_WORDS;
-        let removed = crate::public_data::FUZZY;
-        for name in [counts, words] {
-            baseline["sha256"].as_object_mut().unwrap().remove(name);
-        }
-        fs::write(&marker, serde_json::to_vec(&baseline).unwrap()).unwrap();
-        let dictionaries = data.join("dictionaries");
-        fs::remove_file(dictionaries.join(counts)).unwrap();
-        fs::remove_file(dictionaries.join(removed)).unwrap();
-        fs::write(dictionaries.join(words), "自訂詞表").unwrap();
-        assert_eq!(initialise_at(&data, templates(), "").unwrap(), [words]);
-        assert_eq!(
-            fs::read_to_string(dictionaries.join(words)).unwrap(),
-            "自訂詞表"
-        );
-        assert_eq!(
-            fs::read(dictionaries.join(counts)).unwrap(),
-            fs::read(templates().join(counts)).unwrap()
-        );
-        assert!(!dictionaries.join(removed).exists());
-        let seeded: serde_json::Value =
-            serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
-        let expected = update::digest(&fs::read(templates().join(words)).unwrap()).unwrap();
-        assert_eq!(seeded["sha256"][words], expected);
-        assert_eq!(
-            fs::read(data.join("setting").join(POLICY)).unwrap(),
-            b"jyutping\n"
-        );
-        crate::tests::remove_fixture(&data);
     }
 
     #[test]
