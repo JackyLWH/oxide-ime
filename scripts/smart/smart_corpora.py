@@ -9,6 +9,7 @@ import io
 import json
 from pathlib import Path, PurePosixPath
 import re
+import subprocess
 import sys
 from tempfile import NamedTemporaryFile
 from unicodedata import normalize
@@ -68,7 +69,7 @@ HAN = re.compile(
 )
 SPLITS = ("test", "dev", "train")
 ORAL_SOURCE_WEIGHTS = {"hkcancor": 0.5, "tatoeba": 0.4, "hbl": 0.1}
-WRITTEN_SOURCES = ("legicost", "wikinews", "moztw")
+WRITTEN_SOURCES = ("legicost", "wikinews", "moztw", "cmn")
 MOZTW_SENTENCES = {"setences.txt", "cvsprint_201902.txt", "tg_common_voice.txt", "lms.txt", "gov_press_release.txt"}
 NON_RENDERED_MARKUP = re.compile(r"<!--.*?(?:-->|$)|<nowiki\b[^>]*>.*?</nowiki\s*>", re.I | re.S)
 PUBLISHED = re.compile(r"\{\{\s*publish\s*(?:\||\}\})", re.I)
@@ -260,10 +261,26 @@ def news_body(wiki, text):
     return "".join(piece or " " for piece in pieces)
 
 
-def news_converter():
-    directory = ROOT / "assets" / "templates" / "s2t"
-    characters = str.maketrans(json.loads((directory / "s2t-char.min.json").read_text(encoding="utf-8-sig")))
-    phrases = json.loads((directory / "s2t-phrase.min.json").read_text(encoding="utf-8-sig"))
+def conversion_table(name, revision, digest):
+    # 字庫自動更新唔應改動已鎖定嘅訓練／保留切分。
+    path = "assets/templates/s2t/" + name
+    data = (ROOT / path).read_bytes()
+    if sha256(data).hexdigest() != digest:
+        data = subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=ROOT)
+        if sha256(data).hexdigest() != digest:
+            raise ValueError(f"{name} 唔符合訓練快照")
+    return json.loads(data)
+
+
+def news_converter(*, examples=False):
+    current = "483954f8ba4bb655244ac6f0c26ea2d0dbc81482"
+    characters = str.maketrans(conversion_table(
+        "s2t-char.min.json", current,
+        "413d6cce12aee19c6007763841aaaf9afc1ac81c2746dad5b3426ca050a3b3ae"))
+    phrases = conversion_table(
+        "s2t-phrase.min.json", current if examples else "e31bd94cfc9db6fd9e0d44528323e80a48fd85f8",
+        "9442e205acd45361e38e9a9b74f141a4175b82b8aeaf710bad1035fb8d61f4be" if examples else
+        "9b4658bd07a117f16fe2f5dfdc5fc7e7a401da3c7bfe1b680a0a57aeea85ad3d")
     by_first = defaultdict(list)
     for phrase, target in sorted(phrases.items(), key=lambda item: -len(item[0])):
         by_first[phrase[0]].append((phrase, target))

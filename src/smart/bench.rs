@@ -70,7 +70,8 @@ fn benchmark_held_out_sentences() {
         .collect();
     println!("冷載入 {:.1} ms", load.as_secs_f64() * 1000.0);
     let mut scores = BTreeMap::<String, Counts>::new();
-    for case in &cases {
+    let trace = std::env::var_os("OXIDE_BENCH_ROWS").is_some();
+    for (index, case) in cases.iter().enumerate() {
         let mode = match case.mode.as_str() {
             "cangjie" => InputMode::Cangjie,
             "quick" => InputMode::Quick,
@@ -109,6 +110,15 @@ fn benchmark_held_out_sentences() {
                 Some(scoring),
             );
             let elapsed = started.elapsed().as_secs_f64() * 1_000_000.0;
+            if trace {
+                let rank = result
+                    .candidates()
+                    .iter()
+                    .position(|c| c.text == case.text)
+                    .map_or(0, |i| i + 1);
+                let timeout = matches!(result, Decoded::Exhausted(_));
+                println!("row\t{index}\t{name}\t{rank}\t{elapsed:.1}\t{timeout}");
+            }
             let result = result.candidates();
             let group = format!("{}/{}/{}/{name}", case.split, case.domain, case.mode);
             let counts = scores.entry(group).or_default();

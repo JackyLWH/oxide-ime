@@ -31,8 +31,8 @@ def source_scales(sources, oral):
     written = [name for name in sources if name in WRITTEN_SOURCES]
     if len(spoken) + len(written) != len(sources):
         raise ValueError("訓練資料包含未知來源")
-    if not spoken or not written or not 0.5 < oral < 1:
-        raise ValueError("需要兩種語域的訓練資料，口語權重必須超過一半")
+    if not spoken or not written or not 0 < oral < 1:
+        raise ValueError("需要兩種語域的訓練資料，口語權重須介乎 0 與 1 之間且不含端點")
     mass = sum(sources[name] for name in spoken)
     oral_weight = sum(ORAL_SOURCE_WEIGHTS[name] for name in spoken)
     written_scale = mass * (1 - oral) / (oral * sum(sources[name] for name in written))
@@ -151,20 +151,27 @@ def compile_model(documents, order, oral, smoothing):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sources", type=Path, default=WORK / "sources")
-    parser.add_argument("--corpus", type=Path, default=WORK / "expanded" / "corpus.jsonl")
+    parser.add_argument("--corpus", type=Path, help="指定實驗語料，省略時使用 3.0 已篩選訓練池")
     parser.add_argument("--output", type=Path,
                         default=ROOT / "assets/models/hk-candidate.bin")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--prepare", action="store_true", help="重新核對來源及整理訓練、驗證和測試資料")
     parser.add_argument("--prepare-only", action="store_true")
     parser.add_argument("--order", type=int, choices=(2, 3, 4), default=3)
-    parser.add_argument("--oral", type=float, default=0.60)
+    parser.add_argument("--oral", type=float, default=0.20)
     parser.add_argument("--smoothing", choices=("absolute", "witten-bell"), default="witten-bell")
     args = parser.parse_args()
 
+    production = args.corpus is None
+    if production:
+        args.corpus = WORK.parent / "corpus30" / "train.jsonl"
     if args.prepare_only or args.prepare or not args.corpus.is_file():
         verified_sources(args.sources, args.offline)
-        summary = write_corpus(args.corpus, prepare(args.sources))
+        docs = prepare(args.sources)
+        if production:
+            from evaluate_corpus import release_pool
+            docs = release_pool(docs, args.corpus.parent / "cmn.bz2")
+        summary = write_corpus(args.corpus, docs)
         print(json.dumps(summary, ensure_ascii=False), flush=True)
     if args.prepare_only:
         return

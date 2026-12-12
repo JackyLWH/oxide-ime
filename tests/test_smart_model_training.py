@@ -23,7 +23,54 @@ EDGE = Struct("<Hh")
 
 
 class ModelTraining(unittest.TestCase):
-    def test_written_sources_share_one_scale_and_oral_remains_the_majority(self):
+    def test_rebuild_verifies_frozen_conversion_table(self):
+        from hashlib import sha256
+        from unittest.mock import patch
+        import smart_corpora
+
+        with TemporaryDirectory() as root, patch.object(smart_corpora, "ROOT", Path(root)), \
+                patch("subprocess.check_output") as fetch:
+            path = Path(root) / "assets/templates/s2t/table.json"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"{}")
+            digest = sha256(b"{}").hexdigest()
+            self.assertEqual(smart_corpora.conversion_table("table.json", "rev", digest), {})
+            fetch.assert_not_called()
+            path.write_bytes(b"[]")
+            fetch.return_value = b"{}"
+            self.assertEqual(smart_corpora.conversion_table("table.json", "rev", digest), {})
+            self.assertEqual(path.read_bytes(), b"[]")
+            fetch.return_value = b"[]"
+            with self.assertRaises(ValueError):
+                smart_corpora.conversion_table("table.json", "rev", digest)
+
+    def test_training_filter_blocks_held_out_substrings_and_duplicates(self):
+        experiment = runpy.run_path(str(SCRIPTS / "evaluate_corpus.py"))
+        docs = [
+            Document("hkcancor", "dev", "dev", ("原有資料",)),
+            Document("hkcancor", "train", "one", ("原有資料", "保留句", "我今日去街啦")),
+            Document("cmn", "train", "two", ("保留句", "其他句")),
+        ]
+        cleaned, excluded = experiment["training_pool"](docs, {"今日去街"})
+        self.assertEqual([d.spans for d in cleaned], [("保留句",), ("其他句",)])
+        self.assertEqual(len(excluded), 1)
+        self.assertEqual(experiment["training_pool"](docs, set(), excluded)[0], cleaned)
+
+    def test_corpus_experiment_spellings(self):
+        experiment = runpy.run_path(str(SCRIPTS / "evaluate_corpus.py"))
+        self.assertEqual(dict(experiment["forms"](["ngo", "gwok", "jan"])),
+                         {"full": "ngogwokjan", "mixed": "ngogwjan", "short": "nggwj"})
+
+    def test_oral_weight_can_be_less_than_half(self):
+        scales = TRAINER["source_scales"]
+        sizes = {"hkcancor": 50, "cmn": 100}
+        weights = scales(sizes, 0.2)
+        self.assertAlmostEqual(weights["cmn"], 2)
+        for rate in (0, 1, -0.1, 1.1):
+            with self.assertRaises(ValueError):
+                scales(sizes, rate)
+
+    def test_written_sources_share_one_scale(self):
         sizes = {"hkcancor": 100, "legicost": 100, "wikinews": 1000, "moztw": 10}
         scales = TRAINER["source_scales"](sizes, 0.68)
         self.assertEqual(scales["legicost"], scales["wikinews"])

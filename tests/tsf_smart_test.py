@@ -382,7 +382,7 @@ def check_inputs(host, asset_mode, sample_count, appcontainer):
                            ("haangvv'louqq", "行路")):
             host.check_code(code, text)
         check_jyutping_edits(host)
-        check_boundary_and_page_keys(host)
+        check_boundary_and_page_keys(host, asset_mode)
         before = host.store.content()
         host.type_keys("neivhoux")
         assert "你好" not in host.previews(), "明示錯調仍出現你好"
@@ -674,10 +674,15 @@ def check_jyutping_edits(host):
     print(f"PASS　逐碼游標、分段揀字同錯尾保留。加前文前後，以嘅順位係 {original + 1} → {adjusted + 1}。", flush=True)
 
 
-def check_boundary_and_page_keys(host):
+def check_boundary_and_page_keys(host, asset_mode):
     before = host.store.content()
     host.type_keys("dnlm")
-    assert host.previews()[0] == "屌你老母", host.previews()
+    items = host.previews()
+    if asset_mode == "all-assets":
+        assert items[0] == "屌你老母", items
+    else:
+        # 缺少有效模型時只按詞頻同碼匹配打分。五個完整詞條同為零頻。
+        assert set(items[:5]) == {"屌你滷味", "屌你老味", "屌你老尾", "屌你鹵味", "屌你老母"}, items
     host.press(ESC)
     assert host.store.content() == before
     code = "nei'hou'ngo'dei'jau'sik'faan"
