@@ -130,6 +130,12 @@ python -B .\tests\tsf_uiless_activation_test.py $release.Dll
 
 XAML 測試可加 `-LongText .\work\sample.txt`，使用指定的 UTF-8 合成長文。
 
+### 全域剪貼簿快捷鍵
+
+Maintenance 登入程序會監察實際資料目錄內嘅 `dictionaries/custom.dict.yaml`。設定名為 `__oxide_send_input_clipboard_raw__`，[設定範例](../README.md#全域輸入剪貼簿原文)列出接受嘅組合。設定行唔會進入候選字索引。程式先向 Windows 註冊新鍵，成功後先釋放舊鍵。舊鍵只保留喺本次登入程序嘅記憶體。
+
+喺互動桌面執行 `python -X utf8 -B tests/clipboard_hotkey_test.py`。測試會建置 `integration-fixtures` 版本，喺隔離目錄啟動 Maintenance 同原生 EDIT 測試框。測試期間請勿切換視窗，並預留 **Alt+V**、**Ctrl+9** 同 **Ctrl+Alt+8**。佢會檢查換鍵、衝突、停用、原文同重複輸入，唔會讀寫實際剪貼簿。
+
 ### TSF DLL 的 panic 隔離
 
 發行版必須使用 `panic = "unwind"`。每個 COM 或 Win32 回呼都要在返回 Windows 前攔截 panic。涉及組字的入口要經過文字服務的回呼保護，令同步重入的外層操作一併失效。持有寫鎖時只清理仍屬於本次組字的範圍。宿主已接收文字或寫入結果未明時，清理只結束組字，避免改寫或重送。

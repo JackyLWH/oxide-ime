@@ -31,6 +31,11 @@ pub(super) fn run() -> Result<(), String> {
             Ok(())
         }
         [command] if command == "--session" => session::run(&root),
+        #[cfg(feature = "integration-fixtures")]
+        [command] if command == "--test-clipboard-hotkey" => {
+            session::clipboard::listen(&root.join("data"));
+            Ok(())
+        }
         [command] if command == "--prepare-install" => registration::prepare_install(),
         [command] if command == "--update-public" => {
             require_normal_user()?;

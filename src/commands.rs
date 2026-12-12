@@ -180,7 +180,7 @@ impl Drop for GlobalGuard {
 }
 
 #[cfg(feature = "integration-fixtures")]
-fn read_clipboard() -> Option<String> {
+pub(crate) fn read_clipboard() -> Option<String> {
     if std::env::var_os("RUST_IME_TEST_LONG_CLIPBOARD").is_some() {
         Some(("合成測試🙂。".repeat(64) + "\n").repeat(70) + "最後一行。")
     } else {
@@ -189,7 +189,7 @@ fn read_clipboard() -> Option<String> {
 }
 
 #[cfg(not(feature = "integration-fixtures"))]
-fn read_clipboard() -> Option<String> {
+pub(crate) fn read_clipboard() -> Option<String> {
     if unsafe { OpenClipboard(ptr::null_mut()) } == 0 {
         return None;
     }

@@ -1,4 +1,5 @@
 //! 在登入工作階段啟動字庫服務、定期檢查資料和處理指定程式的前景重啟。
+pub(super) mod clipboard;
 pub(super) mod programs;
 
 use std::fs;
@@ -101,6 +102,7 @@ pub(super) fn run(root: &Path) -> Result<(), String> {
         retry_sources = true;
     }
     let mut next_initialise = Instant::now() + UPDATE_POLL;
+    clipboard::start(user_data.clone());
     let directory = user_data.join("setting");
     let mut broker_watch = BrokerWatch::new(Instant::now());
     log_session("session_started", true);
