@@ -66,30 +66,21 @@ python -B scripts/generate-help.py --font 'C:\Fonts\NotoSansCJKhk-Bold.otf' --ou
 | 筆劃 | [筆劃操作.png](../assets/help/筆劃操作.png) |
 | 粵拼 | [粵拼操作.png](../assets/help/粵拼操作.png) |
 
-## 重建字庫範本
+## 字庫成品及更新
 
-手動及定期更新均依已啟用的詞庫組別執行。更新前及發佈時會核對 `.initialized` 的 SHA-256 基準。在此期間發現使用者更改或刪除檔案，會取消該組本次更新並保留其修改。首次安裝使用隨附範本，常用字及字頻的更新預設停用。
+[字庫工作流程](dictionary-workflow.md)每星期檢查公開來源，使用啟用 `dictionary-build` 功能嘅 Maintenance 生成公用字庫。固定嘅國教院 CSV 同同文堂規則放喺 `assets/dictionary-build/`。每次打包先核對目前 Git 修訂、十二份範本嘅名稱及 SHA-256。安裝同完整重置都直接使用安裝包內嘅範本。選裝字體先需要額外下載。
 
-| 組別 | 來源及重建方式 |
-| --- | --- |
-| 倉頡 | 維護程式 `--stage-cangjie <輸出目錄>` 取得同一 Cangjie3-Plus 修訂的字庫及 MIT 授權。核對後放入 `assets/templates/cangjie3.dict.yaml`。 |
-| 筆劃 | 使用 Rime Stroke 的 `stroke.dict.yaml`。更新前核對詞條及五類筆劃碼，保留來源次序。 |
-| 粵拼 | `--rebuild-jyutping <char.csv> <詞音 YAML> <輸出檔案>` 重建單字庫。`scripts/smart/build-smart-data.py` 使用 CanCLID 與 Rime Cantonese 來源重建詞庫。更新器同批發佈兩份粵拼 JSON。 [重建資料來源](../licenses/智能組句資料來源.md) |
-| 繁轉簡 | 使用 OpenCC 官方的 `TSCharacters.txt` 和 `TSPhrases.txt`。 |
-| 簡轉繁 | 用 OpenCC `STPhrases.txt` 和同文堂規則重建詞組 JSON。先套用指定選詞。其餘有兩個候選的詞組採用 OpenCC 第一個候選，三個或以上須在 `STPhrasesMultiOverrideHK.json` 指定。 |
-| 常用字及字頻 | 粵典字頻佔 65%，國教院 112 年語料佔 35%。各語料先以 Unicode 17.0 NFC 歸一化，排除低於 0.0003% 的字，再各自重新正規化及加權。同分按 Unicode 碼位排序。 [排名來源與雜湊](../licenses/common-ranking-manifest.json) |
+用戶端預設每 30 日檢查，亦可從右鍵選單手動更新。Maintenance 先按 `.initialized` 核對用戶檔案。如有任何成員經用戶更改或刪除，會保留成組原檔。更新器會鎖定 `main` 嘅一個提交，從同一提交下載清單同需要更新嘅成品。雜湊完全相同嘅組別會略過下載。其餘組別須整組通過大小、SHA-256 同格式驗證，寫入前再核對基準。系統會喺提交基準前重新核對整組內容，寫入中斷可由交易紀錄復原。自訂字典、模糊音規則、簡轉繁私人規則同單字表均不屬於下載項目。
 
-開發版讀取專案 `data/`。若替換內附範本，核對對應的開發資料、`data/.initialized` 基準及來源清單也已同步。
+常用字排名沿用粵典 65% 同國教院 112 年語料 35%。兩份來源各自以 Unicode 17.0 NFC 歸一化，排除低於 0.0003% 嘅字，再各自重新正規化及加權，同分按 Unicode 碼位排序。[排名來源與雜湊](../licenses/common-ranking-manifest.json)
 
-### 重建常用字排名
+如需重新擷取固定語料，先核對[國教院附錄 1](https://teric.naer.edu.tw/wSite/DoDownload?xmlId=2068770&fileName=1761555949158&format=xlsx)嘅 SHA-256，再用 `python scripts/extract-naer-112-charcount.py work/naer-112.xlsx work/naer-112-charcount.csv` 讀取「112年語料字頻表」。核對後只更新 `assets/dictionary-build/naer-112-charcount.csv`，由工作流程重建排名。
 
-先核對國教院附錄 1 的 SHA-256。用 `openpyxl` 從 `112年語料字頻表` 擷取「字」和「字頻」欄，保留原表順序。[國家教育研究院附錄 1](https://teric.naer.edu.tw/wSite/DoDownload?xmlId=2068770&fileName=1761555949158&format=xlsx)
+## 安裝 3.0 前嘅檢查
 
-~~~powershell
-python .\scripts\extract-naer-112-charcount.py .\work\naer-112.xlsx .\work\naer-112-charcount.csv
-~~~
+低於 3.0 時必須明確撳「是」先可以繼續。安裝程式核對版本、固定安裝路徑、卸載命令同執行檔。確認後鎖定安裝，停止相關程序，以桌面使用者權限清理實際資料目錄內嘅管理項，並保留其他檔案。舊維護程式支援清理參數時會啟用資料同字體兩項。最早兩版冇字體收據，唔會刪除無法證明歸屬嘅字體。之後執行舊 Inno 卸載程式，核對退出碼、登錄同殘留檔案。未清乾淨就停止，唔會覆蓋未移除嘅 DLL。如卸載途中失敗，已刪除嘅資料唔會自動復原，請先備份。全新或已安裝 3.0 或以上版本沿用一般安裝流程。
 
-將核對後的 CSV 同步存於 `assets/templates/build/naer-112-charcount.csv` 及 `data/dictionaries/build/naer-112-charcount.csv`。以維護程式執行 `--rebuild-ranking <charcount.json> <輸出檔案>`，輸入粵典字頻 JSON。此命令與更新器共用原生流程。將確認過的 `common-rank.txt` 同步發佈到範本及開發字庫。[粵典字頻 JSON](https://words.hk/faiman/analysis/charcount.json)
+`python -X utf8 -B tests/installer_upgrade_test.py -v` 會喺隔離目錄編譯同執行 Inno 測試包，檢查同意、拒絕、取消、卸載失敗、殘留、全新安裝及覆蓋安裝。登錄、確認回覆同維護程序由測試替身提供，舊版卸載程式、模型同範本解壓使用真正嘅 Inno 引擎。
 
 ## 倉頡、速成及粵拼智能組句
 

@@ -124,6 +124,7 @@ pub(super) fn run() -> Result<(), String> {
             }
             result
         }
+        [command] if command == "--cleanup-legacy-data" => registration::cleanup_legacy_data(),
         _ => Err("無效的維護參數".into()),
     }
 }
@@ -166,7 +167,7 @@ fn initialise(
     }
     let default_directory = project_files::user_data(root)?;
     if let Some(directory) = chosen {
-        data::validate_directory(root, directory)?;
+        data::prepare_chosen_directory(root, directory)?;
     }
     let directory = chosen.unwrap_or(&default_directory);
     let notices = data::initialise(directory, root, updates)?;

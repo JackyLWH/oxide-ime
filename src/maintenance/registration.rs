@@ -334,20 +334,62 @@ fn run_path(value: &str) -> Option<&Path> {
     ))
 }
 
-pub(super) fn prepare_install() -> Result<(), String> {
+fn active_install_root() -> Result<PathBuf, String> {
     if !cfg!(target_arch = "x86_64") || !broker::is_elevated()? {
         return Err("安裝準備需要 x64 管理員維護程式".into());
     }
     if !project_files::installation_in_progress()? {
         return Err("找不到正在執行的 Oxide IME 安裝程式".into());
     }
-    let root = project_files::install_root()?;
+    project_files::install_root()
+}
+
+pub(super) fn prepare_install() -> Result<(), String> {
+    let root = active_install_root()?;
     let bin = root.join("bin");
     if setup::plain(&root, true)? && setup::plain(&bin, true)? {
         Existing::read(&bin, true)?;
         stop_owned(&bin)?;
     }
     setup::prepare_folders(&root)
+}
+
+// 不接受外部傳入的資料或程式路徑。只在已安裝 1.x 或 2.x 時處理。
+pub(super) fn cleanup_legacy_data() -> Result<(), String> {
+    const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{4F7BC212-59FE-424E-80CF-B13713B28EDA}_is1";
+    let root = active_install_root()?;
+    let version = read(VIEW_64, UNINSTALL, Some("DisplayVersion"))?;
+    let Some(release) = version.as_deref().and_then(OsStr::to_str) else {
+        return Err("無法確認需要額外清理的舊版安裝。".into());
+    };
+    let bin = root.join("bin");
+    let maintenance = Binary::Maintenance.path(&bin, release);
+    if !(release.starts_with("v1.") || release.starts_with("v2."))
+        || !owned(&bin, &maintenance, Binary::Maintenance)
+    {
+        return Err("只可清理 Oxide IME 3.0 之前的資料。".into());
+    }
+    ordinary(&root, true)?;
+    ordinary(&bin, true)?;
+    ordinary(&maintenance, false)?;
+    Existing::read(&bin, true)?;
+    stop_owned(&bin)?;
+    // 舊版即使移除字體失敗也會清除收據。先核實並清理，失敗便保留收據供重試。
+    let early = matches!(release, "v1.0" | "v1.1");
+    if !early {
+        fonts::remove_owned()?;
+    }
+    uninstall::legacy_user_data(&root)?;
+    // 最早兩版的卸載工具只處理系統登錄，舊版自動啟動核准及使用者 TSF 快取亦須清理。
+    if early {
+        uninstall::current_user(&root, false, true, |value| {
+            value
+                .to_str()
+                .and_then(run_path)
+                .is_some_and(|path| owned(&bin, path, Binary::Maintenance))
+        })?;
+    }
+    Ok(())
 }
 
 struct Existing {

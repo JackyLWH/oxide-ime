@@ -12,6 +12,11 @@ $work = Join-Path $release.Project "work\build\installers\$setupName"
 $licenses = Join-Path $release.Project 'licenses'
 $assets = Join-Path $release.Project 'assets'
 $templates = Join-Path $assets 'templates'
+$expected = Get-Content -Raw -LiteralPath (Join-Path $assets 'dictionary-build\manifest.json') | ConvertFrom-Json -AsHashtable
+if (Test-Path (Join-Path $release.Project '.git')) {
+    git -C $release.Project diff --quiet HEAD -- assets/templates assets/dictionary-build/manifest.json
+    if ($LASTEXITCODE -ne 0) { throw '字庫成品或清單未與打包修訂同步。' }
+}
 $dictionary = Join-Path $templates 'cangjie3.dict.yaml'
 $header = Get-Content -LiteralPath $dictionary -TotalCount 1
 if ($header -cnotmatch '^# Cangjie3-Plus，來源修訂 [0-9a-f]{40}$' -or
@@ -46,8 +51,13 @@ try {
     $inventory = [ordered]@{}
     foreach ($file in (Get-ChildItem -LiteralPath $templates -File -Recurse | Sort-Object FullName)) {
         $name = $file.FullName.Substring($templates.Length + 1).Replace('\', '/')
-        $inventory.Add($name, (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash)
+        $digest = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+        if ($name.StartsWith('build/') -or $expected[$name] -ne $digest) {
+            throw "打包成品未通過清單核對 $name"
+        }
+        $inventory.Add($name, $digest)
     }
+    if ($inventory.Count -ne $expected.Count) { throw '字庫成品清單不完整。' }
     $manifest = Join-Path $work 'template-manifest.json'
     [IO.File]::WriteAllText($manifest, (ConvertTo-Json -InputObject $inventory -Compress))
     $compilerArgs = @(

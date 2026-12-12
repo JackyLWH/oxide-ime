@@ -24,6 +24,23 @@ const ASSETS: [&str; 5] = [
     "粵拼操作.png",
 ];
 
+// 安裝前選用的目錄可能剛好在完整卸載時變空並被移除。只由原使用者重新建立最後一層。
+pub(super) fn prepare_chosen_directory(root: &Path, directory: &Path) -> Result<(), String> {
+    if directory.is_absolute() && !directory.try_exists().map_err(error)? {
+        let parent = directory.parent().ok_or("無法確認資料目錄的上層。")?;
+        let parent = parent.canonicalize().map_err(error)?;
+        let install = root.canonicalize().map_err(error)?;
+        if parent
+            .ancestors()
+            .any(|path| windows::same_path(path, &install))
+        {
+            return Err("不能在安裝目錄內建立資料目錄。".into());
+        }
+        fs::create_dir(directory).map_err(error)?;
+    }
+    validate_directory(root, directory)
+}
+
 pub(super) fn validate_directory(root: &Path, directory: &Path) -> Result<(), String> {
     if !directory.is_absolute() || !directory.is_dir() {
         return Err("請選擇現有資料夾的完整路徑。".into());
@@ -276,6 +293,22 @@ mod tests {
 
     fn templates() -> &'static Path {
         Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/templates"))
+    }
+
+    #[test]
+    fn reuse_the_chosen_directory_after_full_uninstall_removed_its_empty_root() {
+        let root = crate::tests::fixture_dir("reselect-private");
+        let install = root.join("program");
+        let directory = root.join("user-data");
+        fs::create_dir(&install).unwrap();
+        fs::create_dir(&directory).unwrap();
+        validate_directory(&install, &directory).unwrap();
+        fs::remove_dir(&directory).unwrap();
+        prepare_chosen_directory(&install, &directory).unwrap();
+        assert!(directory.is_dir());
+        assert!(prepare_chosen_directory(&install, &install.join("forbidden")).is_err());
+        assert!(!install.join("forbidden").exists());
+        crate::tests::remove_fixture(&root);
     }
 
     #[test]

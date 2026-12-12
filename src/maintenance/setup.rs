@@ -268,6 +268,9 @@ fn read_templates(source: &Path, expected: &str) -> Result<Vec<(String, Vec<u8>)
     }
     let files: BTreeMap<String, String> =
         serde_json::from_slice(&manifest).map_err(|error| error.to_string())?;
+    if files.len() != template_names().count() {
+        return Err("安裝包範本數目與公開字庫清單不符".into());
+    }
     for name in template_names() {
         if !files.contains_key(name) {
             return Err(format!("範本清單缺少 {name}"));
@@ -402,6 +405,11 @@ mod tests {
             b"cangjie3.dict.yaml"
         );
         assert_eq!(sources.len(), manifest.len());
+        manifest.insert("build/extra.csv", update::digest(b"input").unwrap());
+        let unexpected = serde_json::to_vec(&manifest).unwrap();
+        fs::write(source.join(MANIFEST), &unexpected).unwrap();
+        assert!(read_templates(&source, &update::digest(&unexpected).unwrap()).is_err());
+        fs::write(source.join(MANIFEST), &contents).unwrap();
         fs::write(source.join(crate::public_data::CANGJIE), b"altered").unwrap();
         assert!(read_templates(&source, &hash)
             .unwrap_err()

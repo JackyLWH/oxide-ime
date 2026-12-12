@@ -68,6 +68,7 @@ const
   ClassRoot = 'SOFTWARE\Classes\CLSID\{4BD0700E-5DD1-4310-A9D2-F3D579D54730}';
   ClassKey = ClassRoot + '\InprocServer32';
   RunKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Run';
+  UninstallKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{4F7BC212-59FE-424E-80CF-B13713B28EDA}_is1';
   RuntimeGateName = 'Global\OxideIme.Installing';
   LastBinary = 4;
   TermesUrl = 'https://mirrors.mit.edu/CTAN/fonts/tex-gyre/opentype/texgyretermes-regular.otf';
@@ -102,6 +103,7 @@ var
   Binaries: array[0..LastBinary] of TBinaryFile;
   Upgrade, RestartForCleanup, ExistingRelease, DeferredInitialization, ProfileEnableFailed: Boolean;
   BinaryInstallStarted, BinaryInstallCommitted, RuntimeStopped: Boolean;
+  LegacyAborted: Boolean;
   UseNotoVector: Boolean;
   RemoveUserData, RemoveFonts: Boolean;
 
@@ -136,6 +138,37 @@ begin
   end;
 end;
 
+function ReleaseNumber(const Release: String): Int64;
+var
+  I, Dots: Integer;
+begin
+  Result := 0;
+  if (Length(Release) < 4) or (Release[1] <> 'v') then exit;
+  Dots := 0;
+  for I := 2 to Length(Release) do
+    if Release[I] = '.' then begin
+      if (I = 2) or (Release[I-1] = '.') or (I = Length(Release)) then exit;
+      Dots := Dots + 1;
+    end else if (Release[I] < '0') or (Release[I] > '9') then exit;
+  if (Dots < 1) or (Dots > 2) or (Release[2] = '0') then exit;
+  if not StrToVersion(Copy(Release, 2, Length(Release)), Result) then Result := 0;
+end;
+
+function InstalledRelease: String;
+begin
+  Result := '';
+  if not RegKeyExists(HKLM64, UninstallKey) then exit;
+  if not RegQueryStringValue(HKLM64, UninstallKey, 'DisplayVersion', Result) then
+    RaiseException('無法讀取已安裝的 Oxide IME 版本，已停止安裝。');
+  if ReleaseNumber(Result) = 0 then RaiseException('無法辨認已安裝的 Oxide IME 版本，已停止安裝。');
+end;
+
+function NeedsFullUninstall(const Release: String): Boolean;
+begin
+  Result := (Release <> '') and
+    (ComparePackedVersion(ReleaseNumber(Release), PackVersionComponents(3, 0, 0, 0)) < 0);
+end;
+
 function HasTermes: Boolean;
 begin
   Result := FontExists('TeX Gyre Termes') or FontExists('TeXGyreTermes');
@@ -150,6 +183,7 @@ procedure InitializeWizard;
 var
   I: Integer;
   OldPath, Language: String;
+  FullUninstall: Boolean;
 begin
   Binaries[0].Name := '{#DLL}';
   Binaries[0].PackageHash := '{#DLLHash}';
@@ -161,8 +195,10 @@ begin
   Binaries[3].PackageHash := '{#MaintenanceHash}';
   Binaries[4].Name := '{#Model}';
   Binaries[4].PackageHash := '{#ModelHash}';
+  FullUninstall := NeedsFullUninstall(InstalledRelease);
   Upgrade := RegQueryStringValue(HKLM64, ClassKey, '', OldPath) and
-    (CompareText(ExtractFileDir(OldPath), ExpandConstant('{autopf}\OxideIME\bin')) = 0);
+    (CompareText(ExtractFileDir(OldPath), ExpandConstant('{autopf}\OxideIME\bin')) = 0) and
+    not FullUninstall;
   DataPage := CreateInputOptionPage(wpWelcome, '使用者資料目錄',
     '是否自訂使用者資料目錄？',
     '預設資料目錄為 %LOCALAPPDATA%\OxideIME，其中包含圖示、教學圖、字庫及設定。',
@@ -214,16 +250,16 @@ begin
 
   FontsPage := CreateInputOptionPage(UpdatesPage.ID, '選用字型',
     '按需要下載並安裝缺少的字型',
-    '略過時會使用 Windows 後備字型。',
+    '完整卸載舊版後會重新檢查字型，只下載已勾選且缺少的字型。略過時使用 Windows 後備字型。',
     False, False);
   TermesIndex := -1;
   KaiIndex := -1;
   NotoIndex := -1;
-  if not HasTermes then
+  if FullUninstall or not HasTermes then
     TermesIndex := FontsPage.Add('TeX Gyre Termes（CTAN）');
-  if not HasKai then
+  if FullUninstall or not HasKai then
     KaiIndex := FontsPage.Add('TW-Kai 全字庫正楷體（數位發展部）');
-  if not FontExists(NotoFamily) then
+  if FullUninstall or not FontExists(NotoFamily) then
     NotoIndex := FontsPage.Add(NotoFamily + '（Google Fonts，彩色 Emoji 及旗幟）');
   DownloadPage := CreateOutputProgressPage('下載字型', '正在從官方來源下載選用字型');
 end;
@@ -570,13 +606,105 @@ begin
     Result := Result + #13#10 + '程式備份保留於 ' + BackupDir;
 end;
 
+function LegacyFilesRemain(const AppDir: String): Boolean;
+var
+  Found: TFindRec;
+  Attr, ErrorCode: Cardinal;
+begin
+  Result := True;
+  Attr := GetFileAttributes(AppDir);
+  if Attr = $FFFFFFFF then begin
+    ErrorCode := DLLGetLastError;
+    Result := (ErrorCode <> 2) and (ErrorCode <> 3);
+    exit;
+  end;
+  if (Attr and $410) <> $10 then exit;
+  if not FindFirst(AppDir + '\*', Found) then exit;
+  try
+    repeat
+      if (Found.Name <> '.') and (Found.Name <> '..') then begin
+        { v1.0 和 v1.1 可留下空目錄。不可跟隨重新解析點。 }
+        if ((Found.Attributes and $410) <> $10) or
+          ((CompareText(Found.Name, 'bin') <> 0) and (CompareText(Found.Name, 'licenses') <> 0)) or
+          not RemoveDir(AppDir + '\' + Found.Name) then exit;
+      end;
+    until not FindNext(Found);
+    Result := False;
+  finally
+    FindClose(Found);
+  end;
+end;
+
+procedure RemoveLegacy(const AppDir, Tool, Release: String);
+var
+  Uninstaller, InstalledTool, Value, Args: String;
+  Code, I: Integer;
+  Early: Boolean;
+begin
+  { 中途失敗後即使舊登錄已消失，也不可返回上一步再當作全新安裝。 }
+  LegacyAborted := True;
+  Uninstaller := AppDir + '\unins000.exe';
+  InstalledTool := AppDir + '\bin\oxide_ime_maintenance_' + Release + '.exe';
+  if not RegQueryStringValue(HKLM64, UninstallKey, 'Inno Setup: App Path', Value) or
+    (CompareText(Value, AppDir) <> 0) or
+    not RegQueryStringValue(HKLM64, UninstallKey, 'UninstallString', Value) or
+    (CompareText(Value, '"' + Uninstaller + '"') <> 0) or
+    ((GetFileAttributes(AppDir) and $410) <> $10) or
+    ((GetFileAttributes(AppDir + '\bin') and $410) <> $10) or
+    (BinaryHash(Uninstaller) = '') or (BinaryHash(AppDir + '\unins000.dat') = '') or
+    (BinaryHash(InstalledTool) = '') then
+    RaiseException('舊版 Oxide IME 的卸載資料不完整或路徑不符，已停止安裝。');
+
+  if WizardSilent then RaiseException('需要互動確認才能完整卸載舊版 Oxide IME。');
+  if MsgBox('偵測到 Oxide IME ' + Release + '，與 3.0 不相容。' + #13#10#13#10 +
+    '繼續將先完整卸載舊版，啟用全部清理選項，永久刪除目前桌面帳戶的所有 Oxide IME 資料，' +
+    '包括自訂字典、設定、dictionaries\build、圖像和日誌，並移除有安裝紀錄且未被替換的字體。' + #13#10#13#10 +
+    '請先備份需要保留的資料。是否完整卸載舊版並繼續安裝？',
+    mbConfirmation, MB_YESNOCANCEL or MB_DEFBUTTON2) <> IDYES then
+    RaiseException('已取消安裝，未卸載舊版。');
+
+  Early := ComparePackedVersion(ReleaseNumber(Release), PackVersionComponents(1, 2, 0, 0)) < 0;
+  BeginRuntimeOperation;
+  try
+    { 舊版即使資料清理失敗也會刪除 DataDirectory。先用原帳戶清理並核實，以免遺失路徑。 }
+    ManageInstall(Tool, '--cleanup-legacy-data');
+    { 舊 Inno 靜默卸載會保留資料並吞掉清理錯誤，先直接執行其 Maintenance 並核對退出碼。 }
+    Args := '--unregister';
+    if not Early then Args := Args + ' --remove-user-data --remove-fonts';
+    ManageInstall(InstalledTool, Args);
+  finally
+    { 舊卸載程式要自行取得同一把鎖。 }
+    EndRuntimeOperation;
+  end;
+
+  if not ExecWithNativeSysDir(Uninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART',
+    ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+    RaiseException(Format('舊版 Oxide IME 卸載未完成（%d），已停止安裝。', [Code]));
+  { Inno 的暫存副本在原程序退出後才會刪除 unins000.exe 並釋放鎖。 }
+  for I := 1 to 100 do begin
+    if not FileExists(Uninstaller) and not CheckForMutexes(RuntimeGateName) then break;
+    Sleep(100);
+  end;
+  if CheckForMutexes(RuntimeGateName) or RegKeyExists(HKLM64, UninstallKey) or
+    RegKeyExists(HKLM64, ClassKey) or RegKeyExists(HKLM32, ClassKey) or
+    RegQueryStringValue(HKLM64, RunKey, 'OxideIme', Value) or LegacyFilesRemain(AppDir) then
+    RaiseException('舊版 Oxide IME 仍有程式檔案或登錄未清除，已停止安裝。請確認清理完成後再試。');
+  ExistingRelease := False;
+  PreviousMaintenance := '';
+  LegacyAborted := False;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  AppDir, BinDir, Path: String;
+  AppDir, BinDir, Path, Installed: String;
   EndQuote: Integer;
   Found: TFindRec;
 begin
   Result := '';
+  if LegacyAborted then begin
+    Result := '舊版卸載已取消或未完成。請退出安裝程式。';
+    exit;
+  end;
   if BinaryInstallStarted and not BinaryInstallCommitted then begin
     Result := RestoreBinaries;
     if Result <> '' then exit;
@@ -589,15 +717,30 @@ begin
     Result := '請使用 Program Files 下的 OxideIME 安裝目錄。';
     exit;
   end;
+  try
+    Installed := InstalledRelease;
+  except
+    Result := GetExceptionMessage;
+    exit;
+  end;
+  if (Installed = '') and (FileExists(AppDir + '\unins000.dat') or FileExists(AppDir + '\unins000.exe')) then begin
+    Result := '找不到原有 Oxide IME 的卸載登錄，已停止安裝。';
+    exit;
+  end;
+  if (Installed = '') and FindFirst(BinDir + '\oxide_ime_*', Found) then begin
+    FindClose(Found);
+    Result := 'Oxide IME 的舊程式檔案仍未清除，請確認卸載完成後再試。';
+    exit;
+  end;
   if RegQueryStringValue(HKLM64, ClassKey, '', Path) then begin
-    if CompareText(ExtractFileDir(Path), BinDir) <> 0 then begin
+    if (Installed = '') or (CompareText(Path, BinDir + '\oxide_ime_' + Installed + '.dll') <> 0) then begin
       Result := 'Windows 已登記另一套 Oxide IME。請先移除該安裝或解除登錄。';
       exit;
     end;
     ExistingRelease := CompareText(ExtractFileName(Path), '{#DLL}') = 0;
   end;
   if RegQueryStringValue(HKLM32, ClassKey, '', Path) then begin
-    if CompareText(ExtractFileDir(Path), BinDir) <> 0 then begin
+    if (Installed = '') or (CompareText(Path, BinDir + '\oxide_ime_' + Installed + '_x86.dll') <> 0) then begin
       Result := 'Windows 已登記另一套 32 位元 Oxide IME。請先移除該安裝或解除登錄。';
       exit;
     end;
@@ -631,8 +774,8 @@ begin
     if Copy(Path, 1, 1) = '"' then Path := Copy(Path, 2, Length(Path) - 1) else Path := '';
     EndQuote := Pos('"', Path);
     PreviousMaintenance := Copy(Path, 1, EndQuote - 1);
-    if (CompareText(ExtractFileDir(PreviousMaintenance), BinDir) <> 0) or
-      (CompareText(Copy(ExtractFileName(PreviousMaintenance), 1, 23), 'oxide_ime_maintenance_v') <> 0) or
+    if (Installed = '') or
+      (CompareText(PreviousMaintenance, BinDir + '\oxide_ime_maintenance_' + Installed + '.exe') <> 0) or
       (Copy(Path, EndQuote, Length(Path)) <> '" --session') then begin
       Result := '同名登入啟動項目由其他程式持有。';
       exit;
@@ -644,6 +787,7 @@ begin
     if not FileExists(Path) then ExtractTemporaryFile('{#Maintenance}');
     if CompareText(BinaryHash(Path), Binaries[3].PackageHash) <> 0 then
       RaiseException('安裝準備工具無法驗證。');
+    if NeedsFullUninstall(Installed) then RemoveLegacy(AppDir, Path, Installed);
     if not WizardSilent then RequestFonts(Path);
     BeginRuntimeOperation;
     RuntimeStopped := True;

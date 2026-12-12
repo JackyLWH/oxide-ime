@@ -125,6 +125,15 @@ impl Drop for Impersonation {
     }
 }
 
+pub(super) fn legacy_user_data(install: &Path) -> Result<(), String> {
+    let desktop = Impersonation::desktop_user()?;
+    let user =
+        Key::current_user(KEY_READ).map_err(|code| format!("無法開啟桌面帳戶的登錄（{code}）"))?;
+    let directory = data_directory(user.0, desktop.0.as_raw_handle())?;
+    // 清理失敗時保留 DataDirectory，重試仍可找到原本的自訂目錄。
+    remove_data(install, &directory)
+}
+
 pub(super) fn current_user(
     install: &Path,
     delete_data: bool,
@@ -199,6 +208,14 @@ fn remove_data(install: &Path, directory: &Path) -> Result<(), String> {
             remove_managed_item(&target)
                 .map_err(|error| format!("未能移除使用者資料 {name}（{error}）")),
         );
+    }
+    // 仍在卸載範圍的目錄鎖內驗證。自訂目錄可以保留其他檔案。
+    for name in USER_DATA {
+        match fs::symlink_metadata(directory.join(name)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => errors.record(Err(io_error(error))),
+            Ok(_) => errors.record(Err(format!("使用者資料 {name} 仍未清除。"))),
+        }
     }
     drop(guards.pop());
     // RemoveDirectory 本身會檢查有沒有其他檔案。根目錄若是磁碟機根則保留。
@@ -402,8 +419,13 @@ mod tests {
         let install = fixture.join("program");
         let data = fixture.join("custom");
         fs::create_dir(&install).unwrap();
-        fs::create_dir_all(data.join("DICTIONARIES")).unwrap();
-        fs::write(data.join("DICTIONARIES/edited.yaml"), b"dictionary").unwrap();
+        fs::create_dir_all(data.join("DICTIONARIES/build")).unwrap();
+        fs::write(data.join("DICTIONARIES/build/old.csv"), b"obsolete").unwrap();
+        fs::write(data.join("DICTIONARIES/custom.dict.yaml"), b"dictionary").unwrap();
+        fs::create_dir(data.join("setting")).unwrap();
+        fs::write(data.join("setting/old.txt"), b"settings").unwrap();
+        fs::create_dir(data.join("build")).unwrap();
+        fs::write(data.join("build/project"), b"unrelated").unwrap();
         fs::write(data.join("assets"), b"same name, different type").unwrap();
         fs::create_dir(data.join(".initialized")).unwrap();
         fs::create_dir(data.join("logs")).unwrap();
@@ -415,7 +437,8 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         names.sort();
-        assert_eq!(names, ["dictionaries-backup", "unknown.txt"]);
+        assert_eq!(names, ["build", "dictionaries-backup", "unknown.txt"]);
+        assert_eq!(fs::read(data.join("build/project")).unwrap(), b"unrelated");
         assert_eq!(fs::read(data.join("unknown.txt")).unwrap(), b"keep");
         let empty = fixture.join("empty");
         fs::create_dir_all(empty.join("setting")).unwrap();
