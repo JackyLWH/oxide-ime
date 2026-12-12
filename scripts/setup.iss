@@ -635,9 +635,33 @@ begin
   end;
 end;
 
+function LegacyDllMessage(const AppDir: String): String;
+var
+  Found: TFindRec;
+  Names: String;
+begin
+  Result := '';
+  if (GetFileAttributes(AppDir + '\bin') and $410) <> $10 then exit;
+  if not FindFirst(AppDir + '\bin\oxide_ime*.dll', Found) then exit;
+  try
+    repeat
+      if (Found.Attributes and $410) = 0 then begin
+        if Names <> '' then Names := Names + '、';
+        Names := Names + Found.Name;
+      end;
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+  if Names <> '' then
+    Result := '舊版 Oxide IME 的 DLL 尚未移除：' + Names + '。已停止安裝。' + #13#10 +
+      '這些檔案可能仍由其他程式使用。請重新啟動 Windows，再次執行 3.0 安裝程式。' + #13#10 +
+      '若重啟後仍出現此提示，請先完成舊版清理，再試安裝。';
+end;
+
 procedure RemoveLegacy(const AppDir, Tool, Release: String);
 var
-  Uninstaller, InstalledTool, Value, Args: String;
+  Uninstaller, InstalledTool, Value, Args, DllMessage: String;
   Code, I: Integer;
   Early: Boolean;
 begin
@@ -678,17 +702,31 @@ begin
   end;
 
   if not ExecWithNativeSysDir(Uninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART',
-    ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
-    RaiseException(Format('舊版 Oxide IME 卸載未完成（%d），已停止安裝。', [Code]));
+    ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) then
+    RaiseException(Format('無法啟動舊版 Oxide IME 卸載程式（錯誤碼 %d），已停止安裝。', [Code]));
+  if Code <> 0 then begin
+    DllMessage := LegacyDllMessage(AppDir);
+    if DllMessage <> '' then DllMessage := #13#10 + DllMessage;
+    RaiseException(Format('舊版 Oxide IME 卸載程式未成功完成（退出碼 %d），已停止安裝。', [Code]) +
+      DllMessage);
+  end;
   { Inno 的暫存副本在原程序退出後才會刪除 unins000.exe 並釋放鎖。 }
   for I := 1 to 100 do begin
     if not FileExists(Uninstaller) and not CheckForMutexes(RuntimeGateName) then break;
     Sleep(100);
   end;
-  if CheckForMutexes(RuntimeGateName) or RegKeyExists(HKLM64, UninstallKey) or
-    RegKeyExists(HKLM64, ClassKey) or RegKeyExists(HKLM32, ClassKey) or
-    RegQueryStringValue(HKLM64, RunKey, 'OxideIme', Value) or LegacyFilesRemain(AppDir) then
-    RaiseException('舊版 Oxide IME 仍有程式檔案或登錄未清除，已停止安裝。請確認清理完成後再試。');
+  DllMessage := LegacyDllMessage(AppDir);
+  if DllMessage <> '' then RaiseException(DllMessage);
+  if CheckForMutexes(RuntimeGateName) then
+    RaiseException('舊版 Oxide IME 仍有程序未結束，已停止安裝。請退出相關程序後再試。');
+  if RegKeyExists(HKLM64, UninstallKey) then
+    RaiseException('舊版 Oxide IME 的卸載登錄仍未清除，已停止安裝。請先完成舊版卸載。');
+  if RegKeyExists(HKLM64, ClassKey) or RegKeyExists(HKLM32, ClassKey) then
+    RaiseException('舊版 Oxide IME 的輸入法登錄仍未清除，已停止安裝。請先完成舊版卸載。');
+  if RegQueryStringValue(HKLM64, RunKey, 'OxideIme', Value) then
+    RaiseException('舊版 Oxide IME 的登入啟動項目仍未清除，已停止安裝。請先完成舊版卸載。');
+  if LegacyFilesRemain(AppDir) then
+    RaiseException('舊版 Oxide IME 的程式目錄仍有殘留，或無法確認已清除。已停止安裝，請先完成舊版卸載。');
   ExistingRelease := False;
   PreviousMaintenance := '';
   LegacyAborted := False;
@@ -722,6 +760,10 @@ begin
   except
     Result := GetExceptionMessage;
     exit;
+  end;
+  if Installed = '' then begin
+    Result := LegacyDllMessage(AppDir);
+    if Result <> '' then exit;
   end;
   if (Installed = '') and (FileExists(AppDir + '\unins000.dat') or FileExists(AppDir + '\unins000.exe')) then begin
     Result := '找不到原有 Oxide IME 的卸載登錄，已停止安裝。';

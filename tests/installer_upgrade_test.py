@@ -209,6 +209,16 @@ class UpgradeTests(unittest.TestCase):
         model = app / "bin/hk-candidate.bin"
         self.assertEqual(result.returncode == 0, success, directory)
         self.assertEqual(model.exists(), success)
+        if case in ("residue", "orphan", "stale", "fail-uninstall"):
+            log = (directory / "setup.log").read_text(encoding="utf-8-sig")
+            failure = next(line for line in log.splitlines() if "PrepareToInstall failed:" in line)
+            if case in ("residue", "orphan"):
+                self.assertIn("oxide_ime_v2.1.dll", failure)
+                self.assertIn("重新啟動 Windows", log)
+                self.assertIn("再次執行", log)
+            else:
+                self.assertIn("卸載登錄" if case == "stale" else "退出碼", failure)
+                self.assertNotIn("重新啟動 Windows", log)
         if success:
             expected += ["oxide_ime_maintenance_v3.0.exe --prepare-install", *self.inventory.values()]
             self.assertEqual(model.read_bytes(), (ASSETS / "models/hk-candidate.bin").read_bytes())
