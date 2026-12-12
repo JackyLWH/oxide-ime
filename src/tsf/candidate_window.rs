@@ -243,78 +243,105 @@ unsafe extern "system" fn window_proc(
     lparam: isize,
 ) -> isize {
     let model = GetWindowLongPtrW(window, GWLP_USERDATA) as *const PaintModel;
-    if !model.is_null() {
-        if message == WM_MOUSEACTIVATE {
-            // STATIC 的預設程序可能回覆 MA_ACTIVATE，令宿主在點擊前終止組字。
-            return MA_NOACTIVATE;
-        }
-        #[cfg(test)]
-        if message == 0x0018 {
-            let events = if wparam == 0 {
-                &(*model).hide_events
-            } else {
-                &(*model).show_events
-            };
-            events.set(events.get() + 1);
-        }
-        if message == WM_LBUTTONDOWN {
-            let x = (lparam as u16 as i16) as i32;
-            let y = ((lparam >> 16) as u16 as i16) as i32;
-            let index = (*model)
-                .items
-                .iter()
-                .take((*model).clickable_count)
-                .position(|item| {
-                    x >= item.rect.left
-                        && x < item.rect.right
-                        && y >= item.rect.top
-                        && y < item.rect.bottom
-                });
-            if let (Some(index), Some(handler)) = (index, (*model).click_handler) {
-                let owner = (*model).click_owner;
-                if !owner.is_null() {
-                    handler(owner, index);
-                }
-            }
-            return 0;
-        }
-        if message == WM_TIMER && wparam == 1 {
-            hide_window(window);
-            if let Some(handler) = (*model).timer_handler {
-                let owner = (*model).timer_owner;
-                if !owner.is_null() {
-                    handler(owner);
-                }
-            }
-            return 0;
-        }
-        if message == WM_TIMER || message == WM_OXIDE_EVENT {
-            if let Some(handler) = (*model).event_handler {
-                handler((*model).click_owner, wparam, lparam);
-            }
-            return 0;
-        }
-        if message == WM_ERASEBKGND {
-            return 1;
-        }
-        if message == WM_SETTEXT {
-            // 只更新視窗的無障礙名稱；STATIC 的預設繪字交由下方的雙緩衝重繪。
-            return DefWindowProcW(window, message, wparam, lparam);
-        }
-        if message == WM_PAINT {
-            let mut paint: PaintStruct = std::mem::zeroed();
-            let dc = BeginPaint(window, &mut paint);
-            if !dc.is_null() && !(*model).layered {
-                paint_buffered(dc, &*model);
-                #[cfg(test)]
-                (*model).paint_events.set((*model).paint_events.get() + 1);
-            }
-            EndPaint(window, &paint);
-            return 0;
-        }
-        return CallWindowProcW((*model).original_proc, window, message, wparam, lparam);
+    let Some(model_ref) = model.as_ref() else {
+        return DefWindowProcW(window, message, wparam, lparam);
+    };
+    let owner = if model_ref.click_owner.is_null() {
+        model_ref.timer_owner
+    } else {
+        model_ref.click_owner
+    };
+    super::service::guard_callback(owner, "window_proc", || {
+        window_message(model, window, message, wparam, lparam)
+    })
+    .unwrap_or(0)
+}
+
+unsafe fn window_message(
+    model: *const PaintModel,
+    window: Raw,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    if message == WM_MOUSEACTIVATE {
+        // STATIC 的預設程序可能回覆 MA_ACTIVATE，令宿主在點擊前終止組字。
+        return MA_NOACTIVATE;
     }
-    DefWindowProcW(window, message, wparam, lparam)
+    #[cfg(test)]
+    if message == 0x0018 {
+        let events = if wparam == 0 {
+            &(*model).hide_events
+        } else {
+            &(*model).show_events
+        };
+        events.set(events.get() + 1);
+    }
+    if message == WM_LBUTTONDOWN {
+        let x = (lparam as u16 as i16) as i32;
+        let y = ((lparam >> 16) as u16 as i16) as i32;
+        let index = (*model)
+            .items
+            .iter()
+            .take((*model).clickable_count)
+            .position(|item| {
+                x >= item.rect.left
+                    && x < item.rect.right
+                    && y >= item.rect.top
+                    && y < item.rect.bottom
+            });
+        if let (Some(index), Some(handler)) = (index, (*model).click_handler) {
+            let owner = (*model).click_owner;
+            if !owner.is_null() {
+                handler(owner, index);
+            }
+        }
+        return 0;
+    }
+    if message == WM_TIMER && wparam == 1 {
+        hide_window(window);
+        if let Some(handler) = (*model).timer_handler {
+            let owner = (*model).timer_owner;
+            if !owner.is_null() {
+                handler(owner);
+            }
+        }
+        return 0;
+    }
+    if message == WM_TIMER || message == WM_OXIDE_EVENT {
+        if let Some(handler) = (*model).event_handler {
+            handler((*model).click_owner, wparam, lparam);
+        }
+        return 0;
+    }
+    if message == WM_ERASEBKGND {
+        return 1;
+    }
+    if message == WM_SETTEXT {
+        // 只更新視窗的無障礙名稱；STATIC 的預設繪字交由下方的雙緩衝重繪。
+        return DefWindowProcW(window, message, wparam, lparam);
+    }
+    if message == WM_PAINT {
+        struct Paint(Raw, PaintStruct);
+        impl Drop for Paint {
+            fn drop(&mut self) {
+                unsafe {
+                    EndPaint(self.0, &self.1);
+                }
+            }
+        }
+        let mut paint = Paint(window, std::mem::zeroed());
+        let dc = BeginPaint(window, &mut paint.1);
+        #[cfg(feature = "integration-fixtures")]
+        super::panic_fixture::inject(super::panic_fixture::Point::Paint);
+        if !dc.is_null() && !(*model).layered {
+            paint_buffered(dc, &*model);
+            #[cfg(test)]
+            (*model).paint_events.set((*model).paint_events.get() + 1);
+        }
+        return 0;
+    }
+    CallWindowProcW((*model).original_proc, window, message, wparam, lparam)
 }
 
 struct PaintedCandidates {
@@ -386,7 +413,8 @@ impl CandidateWindow {
         }
     }
 
-    pub(crate) fn set_click_handler(&mut self, owner: Raw, handler: unsafe fn(Raw, usize)) {
+    /// owner 必須係同一執行緒嘅文字服務，並持有此視窗直至視窗銷毀。
+    pub(crate) unsafe fn set_click_handler(&mut self, owner: Raw, handler: unsafe fn(Raw, usize)) {
         self.model.click_owner = owner;
         self.model.click_handler = Some(handler);
     }
@@ -447,7 +475,8 @@ impl CandidateWindow {
                 == (&*self.model as *const PaintModel) as isize
     }
 
-    pub(crate) fn set_timer_handler(&mut self, owner: Raw, handler: unsafe fn(Raw)) {
+    /// owner 嘅有效期同 set_click_handler 相同。
+    pub(crate) unsafe fn set_timer_handler(&mut self, owner: Raw, handler: unsafe fn(Raw)) {
         self.model.timer_owner = owner;
         self.model.timer_handler = Some(handler);
     }
@@ -814,6 +843,9 @@ unsafe fn focused_owner() -> Option<isize> {
 
 impl Drop for CandidateWindow {
     fn drop(&mut self) {
+        self.model.click_owner = ptr::null_mut();
+        self.model.timer_owner = ptr::null_mut();
+        self.model.event_handler = None;
         unsafe {
             if self.has_window() {
                 DestroyWindow(self.window);

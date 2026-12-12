@@ -93,101 +93,123 @@ pub(crate) unsafe fn get_info(guid: *const Guid, out: *mut Raw) -> HResult {
 }
 
 unsafe extern "system" fn info_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = ptr::null_mut();
-    if iid.is_null() {
-        return ffi::E_POINTER;
-    }
-    if *iid != ffi::IID_IUnknown && *iid != ffi::IID_ITfDisplayAttributeInfo {
-        return ffi::E_NOINTERFACE;
-    }
-    *out = this;
-    info_add_ref(this);
-    ffi::S_OK
+    crate::tsf::panic_boundary::run("display_attribute.info_query", ffi::E_FAIL, || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = ptr::null_mut();
+        if iid.is_null() {
+            return ffi::E_POINTER;
+        }
+        if *iid != ffi::IID_IUnknown && *iid != ffi::IID_ITfDisplayAttributeInfo {
+            return ffi::E_NOINTERFACE;
+        }
+        *out = this;
+        info_add_ref(this);
+        ffi::S_OK
+    })
 }
 unsafe extern "system" fn info_add_ref(this: Raw) -> u32 {
-    (*(this as *mut Info)).refs.fetch_add(1, Ordering::Relaxed) + 1
+    crate::tsf::panic_boundary::run("display_attribute.info_add_ref", 0, || {
+        (*(this as *mut Info)).refs.fetch_add(1, Ordering::Relaxed) + 1
+    })
 }
 unsafe extern "system" fn info_release(this: Raw) -> u32 {
-    let object = this as *mut Info;
-    let refs = (*object).refs.fetch_sub(1, Ordering::Release) - 1;
-    if refs == 0 {
-        std::sync::atomic::fence(Ordering::Acquire);
-        drop(Box::from_raw(object));
-        OBJECTS.fetch_sub(1, Ordering::SeqCst);
-    }
-    refs
+    crate::tsf::panic_boundary::run("display_attribute.info_release", 0, || {
+        let object = this as *mut Info;
+        let refs = (*object).refs.fetch_sub(1, Ordering::Release) - 1;
+        if refs == 0 {
+            std::sync::atomic::fence(Ordering::Acquire);
+            drop(Box::from_raw(object));
+            OBJECTS.fetch_sub(1, Ordering::SeqCst);
+        }
+        refs
+    })
 }
 unsafe extern "system" fn info_guid(_this: Raw, out: *mut Guid) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = INPUT_ATTRIBUTE;
-    ffi::S_OK
+    crate::tsf::panic_boundary::run("display_attribute.info_guid", ffi::E_FAIL, || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = INPUT_ATTRIBUTE;
+        ffi::S_OK
+    })
 }
 unsafe extern "system" fn info_description(_this: Raw, out: *mut Raw) -> HResult {
-    ffi::write_bstr("倉頡組字", out)
+    crate::tsf::panic_boundary::run("display_attribute.info_description", ffi::E_FAIL, || {
+        ffi::write_bstr("倉頡組字", out)
+    })
 }
 unsafe extern "system" fn info_attribute(_this: Raw, out: *mut DisplayAttribute) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = DisplayAttribute {
-        line_style: 1,
-        ..Default::default()
-    }; // TF_LS_SOLID、TF_ATTR_INPUT
-    ffi::S_OK
+    crate::tsf::panic_boundary::run("display_attribute.info_attribute", ffi::E_FAIL, || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = DisplayAttribute {
+            line_style: 1,
+            ..Default::default()
+        }; // TF_LS_SOLID、TF_ATTR_INPUT
+        ffi::S_OK
+    })
 }
 unsafe extern "system" fn info_set(_this: Raw, value: *const DisplayAttribute) -> HResult {
-    if value.is_null() {
-        ffi::E_POINTER
-    } else {
-        ffi::E_NOTIMPL
-    }
+    crate::tsf::panic_boundary::run("display_attribute.info_set", ffi::E_FAIL, || {
+        if value.is_null() {
+            ffi::E_POINTER
+        } else {
+            ffi::E_NOTIMPL
+        }
+    })
 }
 unsafe extern "system" fn info_reset(_this: Raw) -> HResult {
-    ffi::S_OK
+    crate::tsf::panic_boundary::run("display_attribute.info_reset", ffi::E_FAIL, || ffi::S_OK)
 }
 
 unsafe extern "system" fn enum_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = ptr::null_mut();
-    if iid.is_null() {
-        return ffi::E_POINTER;
-    }
-    if *iid != ffi::IID_IUnknown && *iid != ffi::IID_IEnumTfDisplayAttributeInfo {
-        return ffi::E_NOINTERFACE;
-    }
-    *out = this;
-    enum_add_ref(this);
-    ffi::S_OK
+    crate::tsf::panic_boundary::run("display_attribute.enum_query", ffi::E_FAIL, || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = ptr::null_mut();
+        if iid.is_null() {
+            return ffi::E_POINTER;
+        }
+        if *iid != ffi::IID_IUnknown && *iid != ffi::IID_IEnumTfDisplayAttributeInfo {
+            return ffi::E_NOINTERFACE;
+        }
+        *out = this;
+        enum_add_ref(this);
+        ffi::S_OK
+    })
 }
 unsafe extern "system" fn enum_add_ref(this: Raw) -> u32 {
-    (*(this as *mut Enumerator))
-        .refs
-        .fetch_add(1, Ordering::Relaxed)
-        + 1
+    crate::tsf::panic_boundary::run("display_attribute.enum_add_ref", 0, || {
+        (*(this as *mut Enumerator))
+            .refs
+            .fetch_add(1, Ordering::Relaxed)
+            + 1
+    })
 }
 unsafe extern "system" fn enum_release(this: Raw) -> u32 {
-    let object = this as *mut Enumerator;
-    let refs = (*object).refs.fetch_sub(1, Ordering::Release) - 1;
-    if refs == 0 {
-        std::sync::atomic::fence(Ordering::Acquire);
-        drop(Box::from_raw(object));
-        OBJECTS.fetch_sub(1, Ordering::SeqCst);
-    }
-    refs
+    crate::tsf::panic_boundary::run("display_attribute.enum_release", 0, || {
+        let object = this as *mut Enumerator;
+        let refs = (*object).refs.fetch_sub(1, Ordering::Release) - 1;
+        if refs == 0 {
+            std::sync::atomic::fence(Ordering::Acquire);
+            drop(Box::from_raw(object));
+            OBJECTS.fetch_sub(1, Ordering::SeqCst);
+        }
+        refs
+    })
 }
 unsafe extern "system" fn clone_enum(this: Raw, out: *mut Raw) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = new_enum((*(this as *mut Enumerator)).used.load(Ordering::Relaxed));
-    ffi::S_OK
+    crate::tsf::panic_boundary::run("display_attribute.clone_enum", ffi::E_FAIL, || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = new_enum((*(this as *mut Enumerator)).used.load(Ordering::Relaxed));
+        ffi::S_OK
+    })
 }
 unsafe extern "system" fn enum_next(
     this: Raw,
@@ -195,50 +217,56 @@ unsafe extern "system" fn enum_next(
     out: *mut Raw,
     fetched: *mut u32,
 ) -> HResult {
-    if count > 0 && out.is_null() || count != 1 && fetched.is_null() {
-        return ffi::E_POINTER;
-    }
-    if !fetched.is_null() {
-        *fetched = 0;
-    }
-    if count == 0 {
-        return ffi::S_OK;
-    }
-    *out = ptr::null_mut();
-    if (*(this as *mut Enumerator))
-        .used
-        .swap(true, Ordering::Relaxed)
-    {
-        return ffi::S_FALSE;
-    }
-    *out = new_info();
-    if !fetched.is_null() {
-        *fetched = 1;
-    }
-    if count == 1 {
-        ffi::S_OK
-    } else {
-        ffi::S_FALSE
-    }
+    crate::tsf::panic_boundary::run("display_attribute.enum_next", ffi::E_FAIL, || {
+        if count > 0 && out.is_null() || count != 1 && fetched.is_null() {
+            return ffi::E_POINTER;
+        }
+        if !fetched.is_null() {
+            *fetched = 0;
+        }
+        if count == 0 {
+            return ffi::S_OK;
+        }
+        *out = ptr::null_mut();
+        if (*(this as *mut Enumerator))
+            .used
+            .swap(true, Ordering::Relaxed)
+        {
+            return ffi::S_FALSE;
+        }
+        *out = new_info();
+        if !fetched.is_null() {
+            *fetched = 1;
+        }
+        if count == 1 {
+            ffi::S_OK
+        } else {
+            ffi::S_FALSE
+        }
+    })
 }
 unsafe extern "system" fn enum_reset(this: Raw) -> HResult {
-    (*(this as *mut Enumerator))
-        .used
-        .store(false, Ordering::Relaxed);
-    ffi::S_OK
+    crate::tsf::panic_boundary::run("display_attribute.enum_reset", ffi::E_FAIL, || {
+        (*(this as *mut Enumerator))
+            .used
+            .store(false, Ordering::Relaxed);
+        ffi::S_OK
+    })
 }
 unsafe extern "system" fn enum_skip(this: Raw, count: u32) -> HResult {
-    if count == 0 {
-        return ffi::S_OK;
-    }
-    let was_used = (*(this as *mut Enumerator))
-        .used
-        .swap(true, Ordering::Relaxed);
-    if !was_used && count == 1 {
-        ffi::S_OK
-    } else {
-        ffi::S_FALSE
-    }
+    crate::tsf::panic_boundary::run("display_attribute.enum_skip", ffi::E_FAIL, || {
+        if count == 0 {
+            return ffi::S_OK;
+        }
+        let was_used = (*(this as *mut Enumerator))
+            .used
+            .swap(true, Ordering::Relaxed);
+        if !was_used && count == 1 {
+            ffi::S_OK
+        } else {
+            ffi::S_FALSE
+        }
+    })
 }
 
 #[cfg(test)]

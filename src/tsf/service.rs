@@ -7,6 +7,7 @@ mod layout;
 mod mouse;
 mod npp_trace;
 mod presentation;
+mod recovery;
 mod scintilla;
 mod scope;
 
@@ -49,10 +50,18 @@ use presentation::{
     candidate_clicked, mode_icon_clicked, toast_expired, toast_show, ui_abort, ui_finalize,
     ui_set_selection, ui_show,
 };
+pub(super) use recovery::guard_callback;
 
 // AppContainer 透過字庫服務操作字典。一般宿主持有本機字庫快取。
 static APP_CONTAINER: OnceLock<Result<bool, String>> = OnceLock::new();
 static DICTIONARY: Mutex<Option<DictionaryStore>> = Mutex::new(None);
+
+#[cfg(test)]
+pub(super) unsafe fn test_owner() -> ffi::ComPtr {
+    let mut owner = ptr::null_mut();
+    let hr = create(&ffi::IID_IUnknown, &mut owner);
+    ffi::ComPtr::from_out(hr, owner).unwrap()
+}
 
 #[cfg(test)]
 pub(crate) fn set_test_dictionary(directory: PathBuf) {
@@ -113,6 +122,7 @@ struct TextService {
     language_bar: LanguageBar,
     candidate_ui: CandidateUi,
     toast_ui: ToastUi,
+    callbacks: recovery::CallbackState,
     toast_label: &'static str,
     toast_anchor: Option<Rect>,
     mouse_hook: Raw,
@@ -187,6 +197,7 @@ pub unsafe fn create(iid: *const Guid, out: *mut Raw) -> HResult {
         language_bar: LanguageBar::new(),
         candidate_ui: CandidateUi::new(),
         toast_ui: ToastUi::new(),
+        callbacks: recovery::CallbackState::default(),
         toast_label: "英",
         toast_anchor: None,
         mouse_hook: ptr::null_mut(),
@@ -227,93 +238,128 @@ unsafe fn attribute_owner(this: Raw) -> *mut TextService {
 }
 
 unsafe extern "system" fn processor_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = ptr::null_mut();
-    if iid.is_null() {
-        return ffi::E_POINTER;
-    }
-    let object = this as *mut TextService;
-    if *iid == ffi::IID_IUnknown
-        || *iid == ffi::IID_ITfTextInputProcessor
-        || *iid == ffi::IID_ITfTextInputProcessorEx
-    {
-        *out = this;
-    } else if *iid == ffi::IID_ITfKeyEventSink {
-        *out = ptr::addr_of_mut!((*object).key_sink_vtbl).cast();
-    } else if *iid == ffi::IID_ITfCompositionSink {
-        *out = ptr::addr_of_mut!((*object).composition_sink_vtbl).cast();
-    } else if *iid == ffi::IID_ITfThreadMgrEventSink {
-        *out = ptr::addr_of_mut!((*object).thread_sink_vtbl).cast();
-    } else if *iid == ffi::IID_ITfTextLayoutSink {
-        *out = ptr::addr_of_mut!((*object).layout_sink_vtbl).cast();
-    } else if *iid == ffi::IID_ITfDisplayAttributeProvider {
-        *out = ptr::addr_of_mut!((*object).attribute_provider_vtbl).cast();
-    } else {
-        return ffi::E_NOINTERFACE;
-    }
-    processor_add_ref(this);
-    ffi::S_OK
+    crate::tsf::panic_boundary::run("service.processor_query", ffi::E_FAIL, || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = ptr::null_mut();
+        if iid.is_null() {
+            return ffi::E_POINTER;
+        }
+        let object = this as *mut TextService;
+        if *iid == ffi::IID_IUnknown
+            || *iid == ffi::IID_ITfTextInputProcessor
+            || *iid == ffi::IID_ITfTextInputProcessorEx
+        {
+            *out = this;
+        } else if *iid == ffi::IID_ITfKeyEventSink {
+            *out = ptr::addr_of_mut!((*object).key_sink_vtbl).cast();
+        } else if *iid == ffi::IID_ITfCompositionSink {
+            *out = ptr::addr_of_mut!((*object).composition_sink_vtbl).cast();
+        } else if *iid == ffi::IID_ITfThreadMgrEventSink {
+            *out = ptr::addr_of_mut!((*object).thread_sink_vtbl).cast();
+        } else if *iid == ffi::IID_ITfTextLayoutSink {
+            *out = ptr::addr_of_mut!((*object).layout_sink_vtbl).cast();
+        } else if *iid == ffi::IID_ITfDisplayAttributeProvider {
+            *out = ptr::addr_of_mut!((*object).attribute_provider_vtbl).cast();
+        } else {
+            return ffi::E_NOINTERFACE;
+        }
+        processor_add_ref(this);
+        ffi::S_OK
+    })
 }
 
 unsafe extern "system" fn processor_add_ref(this: Raw) -> u32 {
-    (*(this as *mut TextService))
-        .refs
-        .fetch_add(1, Ordering::Relaxed)
-        + 1
+    crate::tsf::panic_boundary::run("service.processor_add_ref", 0, || {
+        (*(this as *mut TextService))
+            .refs
+            .fetch_add(1, Ordering::Relaxed)
+            + 1
+    })
 }
 unsafe extern "system" fn processor_release(this: Raw) -> u32 {
-    let object = this as *mut TextService;
-    let refs = (*object).refs.fetch_sub(1, Ordering::Release) - 1;
-    if refs == 0 {
-        std::sync::atomic::fence(Ordering::Acquire);
-        remove_mouse_hook(object);
-        drop(Box::from_raw(object));
-        OBJECTS.fetch_sub(1, Ordering::SeqCst);
-    }
-    refs
+    crate::tsf::panic_boundary::run("service.processor_release", 0, || {
+        let object = this as *mut TextService;
+        let refs = (*object).refs.fetch_sub(1, Ordering::Release) - 1;
+        if refs == 0 {
+            std::sync::atomic::fence(Ordering::Acquire);
+            (*object).callbacks.finalizing = true;
+            remove_mouse_hook(object);
+            drop(Box::from_raw(object));
+            OBJECTS.fetch_sub(1, Ordering::SeqCst);
+        }
+        refs
+    })
 }
 unsafe extern "system" fn key_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
-    processor_query(key_owner(this).cast(), iid, out)
+    crate::tsf::panic_boundary::run("service.key_query", ffi::E_FAIL, || {
+        processor_query(key_owner(this).cast(), iid, out)
+    })
 }
 unsafe extern "system" fn key_add_ref(this: Raw) -> u32 {
-    processor_add_ref(key_owner(this).cast())
+    crate::tsf::panic_boundary::run("service.key_add_ref", 0, || {
+        processor_add_ref(key_owner(this).cast())
+    })
 }
 unsafe extern "system" fn key_release(this: Raw) -> u32 {
-    processor_release(key_owner(this).cast())
+    crate::tsf::panic_boundary::run("service.key_release", 0, || {
+        processor_release(key_owner(this).cast())
+    })
 }
 unsafe extern "system" fn composition_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
-    processor_query(composition_owner(this).cast(), iid, out)
+    crate::tsf::panic_boundary::run("service.composition_query", ffi::E_FAIL, || {
+        processor_query(composition_owner(this).cast(), iid, out)
+    })
 }
 unsafe extern "system" fn composition_add_ref(this: Raw) -> u32 {
-    processor_add_ref(composition_owner(this).cast())
+    crate::tsf::panic_boundary::run("service.composition_add_ref", 0, || {
+        processor_add_ref(composition_owner(this).cast())
+    })
 }
 unsafe extern "system" fn composition_release(this: Raw) -> u32 {
-    processor_release(composition_owner(this).cast())
+    crate::tsf::panic_boundary::run("service.composition_release", 0, || {
+        processor_release(composition_owner(this).cast())
+    })
 }
 unsafe extern "system" fn attribute_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
-    processor_query(attribute_owner(this).cast(), iid, out)
+    crate::tsf::panic_boundary::run("service.attribute_query", ffi::E_FAIL, || {
+        processor_query(attribute_owner(this).cast(), iid, out)
+    })
 }
 unsafe extern "system" fn attribute_add_ref(this: Raw) -> u32 {
-    processor_add_ref(attribute_owner(this).cast())
+    crate::tsf::panic_boundary::run("service.attribute_add_ref", 0, || {
+        processor_add_ref(attribute_owner(this).cast())
+    })
 }
 unsafe extern "system" fn attribute_release(this: Raw) -> u32 {
-    processor_release(attribute_owner(this).cast())
+    crate::tsf::panic_boundary::run("service.attribute_release", 0, || {
+        processor_release(attribute_owner(this).cast())
+    })
 }
 unsafe extern "system" fn attribute_enumerate(_this: Raw, out: *mut Raw) -> HResult {
-    display_attribute::enumerate(out)
+    crate::tsf::service::guard_callback(
+        attribute_owner(_this).cast(),
+        "service.attribute_enumerate",
+        || display_attribute::enumerate(out),
+    )
+    .unwrap_or(ffi::E_FAIL)
 }
 unsafe extern "system" fn attribute_get_info(
     _this: Raw,
     guid: *const Guid,
     out: *mut Raw,
 ) -> HResult {
-    display_attribute::get_info(guid, out)
+    crate::tsf::service::guard_callback(
+        attribute_owner(_this).cast(),
+        "service.attribute_get_info",
+        || display_attribute::get_info(guid, out),
+    )
+    .unwrap_or(ffi::E_FAIL)
 }
 
 unsafe extern "system" fn activate(this: Raw, manager: Raw, client_id: u32) -> HResult {
-    activate_with_flags(this, manager, client_id, 0)
+    guarded_activate(this, manager, client_id, 0)
 }
 
 unsafe extern "system" fn activate_ex(
@@ -322,7 +368,18 @@ unsafe extern "system" fn activate_ex(
     client_id: u32,
     flags: u32,
 ) -> HResult {
-    activate_with_flags(this, manager, client_id, flags)
+    guarded_activate(this, manager, client_id, flags)
+}
+
+unsafe fn guarded_activate(this: Raw, manager: Raw, client_id: u32, flags: u32) -> HResult {
+    guard_callback(this, "Activate", || {
+        activate_with_flags(this, manager, client_id, flags)
+    })
+    .unwrap_or_else(|| {
+        // 釋放已成功取得的訂閱及資源，避免留下半啟用的服務。
+        deactivate(this);
+        ffi::E_FAIL
+    })
 }
 
 unsafe fn activate_with_flags(this: Raw, manager: Raw, client_id: u32, flags: u32) -> HResult {
@@ -405,7 +462,10 @@ unsafe fn activate_with_flags(this: Raw, manager: Raw, client_id: u32, flags: u3
 }
 
 unsafe extern "system" fn deactivate(this: Raw) -> HResult {
-    let service = this as *mut TextService;
+    guard_callback(this, "Deactivate", || deactivate_service(this.cast())).unwrap_or(ffi::E_FAIL)
+}
+
+unsafe fn deactivate_service(service: *mut TextService) -> HResult {
     layout::stop(service);
     focus::detach(service);
     cancel_pending(service);
@@ -436,7 +496,15 @@ unsafe extern "system" fn deactivate(this: Raw) -> HResult {
 }
 
 unsafe extern "system" fn on_set_focus(this: Raw, foreground: i32) -> HResult {
-    let service = key_owner(this);
+    guard_callback(
+        key_owner(this).cast(),
+        "ITfKeyEventSink::OnSetFocus",
+        || set_focus(key_owner(this), foreground),
+    )
+    .unwrap_or(ffi::E_FAIL)
+}
+
+unsafe fn set_focus(service: *mut TextService, foreground: i32) -> HResult {
     diagnostics::event(
         Level::Detail,
         "tsf",
@@ -472,6 +540,17 @@ unsafe extern "system" fn on_composition_terminated(
     composition_ptr: Raw,
 ) -> HResult {
     let service = composition_owner(this);
+    guard_callback(service.cast(), "OnCompositionTerminated", || {
+        composition_terminated(service, cookie, composition_ptr)
+    })
+    .unwrap_or(ffi::E_FAIL)
+}
+
+unsafe fn composition_terminated(
+    service: *mut TextService,
+    cookie: u32,
+    composition_ptr: Raw,
+) -> HResult {
     if composition::terminated(
         ptr::addr_of_mut!((*service).composition),
         composition_ptr,

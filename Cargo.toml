@@ -53,3 +53,6 @@ yaml-rust2 = "0.10"
 private-discord = []
 # 僅供隔離整合測試，正式發行絕不啟用。
 integration-fixtures = []
+
+[profile.release]
+panic = "unwind"

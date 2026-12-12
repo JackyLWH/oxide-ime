@@ -121,6 +121,21 @@ python -B .\tests\tsf_uiless_activation_test.py $release.Dll
 
 XAML 測試可加 `-LongText .\work\sample.txt`，使用指定的 UTF-8 合成長文。
 
+### TSF DLL 的 panic 隔離
+
+發行版必須使用 `panic = "unwind"`。每個 COM 或 Win32 回呼都要在返回 Windows 前攔截 panic。涉及組字的入口要經過文字服務的回呼保護，令同步重入的外層操作一併失效。持有寫鎖時只清理仍屬於本次組字的範圍。宿主已接收文字或寫入結果未明時，清理只結束組字，避免改寫或重送。
+
+以下測試用 `integration-fixtures` 建立有故障注入功能的 Release DLL，逐項在獨立 Windows TSF 宿主執行。請使用與 DLL 位元相同的 Python。正式組建會排除故障注入入口。
+
+~~~powershell
+cargo build --release --locked --offline --lib --features integration-fixtures --target x86_64-pc-windows-msvc
+python -X utf8 -B tests/tsf_panic_test.py work/build/cargo/x86_64-pc-windows-msvc/release/oxide_ime.dll
+cargo build --release --locked --offline --lib --features integration-fixtures --target i686-pc-windows-msvc
+& .\work\toolchain\python-x86\python.exe -X utf8 -B tests/tsf_panic_test.py work/build/cargo/i686-pc-windows-msvc/release/oxide_ime.dll
+~~~
+
+故障案例會輸出合成 panic 訊息。測試會核對文件內容、候選關閉、同一宿主下一次上屏及 COM 物件釋放。正式使用時，事件日誌的 `tsf_panic` 只記錄回呼名稱，方便定位發生問題的入口。
+
 ### AppContainer 與組句
 
 `integration-fixtures` 組建提供合成剪貼簿及隔離測試介面。發行安裝包使用預設組建。

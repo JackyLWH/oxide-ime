@@ -126,107 +126,140 @@ impl Drop for ToastUi {
 }
 
 unsafe extern "system" fn query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = ptr::null_mut();
-    if iid.is_null() {
-        return ffi::E_POINTER;
-    }
-    if *iid != ffi::IID_IUnknown
-        && *iid != ffi::IID_ITfUIElement
-        && *iid != ffi::IID_ITfReadingInformationUIElement
-    {
-        return ffi::E_NOINTERFACE;
-    }
-    *out = this;
-    add_ref(this);
-    ffi::S_OK
+    crate::tsf::panic_boundary::run("toast.query", ffi::E_FAIL, || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = ptr::null_mut();
+        if iid.is_null() {
+            return ffi::E_POINTER;
+        }
+        if *iid != ffi::IID_IUnknown
+            && *iid != ffi::IID_ITfUIElement
+            && *iid != ffi::IID_ITfReadingInformationUIElement
+        {
+            return ffi::E_NOINTERFACE;
+        }
+        *out = this;
+        add_ref(this);
+        ffi::S_OK
+    })
 }
 unsafe extern "system" fn add_ref(this: Raw) -> u32 {
-    (*(this as *mut Element))
-        .refs
-        .fetch_add(1, Ordering::Relaxed)
-        + 1
+    crate::tsf::panic_boundary::run("toast.add_ref", 0, || {
+        (*(this as *mut Element))
+            .refs
+            .fetch_add(1, Ordering::Relaxed)
+            + 1
+    })
 }
 unsafe extern "system" fn release(this: Raw) -> u32 {
-    let element = this as *mut Element;
-    let refs = (*element).refs.fetch_sub(1, Ordering::Release) - 1;
-    if refs == 0 {
-        std::sync::atomic::fence(Ordering::Acquire);
-        drop(Box::from_raw(element));
-        OBJECTS.fetch_sub(1, Ordering::SeqCst);
-    }
-    refs
+    crate::tsf::panic_boundary::run("toast.release", 0, || {
+        let element = this as *mut Element;
+        let refs = (*element).refs.fetch_sub(1, Ordering::Release) - 1;
+        if refs == 0 {
+            std::sync::atomic::fence(Ordering::Acquire);
+            drop(Box::from_raw(element));
+            OBJECTS.fetch_sub(1, Ordering::SeqCst);
+        }
+        refs
+    })
 }
-unsafe extern "system" fn description(this: Raw, out: *mut Raw) -> HResult {
-    ffi::write_bstr((*(this as *mut Element)).label, out)
-}
-unsafe extern "system" fn guid(_: Raw, out: *mut Guid) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = GUID;
-    ffi::S_OK
-}
-unsafe extern "system" fn show(this: Raw, value: i32) -> HResult {
-    let element = this as *mut Element;
-    (*element).shown = value != 0;
-    let owner = (*element).owner;
-    if !owner.is_null() {
-        ((*element).callback)(owner, value != 0);
-    }
-    ffi::S_OK
-}
-unsafe extern "system" fn is_shown(this: Raw, out: *mut i32) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = (*(this as *mut Element)).shown as i32;
-    ffi::S_OK
+unsafe fn element_callback(
+    this: Raw,
+    entry: &'static str,
+    action: impl FnOnce() -> HResult,
+) -> HResult {
+    let owner = (*this.cast::<Element>()).owner;
+    crate::tsf::service::guard_callback(owner, entry, action).unwrap_or(ffi::E_FAIL)
 }
 
-unsafe extern "system" fn flags(_: Raw, out: *mut u32) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = 0x1f; // TF_RIUIE_*：新的提示可更新所有欄位。
-    ffi::S_OK
+unsafe extern "system" fn description(this: Raw, out: *mut Raw) -> HResult {
+    element_callback(this, "toast.description", || {
+        ffi::write_bstr((*(this as *mut Element)).label, out)
+    })
+}
+unsafe extern "system" fn guid(this: Raw, out: *mut Guid) -> HResult {
+    element_callback(this, "toast.guid", || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = GUID;
+        ffi::S_OK
+    })
+}
+unsafe extern "system" fn show(this: Raw, value: i32) -> HResult {
+    element_callback(this, "toast.show", || {
+        let element = this as *mut Element;
+        (*element).shown = value != 0;
+        let owner = (*element).owner;
+        if !owner.is_null() {
+            ((*element).callback)(owner, value != 0);
+        }
+        ffi::S_OK
+    })
+}
+unsafe extern "system" fn is_shown(this: Raw, out: *mut i32) -> HResult {
+    element_callback(this, "toast.is_shown", || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = (*(this as *mut Element)).shown as i32;
+        ffi::S_OK
+    })
+}
+
+unsafe extern "system" fn flags(this: Raw, out: *mut u32) -> HResult {
+    element_callback(this, "toast.flags", || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = 0x1f; // TF_RIUIE_*：新的提示可更新所有欄位。
+        ffi::S_OK
+    })
 }
 
 unsafe extern "system" fn get_context(this: Raw, out: *mut Raw) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = ptr::null_mut();
-    let Some(context) = (*(this as *const Element)).context.as_ref() else {
-        return ffi::S_FALSE;
-    };
-    *out = context.as_raw();
-    ffi::add_ref(*out);
-    ffi::S_OK
+    element_callback(this, "toast.get_context", || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = ptr::null_mut();
+        let Some(context) = (*(this as *const Element)).context.as_ref() else {
+            return ffi::S_FALSE;
+        };
+        *out = context.as_raw();
+        ffi::add_ref(*out);
+        ffi::S_OK
+    })
 }
 
 unsafe extern "system" fn max_length(this: Raw, out: *mut u32) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = (*(this as *const Element)).label.encode_utf16().count() as u32;
-    ffi::S_OK
+    element_callback(this, "toast.max_length", || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = (*(this as *const Element)).label.encode_utf16().count() as u32;
+        ffi::S_OK
+    })
 }
 
-unsafe extern "system" fn error_index(_: Raw, out: *mut u32) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = u32::MAX;
-    ffi::S_OK
+unsafe extern "system" fn error_index(this: Raw, out: *mut u32) -> HResult {
+    element_callback(this, "toast.error_index", || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = u32::MAX;
+        ffi::S_OK
+    })
 }
 
-unsafe extern "system" fn vertical(_: Raw, out: *mut i32) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = 0;
-    ffi::S_OK
+unsafe extern "system" fn vertical(this: Raw, out: *mut i32) -> HResult {
+    element_callback(this, "toast.vertical", || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = 0;
+        ffi::S_OK
+    })
 }

@@ -157,11 +157,7 @@ pub(super) unsafe fn cancel_pending(service: *mut TextService) {
     let had_prepared = (*service).composition.has_prepared_commit();
     let target = (*service).composition.begin_cancel();
     (*service).composition.finish_multiline();
-    let had_menu = (*service).session.as_mut().is_some_and(|session| {
-        session.clear_candidate_context();
-        session.reset_preedit();
-        session.close_menu()
-    });
+    let had_menu = reset_session(service);
     let had_candidates = !CandidateUi::context(ptr::addr_of!((*service).candidate_ui)).is_null();
     remove_mouse_hook(service);
     if target.is_some() || had_menu || had_deferred || had_prepared || had_candidates {
@@ -172,6 +168,29 @@ pub(super) unsafe fn cancel_pending(service: *mut TextService) {
     if let Some(target) = target {
         edit::cancel_external(service, target);
     }
+}
+
+unsafe fn reset_session(service: *mut TextService) -> bool {
+    (*service).session.as_mut().is_some_and(|session| {
+        session.clear_candidate_context();
+        session.reset_preedit();
+        session.close_menu()
+    })
+}
+
+pub(super) unsafe fn reset_after_panic(service: *mut TextService) {
+    let _dispatch = DispatchGuard::enter(service);
+    (*service).deferred.take();
+    (*service).next_mode_check = None;
+    reset_session(service);
+    super::reset_shift(service);
+    (*service).eaten_keys.fill(false);
+    (*service).window.reset();
+    (*service).mode_toast.reset();
+    super::layout::stop(service);
+    remove_mouse_hook(service);
+    CandidateUi::end(ptr::addr_of_mut!((*service).candidate_ui));
+    super::ToastUi::end(ptr::addr_of_mut!((*service).toast_ui));
 }
 
 pub(super) unsafe fn cancel_from_click(service: *mut TextService) {
@@ -202,7 +221,7 @@ pub(super) unsafe fn clear_candidate_context(service: *mut TextService) {
 }
 
 pub(super) unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> KeyResult {
-    if (*service).dispatching || (*service).client_id == 0 {
+    if (*service).dispatching || (*service).callbacks.blocked || (*service).client_id == 0 {
         return KeyResult::Pass;
     }
     let _dispatch = DispatchGuard::enter(service);
@@ -388,6 +407,9 @@ unsafe fn run_transition_with_retry(
             edit::continue_commit(service, context, pending.focus, continuation)
         }
     };
+    if (*service).callbacks.blocked {
+        return KeyResult::Interrupted;
+    }
     if !pending.has_focus(service) {
         return if transition.commits_candidate
             || matches!(result, EditResult::Applied(_) | EditResult::Uncertain)

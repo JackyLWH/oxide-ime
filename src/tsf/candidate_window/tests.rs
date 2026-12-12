@@ -311,9 +311,9 @@ fn toast_fits_around_candidates_at_the_top_and_right_edge() {
 #[test]
 #[ignore = "需要 Windows 互動工作站；只在獨立且不可見的測試桌面建立視窗"]
 fn candidate_window_shows_and_hides_without_activation() {
-    unsafe fn record_click(owner: Raw, index: usize) {
-        (*(owner as *mut std::sync::atomic::AtomicUsize))
-            .store(index + 1, std::sync::atomic::Ordering::SeqCst);
+    static CLICKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    unsafe fn record_click(_: Raw, index: usize) {
+        CLICKED.store(index + 1, std::sync::atomic::Ordering::SeqCst);
     }
     struct Desktop {
         old: Raw,
@@ -358,6 +358,7 @@ fn candidate_window_shows_and_hides_without_activation() {
         assert!(!host.is_null(), "無法建立隔離宿主視窗");
         SetFocus(host);
         assert_eq!(GetFocus(), host, "隔離宿主未取得焦點");
+        let owner = crate::tsf::service::test_owner();
         let mut window = CandidateWindow::new();
         assert!(window.ensure_window(), "無法建立候選視窗");
         assert_eq!(
@@ -365,13 +366,8 @@ fn candidate_window_shows_and_hides_without_activation() {
             host as isize,
             "候選視窗建立時須以目前輸入視窗作為擁有者"
         );
-        let clicked = std::sync::atomic::AtomicUsize::new(0);
-        window.set_click_handler(
-            (&clicked as *const std::sync::atomic::AtomicUsize)
-                .cast_mut()
-                .cast(),
-            record_click,
-        );
+        let clicked = &CLICKED;
+        window.set_click_handler(owner.as_raw(), record_click);
         let candidates = [
             CandidateView {
                 text: "日".into(),
@@ -631,13 +627,19 @@ fn candidate_window_shows_and_hides_without_activation() {
             GdiFlush();
             GetGuiResources(GetCurrentProcess(), 0)
         };
-        // 先用相同頁碼走一輪，讓 Windows 字型和分層視窗快取進入穩定狀態。
+        // Windows 嘅字型同分層視窗快取喺第二輪仍會增長。先暖機，再量度
+        // 連續四百次更新，保留原有 GDI 物件增長上限。
+        for _ in 0..2 {
+            stress_pages(&mut window);
+        }
         let gdi_before = stress_pages(&mut window);
-        let gdi_after = stress_pages(&mut window);
-        assert!(
-            gdi_before > 0 && gdi_after <= gdi_before + 1,
-            "GDI 物件數 {gdi_before} → {gdi_after}"
-        );
+        for _ in 0..2 {
+            let gdi_after = stress_pages(&mut window);
+            assert!(
+                gdi_before > 0 && gdi_after <= gdi_before + 1,
+                "GDI 物件數 {gdi_before} → {gdi_after}"
+            );
+        }
         assert_eq!(window.model.show_events.get(), initial_show_events);
         assert_eq!(window.model.hide_events.get(), initial_hide_events);
         let original = format!("{}\n第二行", "長".repeat(30));

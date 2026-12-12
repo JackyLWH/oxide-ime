@@ -295,123 +295,158 @@ impl Drop for CandidateUi {
 }
 
 unsafe extern "system" fn query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
-    if iid.is_null() || out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = ptr::null_mut();
-    if *iid != ffi::IID_IUnknown
-        && *iid != ffi::IID_ITfUIElement
-        && *iid != ffi::IID_ITfCandidateListUIElement
-        && *iid != ffi::IID_ITfCandidateListUIElementBehavior
-    {
-        return ffi::E_NOINTERFACE;
-    }
-    *out = this;
-    add_ref(this);
-    ffi::S_OK
+    crate::tsf::panic_boundary::run("candidates.query", ffi::E_FAIL, || {
+        if iid.is_null() || out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = ptr::null_mut();
+        if *iid != ffi::IID_IUnknown
+            && *iid != ffi::IID_ITfUIElement
+            && *iid != ffi::IID_ITfCandidateListUIElement
+            && *iid != ffi::IID_ITfCandidateListUIElementBehavior
+        {
+            return ffi::E_NOINTERFACE;
+        }
+        *out = this;
+        add_ref(this);
+        ffi::S_OK
+    })
 }
 
 unsafe extern "system" fn add_ref(this: Raw) -> u32 {
-    (*(this as *mut Element))
-        .refs
-        .fetch_add(1, Ordering::Relaxed)
-        + 1
+    crate::tsf::panic_boundary::run("candidates.add_ref", 0, || {
+        (*(this as *mut Element))
+            .refs
+            .fetch_add(1, Ordering::Relaxed)
+            + 1
+    })
 }
 
 unsafe extern "system" fn release(this: Raw) -> u32 {
-    let element = this as *mut Element;
-    let refs = (*element).refs.fetch_sub(1, Ordering::Release) - 1;
-    if refs == 0 {
-        std::sync::atomic::fence(Ordering::Acquire);
-        drop(Box::from_raw(element));
-        OBJECTS.fetch_sub(1, Ordering::SeqCst);
-    }
-    refs
+    crate::tsf::panic_boundary::run("candidates.release", 0, || {
+        let element = this as *mut Element;
+        let refs = (*element).refs.fetch_sub(1, Ordering::Release) - 1;
+        if refs == 0 {
+            std::sync::atomic::fence(Ordering::Acquire);
+            drop(Box::from_raw(element));
+            OBJECTS.fetch_sub(1, Ordering::SeqCst);
+        }
+        refs
+    })
 }
 
-unsafe extern "system" fn description(_: Raw, out: *mut Raw) -> HResult {
-    ffi::write_bstr("Oxide IME 候選", out)
+unsafe fn element_callback(
+    this: Raw,
+    entry: &'static str,
+    action: impl FnOnce() -> HResult,
+) -> HResult {
+    let owner = (*this.cast::<Element>()).callbacks.owner;
+    crate::tsf::service::guard_callback(owner, entry, action).unwrap_or(ffi::E_FAIL)
 }
-unsafe extern "system" fn guid(_: Raw, out: *mut Guid) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = ELEMENT_GUID;
-    ffi::S_OK
+
+unsafe extern "system" fn description(this: Raw, out: *mut Raw) -> HResult {
+    element_callback(this, "candidates.description", || {
+        ffi::write_bstr("Oxide IME 候選", out)
+    })
+}
+unsafe extern "system" fn guid(this: Raw, out: *mut Guid) -> HResult {
+    element_callback(this, "candidates.guid", || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = ELEMENT_GUID;
+        ffi::S_OK
+    })
 }
 unsafe extern "system" fn show(this: Raw, value: i32) -> HResult {
-    let element = this as *mut Element;
-    let owner = (*element).callbacks.owner;
-    if owner.is_null() {
-        return ffi::E_FAIL;
-    }
-    (*element).shown = value != 0;
-    ((*element).callbacks.show)(owner, value != 0);
-    ffi::S_OK
+    element_callback(this, "candidates.show", || {
+        let element = this as *mut Element;
+        let owner = (*element).callbacks.owner;
+        if owner.is_null() {
+            return ffi::E_FAIL;
+        }
+        (*element).shown = value != 0;
+        ((*element).callbacks.show)(owner, value != 0);
+        ffi::S_OK
+    })
 }
 unsafe extern "system" fn is_shown(this: Raw, out: *mut i32) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = (*(this as *mut Element)).shown as i32;
-    ffi::S_OK
+    element_callback(this, "candidates.is_shown", || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = (*(this as *mut Element)).shown as i32;
+        ffi::S_OK
+    })
 }
 unsafe extern "system" fn flags(this: Raw, out: *mut u32) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = (*(this as *mut Element)).changes;
-    ffi::S_OK
+    element_callback(this, "candidates.flags", || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = (*(this as *mut Element)).changes;
+        ffi::S_OK
+    })
 }
 unsafe extern "system" fn document(this: Raw, out: *mut Raw) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = ptr::null_mut();
-    let context = (*(this as *mut Element)).context();
-    if context.is_null() {
-        return ffi::E_FAIL;
-    }
-    (ffi::vtable::<ContextFullVtbl>(context).get_document_mgr)(context, out)
+    element_callback(this, "candidates.document", || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = ptr::null_mut();
+        let context = (*(this as *mut Element)).context();
+        if context.is_null() {
+            return ffi::E_FAIL;
+        }
+        (ffi::vtable::<ContextFullVtbl>(context).get_document_mgr)(context, out)
+    })
 }
 unsafe extern "system" fn count(this: Raw, out: *mut u32) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = (*(this as *mut Element))
-        .snapshot
-        .as_ref()
-        .map_or(0, |s| s.ui_count() as u32);
-    ffi::S_OK
+    element_callback(this, "candidates.count", || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = (*(this as *mut Element))
+            .snapshot
+            .as_ref()
+            .map_or(0, |s| s.ui_count() as u32);
+        ffi::S_OK
+    })
 }
 unsafe extern "system" fn selection(this: Raw, out: *mut u32) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    let selected = (*(this as *mut Element))
-        .snapshot
-        .as_ref()
-        .and_then(Session::ui_selection);
-    if let Some(selected) = selected {
-        *out = selected as u32;
-        ffi::S_OK
-    } else {
-        ffi::S_FALSE
-    }
+    element_callback(this, "candidates.selection", || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        let selected = (*(this as *mut Element))
+            .snapshot
+            .as_ref()
+            .and_then(Session::ui_selection);
+        if let Some(selected) = selected {
+            *out = selected as u32;
+            ffi::S_OK
+        } else {
+            ffi::S_FALSE
+        }
+    })
 }
 unsafe extern "system" fn string(this: Raw, index: u32, out: *mut Raw) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = ptr::null_mut();
-    match (*(this as *mut Element))
-        .snapshot
-        .as_ref()
-        .and_then(|s| s.ui_text(index as usize))
-    {
-        Some(value) => ffi::write_bstr(&value, out),
-        None => ffi::E_INVALIDARG,
-    }
+    element_callback(this, "candidates.string", || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = ptr::null_mut();
+        #[cfg(feature = "integration-fixtures")]
+        crate::tsf::panic_fixture::inject(crate::tsf::panic_fixture::Point::CandidateString);
+        match (*(this as *mut Element))
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.ui_text(index as usize))
+        {
+            Some(value) => ffi::write_bstr(&value, out),
+            None => ffi::E_INVALIDARG,
+        }
+    })
 }
 unsafe extern "system" fn page_index(
     this: Raw,
@@ -419,69 +454,81 @@ unsafe extern "system" fn page_index(
     size: u32,
     count: *mut u32,
 ) -> HResult {
-    if count.is_null() || (size > 0 && out.is_null()) {
-        return ffi::E_POINTER;
-    }
-    let pages = &(*(this as *mut Element)).pages;
-    *count = pages.len() as u32;
-    for (i, page) in pages.iter().take(size as usize).enumerate() {
-        *out.add(i) = *page;
-    }
-    ffi::S_OK
+    element_callback(this, "candidates.page_index", || {
+        if count.is_null() || (size > 0 && out.is_null()) {
+            return ffi::E_POINTER;
+        }
+        let pages = &(*(this as *mut Element)).pages;
+        *count = pages.len() as u32;
+        for (i, page) in pages.iter().take(size as usize).enumerate() {
+            *out.add(i) = *page;
+        }
+        ffi::S_OK
+    })
 }
 unsafe extern "system" fn set_page_index(this: Raw, pages: *const u32, count: u32) -> HResult {
-    if pages.is_null() || count == 0 {
-        return ffi::E_INVALIDARG;
-    }
-    let element = this as *mut Element;
-    let total = (*element).snapshot.as_ref().map_or(0, |s| s.ui_count());
-    if count as usize > total {
-        return ffi::E_INVALIDARG;
-    }
-    let pages = std::slice::from_raw_parts(pages, count as usize);
-    if pages[0] != 0
-        || pages.iter().any(|p| *p as usize >= total)
-        || pages.windows(2).any(|p| p[0] >= p[1])
-    {
-        return ffi::E_INVALIDARG;
-    }
-    pages.clone_into(&mut (*element).pages);
-    ffi::S_OK
+    element_callback(this, "candidates.set_page_index", || {
+        if pages.is_null() || count == 0 {
+            return ffi::E_INVALIDARG;
+        }
+        let element = this as *mut Element;
+        let total = (*element).snapshot.as_ref().map_or(0, |s| s.ui_count());
+        if count as usize > total {
+            return ffi::E_INVALIDARG;
+        }
+        let pages = std::slice::from_raw_parts(pages, count as usize);
+        if pages[0] != 0
+            || pages.iter().any(|p| *p as usize >= total)
+            || pages.windows(2).any(|p| p[0] >= p[1])
+        {
+            return ffi::E_INVALIDARG;
+        }
+        pages.clone_into(&mut (*element).pages);
+        ffi::S_OK
+    })
 }
 unsafe extern "system" fn current_page(this: Raw, out: *mut u32) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    let element = &*(this as *mut Element);
-    *out = element.page_of(element.snapshot.as_ref().and_then(Session::ui_selection)) as u32;
-    ffi::S_OK
+    element_callback(this, "candidates.current_page", || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        let element = &*(this as *mut Element);
+        *out = element.page_of(element.snapshot.as_ref().and_then(Session::ui_selection)) as u32;
+        ffi::S_OK
+    })
 }
 unsafe extern "system" fn set_selection(this: Raw, index: u32) -> HResult {
-    let element = this as *mut Element;
-    let owner = (*element).callbacks.owner;
-    if owner.is_null() || !((*element).callbacks.set_selection)(owner, index as usize) {
-        ffi::E_FAIL
-    } else {
-        ffi::S_OK
-    }
+    element_callback(this, "candidates.set_selection", || {
+        let element = this as *mut Element;
+        let owner = (*element).callbacks.owner;
+        if owner.is_null() || !((*element).callbacks.set_selection)(owner, index as usize) {
+            ffi::E_FAIL
+        } else {
+            ffi::S_OK
+        }
+    })
 }
 unsafe extern "system" fn finalize(this: Raw) -> HResult {
-    let element = this as *mut Element;
-    let owner = (*element).callbacks.owner;
-    if owner.is_null() || !((*element).callbacks.finalize)(owner) {
-        ffi::E_FAIL
-    } else {
-        ffi::S_OK
-    }
+    element_callback(this, "candidates.finalize", || {
+        let element = this as *mut Element;
+        let owner = (*element).callbacks.owner;
+        if owner.is_null() || !((*element).callbacks.finalize)(owner) {
+            ffi::E_FAIL
+        } else {
+            ffi::S_OK
+        }
+    })
 }
 unsafe extern "system" fn abort(this: Raw) -> HResult {
-    let element = this as *mut Element;
-    let owner = (*element).callbacks.owner;
-    if owner.is_null() || !((*element).callbacks.abort)(owner) {
-        ffi::E_FAIL
-    } else {
-        ffi::S_OK
-    }
+    element_callback(this, "candidates.abort", || {
+        let element = this as *mut Element;
+        let owner = (*element).callbacks.owner;
+        if owner.is_null() || !((*element).callbacks.abort)(owner) {
+            ffi::E_FAIL
+        } else {
+            ffi::S_OK
+        }
+    })
 }
 
 #[cfg(test)]
@@ -572,20 +619,23 @@ mod tests {
         aborted: usize,
         shown: bool,
     }
-    unsafe fn selected(owner: Raw, index: usize) -> bool {
-        (*(owner as *mut Calls)).selection = index;
+    thread_local! {
+        static CALLS: std::cell::RefCell<Calls> = std::cell::RefCell::default();
+    }
+    unsafe fn selected(_: Raw, index: usize) -> bool {
+        CALLS.with_borrow_mut(|calls| calls.selection = index);
         true
     }
-    unsafe fn finalized(owner: Raw) -> bool {
-        (*(owner as *mut Calls)).finalized += 1;
+    unsafe fn finalized(_: Raw) -> bool {
+        CALLS.with_borrow_mut(|calls| calls.finalized += 1);
         true
     }
-    unsafe fn aborted(owner: Raw) -> bool {
-        (*(owner as *mut Calls)).aborted += 1;
+    unsafe fn aborted(_: Raw) -> bool {
+        CALLS.with_borrow_mut(|calls| calls.aborted += 1);
         true
     }
-    unsafe fn shown(owner: Raw, value: bool) {
-        (*(owner as *mut Calls)).shown = value;
+    unsafe fn shown(_: Raw, value: bool) {
+        CALLS.with_borrow_mut(|calls| calls.shown = value);
     }
 
     #[link(name = "oleaut32")]
@@ -608,7 +658,7 @@ mod tests {
         ));
         session.handle(Key::ToggleMode);
         session.handle(Key::Letter('a'));
-        let mut calls = Calls::default();
+        let owner = unsafe { crate::tsf::service::test_owner() };
         let mut manager = Manager {
             vtbl: &MANAGER_VTABLE,
             refs: AtomicU32::new(1),
@@ -622,7 +672,7 @@ mod tests {
             ui.attach(
                 (&mut manager as *mut Manager).cast(),
                 Callbacks {
-                    owner: (&mut calls as *mut Calls).cast(),
+                    owner: owner.as_raw(),
                     set_selection: selected,
                     finalize: finalized,
                     abort: aborted,
@@ -660,12 +710,15 @@ mod tests {
             assert_eq!((table.current_page)(element, &mut value), ffi::S_OK);
             assert_eq!(value, 0);
             assert_eq!((table.set_selection)(element, 2), ffi::S_OK);
-            assert_eq!(calls.selection, 2);
+            assert_eq!(CALLS.with_borrow(|calls| calls.selection), 2);
             assert_eq!((table.finalize)(element), ffi::S_OK);
             assert_eq!((table.abort)(element), ffi::S_OK);
-            assert_eq!((calls.finalized, calls.aborted), (1, 1));
+            assert_eq!(
+                CALLS.with_borrow(|calls| (calls.finalized, calls.aborted)),
+                (1, 1)
+            );
             assert_eq!((table.show)(element, 1), ffi::S_OK);
-            assert!(calls.shown && CandidateUi::show_allowed(&ui));
+            assert!(CALLS.with_borrow(|calls| calls.shown) && CandidateUi::show_allowed(&ui));
             session.handle(Key::Next);
             assert!(CandidateUi::update(
                 &mut ui,

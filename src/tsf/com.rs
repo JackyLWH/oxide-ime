@@ -34,38 +34,44 @@ pub unsafe fn create_factory(iid: *const Guid, out: *mut Raw) -> HResult {
 }
 
 unsafe extern "system" fn query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = ptr::null_mut();
-    if iid.is_null() {
-        return ffi::E_POINTER;
-    }
-    if *iid == ffi::IID_IUnknown || *iid == ffi::IID_IClassFactory {
-        *out = this;
-        add_ref(this);
-        ffi::S_OK
-    } else {
-        ffi::E_NOINTERFACE
-    }
+    crate::tsf::panic_boundary::run("com.query", ffi::E_FAIL, || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = ptr::null_mut();
+        if iid.is_null() {
+            return ffi::E_POINTER;
+        }
+        if *iid == ffi::IID_IUnknown || *iid == ffi::IID_IClassFactory {
+            *out = this;
+            add_ref(this);
+            ffi::S_OK
+        } else {
+            ffi::E_NOINTERFACE
+        }
+    })
 }
 
 unsafe extern "system" fn add_ref(this: Raw) -> u32 {
-    (*(this as *mut Factory))
-        .refs
-        .fetch_add(1, Ordering::Relaxed)
-        + 1
+    crate::tsf::panic_boundary::run("com.add_ref", 0, || {
+        (*(this as *mut Factory))
+            .refs
+            .fetch_add(1, Ordering::Relaxed)
+            + 1
+    })
 }
 
 unsafe extern "system" fn release(this: Raw) -> u32 {
-    let factory = this as *mut Factory;
-    let refs = (*factory).refs.fetch_sub(1, Ordering::Release) - 1;
-    if refs == 0 {
-        std::sync::atomic::fence(Ordering::Acquire);
-        drop(Box::from_raw(factory));
-        OBJECTS.fetch_sub(1, Ordering::SeqCst);
-    }
-    refs
+    crate::tsf::panic_boundary::run("com.release", 0, || {
+        let factory = this as *mut Factory;
+        let refs = (*factory).refs.fetch_sub(1, Ordering::Release) - 1;
+        if refs == 0 {
+            std::sync::atomic::fence(Ordering::Acquire);
+            drop(Box::from_raw(factory));
+            OBJECTS.fetch_sub(1, Ordering::SeqCst);
+        }
+        refs
+    })
 }
 
 unsafe extern "system" fn create_instance(
@@ -74,24 +80,28 @@ unsafe extern "system" fn create_instance(
     iid: *const Guid,
     out: *mut Raw,
 ) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = ptr::null_mut();
-    if iid.is_null() {
-        return ffi::E_POINTER;
-    }
-    if !outer.is_null() {
-        return ffi::CLASS_E_NOAGGREGATION;
-    }
-    service::create(iid, out)
+    crate::tsf::panic_boundary::run("com.create_instance", ffi::E_FAIL, || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = ptr::null_mut();
+        if iid.is_null() {
+            return ffi::E_POINTER;
+        }
+        if !outer.is_null() {
+            return ffi::CLASS_E_NOAGGREGATION;
+        }
+        service::create(iid, out)
+    })
 }
 
 unsafe extern "system" fn lock_server(_this: *mut c_void, lock: i32) -> HResult {
-    if lock != 0 {
-        OBJECTS.fetch_add(1, Ordering::SeqCst);
-    } else {
-        OBJECTS.fetch_sub(1, Ordering::SeqCst);
-    }
-    ffi::S_OK
+    crate::tsf::panic_boundary::run("com.lock_server", ffi::E_FAIL, || {
+        if lock != 0 {
+            OBJECTS.fetch_add(1, Ordering::SeqCst);
+        } else {
+            OBJECTS.fetch_sub(1, Ordering::SeqCst);
+        }
+        ffi::S_OK
+    })
 }

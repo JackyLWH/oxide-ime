@@ -246,111 +246,140 @@ unsafe fn mode_owner(this: Raw) -> Raw {
     (this as *mut u8).sub(offset_of!(Button, mode_vtbl)).cast()
 }
 unsafe extern "system" fn query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = ptr::null_mut();
-    if iid.is_null() {
-        return ffi::E_POINTER;
-    }
-    if *iid == ffi::IID_IUnknown
-        || *iid == ffi::IID_ITfLangBarItem
-        || *iid == ffi::IID_ITfLangBarItemButton
-    {
-        *out = this;
-    } else if *iid == ffi::IID_ITfSource {
-        *out = ptr::addr_of_mut!((*(this as *mut Button)).source_vtbl).cast();
-    } else if *iid == ffi::IID_ITfCompartmentEventSink {
-        *out = ptr::addr_of_mut!((*(this as *mut Button)).mode_vtbl).cast();
-    } else {
-        return ffi::E_NOINTERFACE;
-    }
-    add_ref(this);
-    ffi::S_OK
+    crate::tsf::panic_boundary::run("language_bar.query", ffi::E_FAIL, || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = ptr::null_mut();
+        if iid.is_null() {
+            return ffi::E_POINTER;
+        }
+        if *iid == ffi::IID_IUnknown
+            || *iid == ffi::IID_ITfLangBarItem
+            || *iid == ffi::IID_ITfLangBarItemButton
+        {
+            *out = this;
+        } else if *iid == ffi::IID_ITfSource {
+            *out = ptr::addr_of_mut!((*(this as *mut Button)).source_vtbl).cast();
+        } else if *iid == ffi::IID_ITfCompartmentEventSink {
+            *out = ptr::addr_of_mut!((*(this as *mut Button)).mode_vtbl).cast();
+        } else {
+            return ffi::E_NOINTERFACE;
+        }
+        add_ref(this);
+        ffi::S_OK
+    })
 }
 unsafe extern "system" fn add_ref(this: Raw) -> u32 {
-    (*(this as *mut Button))
-        .refs
-        .fetch_add(1, Ordering::Relaxed)
-        + 1
+    crate::tsf::panic_boundary::run("language_bar.add_ref", 0, || {
+        (*(this as *mut Button))
+            .refs
+            .fetch_add(1, Ordering::Relaxed)
+            + 1
+    })
 }
 unsafe extern "system" fn release(this: Raw) -> u32 {
-    let button = this as *mut Button;
-    let refs = (*button).refs.fetch_sub(1, Ordering::Release) - 1;
-    if refs == 0 {
-        std::sync::atomic::fence(Ordering::Acquire);
-        if !(*button).sink.is_null() {
-            ffi::release((*button).sink);
+    crate::tsf::panic_boundary::run("language_bar.release", 0, || {
+        let button = this as *mut Button;
+        let refs = (*button).refs.fetch_sub(1, Ordering::Release) - 1;
+        if refs == 0 {
+            std::sync::atomic::fence(Ordering::Acquire);
+            if !(*button).sink.is_null() {
+                ffi::release((*button).sink);
+            }
+            drop(Box::from_raw(button));
+            OBJECTS.fetch_sub(1, Ordering::SeqCst);
         }
-        drop(Box::from_raw(button));
-        OBJECTS.fetch_sub(1, Ordering::SeqCst);
-    }
-    refs
+        refs
+    })
 }
 unsafe extern "system" fn source_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
-    query(source_owner(this), iid, out)
+    crate::tsf::panic_boundary::run("language_bar.source_query", ffi::E_FAIL, || {
+        query(source_owner(this), iid, out)
+    })
 }
 unsafe extern "system" fn source_add_ref(this: Raw) -> u32 {
-    add_ref(source_owner(this))
+    crate::tsf::panic_boundary::run("language_bar.source_add_ref", 0, || {
+        add_ref(source_owner(this))
+    })
 }
 unsafe extern "system" fn source_release(this: Raw) -> u32 {
-    release(source_owner(this))
+    crate::tsf::panic_boundary::run("language_bar.source_release", 0, || {
+        release(source_owner(this))
+    })
 }
 unsafe extern "system" fn mode_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
-    query(mode_owner(this), iid, out)
+    crate::tsf::panic_boundary::run("language_bar.mode_query", ffi::E_FAIL, || {
+        query(mode_owner(this), iid, out)
+    })
 }
 unsafe extern "system" fn mode_add_ref(this: Raw) -> u32 {
-    add_ref(mode_owner(this))
+    crate::tsf::panic_boundary::run("language_bar.mode_add_ref", 0, || add_ref(mode_owner(this)))
 }
 unsafe extern "system" fn mode_release(this: Raw) -> u32 {
-    release(mode_owner(this))
+    crate::tsf::panic_boundary::run("language_bar.mode_release", 0, || release(mode_owner(this)))
 }
-unsafe extern "system" fn mode_changed(this: Raw, guid: *const Guid) -> HResult {
-    let button = mode_owner(this) as *mut Button;
-    if !guid.is_null() && *guid == MODE_CHANGED && !(*button).owner.is_null() {
-        if let Ok(modes) = broker::modes(ModeAction::Read) {
-            if update_ascii(button, modes.ascii) {
-                diagnostics::event(
-                    Level::Detail,
-                    "language_bar",
-                    "mode_refresh",
-                    &[("ascii_mode", i64::from(modes.ascii))],
-                );
-            }
-        }
-    }
-    ffi::S_OK
+unsafe fn button_callback(
+    this: Raw,
+    entry: &'static str,
+    action: impl FnOnce() -> HResult,
+) -> HResult {
+    let owner = (*this.cast::<Button>()).owner;
+    crate::tsf::service::guard_callback(owner, entry, action).unwrap_or(ffi::E_FAIL)
 }
 
-unsafe extern "system" fn get_info(_this: Raw, info: *mut LangBarInfo) -> HResult {
-    if info.is_null() {
-        return ffi::E_POINTER;
-    }
-    let mut description = [0u16; 32];
-    for (slot, ch) in description
-        .iter_mut()
-        .zip("Oxide IME 中英文".encode_utf16())
-    {
-        *slot = ch;
-    }
-    *info = LangBarInfo {
-        service: CLSID,
-        item: ffi::GUID_LBI_INPUTMODE,
-        style: 0x0001_0000,
-        sort: 0,
-        description,
-    };
-    ffi::S_OK
+unsafe extern "system" fn mode_changed(this: Raw, guid: *const Guid) -> HResult {
+    button_callback(mode_owner(this), "language_bar.mode_changed", || {
+        let button = mode_owner(this) as *mut Button;
+        if !guid.is_null() && *guid == MODE_CHANGED && !(*button).owner.is_null() {
+            if let Ok(modes) = broker::modes(ModeAction::Read) {
+                if update_ascii(button, modes.ascii) {
+                    diagnostics::event(
+                        Level::Detail,
+                        "language_bar",
+                        "mode_refresh",
+                        &[("ascii_mode", i64::from(modes.ascii))],
+                    );
+                }
+            }
+        }
+        ffi::S_OK
+    })
 }
-unsafe extern "system" fn get_status(_this: Raw, status: *mut u32) -> HResult {
-    if status.is_null() {
-        return ffi::E_POINTER;
-    }
-    *status = 0;
-    ffi::S_OK
+
+unsafe extern "system" fn get_info(this: Raw, info: *mut LangBarInfo) -> HResult {
+    button_callback(this, "language_bar.get_info", || {
+        if info.is_null() {
+            return ffi::E_POINTER;
+        }
+        let mut description = [0u16; 32];
+        for (slot, ch) in description
+            .iter_mut()
+            .zip("Oxide IME 中英文".encode_utf16())
+        {
+            *slot = ch;
+        }
+        *info = LangBarInfo {
+            service: CLSID,
+            item: ffi::GUID_LBI_INPUTMODE,
+            style: 0x0001_0000,
+            sort: 0,
+            description,
+        };
+        ffi::S_OK
+    })
 }
-unsafe extern "system" fn show(_this: Raw, _show: i32) -> HResult {
-    ffi::S_OK
+unsafe extern "system" fn get_status(this: Raw, status: *mut u32) -> HResult {
+    button_callback(this, "language_bar.get_status", || {
+        if status.is_null() {
+            return ffi::E_POINTER;
+        }
+        *status = 0;
+        ffi::S_OK
+    })
+}
+unsafe extern "system" fn show(this: Raw, _show: i32) -> HResult {
+    button_callback(this, "language_bar.show", || ffi::S_OK)
 }
 unsafe extern "system" fn on_click(
     this: Raw,
@@ -358,56 +387,68 @@ unsafe extern "system" fn on_click(
     point: i64,
     _rect: *const Rect,
 ) -> HResult {
-    let button = this as *mut Button;
-    if (*button).owner.is_null() {
-        return ffi::S_OK;
-    }
-    match click {
-        1 => super::maintenance_menu::popup(point, (*button).thread_manager), // TF_LBI_CLK_RIGHT
-        2 => {
-            ((*button).toggle)((*button).owner);
-            ffi::S_OK
+    button_callback(this, "language_bar.on_click", || {
+        let button = this as *mut Button;
+        if (*button).owner.is_null() {
+            return ffi::S_OK;
         }
-        _ => ffi::S_OK,
-    }
+        match click {
+            1 => super::maintenance_menu::popup(point, (*button).thread_manager), // TF_LBI_CLK_RIGHT
+            2 => {
+                ((*button).toggle)((*button).owner);
+                ffi::S_OK
+            }
+            _ => ffi::S_OK,
+        }
+    })
 }
-unsafe extern "system" fn init_menu(_this: Raw, menu: Raw) -> HResult {
-    super::maintenance_menu::initialize(menu)
+unsafe extern "system" fn init_menu(this: Raw, menu: Raw) -> HResult {
+    button_callback(this, "language_bar.init_menu", || {
+        super::maintenance_menu::initialize(menu)
+    })
 }
-unsafe extern "system" fn menu_select(_this: Raw, id: u32) -> HResult {
-    super::maintenance_menu::select(id)
+unsafe extern "system" fn menu_select(this: Raw, id: u32) -> HResult {
+    button_callback(this, "language_bar.menu_select", || {
+        super::maintenance_menu::select(id)
+    })
 }
-unsafe extern "system" fn get_tooltip(_this: Raw, result: *mut Raw) -> HResult {
-    ffi::write_bstr("Oxide IME　左鍵切換中英，右鍵開啟選單", result)
+unsafe extern "system" fn get_tooltip(this: Raw, result: *mut Raw) -> HResult {
+    button_callback(this, "language_bar.get_tooltip", || {
+        ffi::write_bstr("Oxide IME　左鍵切換中英，右鍵開啟選單", result)
+    })
 }
 unsafe extern "system" fn get_icon(this: Raw, icon: *mut Raw) -> HResult {
-    if icon.is_null() {
-        return ffi::E_POINTER;
-    }
-    let button = this.cast::<Button>();
-    let ascii = displayed_ascii(button);
-    *icon = make_icon(ascii);
-    let hr = if (*icon).is_null() {
-        ffi::E_FAIL
-    } else {
-        ffi::S_OK
-    };
-    if diagnostics::detailed() && !(*button).icon_reported.swap(true, Ordering::Relaxed) {
-        diagnostics::event(
-            Level::Detail,
-            "language_bar",
-            "first_icon",
-            &[
-                ("ascii_mode", i64::from(ascii)),
-                ("hresult", diagnostics::hresult(hr)),
-            ],
-        );
-    }
-    hr
+    button_callback(this, "language_bar.get_icon", || {
+        if icon.is_null() {
+            return ffi::E_POINTER;
+        }
+        let button = this.cast::<Button>();
+        let ascii = displayed_ascii(button);
+        *icon = make_icon(ascii);
+        let hr = if (*icon).is_null() {
+            ffi::E_FAIL
+        } else {
+            ffi::S_OK
+        };
+        if diagnostics::detailed() && !(*button).icon_reported.swap(true, Ordering::Relaxed) {
+            diagnostics::event(
+                Level::Detail,
+                "language_bar",
+                "first_icon",
+                &[
+                    ("ascii_mode", i64::from(ascii)),
+                    ("hresult", diagnostics::hresult(hr)),
+                ],
+            );
+        }
+        hr
+    })
 }
 unsafe extern "system" fn get_text(this: Raw, result: *mut Raw) -> HResult {
-    let ascii = displayed_ascii(this.cast());
-    ffi::write_bstr(mode_label(ascii), result)
+    button_callback(this, "language_bar.get_text", || {
+        let ascii = displayed_ascii(this.cast());
+        ffi::write_bstr(mode_label(ascii), result)
+    })
 }
 unsafe extern "system" fn advise(
     this: Raw,
@@ -415,32 +456,36 @@ unsafe extern "system" fn advise(
     sink: Raw,
     cookie: *mut u32,
 ) -> HResult {
-    if iid.is_null() || cookie.is_null() || sink.is_null() {
-        return ffi::E_POINTER;
-    }
-    if *iid != ffi::IID_ITfLangBarItemSink {
-        return CONNECT_E_CANNOTCONNECT;
-    }
-    let button = source_owner(this) as *mut Button;
-    if !(*button).sink.is_null() {
-        return CONNECT_E_ADVISELIMIT;
-    }
-    let sink = match ffi::query(sink, &ffi::IID_ITfLangBarItemSink) {
-        Ok(sink) => sink,
-        Err(_) => return CONNECT_E_CANNOTCONNECT,
-    };
-    (*button).sink = sink;
-    *cookie = 1;
-    ffi::S_OK
+    button_callback(source_owner(this), "language_bar.advise", || {
+        if iid.is_null() || cookie.is_null() || sink.is_null() {
+            return ffi::E_POINTER;
+        }
+        if *iid != ffi::IID_ITfLangBarItemSink {
+            return CONNECT_E_CANNOTCONNECT;
+        }
+        let button = source_owner(this) as *mut Button;
+        if !(*button).sink.is_null() {
+            return CONNECT_E_ADVISELIMIT;
+        }
+        let sink = match ffi::query(sink, &ffi::IID_ITfLangBarItemSink) {
+            Ok(sink) => sink,
+            Err(_) => return CONNECT_E_CANNOTCONNECT,
+        };
+        (*button).sink = sink;
+        *cookie = 1;
+        ffi::S_OK
+    })
 }
 unsafe extern "system" fn unadvise(this: Raw, cookie: u32) -> HResult {
-    let button = source_owner(this) as *mut Button;
-    if cookie != 1 || (*button).sink.is_null() {
-        return CONNECT_E_NOCONNECTION;
-    }
-    let sink = std::mem::replace(&mut (*button).sink, ptr::null_mut());
-    ffi::release(sink);
-    ffi::S_OK
+    button_callback(source_owner(this), "language_bar.unadvise", || {
+        let button = source_owner(this) as *mut Button;
+        if cookie != 1 || (*button).sink.is_null() {
+            return CONNECT_E_NOCONNECTION;
+        }
+        let sink = std::mem::replace(&mut (*button).sink, ptr::null_mut());
+        ffi::release(sink);
+        ffi::S_OK
+    })
 }
 
 #[repr(C)]

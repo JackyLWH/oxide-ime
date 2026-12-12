@@ -25,6 +25,8 @@ pub use tsf::exports::RustImeSyntheticClipboardFixture;
 pub use tsf::exports::{
     DllCanUnloadNow, DllGetClassObject, DllInstall, DllMain, DllRegisterServer, DllUnregisterServer,
 };
+#[cfg(feature = "integration-fixtures")]
+pub use tsf::panic_fixture::OxideImeArmPanicFixture;
 
 pub(crate) const PRODUCT_NAME: &str = "Oxide IME";
 

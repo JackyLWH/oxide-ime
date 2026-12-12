@@ -10,6 +10,9 @@ mod font;
 mod gdi;
 mod language_bar;
 mod maintenance_menu;
+mod panic_boundary;
+#[cfg(feature = "integration-fixtures")]
+pub(super) mod panic_fixture;
 pub(crate) mod registration;
 pub(crate) mod service;
 mod ui_element;

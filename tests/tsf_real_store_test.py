@@ -297,6 +297,7 @@ class MemoryTextStore:
     refuse_sync_until_grant = False
     reject_selection_once = False
     after_set_text = None
+    after_set_selection = None
 
     def __init__(self):
         self.refs = 1
@@ -454,6 +455,9 @@ class MemoryTextStore:
         if count != 1:
             return E_FAIL
         self.start, self.end = selections[0].start, selections[0].end
+        if self.after_set_selection:
+            callback, self.after_set_selection = self.after_set_selection, None
+            callback()
         return S_OK
 
     def get_text(self, this, start, end, buffer, capacity, written, runs, run_capacity, run_count, next_pos):

@@ -65,7 +65,8 @@ impl FocusStamp {
     }
 
     pub(super) unsafe fn matches_windows(self, service: *const TextService) -> bool {
-        self.epoch == (*service).focus_epoch
+        !(*service).callbacks.blocked
+            && self.epoch == (*service).focus_epoch
             && self.window == GetFocus()
             && self.foreground == GetForegroundWindow()
     }
@@ -160,19 +161,25 @@ unsafe fn thread_owner(this: Raw) -> *mut TextService {
 }
 
 unsafe extern "system" fn thread_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
-    processor_query(thread_owner(this).cast(), iid, out)
+    crate::tsf::panic_boundary::run("focus.thread_query", ffi::E_FAIL, || {
+        processor_query(thread_owner(this).cast(), iid, out)
+    })
 }
 
 unsafe extern "system" fn thread_add_ref(this: Raw) -> u32 {
-    processor_add_ref(thread_owner(this).cast())
+    crate::tsf::panic_boundary::run("focus.thread_add_ref", 0, || {
+        processor_add_ref(thread_owner(this).cast())
+    })
 }
 
 unsafe extern "system" fn thread_release(this: Raw) -> u32 {
-    processor_release(thread_owner(this).cast())
+    crate::tsf::panic_boundary::run("focus.thread_release", 0, || {
+        processor_release(thread_owner(this).cast())
+    })
 }
 
 unsafe extern "system" fn ignore_document(_this: Raw, _document: Raw) -> HResult {
-    ffi::S_OK
+    crate::tsf::panic_boundary::run("focus.ignore_document", ffi::E_FAIL, || ffi::S_OK)
 }
 
 unsafe fn change_top(service: *mut TextService, top: Option<ComPtr>) {
@@ -198,90 +205,100 @@ pub(super) unsafe fn reconcile_document(service: *mut TextService, epoch: u32) {
 }
 
 unsafe extern "system" fn document_focus(this: Raw, document: Raw, previous: Raw) -> HResult {
-    if !same_object(document, previous) {
-        let service = thread_owner(this);
-        let top = top_context(document);
-        let unchanged = top
-            .as_ref()
-            .is_some_and(|top| same_object(top.as_raw(), (*service).composition.context()));
-        diagnostics::event(
-            Level::Detail,
-            "tsf",
-            "document_focus",
-            &[
-                ("has_document", i64::from(!document.is_null())),
-                (
-                    "had_composition",
-                    i64::from((*service).composition.is_active()),
-                ),
-                ("same_composition_context", i64::from(unchanged)),
-            ],
-        );
-        // 宿主可能先清除 TSF 焦點，再把同一個 context 設回來。
-        // 鍵盤失焦仍會即時取消。等這輪通知完成後再核對文件。
-        if document.is_null()
-            && (*service).composition.is_active()
-            && (*service).window.ensure_window()
-            && (*service)
-                .window
-                .post_event(RECONCILE_DOCUMENT, (*service).focus_epoch as isize)
-        {
-            return ffi::S_OK;
+    crate::tsf::service::guard_callback(thread_owner(this).cast(), "focus.document_focus", || {
+        if !same_object(document, previous) {
+            let service = thread_owner(this);
+            let top = top_context(document);
+            let unchanged = top
+                .as_ref()
+                .is_some_and(|top| same_object(top.as_raw(), (*service).composition.context()));
+            diagnostics::event(
+                Level::Detail,
+                "tsf",
+                "document_focus",
+                &[
+                    ("has_document", i64::from(!document.is_null())),
+                    (
+                        "had_composition",
+                        i64::from((*service).composition.is_active()),
+                    ),
+                    ("same_composition_context", i64::from(unchanged)),
+                ],
+            );
+            // 宿主可能先清除 TSF 焦點，再把同一個 context 設回來。
+            // 鍵盤失焦仍會即時取消。等這輪通知完成後再核對文件。
+            if document.is_null()
+                && (*service).composition.is_active()
+                && (*service).window.ensure_window()
+                && (*service)
+                    .window
+                    .post_event(RECONCILE_DOCUMENT, (*service).focus_epoch as isize)
+            {
+                return ffi::S_OK;
+            }
+            change_top(service, top);
         }
-        change_top(service, top);
-    }
-    ffi::S_OK
+        ffi::S_OK
+    })
+    .unwrap_or(ffi::E_FAIL)
 }
 
 unsafe extern "system" fn push_context(this: Raw, context: Raw) -> HResult {
-    let service = thread_owner(this);
-    if let Some(manager) = (*service).focus.manager.as_ref().map(ComPtr::as_raw) {
-        let manager = ComPtr::retain(manager);
-        let mut document = ptr::null_mut();
-        let hr = (ffi::vtable::<ContextFullVtbl>(context).get_document_mgr)(context, &mut document);
-        if let (Ok(document), Some(focused)) = (
-            ComPtr::from_out(hr, document),
-            focused_document(manager.as_raw()),
+    crate::tsf::service::guard_callback(thread_owner(this).cast(), "focus.push_context", || {
+        let service = thread_owner(this);
+        if let Some(manager) = (*service).focus.manager.as_ref().map(ComPtr::as_raw) {
+            let manager = ComPtr::retain(manager);
+            let mut document = ptr::null_mut();
+            let hr =
+                (ffi::vtable::<ContextFullVtbl>(context).get_document_mgr)(context, &mut document);
+            if let (Ok(document), Some(focused)) = (
+                ComPtr::from_out(hr, document),
+                focused_document(manager.as_raw()),
+            ) {
+                if same_object(document.as_raw(), focused.as_raw()) {
+                    diagnostics::event(
+                        Level::Detail,
+                        "tsf",
+                        "push_context",
+                        &[(
+                            "had_composition",
+                            i64::from((*service).composition.is_active()),
+                        )],
+                    );
+                    (*service).focus.top = Some(ComPtr::retain(context));
+                    lose_focus(service);
+                }
+            }
+        }
+        ffi::S_OK
+    })
+    .unwrap_or(ffi::E_FAIL)
+}
+
+unsafe extern "system" fn pop_context(this: Raw, context: Raw) -> HResult {
+    crate::tsf::service::guard_callback(thread_owner(this).cast(), "focus.pop_context", || {
+        let service = thread_owner(this);
+        if let (Some(top), Some(manager)) = (
+            (*service).focus.top.as_ref().map(ComPtr::as_raw),
+            (*service).focus.manager.as_ref().map(ComPtr::as_raw),
         ) {
-            if same_object(document.as_raw(), focused.as_raw()) {
+            if same_object(top, context) {
                 diagnostics::event(
                     Level::Detail,
                     "tsf",
-                    "push_context",
+                    "pop_context",
                     &[(
                         "had_composition",
                         i64::from((*service).composition.is_active()),
                     )],
                 );
-                (*service).focus.top = Some(ComPtr::retain(context));
+                (*service).focus.top = focused_document(manager)
+                    .and_then(|doc| top_context(doc.as_raw()))
+                    .filter(|top| !same_object(top.as_raw(), context));
                 lose_focus(service);
             }
         }
-    }
-    ffi::S_OK
-}
-
-unsafe extern "system" fn pop_context(this: Raw, context: Raw) -> HResult {
-    let service = thread_owner(this);
-    if let (Some(top), Some(manager)) = (
-        (*service).focus.top.as_ref().map(ComPtr::as_raw),
-        (*service).focus.manager.as_ref().map(ComPtr::as_raw),
-    ) {
-        if same_object(top, context) {
-            diagnostics::event(
-                Level::Detail,
-                "tsf",
-                "pop_context",
-                &[(
-                    "had_composition",
-                    i64::from((*service).composition.is_active()),
-                )],
-            );
-            (*service).focus.top = focused_document(manager)
-                .and_then(|doc| top_context(doc.as_raw()))
-                .filter(|top| !same_object(top.as_raw(), context));
-            lose_focus(service);
-        }
-    }
-    ffi::S_OK
+        ffi::S_OK
+    })
+    .unwrap_or(ffi::E_FAIL)
 }

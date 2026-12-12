@@ -21,6 +21,16 @@ struct ActiveComposition {
     context: ComPtr,
     text: CompositionText,
     display_applied: bool,
+    panicked: bool,
+}
+
+impl ActiveComposition {
+    unsafe fn cancellation(&self) -> Cancellation {
+        Cancellation {
+            context: ComPtr::retain(self.context.as_raw()),
+            object: ComPtr::retain(self.object.as_raw()),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -34,6 +44,8 @@ struct CompositionText {
 enum CompositionWrite {
     Preedit(Rc<[u16]>),
     Finish,
+    // 宿主已接收文字，或回報結果未明。其後只可結束組字。
+    Committed,
 }
 
 pub(super) struct Cancellation {
@@ -99,12 +111,31 @@ impl CompositionState {
 
     pub(super) unsafe fn begin_cancel(&mut self) -> Option<Cancellation> {
         let active = self.active.take()?;
-        let target = Cancellation {
-            context: ComPtr::retain(active.context.as_raw()),
-            object: ComPtr::retain(active.object.as_raw()),
-        };
+        let target = active.cancellation();
         self.cancelling.push(active);
         Some(target)
+    }
+
+    pub(super) unsafe fn begin_panic_cancellation(
+        &mut self,
+        context: Option<Raw>,
+    ) -> Option<Cancellation> {
+        let matches = |active: &ActiveComposition| {
+            context.is_none_or(|context| active.context.as_raw() == context)
+        };
+        self.finish_multiline();
+        if self.active.as_ref().is_some_and(matches) {
+            self.active.as_mut()?.panicked = true;
+            return self.begin_cancel();
+        }
+        // SetText 可能同步失焦，將同一組字移到等待取消的清單。
+        // 其他文件已排程的取消操作由原有的工作階段處理。
+        let context = context?;
+        let active = self.cancelling.iter_mut().rev().find(|active| {
+            !active.panicked && active.context.as_raw() == context && active.text.writing.is_some()
+        })?;
+        active.panicked = true;
+        Some(active.cancellation())
     }
 
     fn take_cancel(&mut self, object: Raw) -> Option<ActiveComposition> {
@@ -586,6 +617,7 @@ unsafe fn start(
             writing: None,
         },
         display_applied: false,
+        panicked: false,
     });
     Ok(())
 }
@@ -618,19 +650,32 @@ pub(super) unsafe fn cancel_external(
     else {
         return Ok(None);
     };
-    if active.text.writing.is_some() {
+    if matches!(
+        active.text.writing,
+        Some(CompositionWrite::Preedit(_) | CompositionWrite::Finish)
+    ) && !active.panicked
+    {
         // SetText 可以同步通知失焦。由持鎖的寫入方判定結果及收尾。
         return Err(ffi::TF_E_LOCKED);
     }
     let context = active.context.as_raw();
     let text = active.text.clone();
+    let panicked = active.panicked;
     let owns = || {
         (*state)
             .cancelling
             .iter()
             .any(|active| active.object.as_raw() == object)
     };
-    restore_cancelled(context, object, cookie, &text, owns)?;
+    if let Err(hr) = restore_cancelled(context, object, cookie, &text, owns) {
+        if !panicked || !owns() {
+            return Err(hr);
+        }
+        // 宿主有機會拒絕第一次清理。重新核對原有範圍及字根，只准再還原
+        // 一次原文。此處沒有失敗的按鍵、候選或待送文字。
+        diagnostics::result("tsf_panic", "restore_declined", hr);
+        restore_cancelled(context, object, cookie, &text, owns)?;
+    }
     finish_cancelled(state, object, cookie);
     Ok(None)
 }
@@ -660,7 +705,7 @@ unsafe fn restore_cancelled(
     let previous = text.preedit.as_deref();
     let pending = match text.writing.as_ref() {
         Some(CompositionWrite::Preedit(text)) => Some(text.as_ref()),
-        Some(CompositionWrite::Finish) => return Ok(()),
+        Some(CompositionWrite::Finish | CompositionWrite::Committed) => return Ok(()),
         None => None,
     };
     let Some(limit) = previous.iter().chain(&pending).map(|text| text.len()).max() else {
@@ -706,15 +751,15 @@ unsafe fn rewrite_and_finish(
     if !is_current() || (*state).object() != object {
         return Err(ffi::E_FAIL);
     }
+    #[cfg(feature = "integration-fixtures")]
+    if trace.is_some() {
+        super::panic_fixture::inject(super::panic_fixture::Point::BeforeCommitWrite);
+    }
     let _hold = ComPtr::retain(object);
     if let Some(state) = (*state).writing_state(object) {
         state.writing = Some(CompositionWrite::Finish);
     }
     let hr = set_range_text(range.as_raw(), cookie, text);
-    let detailed_trace = trace.filter(|_| diagnostics::detailed());
-    if let Some(edit_id) = detailed_trace {
-        trace_write("set_text", text, edit_id, hr);
-    }
     let uncertain = hr < 0
         && trace.is_some()
         && before.as_ref().is_none_or(|before| {
@@ -724,7 +769,11 @@ unsafe fn rewrite_and_finish(
                 != Some(before)
         });
     if let Some(state) = (*state).writing_state(object) {
-        state.writing = None;
+        state.writing = (hr >= 0 || uncertain).then_some(CompositionWrite::Committed);
+    }
+    let detailed_trace = trace.filter(|_| diagnostics::detailed());
+    if let Some(edit_id) = detailed_trace {
+        trace_write("set_text", text, edit_id, hr);
     }
     if (*state).object() != object {
         if hr >= 0 || uncertain {
@@ -743,6 +792,10 @@ unsafe fn rewrite_and_finish(
             return Err(WRITE_UNCERTAIN);
         }
         return Err(hr);
+    }
+    #[cfg(feature = "integration-fixtures")]
+    if trace.is_some() {
+        super::panic_fixture::inject(super::panic_fixture::Point::AfterCommitWrite);
     }
     // SetText 可同步觸發宿主終止組字。只處理本次寫入所屬的範圍。
     let mut anchor = None;
@@ -883,6 +936,10 @@ pub(crate) unsafe fn apply(
             } else {
                 0
             };
+            #[cfg(feature = "integration-fixtures")]
+            if prepared.is_some() {
+                super::panic_fixture::inject(super::panic_fixture::Point::BeforeMultilineInsert);
+            }
             let result = insert_at_selection(
                 context,
                 cookie,
@@ -910,6 +967,10 @@ pub(crate) unsafe fn apply(
                     return Err(hr);
                 }
             };
+            #[cfg(feature = "integration-fixtures")]
+            if prepared.is_some() {
+                super::panic_fixture::inject(super::panic_fixture::Point::AfterMultilineInsert);
+            }
             if prepared.is_some() {
                 drop((*state).multiline.take());
             }
@@ -960,6 +1021,8 @@ pub(crate) unsafe fn apply(
                     state.writing = Some(CompositionWrite::Preedit(Rc::clone(&encoded)));
                 }
                 let hr = set_range_text(range.as_raw(), cookie, &encoded);
+                #[cfg(feature = "integration-fixtures")]
+                super::panic_fixture::inject(super::panic_fixture::Point::AfterPreeditWrite);
                 if let Some(state) = (*state).writing_state(object) {
                     state.writing = None;
                     if hr >= 0 {
@@ -1084,7 +1147,10 @@ pub(crate) unsafe fn terminated(
         return false;
     };
     if let Ok(range) = composition_range(active.object.as_raw()) {
-        let hr = if matches!(active.text.writing, Some(CompositionWrite::Finish)) {
+        let hr = if matches!(
+            active.text.writing,
+            Some(CompositionWrite::Finish | CompositionWrite::Committed)
+        ) {
             ffi::S_OK
         } else {
             set_range_text(range.as_raw(), cookie, &active.text.original)

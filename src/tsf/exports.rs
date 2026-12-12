@@ -8,12 +8,15 @@ use crate::diagnostics;
 
 #[no_mangle]
 pub extern "system" fn DllMain(module: *mut c_void, reason: u32, reserved: *mut c_void) -> i32 {
-    if reason == 1 {
-        MODULE.store(module, Ordering::Relaxed);
-    } else if reason == 0 && reserved.is_null() {
-        diagnostics::shutdown();
-    }
-    1
+    super::panic_boundary::catch(|| {
+        if reason == 1 {
+            MODULE.store(module, Ordering::Relaxed);
+        } else if reason == 0 && reserved.is_null() {
+            diagnostics::shutdown();
+        }
+        1
+    })
+    .unwrap_or(0)
 }
 
 #[no_mangle]
@@ -26,44 +29,52 @@ pub unsafe extern "system" fn DllGetClassObject(
     iid: *const Guid,
     out: *mut *mut c_void,
 ) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = std::ptr::null_mut();
-    if clsid.is_null() || iid.is_null() {
-        return ffi::E_POINTER;
-    }
-    if *clsid != CLSID {
-        return CLASS_E_CLASSNOTAVAILABLE;
-    }
-    let result = com::create_factory(iid, out);
-    if result < 0 {
-        diagnostics::result("com", "create_factory", result);
-    }
-    result
+    crate::tsf::panic_boundary::run("exports.DllGetClassObject", ffi::E_FAIL, || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = std::ptr::null_mut();
+        if clsid.is_null() || iid.is_null() {
+            return ffi::E_POINTER;
+        }
+        if *clsid != CLSID {
+            return CLASS_E_CLASSNOTAVAILABLE;
+        }
+        let result = com::create_factory(iid, out);
+        if result < 0 {
+            diagnostics::result("com", "create_factory", result);
+        }
+        result
+    })
 }
 
 #[no_mangle]
 pub extern "system" fn DllCanUnloadNow() -> HResult {
-    if OBJECTS.load(Ordering::SeqCst) == 0 {
-        S_OK
-    } else {
-        S_FALSE
-    }
+    crate::tsf::panic_boundary::run("exports.DllCanUnloadNow", S_FALSE, || {
+        if OBJECTS.load(Ordering::SeqCst) == 0 {
+            S_OK
+        } else {
+            S_FALSE
+        }
+    })
 }
 
 #[no_mangle]
 pub extern "system" fn DllRegisterServer() -> HResult {
-    let result = unsafe { registration::register() };
-    diagnostics::result("registration", "register", result);
-    result
+    crate::tsf::panic_boundary::run("exports.DllRegisterServer", ffi::E_FAIL, || {
+        let result = unsafe { registration::register() };
+        diagnostics::result("registration", "register", result);
+        result
+    })
 }
 
 #[no_mangle]
 pub extern "system" fn DllUnregisterServer() -> HResult {
-    let result = unsafe { registration::unregister() };
-    diagnostics::result("registration", "unregister", result);
-    result
+    crate::tsf::panic_boundary::run("exports.DllUnregisterServer", ffi::E_FAIL, || {
+        let result = unsafe { registration::unregister() };
+        diagnostics::result("registration", "unregister", result);
+        result
+    })
 }
 
 #[no_mangle]
@@ -72,7 +83,7 @@ pub extern "system" fn DllUnregisterServer() -> HResult {
 /// # Safety
 /// `command` 為空指標或指向有效的 NUL 結尾 UTF-16 字串。
 pub unsafe extern "system" fn DllInstall(install: i32, command: *const u16) -> HResult {
-    unsafe {
+    crate::tsf::panic_boundary::run("exports.DllInstall", ffi::E_FAIL, || unsafe {
         let mut length = 0usize;
         if !command.is_null() {
             while length < 32 && *command.add(length) != 0 {
@@ -110,7 +121,7 @@ pub unsafe extern "system" fn DllInstall(install: i32, command: *const u16) -> H
             ],
         );
         result
-    }
+    })
 }
 
 #[cfg(feature = "integration-fixtures")]

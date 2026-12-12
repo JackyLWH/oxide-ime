@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use super::focus::FocusStamp;
 use super::input::{begin_pending_edit, discard_pending_edit, finish_pending_edit, DispatchGuard};
+use super::recovery::{self, WriteLock};
 use super::{processor_add_ref, processor_release, scintilla, TextService};
 use crate::diagnostics::{self, Level, WarningLimit};
 use crate::engine::{Edit, Session};
@@ -29,6 +30,7 @@ struct EditSession {
     action: Option<Action>,
     trace_id: u32,
     composition_anchor: bool,
+    writable: bool,
     delivery: Delivery,
     may_run: bool,
     result: Option<Result<Option<Rect>, HResult>>,
@@ -408,6 +410,7 @@ unsafe fn submit(
         action: Some(action),
         trace_id,
         composition_anchor,
+        writable: access == ffi::TF_ES_READWRITE,
         delivery,
         may_run: true,
         result: None,
@@ -480,56 +483,80 @@ unsafe fn submit(
 }
 
 unsafe extern "system" fn edit_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
-    if out.is_null() {
-        return ffi::E_POINTER;
-    }
-    *out = ptr::null_mut();
-    if iid.is_null() {
-        return ffi::E_POINTER;
-    }
-    if *iid != ffi::IID_IUnknown && *iid != ffi::IID_ITfEditSession {
-        return ffi::E_NOINTERFACE;
-    }
-    *out = this;
-    edit_add_ref(this);
-    ffi::S_OK
+    crate::tsf::panic_boundary::run("edit.edit_query", ffi::E_FAIL, || {
+        if out.is_null() {
+            return ffi::E_POINTER;
+        }
+        *out = ptr::null_mut();
+        if iid.is_null() {
+            return ffi::E_POINTER;
+        }
+        if *iid != ffi::IID_IUnknown && *iid != ffi::IID_ITfEditSession {
+            return ffi::E_NOINTERFACE;
+        }
+        *out = this;
+        edit_add_ref(this);
+        ffi::S_OK
+    })
 }
 unsafe extern "system" fn edit_add_ref(this: Raw) -> u32 {
-    (*(this as *mut EditSession))
-        .refs
-        .fetch_add(1, Ordering::Relaxed)
-        + 1
+    crate::tsf::panic_boundary::run("edit.edit_add_ref", 0, || {
+        (*(this as *mut EditSession))
+            .refs
+            .fetch_add(1, Ordering::Relaxed)
+            + 1
+    })
 }
 unsafe extern "system" fn edit_release(this: Raw) -> u32 {
-    let edit = this as *mut EditSession;
-    let refs = (*edit).refs.fetch_sub(1, Ordering::Release) - 1;
-    if refs == 0 {
-        std::sync::atomic::fence(Ordering::Acquire);
-        if (*edit).delivery == Delivery::Queue && (*edit).result.is_none() {
-            let service = (*edit).service;
-            let id = (*edit).trace_id;
-            match (*edit).action.as_ref() {
-                Some(Action::Pending(_, _)) if discard_pending_edit(service, id) => {
-                    diagnostics::event(
-                        Level::Warning,
-                        "edit",
-                        "edit_retry_discarded",
-                        &[("edit_id", i64::from(id))],
-                    );
-                }
-                _ => {}
+    crate::tsf::panic_boundary::run("edit.edit_release", 0, || {
+        let edit = this as *mut EditSession;
+        let refs = (*edit).refs.fetch_sub(1, Ordering::Release) - 1;
+        if refs == 0 {
+            std::sync::atomic::fence(Ordering::Acquire);
+            if (*edit).delivery == Delivery::Queue
+                && (*edit).result.is_none()
+                && matches!((*edit).action, Some(Action::Pending(..)))
+            {
+                let service = (*edit).service;
+                let id = (*edit).trace_id;
+                recovery::guard_callback(service.cast(), "DiscardPendingEdit", || {
+                    if discard_pending_edit(service, id) {
+                        diagnostics::event(
+                            Level::Warning,
+                            "edit",
+                            "edit_retry_discarded",
+                            &[("edit_id", i64::from(id))],
+                        );
+                    }
+                });
             }
+            drop((*edit).action.take());
+            ffi::release((*edit).context);
+            processor_release((*edit).service.cast());
+            drop(Box::from_raw(edit));
+            OBJECTS.fetch_sub(1, Ordering::SeqCst);
         }
-        drop((*edit).action.take());
-        ffi::release((*edit).context);
-        processor_release((*edit).service.cast());
-        drop(Box::from_raw(edit));
-        OBJECTS.fetch_sub(1, Ordering::SeqCst);
-    }
-    refs
+        refs
+    })
 }
 unsafe extern "system" fn do_edit_session(this: Raw, cookie: u32) -> HResult {
     let edit = this as *mut EditSession;
+    let lock = (*edit).writable.then_some(WriteLock {
+        context: (*edit).context,
+        cookie,
+    });
+    recovery::guard((*edit).service.cast(), "DoEditSession", lock, || {
+        apply_edit_session(edit, cookie)
+    })
+    .unwrap_or_else(|| {
+        // submit 已呼叫過本次工作階段，唔可以將原編輯排入重試。
+        (*edit).may_run = false;
+        (*edit).result = Some(Err(ffi::E_FAIL));
+        ffi::E_FAIL
+    })
+}
+
+unsafe fn apply_edit_session(edit: *mut EditSession, cookie: u32) -> HResult {
     let service = (*edit).service;
     let id = (*edit).trace_id;
     if !(*edit).may_run {

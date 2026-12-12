@@ -53,7 +53,7 @@ pub(super) unsafe fn install_mouse_hook(service: *mut TextService, menu: bool) {
 }
 
 pub(super) unsafe fn remove_mouse_hook(service: *mut TextService) {
-    MOUSE_HOOK_OWNER.with(|owner| {
+    let _ = MOUSE_HOOK_OWNER.try_with(|owner| {
         if owner.get() == service {
             owner.set(ptr::null_mut());
         }
@@ -77,8 +77,10 @@ unsafe extern "system" fn desktop_mouse_hook(code: i32, wparam: usize, lparam: i
             WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
         )
     {
-        MOUSE_HOOK_OWNER.with(|owner| {
-            let service = owner.get();
+        let service = MOUSE_HOOK_OWNER
+            .try_with(Cell::get)
+            .unwrap_or(ptr::null_mut());
+        super::guard_callback(service.cast(), "desktop_mouse_hook", || {
             if service.is_null() || (*service).menu_mouse_hook.is_null() {
                 return;
             }
@@ -116,8 +118,10 @@ unsafe extern "system" fn mouse_message_hook(code: i32, wparam: usize, lparam: i
                 | WM_NCXBUTTONDOWN
                 | WM_NCXBUTTONDBLCLK
         ) {
-            MOUSE_HOOK_OWNER.with(|owner| {
-                let service = owner.get();
+            let service = MOUSE_HOOK_OWNER
+                .try_with(Cell::get)
+                .unwrap_or(ptr::null_mut());
+            super::guard_callback(service.cast(), "mouse_message_hook", || {
                 if !service.is_null() && !(*service).window.owns_window(message.hwnd) {
                     cancel_from_click(service);
                 }

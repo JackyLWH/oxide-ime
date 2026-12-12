@@ -9,6 +9,7 @@ use crate::tsf::ui_element::CandidateUi;
 
 use super::super::{
     focus::{is_current_context, same_object, FocusStamp},
+    guard_callback,
     input::{
         before_host_edit, clear_candidate_context, edits_host_text, effective_session,
         host_edit_waits, perform_key, synchronize_modes,
@@ -24,6 +25,50 @@ pub(in crate::tsf::service) struct DeferredShiftTap {
     ready_at: Instant,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyCallback {
+    ProbeDown,
+    Down,
+    ProbeUp,
+    Up,
+}
+
+unsafe fn guarded_key(
+    this: Raw,
+    context: Raw,
+    key: usize,
+    flags: isize,
+    eaten: *mut i32,
+    kind: KeyCallback,
+    action: impl FnOnce(*mut TextService) -> HResult,
+) -> HResult {
+    if eaten.is_null() {
+        return ffi::E_POINTER;
+    }
+    *eaten = 0;
+    let service = key_owner(this);
+    let message = (context, key, flags);
+    let failed = (*service).callbacks.failed_probe.take();
+    if kind == KeyCallback::Down && failed == Some(message) {
+        *eaten = 1;
+        return ffi::S_OK;
+    }
+    let entry = match kind {
+        KeyCallback::ProbeDown => "OnTestKeyDown",
+        KeyCallback::Down => "OnKeyDown",
+        KeyCallback::ProbeUp => "OnTestKeyUp",
+        KeyCallback::Up => "OnKeyUp",
+    };
+    guard_callback(service.cast(), entry, || action(service)).unwrap_or_else(|| {
+        if kind == KeyCallback::ProbeDown {
+            (*service).callbacks.failed_probe = Some(message);
+        }
+        // 提交可能已完成。消耗出錯嘅 keydown，避免宿主再插入一次。
+        *eaten = i32::from(matches!(kind, KeyCallback::ProbeDown | KeyCallback::Down));
+        ffi::S_OK
+    })
+}
+
 pub(in crate::tsf::service) unsafe extern "system" fn on_test_key_down(
     this: Raw,
     context: Raw,
@@ -31,33 +76,42 @@ pub(in crate::tsf::service) unsafe extern "system" fn on_test_key_down(
     flags: isize,
     eaten: *mut i32,
 ) -> HResult {
-    if eaten.is_null() {
-        return ffi::E_POINTER;
-    }
-    *eaten = 0;
-    let service = key_owner(this);
-    let message = KeyMessage::capture(key, flags);
-    if scope::bypass(service, context) {
-        return ffi::S_OK;
-    }
-    let probe = npp_trace::Probe::begin(service, message);
-    let (handled, decision) = match observe_key_down(service, context, message) {
-        Ok(_) => (true, KeyDecision::EngineAction),
-        Err(_) if host_edit_waits(service, context, key) => (true, KeyDecision::FinishHostEdit),
-        Err(reason) => (false, reason),
-    };
-    if !handled && edits_host_text(key) {
-        // 失鎖期間可能只截住長按的第一個 keydown，解鎖後交還原生 keyup。
-        (*service).eaten_keys[key] = false;
-    }
-    if !handled {
-        before_native_key(service, key, decision);
-    }
-    *eaten = i32::from(handled);
-    if let Some(probe) = probe {
-        probe.finish(service, "npp_test_key_down", handled, decision);
-    }
-    ffi::S_OK
+    guarded_key(
+        this,
+        context,
+        key,
+        flags,
+        eaten,
+        KeyCallback::ProbeDown,
+        |service| {
+            #[cfg(feature = "integration-fixtures")]
+            crate::tsf::panic_fixture::inject(crate::tsf::panic_fixture::Point::TestKeyDown);
+            let message = KeyMessage::capture(key, flags);
+            if scope::bypass(service, context) {
+                return ffi::S_OK;
+            }
+            let probe = npp_trace::Probe::begin(service, message);
+            let (handled, decision) = match observe_key_down(service, context, message) {
+                Ok(_) => (true, KeyDecision::EngineAction),
+                Err(_) if host_edit_waits(service, context, key) => {
+                    (true, KeyDecision::FinishHostEdit)
+                }
+                Err(reason) => (false, reason),
+            };
+            if !handled && edits_host_text(key) {
+                // 失鎖期間可能只截住長按的第一個 keydown，解鎖後交還原生 keyup。
+                (*service).eaten_keys[key] = false;
+            }
+            if !handled {
+                before_native_key(service, key, decision);
+            }
+            *eaten = i32::from(handled);
+            if let Some(probe) = probe {
+                probe.finish(service, "npp_test_key_down", handled, decision);
+            }
+            ffi::S_OK
+        },
+    )
 }
 
 pub(in crate::tsf::service) unsafe extern "system" fn on_test_key_up(
@@ -67,22 +121,27 @@ pub(in crate::tsf::service) unsafe extern "system" fn on_test_key_up(
     flags: isize,
     eaten: *mut i32,
 ) -> HResult {
-    if eaten.is_null() {
-        return ffi::E_POINTER;
-    }
-    let service = key_owner(this);
-    let message = KeyMessage::capture(key, flags);
-    *eaten = 0;
-    if scope::bypass(service, context) {
-        return ffi::S_OK;
-    }
-    resolve_shift_before(service, context, message, false);
-    *eaten = if shift_key(key) {
-        i32::from(observe_shift_up(service, context, message, true))
-    } else {
-        (key < 256 && (*service).eaten_keys[key]) as i32
-    };
-    ffi::S_OK
+    guarded_key(
+        this,
+        context,
+        key,
+        flags,
+        eaten,
+        KeyCallback::ProbeUp,
+        |service| {
+            let message = KeyMessage::capture(key, flags);
+            if scope::bypass(service, context) {
+                return ffi::S_OK;
+            }
+            resolve_shift_before(service, context, message, false);
+            *eaten = if shift_key(key) {
+                i32::from(observe_shift_up(service, context, message, true))
+            } else {
+                (key < 256 && (*service).eaten_keys[key]) as i32
+            };
+            ffi::S_OK
+        },
+    )
 }
 
 pub(in crate::tsf::service) unsafe extern "system" fn on_key_down(
@@ -92,29 +151,34 @@ pub(in crate::tsf::service) unsafe extern "system" fn on_key_down(
     flags: isize,
     eaten: *mut i32,
 ) -> HResult {
-    if eaten.is_null() {
-        return ffi::E_POINTER;
-    }
-    *eaten = 0;
-    let service = key_owner(this);
-    let message = KeyMessage::capture(key, flags);
-    if scope::bypass(service, context) {
-        return ffi::S_OK;
-    }
-    // 有些 TSF 宿主直接呼叫 OnKeyDown／OnKeyUp，不會先試探按鍵。
-    let probe = npp_trace::Probe::begin(service, message);
-    let (handled, decision) = deliver_key_down(service, context, message);
-    if !handled {
-        before_native_key(service, key, decision);
-    }
-    if key < 256 {
-        (*service).eaten_keys[key] = handled;
-    }
-    *eaten = i32::from(handled);
-    if let Some(probe) = probe {
-        probe.finish(service, "npp_key_down", handled, decision);
-    }
-    ffi::S_OK
+    guarded_key(
+        this,
+        context,
+        key,
+        flags,
+        eaten,
+        KeyCallback::Down,
+        |service| {
+            let message = KeyMessage::capture(key, flags);
+            if scope::bypass(service, context) {
+                return ffi::S_OK;
+            }
+            // 有些 TSF 宿主直接呼叫 OnKeyDown／OnKeyUp，不會先試探按鍵。
+            let probe = npp_trace::Probe::begin(service, message);
+            let (handled, decision) = deliver_key_down(service, context, message);
+            if !handled {
+                before_native_key(service, key, decision);
+            }
+            if key < 256 {
+                (*service).eaten_keys[key] = handled;
+            }
+            *eaten = i32::from(handled);
+            if let Some(probe) = probe {
+                probe.finish(service, "npp_key_down", handled, decision);
+            }
+            ffi::S_OK
+        },
+    )
 }
 
 pub(in crate::tsf::service) unsafe extern "system" fn on_key_up(
@@ -124,24 +188,29 @@ pub(in crate::tsf::service) unsafe extern "system" fn on_key_up(
     flags: isize,
     eaten: *mut i32,
 ) -> HResult {
-    if eaten.is_null() {
-        return ffi::E_POINTER;
-    }
-    let service = key_owner(this);
-    let message = KeyMessage::capture(key, flags);
-    *eaten = 0;
-    if scope::bypass(service, context) {
-        return ffi::S_OK;
-    }
-    resolve_shift_before(service, context, message, false);
-    if shift_key(key) {
-        observe_shift_up(service, context, message, false);
-        // Shift down 已交給應用程式，release 也必須交還，避免黏鍵。
-    } else if key < 256 && (*service).eaten_keys[key] {
-        (*service).eaten_keys[key] = false;
-        *eaten = 1;
-    }
-    ffi::S_OK
+    guarded_key(
+        this,
+        context,
+        key,
+        flags,
+        eaten,
+        KeyCallback::Up,
+        |service| {
+            let message = KeyMessage::capture(key, flags);
+            if scope::bypass(service, context) {
+                return ffi::S_OK;
+            }
+            resolve_shift_before(service, context, message, false);
+            if shift_key(key) {
+                observe_shift_up(service, context, message, false);
+                // Shift down 已交給應用程式，release 也必須交還，避免黏鍵。
+            } else if key < 256 && (*service).eaten_keys[key] {
+                (*service).eaten_keys[key] = false;
+                *eaten = 1;
+            }
+            ffi::S_OK
+        },
+    )
 }
 
 pub(in crate::tsf::service) unsafe extern "system" fn on_preserved_key(
@@ -150,11 +219,13 @@ pub(in crate::tsf::service) unsafe extern "system" fn on_preserved_key(
     _guid: *const Guid,
     eaten: *mut i32,
 ) -> HResult {
-    if eaten.is_null() {
-        return ffi::E_POINTER;
-    }
-    *eaten = 0;
-    ffi::S_OK
+    crate::tsf::panic_boundary::run("dispatch.on_preserved_key", ffi::E_FAIL, || {
+        if eaten.is_null() {
+            return ffi::E_POINTER;
+        }
+        *eaten = 0;
+        ffi::S_OK
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -336,6 +407,7 @@ unsafe fn finish_shift_tap(service: *mut TextService, toggle: bool, next: Option
 }
 
 pub(in crate::tsf::service) unsafe fn reset_shift(service: *mut TextService) {
+    (*service).callbacks.failed_probe = None;
     (*service).shift_tap = ShiftTap::default();
     finish_shift_tap(service, false, None);
 }

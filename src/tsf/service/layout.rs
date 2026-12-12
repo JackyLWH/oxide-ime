@@ -204,15 +204,21 @@ unsafe fn layout_owner(this: Raw) -> *mut TextService {
 }
 
 unsafe extern "system" fn layout_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
-    processor_query(layout_owner(this).cast(), iid, out)
+    crate::tsf::panic_boundary::run("layout.layout_query", ffi::E_FAIL, || {
+        processor_query(layout_owner(this).cast(), iid, out)
+    })
 }
 
 unsafe extern "system" fn layout_add_ref(this: Raw) -> u32 {
-    processor_add_ref(layout_owner(this).cast())
+    crate::tsf::panic_boundary::run("layout.layout_add_ref", 0, || {
+        processor_add_ref(layout_owner(this).cast())
+    })
 }
 
 unsafe extern "system" fn layout_release(this: Raw) -> u32 {
-    processor_release(layout_owner(this).cast())
+    crate::tsf::panic_boundary::run("layout.layout_release", 0, || {
+        processor_release(layout_owner(this).cast())
+    })
 }
 
 unsafe extern "system" fn layout_changed(
@@ -221,21 +227,24 @@ unsafe extern "system" fn layout_changed(
     code: i32,
     _view: Raw,
 ) -> HResult {
-    let service = layout_owner(this);
-    if code != 1 {
-        return ffi::S_OK;
-    }
-    let Some(layout) = (*service).layout.as_mut() else {
-        return ffi::S_OK;
-    };
-    // 等宿主釋放目前的版面通知，再以唯讀編輯工作階段取得座標。
-    if layout.context.as_raw() == context
-        && !layout.queued
-        && (layout.worksheet.is_some() || (*service).window.visible_rect().is_some())
-    {
-        layout.queued = (*service)
-            .window
-            .post_event(REFRESH_LAYOUT, (*service).focus_epoch as isize);
-    }
-    ffi::S_OK
+    crate::tsf::service::guard_callback(layout_owner(this).cast(), "layout.layout_changed", || {
+        let service = layout_owner(this);
+        if code != 1 {
+            return ffi::S_OK;
+        }
+        let Some(layout) = (*service).layout.as_mut() else {
+            return ffi::S_OK;
+        };
+        // 等宿主釋放目前的版面通知，再以唯讀編輯工作階段取得座標。
+        if layout.context.as_raw() == context
+            && !layout.queued
+            && (layout.worksheet.is_some() || (*service).window.visible_rect().is_some())
+        {
+            layout.queued = (*service)
+                .window
+                .post_event(REFRESH_LAYOUT, (*service).focus_epoch as isize);
+        }
+        ffi::S_OK
+    })
+    .unwrap_or(ffi::E_FAIL)
 }

@@ -505,7 +505,8 @@ mod tests {
             num_lock: true,
             ..Modifiers::default()
         };
-        let traces: &[(&str, &[(i32, usize, u32)])] = &[
+        type KeyTrace = (i32, usize, u32);
+        let traces: &[(&str, &[KeyTrace])] = &[
             (
                 "Explorer.EXE",
                 &[
