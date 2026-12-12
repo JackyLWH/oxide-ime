@@ -1,0 +1,19 @@
+{
+  "inputs": {
+    "STPhrases.txt": "0a429c3c4cdba6d7a6fb773f20dca4d53c167c7d019bea05e14b5d24a22dea61",
+    "TSCharacters.txt": "9ff46a7d30e5765375eb13d33f2b03a34d298913caf2b120380679f33ae1642d",
+    "TSPhrases.txt": "1b1e60a3d50492bc088bcd4372152570b5f0ccbe2ded0b66c90b6b8eeb5f849f",
+    "char.csv": "bb3c3fa568c9f65c9de8e71fa68120d1f097497cdd0411a7af5af798d0de314e",
+    "charcount.json": "459c208b274ef500065eb779556fdceba5bf0da655e0106a39ddcc4d7e70818c",
+    "cj3.sha": "8aa654caf3ce90175d32dc0178d617e99eb295b818bf058427046bfd01f97ffc",
+    "cj3.txt": "0727cacc60542ebe09326c7e70dc802e85193921ee1c2cc4acc2870ad1f7bfb9",
+    "essay-cantonese.txt": "d08836175f598219f43c2f2f9e12e12711212dbefe08d57b2eddb7a9d9f22a5d",
+    "jyut6ping3.words.dict.yaml": "54d174ad2bb997e4a678b7b076b84e4dc5914481b32467cdea3b43e88b7d5474",
+    "naer-112-charcount.csv": "621b4f4d03ef4d47bf454c5d4911d653629c5d375914fb6040771f6ce6975b14",
+    "s2t-rules/STPhrasesMultiOverrideHK.json": "cc348686c38e38b0fa5b2b1caccdc70fd47f63929e0e3c4e76e611e6dacabfbf",
+    "s2t-rules/exclusions.json": "a18d9a545fad0cab7f9ee408ad1ab6952b718c471bf730eb283aaca9a7b85ccc",
+    "s2t-rules/uncommon-fonts.json": "48b02c3c9f64207265b230a0021b97b731cd1f50be7f65042ebf051048a33e4e",
+    "stroke.dict.yaml": "b3e93dce89c185f45c3d6e189b86b3a8626913352cc85e1094c786579a665791"
+  },
+  "notified": []
+}
