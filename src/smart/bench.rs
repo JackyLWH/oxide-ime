@@ -12,6 +12,8 @@ struct Case {
     mode: String,
     code: String,
     text: String,
+    #[serde(default)]
+    context: String,
 }
 
 #[derive(Default)]
@@ -79,6 +81,11 @@ fn benchmark_held_out_sentences() {
             _ => panic!("案例方案無效"),
         };
         let request = Request {
+            context: if case.context.is_empty() {
+                CandidateContext::default()
+            } else {
+                CandidateContext::parse(&case.context).unwrap()
+            },
             code: case.code.clone(),
             include_readings: mode == InputMode::Jyutping,
             ..Request::default()

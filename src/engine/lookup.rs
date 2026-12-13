@@ -94,11 +94,7 @@ impl Session {
         if raw.is_empty() {
             return (Vec::new(), 0);
         }
-        let context = if self.smart_mode() {
-            self.composition.context()
-        } else {
-            CandidateContext::default()
-        };
+        let context = self.lookup_context();
         if let Some(dictionaries) = &self.dictionaries {
             let fuzzy = self
                 .fuzzy
@@ -183,6 +179,11 @@ impl Session {
     }
 
     pub(super) fn lookup_context(&self) -> CandidateContext {
+        if self.input_mode == InputMode::Jyutping
+            && self.prediction.context_enabled(self.input_mode)
+        {
+            return self.composition.with_history(self.candidate_context);
+        }
         if self.composition.start() != 0
             && (self.smart_mode() || self.prediction.context_enabled(self.input_mode))
         {

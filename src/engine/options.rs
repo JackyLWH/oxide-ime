@@ -12,7 +12,7 @@ const SWITCHES: [Switch; SWITCH_ROWS] = [
     Switch::StartupMode,
     Switch::InputMode,
     Switch::Prediction,
-    Switch::QuickPrediction,
+    Switch::CandidatePrediction,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,7 +25,7 @@ pub(crate) enum Switch {
     Fuzzy,
     InputMode,
     Prediction,
-    QuickPrediction,
+    CandidatePrediction,
 }
 
 impl InputMode {
@@ -57,7 +57,7 @@ pub(crate) struct SwitchView {
 
 impl Session {
     pub(super) fn switches(&self) -> &'static [Switch] {
-        if self.input_mode == InputMode::Quick {
+        if matches!(self.input_mode, InputMode::Quick | InputMode::Jyutping) {
             &SWITCHES
         } else {
             &SWITCHES[..SWITCH_ROWS - 1]
@@ -108,9 +108,9 @@ impl Session {
                     "關"
                 },
             ),
-            Switch::QuickPrediction => (
+            Switch::CandidatePrediction => (
                 "候選預測",
-                if self.prediction.quick_candidates() {
+                if self.prediction.context_enabled(self.input_mode) {
                     "開"
                 } else {
                     "關"
@@ -156,7 +156,7 @@ impl Session {
             Switch::Prediction => {
                 self.prediction.toggle(self.input_mode);
             }
-            Switch::QuickPrediction => self.prediction.toggle_quick_candidates(),
+            Switch::CandidatePrediction => self.prediction.toggle_candidates(self.input_mode),
             Switch::InputMode => {
                 self.input_mode = match self.input_mode {
                     InputMode::Cangjie => InputMode::Quick,
@@ -177,7 +177,7 @@ impl Session {
                     | Switch::Simplification
                     | Switch::Fuzzy
                     | Switch::Prediction
-                    | Switch::QuickPrediction
+                    | Switch::CandidatePrediction
             )
         {
             self.composition.invalidate_boundaries();

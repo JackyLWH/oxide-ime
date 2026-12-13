@@ -19,12 +19,14 @@ const QUICK_SMART_DISABLED: u32 = 0x200;
 const JYUTPING_SMART_DISABLED: u32 = 0x400;
 const STROKE_PREDICTION: u32 = 0x800;
 const QUICK_PREDICTION: u32 = 0x1000;
+const JYUTPING_PREDICTION_DISABLED: u32 = 0x2000;
 const DEFAULT_PREFERENCES: u32 = STROKE_PREDICTION | QUICK_PREDICTION;
 const PREDICTION_FLAGS: u32 = CANGJIE_SMART
     | QUICK_SMART_DISABLED
     | JYUTPING_SMART_DISABLED
     | STROKE_PREDICTION
-    | QUICK_PREDICTION;
+    | QUICK_PREDICTION
+    | JYUTPING_PREDICTION_DISABLED;
 const LIVE: u32 = ASCII | SIMPLIFIED;
 const PREFERENCES: u32 = INPUT_MODE | FUZZY_DISABLED | PREDICTION_FLAGS;
 
@@ -60,17 +62,23 @@ impl Prediction {
         self.0 & QUICK_PREDICTION != 0
     }
 
-    pub(crate) fn toggle_quick_candidates(&mut self) {
-        self.0 ^= QUICK_PREDICTION;
+    pub(crate) fn toggle_candidates(&mut self, mode: InputMode) {
+        self.0 ^= match mode {
+            InputMode::Jyutping => JYUTPING_PREDICTION_DISABLED,
+            InputMode::Quick => QUICK_PREDICTION,
+            _ => return,
+        };
     }
 
     pub(crate) fn uses_context(self) -> bool {
         self.0 & (STROKE_PREDICTION | QUICK_PREDICTION) != 0
+            || self.context_enabled(InputMode::Jyutping)
     }
 
     pub(crate) fn context_enabled(self, mode: InputMode) -> bool {
         match mode {
             InputMode::Quick => self.quick_candidates(),
+            InputMode::Jyutping => self.0 & JYUTPING_PREDICTION_DISABLED == 0,
             InputMode::Stroke => self.enabled(mode),
             _ => false,
         }
@@ -131,6 +139,7 @@ pub(crate) enum ModeAction {
     ToggleStrokePrediction = 14,
     ToggleJyutpingSmart = 15,
     ToggleQuickPrediction = 16,
+    ToggleJyutpingPrediction = 17,
 }
 
 impl ModeAction {
@@ -159,6 +168,7 @@ impl ModeAction {
             Self::ToggleStrokePrediction => Some(STROKE_PREDICTION),
             Self::ToggleJyutpingSmart => Some(JYUTPING_SMART_DISABLED),
             Self::ToggleQuickPrediction => Some(QUICK_PREDICTION),
+            Self::ToggleJyutpingPrediction => Some(JYUTPING_PREDICTION_DISABLED),
             _ => None,
         }
     }
@@ -198,6 +208,7 @@ impl TryFrom<u8> for ModeAction {
             14 => Ok(Self::ToggleStrokePrediction),
             15 => Ok(Self::ToggleJyutpingSmart),
             16 => Ok(Self::ToggleQuickPrediction),
+            17 => Ok(Self::ToggleJyutpingPrediction),
             _ => Err("輸入模式操作無效".into()),
         }
     }
@@ -311,7 +322,7 @@ mod tests {
 
     #[test]
     fn invalid_actions_cannot_read_or_change_modes() {
-        for action in [4, 5, 6, 17, u8::MAX] {
+        for action in [4, 5, 6, 18, u8::MAX] {
             assert!(ModeAction::try_from(action).is_err());
         }
     }
@@ -327,6 +338,11 @@ mod tests {
         assert!(state.enabled(InputMode::Jyutping));
         assert!(state.enabled(InputMode::Stroke));
         assert!(state.quick_candidates());
+        assert!(state.context_enabled(InputMode::Jyutping));
+        let off = ModeAction::ToggleJyutpingPrediction.update_live(bits);
+        let saved = Modes::from_bits(preferences_or_default(Some(off))).prediction;
+        assert!(!saved.context_enabled(InputMode::Jyutping));
+        assert!(saved.quick_candidates() && saved.enabled(InputMode::Jyutping));
         let disabled = ModeAction::ToggleQuickSmart.update_live(bits);
         let mixed = ModeAction::ToggleStrokePrediction
             .update_live(ModeAction::ToggleCangjieSmart.update_live(disabled));

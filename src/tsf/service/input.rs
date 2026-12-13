@@ -569,6 +569,10 @@ unsafe fn complete_key(
         Some(ModeAction::ToggleFuzzy)
     } else if previous.prediction.quick_candidates() != next.prediction.quick_candidates() {
         Some(ModeAction::ToggleQuickPrediction)
+    } else if previous.prediction.context_enabled(InputMode::Jyutping)
+        != next.prediction.context_enabled(InputMode::Jyutping)
+    {
+        Some(ModeAction::ToggleJyutpingPrediction)
     } else if previous.prediction != next.prediction {
         Some(ModeAction::for_prediction(next.input_mode))
     } else {

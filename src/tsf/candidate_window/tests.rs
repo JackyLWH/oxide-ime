@@ -716,7 +716,7 @@ fn candidate_window_shows_and_hides_without_activation() {
         ));
         session.handle(Key::Menu);
         let mut menu_size = None;
-        for expected in [8, 9, 8, 8] {
+        for expected in [8, 9, 8, 9] {
             window.update_switches(&session.switch_items(), None);
             let model = &window.model;
             let size = (model.width, model.height);

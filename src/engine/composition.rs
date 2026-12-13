@@ -69,6 +69,17 @@ impl Composition {
         self.confirmed.iter().map(|part| part.displayed())
     }
 
+    pub(super) fn with_history(&self, mut history: CandidateContext) -> CandidateContext {
+        match self.confirmed.as_slice() {
+            [] => history,
+            [part] => {
+                history.record(&part.text);
+                history
+            }
+            _ => self.context(),
+        }
+    }
+
     pub(super) fn context(&self) -> CandidateContext {
         self.confirmed
             .last()

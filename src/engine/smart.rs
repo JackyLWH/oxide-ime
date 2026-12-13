@@ -34,6 +34,14 @@ impl Session {
             && self.current_count() > 0
     }
 
+    fn sentence_context(&self) -> crate::smart::CandidateContext {
+        if self.input_mode == InputMode::Jyutping {
+            self.lookup_context()
+        } else {
+            self.composition.context()
+        }
+    }
+
     pub(super) fn decode_boundaries(&self, raw: &str) -> Option<Vec<usize>> {
         let code = raw.to_ascii_lowercase();
         if !smart::eligible(self.input_mode, &code) || self.smart_reserved_command(&code) {
@@ -41,7 +49,7 @@ impl Session {
         }
         let request = Request {
             code,
-            context: self.composition.context(),
+            context: self.sentence_context(),
             ..Request::default()
         };
         let response = request_smart(self, &request).ok()?;
@@ -87,7 +95,7 @@ impl Session {
             code: raw.to_owned(),
             include_base: self.is_sandboxed() && !short_cangjie,
             include_readings: self.input_mode == InputMode::Jyutping,
-            context: self.composition.context(),
+            context: self.sentence_context(),
             recover_tail: true,
             ..Request::default()
         };

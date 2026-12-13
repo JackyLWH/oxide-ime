@@ -235,15 +235,15 @@ class TsfHost:
         assert text in items, f"{code!r} 首九項缺少 {text!r}：{items!r}，組字內容 {self.store.content()!r}"
         self.commit(before, text, ord("1") + items.index(text))
 
-    def menu(self, scheme, state, quick_prediction=None):
+    def menu(self, scheme, state, candidate_prediction=None):
         self.press(F4)
         entries = self.previews(10)
-        assert len(entries) == (9 if scheme == "速成" else 8), entries
+        assert len(entries) == (9 if scheme in ("速成", "粵拼") else 8), entries
         assert entries[6] == f"輸入方案　{scheme}", entries
         label = "候選預測" if scheme == "筆劃" else "智能組句"
         assert entries[7] == f"{label}　{state}", entries
-        if quick_prediction is not None:
-            assert entries[8] == f"候選預測　{quick_prediction}", entries
+        if candidate_prediction is not None:
+            assert entries[8] == f"候選預測　{candidate_prediction}", entries
 
 
 def exercise(dll, asset_mode, sample_count, appcontainer, peer):
@@ -252,14 +252,14 @@ def exercise(dll, asset_mode, sample_count, appcontainer, peer):
     host = TsfHost(dll)
     try:
         if peer:
-            host.menu("粵拼", "關")
+            host.menu("粵拼", "關", "關")
             host.press(ESC)
             host.check_code("sik", "食")
             for scheme, state in (("倉頡", "開"), ("速成", "關"), ("筆劃", "關")):
                 host.press(F4)
                 host.press(ord("7"))
                 host.press(F4)
-                host.menu(scheme, state, "開" if scheme == "速成" else None)
+                host.menu(scheme, state, "開" if scheme in ("速成", "粵拼") else None)
                 host.press(ESC)
         else:
             check_inputs(host, asset_mode, sample_count, appcontainer)
@@ -381,7 +381,7 @@ def check_inputs(host, asset_mode, sample_count, appcontainer):
         for code, text in (("nganvv'hongvv", "銀行"), ("anvv'hongvv", "銀行"),
                            ("haangvv'louqq", "行路")):
             host.check_code(code, text)
-        check_jyutping_edits(host)
+        check_jyutping_edits(host, asset_mode)
         check_boundary_and_page_keys(host, asset_mode)
         before = host.store.content()
         host.type_keys("neivhoux")
@@ -393,7 +393,8 @@ def check_inputs(host, asset_mode, sample_count, appcontainer):
             check_search_limit(host, "ghfc" * 30)
     if not appcontainer:
         check_separator_during_reload(host)
-    host.menu("粵拼", "開")
+    host.menu("粵拼", "開", "開")
+    host.press(ord("9"))
     host.press(ord("8"))
     host.press(F4)
 
@@ -608,7 +609,7 @@ def assert_preedit(host, before, text, caret):
     )
 
 
-def check_jyutping_edits(host):
+def check_jyutping_edits(host, asset_mode):
     before = host.store.content()
     host.type_keys("nei'hou")
     writes = host.store.write_count
@@ -638,6 +639,10 @@ def check_jyutping_edits(host):
     assert_preedit(host, before, "你可", len("你可"))
     assert host.previews() == ["你可"]
     host.commit(before, "你可", SPACE)
+    if asset_mode == "all-assets":
+        host.type_keys("ji")
+        assert host.previews()[0] == "以", host.previews()
+        host.press(ESC)
 
     before = host.store.content()
     host.type_keys("nei'hou")

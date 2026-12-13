@@ -2200,3 +2200,68 @@ fn dynamic_command_candidates_match_isolated_rime() {
     }
     check(case, &expected);
 }
+
+#[test]
+fn jyutping_context_is_independent_and_survives_one_confirmed_character() {
+    smart::with_test_decoder(|| {
+        let mut s = smart_session(InputMode::Jyutping);
+        assert_eq!(s.switches().len(), 9);
+        s.candidate_context.record("我想");
+        assert_eq!(s.lookup_context(), s.candidate_context);
+        type_keys(&mut s, "nei'ho");
+        s.handle(Key::MoveCaret(true));
+        s.handle(Key::MoveCaret(true));
+        let index = (0..s.ui_count())
+            .position(|i| s.ui_text(i).as_deref() == Some("你"))
+            .unwrap();
+        s.handle(Key::SelectCandidate(index));
+        assert_eq!(s.lookup_context().chars().collect::<String>(), "想你");
+        s.handle(Key::Escape);
+        assert!(s.lookup_context().is_empty());
+        s.handle(Key::Menu);
+        s.handle(Key::Select(8));
+        assert_eq!(s.ui_text(8).as_deref(), Some("候選預測　關"));
+        assert!(s.prediction.enabled(InputMode::Jyutping));
+        assert!(s.prediction.context_enabled(InputMode::Quick));
+        assert!(!s.prediction.context_enabled(InputMode::Jyutping));
+    });
+}
+
+#[test]
+#[ignore = "以 OXIDE_SHORT_CASES 提供離線短詞案例"]
+fn benchmark_jyutping_history() {
+    let Ok(path) = std::env::var("OXIDE_SHORT_CASES") else {
+        return;
+    };
+    let rows: Vec<(String, String, String)> =
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    smart::with_test_decode_time(std::time::Duration::from_millis(41), || {
+        let mut base = smart_session(InputMode::Jyutping);
+        base.limit_chars = false;
+        base.fuzzy_enabled = false;
+        base.set_fuzzy(crate::homophone::Fuzzy::standard());
+        base.dictionaries.as_mut().unwrap().ranking = Arc::new(
+            Ranking::parse(&std::fs::read_to_string("assets/templates/common-rank.txt").unwrap())
+                .unwrap(),
+        );
+        for (i, (context, code, expected)) in rows.iter().enumerate() {
+            for on in [i % 2 == 0, i % 2 != 0] {
+                let mut session = base.clone();
+                if !on {
+                    session.prediction.toggle_candidates(InputMode::Jyutping);
+                }
+                session.candidate_context.record(context);
+                session.raw = code.clone();
+                let start = std::time::Instant::now();
+                session.refresh();
+                let spent = start.elapsed().as_micros();
+                let rank = session
+                    .candidates()
+                    .iter()
+                    .position(|c| &c.text == expected)
+                    .map_or(0, |i| i + 1);
+                println!("short {i} {on} {rank} {spent}");
+            }
+        }
+    });
+}
