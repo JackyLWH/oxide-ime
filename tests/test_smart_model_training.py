@@ -23,6 +23,18 @@ EDGE = Struct("<Hh")
 
 
 class ModelTraining(unittest.TestCase):
+    def test_yue_report_treats_timeouts_and_tenth_as_misses(self):
+        from hk_benchmark import summary
+        rows = [(1, 2, False), (9, 3, False), (10, 4, False), (0, 41, True)]
+        self.assertEqual(summary(rows), "1/4 (25.00%) · 2/4 (50.00%) · 41.00 · 1")
+
+    def test_hong_kong_pool_weighting_and_selection(self):
+        from hk_experiment import filtered, weighted_scales
+        self.assertEqual(list(filtered(["我哋今日出街。", "今天出門。", "佢@a", "冇"])), ["我哋今日出街"])
+        sizes = {"hkcancor": 10, "parallel": 25, "cmn": 200}
+        weights = weighted_scales(sizes, 0.60, {"parallel": 60}, TRAINER["source_scales"])
+        self.assertEqual([round(weights[k] * sizes[k]) for k in sizes], [360000, 540000, 600000])
+
     def test_rebuild_verifies_frozen_conversion_table(self):
         from hashlib import sha256
         from unittest.mock import patch

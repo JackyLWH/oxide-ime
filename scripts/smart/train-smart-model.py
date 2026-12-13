@@ -111,7 +111,7 @@ def quantize(probability):
     return max(-32768, min(0, round(log10(probability) * 1000)))
 
 
-def compile_model(documents, order, oral, smoothing):
+def compile_model(documents, order, oral, smoothing, *, scales=source_scales):
     documents = [doc for doc in documents if doc.split == "train"]
     characters = Counter()
     sizes = Counter()
@@ -124,7 +124,7 @@ def compile_model(documents, order, oral, smoothing):
     if not 0 < len(selected) <= 65533:
         raise ValueError("模型字表大小超出限制")
     alphabet = {char: index for index, char in enumerate(selected, start=3)}
-    counts = count_ngrams(documents, alphabet, source_scales(sizes, oral), order)
+    counts = count_ngrams(documents, alphabet, scales(sizes, oral), order)
     counts[1][UNKNOWN] += 0.5
     denominator = sum(counts[1].values())
     unigrams = {symbol: count / denominator for symbol, count in counts[1].items()}
@@ -158,7 +158,7 @@ def main():
     parser.add_argument("--prepare", action="store_true", help="重新核對來源及整理訓練、驗證和測試資料")
     parser.add_argument("--prepare-only", action="store_true")
     parser.add_argument("--order", type=int, choices=(2, 3, 4), default=3)
-    parser.add_argument("--oral", type=float, default=0.20)
+    parser.add_argument("--oral", type=float, default=0.60)
     parser.add_argument("--smoothing", choices=("absolute", "witten-bell"), default="witten-bell")
     args = parser.parse_args()
 
@@ -176,7 +176,16 @@ def main():
     if args.prepare_only:
         return
 
-    data = compile_model(load_corpus(args.corpus), args.order, args.oral, args.smoothing)
+    docs = load_corpus(args.corpus)
+    scales = source_scales
+    if production:
+        from hk_experiment import production_docs, weighted_scales
+        docs = production_docs(list(docs))
+
+        def scales(sizes, oral):
+            return weighted_scales(sizes, oral, {"parallel": 60}, source_scales)
+
+    data = compile_model(docs, args.order, args.oral, args.smoothing, scales=scales)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:

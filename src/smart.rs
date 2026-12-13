@@ -300,7 +300,7 @@ impl Decoder {
         let (language_weight, prior_weight) = match mode {
             InputMode::Cangjie => (0.25, 1.0),
             InputMode::Quick => (0.75, 0.6),
-            InputMode::Jyutping => (0.8, 0.4),
+            InputMode::Jyutping => (0.9, 0.3),
             InputMode::Stroke => return None,
         };
         Some(Scoring {
