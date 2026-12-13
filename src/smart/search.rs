@@ -392,6 +392,8 @@ impl Search<'_> {
             std::mem::swap(&mut paths, &mut next);
         }
         self.budget.check_time()?;
+        #[cfg(test)]
+        audit::edges(self, start, &words, false);
         let words = self.rank_words(words);
         self.budget.check_time()?;
         Ok(words)
@@ -548,6 +550,8 @@ impl Search<'_> {
         for start in 0..length {
             self.budget.check_time()?;
             let incoming = std::mem::take(&mut at[start]);
+            #[cfg(test)]
+            audit::incoming(self, start, &incoming);
             if incoming.iter().all(Vec::is_empty) {
                 continue;
             }
@@ -566,6 +570,8 @@ impl Search<'_> {
                 edges.append(&mut exact_words);
                 edges = self.rank_words(edges);
             }
+            #[cfg(test)]
+            audit::edges(self, start, &edges, true);
             // 按抵達位置保留最好的歷史，整句確認只使用已覆蓋全碼的路徑。
             for word in edges {
                 self.budget.check_time()?;
@@ -614,6 +620,8 @@ impl Search<'_> {
             }
         }
         self.budget.check_time()?;
+        #[cfg(test)]
+        audit::incoming(self, length, &at[length]);
         let [exact, predictions] = std::mem::take(&mut at[length]);
         if exact.is_empty() && predictions.is_empty() {
             if let Some(path) = self.single_path()? {
@@ -731,3 +739,6 @@ impl Search<'_> {
         }))
     }
 }
+
+#[cfg(test)]
+pub(super) mod audit;

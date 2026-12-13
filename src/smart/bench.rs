@@ -72,6 +72,8 @@ fn benchmark_held_out_sentences() {
         .collect();
     println!("冷載入 {:.1} ms", load.as_secs_f64() * 1000.0);
     let mut scores = BTreeMap::<String, Counts>::new();
+    let audit = std::env::var_os("OXIDE_AUDIT_PUBLIC").is_some();
+    let export = std::env::var_os("OXIDE_EXPORT_PUBLIC").is_some();
     let trace = std::env::var_os("OXIDE_BENCH_ROWS").is_some();
     for (index, case) in cases.iter().enumerate() {
         let mode = match case.mode.as_str() {
@@ -106,6 +108,9 @@ fn benchmark_held_out_sentences() {
                 language_weight: *language_weight,
                 prior_weight: *prior_weight,
             };
+            if audit {
+                search::audit::start(&case.text);
+            }
             let started = Instant::now();
             let result = decoder.decode_with(
                 mode,
@@ -113,10 +118,26 @@ fn benchmark_held_out_sentences() {
                 false,
                 false,
                 None,
-                started + Duration::from_millis(41),
+                started + Duration::from_millis(if audit { 1000 } else { 41 }),
                 Some(scoring),
             );
             let elapsed = started.elapsed().as_secs_f64() * 1_000_000.0;
+            if audit || export {
+                let steps = if audit {
+                    search::audit::finish()
+                } else {
+                    [0; 3]
+                };
+                let texts: Vec<_> = result
+                    .candidates()
+                    .iter()
+                    .map(|c| (&c.text, c.direct, c.prediction))
+                    .collect();
+                println!(
+                    "audit {}",
+                    serde_json::to_string(&(index, steps, texts)).unwrap()
+                );
+            }
             if trace {
                 let rank = result
                     .candidates()

@@ -23,6 +23,24 @@ EDGE = Struct("<Hh")
 
 
 class ModelTraining(unittest.TestCase):
+    def test_audit_keeps_priority_groups_and_left_context(self):
+        from audit_jyutping import reorder, tokens
+        self.assertEqual(list(tokens("屋企人返工", {"屋企", "屋企人", "返工"})), ["屋企人", "返工"])
+        items = [("甲", True, False), ("乙", False, False),
+                 ("丙", False, False), ("丁", False, True)]
+        def scorer(text, context):
+            self.assertEqual(context, "前文")
+            return {"甲": -30, "乙": -10, "丙": -1, "丁": 0}[text]
+        self.assertEqual(reorder(items, "前文", scorer), ["甲", "丙", "乙", "丁"])
+
+    def test_audit_counts_longest_text_prefix_without_guessing_cause(self):
+        from audit_jyutping import classify
+        for steps, expected in [([3, 2, 2], "詞條排序"), ([3, 3, 2], "句路徑"),
+                                ([2, 2, 2], "未見下一段"), ([3, 3, 3], "完整文字前綴曾保留")]:
+            self.assertEqual(classify("香港人", steps, []), expected)
+        self.assertEqual(classify("香港人", [3, 3, 3], ["香港人"]), "首位")
+
+
     def test_yue_report_treats_timeouts_and_tenth_as_misses(self):
         from hk_benchmark import summary
         rows = [(1, 2, False), (9, 3, False), (10, 4, False), (0, 41, True)]
