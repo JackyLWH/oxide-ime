@@ -576,24 +576,30 @@ impl Search<'_> {
             for word in edges {
                 self.budget.check_time()?;
                 let destination = self.next(word.path.end());
+                let final_word = destination == length;
                 for prefix in incoming.iter().flatten() {
                     let prediction = prefix.prediction || word.path.prediction;
+                    let direct = final_word
+                        && prefix.words.is_empty()
+                        && word.path.length > 1
+                        && !prediction;
                     let term = self.term(word);
                     let (history, language) = match &model {
                         Some(scorer) => scorer.word(prefix.history, &term.symbols, term.prior),
                         None => (0, term.prior),
                     };
-                    // 長詞嘅字級負對數分數會逐字累積。完整長詞有有限加分，
-                    // 同碼組合仍可憑前文同詞頻超越佢，預測候選就另排。
-                    let bonus = if destination == length && prefix.words.is_empty() && !prediction {
-                        2.0 * f32::from(word.path.length.saturating_sub(2))
-                    } else {
-                        0.0
-                    };
-                    let score = prefix.score + language - word.path.penalty + bonus;
+                    let score = prefix.score + language - word.path.penalty;
                     let entries = &mut at[destination][usize::from(prediction)];
-                    let index = entries
-                        .partition_point(|candidate| score.total_cmp(&candidate.score).is_le());
+                    let order = |candidate: &Sentence| {
+                        let candidate_direct = final_word
+                            && candidate.words.len() == 1
+                            && candidate.words[0].path.length > 1
+                            && !candidate.prediction;
+                        direct
+                            .cmp(&candidate_direct)
+                            .then_with(|| score.total_cmp(&candidate.score))
+                    };
+                    let index = entries.partition_point(|candidate| order(candidate).is_le());
                     if index < BEAM {
                         if entries.len() == BEAM {
                             entries.pop();

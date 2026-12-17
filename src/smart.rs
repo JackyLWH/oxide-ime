@@ -575,48 +575,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn exact_combinations_can_outrank_whole_terms_in_all_schemes() {
-        let dictionary =
-            Dictionary::parse([("fixture", "...\n日\taaa\n月\tbbb\n逸\taaa\n越\tbbb\n")]).unwrap();
-        let decoder = Decoder::build(
-            r#"{"逸越":{"jat6 jyut6":0}}"#,
-            None,
-            &dictionary,
-            &Fuzzy::standard(),
-            &Ranking::parse("日\n月\n").unwrap(),
-        )
-        .unwrap();
-        for (mode, code) in [
-            (InputMode::Cangjie, "aaabbb"),
-            (InputMode::Quick, "aabb"),
-            (InputMode::Jyutping, "jatjyut"),
-        ] {
-            let request = Request {
-                code: code.into(),
-                ..Request::default()
-            };
-            let result = decoder.decode(
-                mode,
-                &request,
-                false,
-                false,
-                None,
-                Instant::now() + Duration::from_secs(2),
-            );
-            let candidates = result.candidates();
-            assert_eq!(candidates[0].text, "日月", "{mode:?}");
-            assert!(!candidates[0].direct);
-            assert!(
-                candidates.iter().any(|c| c.direct && c.text == "逸越"),
-                "{mode:?}"
-            );
-            assert!(candidates
-                .windows(2)
-                .all(|pair| !pair[0].prediction || pair[1].prediction));
-        }
-    }
-
-    #[test]
     fn jyutping_exact_dictionary_word_survives_abbreviated_search() {
         let decoder = decoder();
         for code in ["dnlm", "diuneiloumou"] {
