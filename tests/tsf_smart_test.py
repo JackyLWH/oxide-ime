@@ -922,7 +922,8 @@ def check_word_reload(pipe, fixture):
     staged = words.with_suffix(".staged")
     staged.write_text('{"日月":{"ngo5 ngo5":999999}}', encoding="utf-8")
     staged.replace(words)
-    wait_for(lambda rows: rows and rows[0]["text"] == "日月")
+    # 測試熱載入。完整詞條可以排喺同碼組合之後。
+    wait_for(lambda rows: any(row["text"] == "日月" for row in rows[:9]))
     words.unlink()
     wait_for(lambda rows: rows == [])
     print("PASS　Broker 即時換用組句詞庫，移除詞表後恢復普通查碼。", flush=True)
