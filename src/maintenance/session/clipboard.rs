@@ -279,6 +279,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn template_hotkey_only_activates_after_removing_the_comment() {
+        let template = crate::public_data::test_template(CUSTOM);
+        assert_eq!(parse(&template), Ok(None));
+        let enabled = template.replace(&format!("#{CLIPBOARD_HOTKEY}"), CLIPBOARD_HOTKEY);
+        assert_eq!(
+            parse(&enabled),
+            Ok(Some(Hotkey {
+                modifiers: MOD_ALT,
+                vk: b'V'.into()
+            }))
+        );
+    }
+
+    #[test]
     fn accepts_only_one_ascii_letter_or_digit_with_ctrl_alt_or_both() {
         for (keys, modifiers, key) in [
             ("Alt+V", MOD_ALT, b'V'),

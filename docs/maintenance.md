@@ -11,7 +11,9 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline
 
 第一條建置 x64／x86 DLL、字庫 Broker 和維護程式。第二條已包含相同建置，再產生 `outputs/OxideIme-Setup-vX.Y.exe`。發行版本及檔名由 [release-version.txt](../release-version.txt) 決定。Cargo 相依套件尚未下載時，省略 `-Offline`。`work/build/` 的編譯及封裝快取可重新產生。
 
-公開發佈時從相應的 Git 標籤建置，將同版本的公開安裝包上傳至 Releases。
+公開發佈時從相應的 Git 標籤建置，將同版本的公開安裝包上傳至 Releases。發佈前核對[版本說明](release-v3.0.md)，並用正式組建驗證安裝包。測試用嘅 `integration-fixtures` 包含合成剪貼簿同故障注入介面，唔可以用作發行。
+
+開發版嘅 `outputs/` 對應正式安裝嘅 `bin/`，開發版嘅 `data/` 對應實際使用者資料根目錄。兩者嘅字庫都可以獨立修改。打包只會讀取 `assets/templates/` 嘅公開範本，唔好將開發資料夾嘅私人詞條複製入範本或提交到 Git。
 
 ## 安裝、資料及解除安裝
 
@@ -33,7 +35,10 @@ __oxide_clipboard_raw__	zv
 __oxide_clipboard_s2t__	zv
 __oxide_time__	ztime
 __oxide_date__	zdate
+#__oxide_send_input_clipboard_raw__	Alt+V
 ~~~
+
+最後一行係預設停用嘅全域快捷鍵範例。移除行首嘅 `#` 先會啟用。打包檢查會逐行比對範本，避免啟用快捷鍵或夾帶私人詞條。
 
 安裝程式登記香港及台灣繁體中文的 TSF 設定檔，並把選定設定檔加入目前帳戶的鍵盤清單。指定香港時會補上所需語言並確認 `0C04` 項目。自動安裝可傳入 `/INPUTLANGUAGE=hk` 或 `/INPUTLANGUAGE=tw`。可用 `tests/tsf_profile_registration_test.ps1 -Language hk` 核對登記，台灣使用 `-Language tw`。
 
@@ -43,7 +48,9 @@ __oxide_date__	zdate
 
 卸載會停止背景程序，清理專用 COM、TSF、登入啟動、鍵盤及事件登錄。可選擇清理實際資料目錄內的 Oxide IME 管理項目。字型卸載依安裝紀錄核對原檔及登錄，保留來源不明、曾被替換或由其他登錄共用的字型。需要採證時可先從中／英右鍵選單的「匯出日誌…」儲存事件。[日誌及問題排查](diagnostics.md)
 
-## 重建操作圖
+## 重建圖標及操作圖
+
+原圖位於 [assets/oxide-ime.png](../assets/oxide-ime.png)。更換原圖後先執行 `pwsh -NoProfile -File scripts/build-icon.ps1` 重建 Windows 圖標，再重建使用說明。只修改操作文字時，直接修改繪圖程式同重建操作圖即可。
 
 四張圖使用同一組鍵盤和版面，由 `scripts/generate-help.py` 生成。需要 Python 3.9 或以上、Pillow 10 或以上和 Noto Sans CJK HK Bold。以 `--font` 指定獨立 OTF。使用標準 Noto Sans CJK Bold TTC 時預設取香港字形的索引 4，可用 `--font-index` 指定其他索引。[繪圖程式](../scripts/generate-help.py) · [Noto Sans CJK 官方下載說明](https://github.com/notofonts/noto-cjk/blob/main/Sans/README.md)
 
@@ -74,7 +81,7 @@ python -B scripts/generate-help.py --font 'C:\Fonts\NotoSansCJKhk-Bold.otf' --ou
 
 低於 3.0 時必須明確撳「是」先可以繼續。安裝程式核對版本、固定安裝路徑、卸載命令同執行檔。確認後鎖定安裝，停止相關程序，以桌面使用者權限清理實際資料目錄內嘅管理項，並保留其他檔案。舊維護程式支援清理參數時會啟用資料同字體兩項。最早兩版冇字體收據，唔會刪除無法證明歸屬嘅字體。之後執行舊 Inno 卸載程式，核對退出碼、登錄同殘留檔案。未清乾淨就停止，唔會覆蓋未移除嘅 DLL。如卸載途中失敗，已刪除嘅資料唔會自動復原，請先備份。全新或已安裝 3.0 或以上版本沿用一般安裝流程。
 
-`python -X utf8 -B tests/installer_upgrade_test.py -v` 會喺隔離目錄編譯同執行 Inno 測試包，檢查同意、拒絕、取消、卸載失敗、殘留、全新安裝及覆蓋安裝。登錄、確認回覆同維護程序由測試替身提供，舊版卸載程式、模型同範本解壓使用真正嘅 Inno 引擎。
+`python -X utf8 -B tests/installer_upgrade_test.py -v` 會喺隔離目錄編譯同執行 Inno 測試包，檢查同意、拒絕、取消、卸載失敗、殘留、全新安裝及覆蓋安裝。登錄、確認回覆同維護程序由測試替身提供，舊版卸載程式、模型同範本解壓使用真正嘅 Inno 引擎。測試結束會移除臨時安裝副本，各案例嘅 `setup.log` 同 `trace` 會保留喺 `work/install3/logs/`。
 
 ## 倉頡、速成及粵拼智能組句
 
@@ -91,11 +98,14 @@ python -B scripts/generate-help.py --font 'C:\Fonts\NotoSansCJKhk-Bold.otf' --ou
 ### Rust、診斷及 Windows TSF
 
 ~~~powershell
-cargo test --locked --offline --all-targets -- --test-threads=1
-cargo test --locked --offline --target i686-pc-windows-msvc --all-targets -- --test-threads=1
-cargo clippy --locked --offline --all-targets -- -D warnings
-cargo clippy --locked --offline --target i686-pc-windows-msvc --all-targets -- -D warnings
-python -B -m unittest discover -s tests -p 'test_*.py'
+cargo fmt --all -- --check
+cargo test --release --locked --offline --all-targets -- --test-threads=1
+cargo test --release --locked --offline --target i686-pc-windows-msvc --all-targets -- --test-threads=1
+cargo clippy --release --locked --offline --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
+foreach ($target in 'x86_64-pc-windows-msvc','i686-pc-windows-msvc') {
+    cargo clippy --release --locked --offline --all-targets --all-features --target $target -- -D warnings -D clippy::undocumented_unsafe_blocks
+}
+python -X utf8 -B -m unittest discover -s tests -p 'test_*.py'
 pwsh -NoProfile -File .\tests\lol_readonly_trace_test.ps1
 pwsh -NoProfile -File .\tests\tsf_xaml_test.ps1 -FixtureOnly
 pwsh -NoProfile -File .\tests\tsf_x86_test.ps1 -FixtureOnly
@@ -110,6 +120,8 @@ python -B .\tests\tsf_real_store_test.py $release.Dll
 python -B .\tests\tsf_privacy_test.py $release.Dll
 python -B .\tests\tsf_scope_test.py $release.Dll
 python -B .\tests\tsf_mouse_test.py $release.Dll
+python -B .\tests\tsf_mouse_test.py $release.Dll --regression initial-layout
+python -B .\tests\tsf_mouse_test.py $release.Dll --regression worksheet-anchor
 python -B .\tests\tsf_uiless_activation_test.py $release.Dll
 ~~~
 
@@ -157,7 +169,7 @@ python -B tests/tsf_smart_test.py "$build/oxide_ime.dll" "$build/oxide-ime-broke
 python -B tests/tsf_smart_test.py "$build/oxide_ime.dll" "$build/oxide-ime-broker.exe" --appcontainer --samples 0
 ~~~
 
-`tsf_smart_test.py` 支援 `--asset-mode no-model`、`bad-model` 及 `no-words`，用來核對資源缺失或損壞時的退回行為。跑逾時相關測試時盡量讓系統維持正常負載。
+`tsf_smart_test.py` 支援 `--asset-mode no-model`、`bad-model` 及 `no-words`，用來核對資源缺失或損壞時的退回行為。跑逾時相關測試時盡量讓系統維持正常負載。完整資源測試會分別核對指定第一聲 `jyuv` 同無調 `jyu` 嘅長句首選。現行模型有[已知嘅無調排名問題](hk-corpus.md)，測試會繼續驗證其他宿主操作，最後仍會回報失敗。
 
 評測用獨立資料核對倉頡、速成、粵拼的首選、前九項、字錯率及解碼延遲。模型選擇用 `--split dev`，最後驗收用 `--split test`。`--unseen-only` 排除目標全文曾出現在訓練片段的案例。比較模型時可加 `--extra-training` 排除基準模型的訓練片段，並用 `--exclude-cases` 排除已用於驗證的目標全文。
 

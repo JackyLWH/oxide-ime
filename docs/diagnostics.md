@@ -67,6 +67,8 @@ Oxide 將明確標記為密碼或 PIN 的欄位交給應用程式處理，並略
 
 同一次組字首次產生剪貼簿候選時會讀取並轉換文字，後續字碼沿用同份快照。`command/clipboard` 的 `read_ms` 與 `conversion_ms` 可區分讀取及轉換耗時。兩者合計達 250 毫秒時亦會寫入操作通道。
 
+受限宿主出現剪貼簿候選異常時，先查 `command/clipboard_unavailable`。宿主攞唔到剪貼簿就唔會要求 Broker 轉換。宿主讀到內容後，再核對 Broker 嘅請求及回應。
+
 Notepad++ 條件相符的 Scintilla 編輯區可批量寫入至少 1,024 個 UTF-8 位元組的剪貼簿或自訂字庫候選。條件包括 UTF-8、視窗式 IME、可寫入及單一一般選取範圍。Oxide 結束組字後使用 `SCI_REPLACESEL`，其他情況沿用 TSF。既往合成長文測試可完整插入及取代選區，兩者各可用一次 `Ctrl+Z` 還原。重現延遲時記下自動換行、IME 模式和選區，查 `edit/scintilla_replace` 的 `elapsed_ms` 與 `expected_length`。 [Scintilla 取代選取範圍](https://scintilla.org/ScintillaDoc.html#SCI_REPLACESEL)
 
 ### Chromium 與 ProseMirror 的多行候選
@@ -75,9 +77,11 @@ Notepad++ 條件相符的 Scintilla 編輯區可批量寫入至少 1,024 個 UTF
 
 既往測試曾在 ProseMirror 的文件模型看到行尾句號移位，同一版本 Chromium 的原生欄位保留原文。改用上述提交方式後的測試保留了文字、換行和句號，但部分使用段落節點的 ProseMirror 編輯區仍可能把游標留在預期末端前方。既往對照中，一般文字欄與原生富文字欄的插入點正確。 [Chromium 插入點計算](https://chromium.googlesource.com/chromium/src/+/cad6126a9d04a7cab94a776d74721933f36cf01e/third_party/blink/renderer/core/editing/ime/input_method_controller.cc#897) · [ProseMirror DOM 變更處理](https://github.com/ProseMirror/prosemirror-view/blob/master/src/domchange.ts)
 
-### Excel 工作表的首個候選窗
+### 首個候選窗位置同 Excel 工作表
 
-初次組字時，Excel 可能先回傳公式列的座標。若初次候選的座標仍在工作表上方，Oxide 會短暫等候儲存格佈局通知，逾時則沿用可用的定位資訊。重現時請區分直接在儲存格輸入與在公式列編輯，並記錄候選首次出現的位置。用 `layout/worksheet_wait` 和 `layout/worksheet_position` 的 `timed_out`、`elapsed_ms` 判讀等待結果。隔離宿主的 `--regression worksheet-anchor` 案例覆蓋儲存格通知、取消及逾時回退。 [工作表定位測試](../tests/tsf_mouse_test.py)
+先記低第一個字碼嘅位置、候選框第一次出現喺邊度，以及連續輸入時有冇移動。文字範圍可靠時會即時顯示，毋須等待。位置未確定時，查看 `layout/initial_wait`，再用 `layout/initial_position` 嘅 `timed_out` 同 `elapsed_ms` 分辨係收到版面通知，定係等到計時器到期。隔離測試用 `--regression initial-layout`。
+
+初次組字時，Excel 可能先回傳公式列的座標。若初次候選的座標仍在工作表上方，Oxide 會短暫等候儲存格佈局通知，逾時則沿用可用的定位資訊。重現時請區分直接在儲存格輸入與在公式列編輯，並記錄候選首次出現的位置。`initial_wait` 事件嘅 `worksheet=1` 表示有工作表上緣座標。隔離宿主的 `--regression worksheet-anchor` 案例覆蓋儲存格通知、取消及逾時回退。 [工作表定位測試](../tests/tsf_mouse_test.py)
 
 ### 組字請求與字庫服務重啟
 

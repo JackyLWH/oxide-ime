@@ -43,7 +43,7 @@ F4_ROWS = (
     ("預設模式", "中／英（下次登入）"),
     ("輸入方案", "倉頡／速成／筆劃／粵拼"),
     ("智能組句", "倉頡、速成、粵拼。筆劃顯示「候選預測」"),
-    ("候選預測", "只適用於速成"),
+    ("候選預測", "速成同粵拼可分別開關，預設開啟"),
 )
 
 
@@ -122,7 +122,8 @@ class Guide:
         line_height = size + 7
         y = top
         for item in items:
-            lines = self.wrap(item, right - left - 23, size)
+            lines = [line for part in item.splitlines()
+                     for line in self.wrap(part, right - left - 23, size)]
             if y + len(lines) * line_height > bottom:
                 raise ValueError(f"{self.title} 版面不足以顯示 {item}")
             self.draw.ellipse(units(left, y + 12, left + 7, y + 19), fill=color)
@@ -247,8 +248,8 @@ def general(guide):
     )
     guide.card((46, 781, 787, 1001), "常用指令", "cyan", (
         "ztime 時間（24 小時制），zdate 日期（日／月／年）。",
-        "倉頡、速成及筆劃可用 zv 查剪貼簿，粵拼就用 zc。",
-        "可揀剪貼簿原文，亦可揀有提供嘅簡轉繁候選。",
+        "倉頡、速成、筆劃用 zv，粵拼用 zc，可揀原文或簡轉繁候選。",
+        "全域輸入剪貼簿原文：預設關閉，\n可自行喺custom.dict.yaml設定，例如 Alt+V。",
     ))
     guide.panel((813, 455, 1554, 1001), "F4 設定選單", "purple")
     for index, (label, detail) in enumerate(F4_ROWS):
@@ -257,6 +258,8 @@ def general(guide):
             guide.box((834, y, 1533, y + 33), "#F4F8FC", radius=5)
         guide.text(856, y + 17, str(index + 1), 19, PALETTE["purple"][1])
         guide.text(896, y + 17, label, 21)
+        if guide.text_width(detail, 20) > 1533 - 1072:
+            raise ValueError(f"F4 選單欄位不足以顯示 {detail}")
         guide.text(1072, y + 17, detail, 20, MUTED)
     guide.bullets((840, 845, 1524, 986), (
         "用方向鍵移動。撳空格、Enter、上排數字或用滑鼠切換選項。",
@@ -331,7 +334,7 @@ def jyutping(guide):
         "可用全拼連打，例如 sikfaan → 食飯。",
         "用簡拼 ghfc 或混合 gungheifc，都可揀「恭喜發財」。",
         "F4 第 5 項係模糊音，第 8 項係智能組句，兩項預設都開啟。",
-        "組句逾時會顯示「已達上限」。",
+        "F4 第 9 項係候選預測，預設開啟，參考最近上屏嘅一至兩個字。",
     ))
     guide.panel(TOP_RIGHT, "聲調鍵", "cyan")
     guide.table(
@@ -348,7 +351,7 @@ def jyutping(guide):
         "如候選字有配對嘅讀音，上方會顯示完整粵拼同聲調。",
         "例如「銀行」嘅「行」可顯示 hong4。",
         "每頁有 9 項。用空格、上排數字或滑鼠揀字，只上屏文字。",
-        "可用 zc 查剪貼簿候選。",
+        "用 zc 查剪貼簿候選。組句逾時會顯示「已達上限」。"
     ))
 
 

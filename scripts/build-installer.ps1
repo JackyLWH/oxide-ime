@@ -25,11 +25,12 @@ if ($header -cnotmatch '^# Cangjie3-Plus，來源修訂 [0-9a-f]{40}$' -or
 $commands = @(
     '---', '...',
     "__oxide_clipboard_raw__`tzv", "__oxide_clipboard_s2t__`tzv",
-    "__oxide_time__`tztime", "__oxide_date__`tzdate"
+    "__oxide_time__`tztime", "__oxide_date__`tzdate",
+    "#__oxide_send_input_clipboard_raw__`tAlt+V"
 )
 $custom = [IO.File]::ReadAllLines((Join-Path $templates 'custom.dict.yaml'))
 if (($custom -join "`n") -cne ($commands -join "`n")) {
-    throw '公開自訂詞庫範本必須只含四個指令標記。'
+    throw '公開自訂詞庫範本只可包含四個指令標記及已註釋嘅 Alt+V 範例。'
 }
 foreach ($asset in @(
     'oxide-ime.png', 'help\通用操作.png', 'help\倉頡／速成操作.png',
