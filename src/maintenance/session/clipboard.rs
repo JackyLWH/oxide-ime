@@ -68,6 +68,7 @@ impl Hotkey {
     }
 
     fn unregister(self) -> bool {
+        // SAFETY: 由註冊快捷鍵嘅執行緒解除相同 ID。
         unsafe { UnregisterHotKey(ptr::null_mut(), self.id()) != 0 }
     }
 }
@@ -77,6 +78,7 @@ fn replace(current: &mut Option<Hotkey>, next: Option<Hotkey>) -> Result<(), &'s
         return Ok(());
     }
     if let Some(new) = next {
+        // SAFETY: 空 HWND 將快捷鍵綁定目前訊息執行緒，按鍵及修飾鍵以數值傳入。
         if unsafe { RegisterHotKey(ptr::null_mut(), new.id(), new.modifiers, new.vk) } == 0 {
             return Err(
                 "剪貼簿快捷鍵已被佔用或 Windows 無法註冊。請在 custom.dict.yaml 選用其他組合。",
@@ -117,6 +119,7 @@ pub(in crate::maintenance) fn listen(root: &Path) {
         }
         // 每個 Windows WM_HOTKEY 對應一次輸入，連發節奏由系統決定。
         let mut message = MSG::default();
+        // SAFETY: MSG 由本執行緒獨佔，取得訊息後先讀取。
         if unsafe {
             PeekMessageW(
                 &mut message,
@@ -141,6 +144,7 @@ pub(in crate::maintenance) fn listen(root: &Path) {
             continue;
         }
         burst_target = None;
+        // SAFETY: 等候訊息期間控制代碼數目同傳入陣列相符。
         if unsafe {
             MsgWaitForMultipleObjectsEx(0, ptr::null(), 125, QS_HOTKEY, MWMO_INPUTAVAILABLE)
         } == WAIT_FAILED
@@ -214,6 +218,7 @@ fn focus() -> Option<HWND> {
         cbSize: size_of::<GUITHREADINFO>() as u32,
         ..Default::default()
     };
+    // SAFETY: GUITHREADINFO 已填寫 cbSize，成功先讀焦點資料。
     (unsafe { GetGUIThreadInfo(0, &mut info) } != 0 && !info.hwndFocus.is_null())
         .then_some(info.hwndFocus)
 }
@@ -240,6 +245,7 @@ fn send_clipboard(target: HWND) {
         events.clear();
         // 單按住 Alt 時，文字會變成選單用的 WM_SYSCHAR。用同一批事件
         // 暫時配合 Ctrl，避免反覆放開再按 Alt 令應用程式啟動選單。
+        // SAFETY: 只查詢虛擬鍵狀態，唔涉及記憶體輸出。
         let mask_alt = unsafe {
             GetAsyncKeyState(VK_MENU.into()) < 0 && GetAsyncKeyState(VK_CONTROL.into()) >= 0
         };
@@ -260,6 +266,7 @@ fn send_clipboard(target: HWND) {
             return;
         }
         let count = events.len() as u32;
+        // SAFETY: INPUT 陣列維持至同步呼叫返回，數量及元素大小與切片一致。
         if unsafe { SendInput(count, events.as_ptr(), size_of::<INPUT>() as i32) } != count {
             log_session("clipboard_send_failed", false);
             return;

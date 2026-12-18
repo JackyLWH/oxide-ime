@@ -88,17 +88,21 @@ struct Impersonation(OwnedHandle);
 impl Impersonation {
     fn desktop_user() -> Result<Self, String> {
         let mut pid = 0;
+        // SAFETY: HWND 只用作查詢，PID 指向本地 DWORD。
         unsafe { GetWindowThreadProcessId(GetShellWindow(), &mut pid) };
         if pid == 0 {
             return Err("找不到桌面登入帳戶，未能清理該帳戶的登錄或資料。".into());
         }
+        // SAFETY: 以剛取得嘅 PID 開啟程序，檢查返回值後先接管。
         let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         let error = || format!("未能使用桌面登入帳戶（{}）", io::Error::last_os_error());
         if process.is_null() {
             return Err(error());
         }
+        // SAFETY: 已排除空值，程序控制代碼只由 OwnedHandle 關閉。
         let process = unsafe { OwnedHandle::from_raw_handle(process) };
         let mut token = ptr::null_mut();
+        // SAFETY: 程序仍開啟，token 輸出槽可寫。
         if unsafe {
             OpenProcessToken(
                 process.as_raw_handle(),
@@ -109,7 +113,9 @@ impl Impersonation {
         {
             return Err(error());
         }
+        // SAFETY: 成功取得嘅權杖控制代碼未有其他擁有者。
         let token = unsafe { OwnedHandle::from_raw_handle(token) };
+        // SAFETY: 權杖喺模擬期間保持有效，由本執行緒還原身分。
         if unsafe { ImpersonateLoggedOnUser(token.as_raw_handle()) } == 0 {
             return Err(error());
         }
@@ -119,6 +125,7 @@ impl Impersonation {
 
 impl Drop for Impersonation {
     fn drop(&mut self) {
+        // SAFETY: 同一執行緒配對還原先前成功嘅身分模擬。
         if unsafe { RevertToSelf() } == 0 {
             std::process::abort();
         }
@@ -129,7 +136,7 @@ pub(super) fn legacy_user_data(install: &Path) -> Result<(), String> {
     let desktop = Impersonation::desktop_user()?;
     let user =
         Key::current_user(KEY_READ).map_err(|code| format!("無法開啟桌面帳戶的登錄（{code}）"))?;
-    let directory = data_directory(user.0, desktop.0.as_raw_handle())?;
+    let directory = data_directory(user.parent(), desktop.0.as_raw_handle())?;
     // 清理失敗時保留 DataDirectory，重試仍可找到原本的自訂目錄。
     remove_data(install, &directory)
 }
@@ -146,33 +153,36 @@ pub(super) fn current_user(
         Key::current_user(KEY_READ).map_err(|code| format!("無法開啟桌面帳戶的登錄（{code}）"))?;
     let mut errors = Errors::default();
     if delete_data {
-        let result = data_directory(user.0, desktop.0.as_raw_handle())
+        let result = data_directory(user.parent(), desktop.0.as_raw_handle())
             .and_then(|directory| remove_data(install, &directory));
         errors.record(result);
     }
-    cleanup_startup(user.0, &owns_run, &mut errors);
+    cleanup_startup(user.parent(), &owns_run, &mut errors);
     for view in VIEWS {
-        remove_tree(user.0, DATA_KEY, view, &mut errors);
+        remove_tree(user.parent(), DATA_KEY, view, &mut errors);
         if clean_tsf {
             for path in [CLASS_KEY, TIP_KEY] {
-                remove_tree(user.0, path, view, &mut errors);
+                remove_tree(user.parent(), path, view, &mut errors);
             }
             for path in [USER_LANGUAGES, USER_PROFILE_FLAGS] {
-                cleanup_references(user.0, view, path, 1, &mut errors);
+                cleanup_references(user.parent(), view, path, 1, &mut errors);
             }
             for path in CTF_CACHES {
-                cleanup_references(user.0, view, path, 4, &mut errors);
+                cleanup_references(user.parent(), view, path, 4, &mut errors);
             }
         }
     }
     errors.finish()
 }
 
-fn data_directory(parent: Raw, token: Raw) -> Result<PathBuf, String> {
+fn data_directory(
+    parent: crate::win32::registry::Parent<'_>,
+    token: Raw,
+) -> Result<PathBuf, String> {
     let read_error = |code| format!("無法讀取 DataDirectory（{code}）");
     for view in VIEWS {
-        let key = unsafe { Key::open_optional(parent, DATA_KEY, view | KEY_QUERY_VALUE) }
-            .map_err(read_error)?;
+        let key =
+            Key::open_optional(parent, DATA_KEY, view | KEY_QUERY_VALUE).map_err(read_error)?;
         if let Some(key) = key {
             if let Some(value) = key.string(Some("DataDirectory")).map_err(read_error)? {
                 let path = PathBuf::from(value);
@@ -290,11 +300,20 @@ pub(super) fn event_registrations(errors: &mut Errors) {
     }
 }
 
-fn remove_tree(parent: Raw, path: &str, view: u32, errors: &mut Errors) {
-    errors.registry(path, unsafe { Key::remove_tree(parent, path, view) });
+fn remove_tree(
+    parent: crate::win32::registry::Parent<'_>,
+    path: &str,
+    view: u32,
+    errors: &mut Errors,
+) {
+    errors.registry(path, Key::remove_tree(parent, path, view));
 }
 
-fn cleanup_startup(parent: Raw, owns_run: &impl Fn(&OsStr) -> bool, errors: &mut Errors) {
+fn cleanup_startup(
+    parent: crate::win32::registry::Parent<'_>,
+    owns_run: &impl Fn(&OsStr) -> bool,
+    errors: &mut Errors,
+) {
     // StartupApproved 可能共用登錄檢視，須先確認兩邊的同名指令歸屬。
     let mut foreign = false;
     for view in VIEWS {
@@ -319,11 +338,22 @@ fn cleanup_startup(parent: Raw, owns_run: &impl Fn(&OsStr) -> bool, errors: &mut
     }
 }
 
-fn open(parent: Raw, path: &str, access: u32, errors: &mut Errors) -> Option<Option<Key>> {
-    errors.registry(path, unsafe { Key::open_optional(parent, path, access) })
+fn open(
+    parent: crate::win32::registry::Parent<'_>,
+    path: &str,
+    access: u32,
+    errors: &mut Errors,
+) -> Option<Option<Key>> {
+    errors.registry(path, Key::open_optional(parent, path, access))
 }
 
-fn remove_value(parent: Raw, path: &str, view: u32, name: &str, errors: &mut Errors) {
+fn remove_value(
+    parent: crate::win32::registry::Parent<'_>,
+    path: &str,
+    view: u32,
+    name: &str,
+    errors: &mut Errors,
+) {
     if let Some(Some(key)) = open(parent, path, view | KEY_SET_VALUE, errors) {
         errors.registry(&format!(r"{path}\{name}"), key.remove_value(name));
     }
@@ -360,7 +390,13 @@ fn owned_tip(value: &str) -> bool {
     })
 }
 
-fn cleanup_references(parent: Raw, view: u32, path: &str, depth: u8, errors: &mut Errors) {
+fn cleanup_references(
+    parent: crate::win32::registry::Parent<'_>,
+    view: u32,
+    path: &str,
+    depth: u8,
+    errors: &mut Errors,
+) {
     let Some(Some(key)) = open(
         parent,
         path,
@@ -475,23 +511,22 @@ mod tests {
         use crate::win32::registry::HKCU;
         let path = format!(r"Software\OxideIME-UninstallTest-{}", std::process::id());
         let tip = format!("0C04:{CLSID_TEXT}{PROFILE_TEXT}");
-        unsafe {
-            let (root, _) = Key::create(HKCU, &path, 0, KEY_READ | KEY_SET_VALUE).unwrap();
-            let language = format!(r"{USER_LANGUAGES}\zh-Hant-HK");
-            let (entry, _) = Key::create(root.0, &language, 0, KEY_READ | KEY_SET_VALUE).unwrap();
-            entry.set_dword(&tip, 1).unwrap();
-            entry.set_dword("0C04:00000409", 2).unwrap();
-            let mut errors = Errors::default();
-            for view in VIEWS {
-                cleanup_references(root.0, view, USER_LANGUAGES, 1, &mut errors);
-            }
-            errors.finish().unwrap();
-            assert!(entry.dword(&tip).is_none());
-            assert_eq!(entry.dword("0C04:00000409"), Some(2));
-            drop(entry);
-            drop(root);
-            Key::remove_tree(HKCU, &path, KEY_WOW64_64KEY).unwrap();
+        let (root, _) = Key::create(HKCU, &path, 0, KEY_READ | KEY_SET_VALUE).unwrap();
+        let language = format!(r"{USER_LANGUAGES}\zh-Hant-HK");
+        let (entry, _) =
+            Key::create(root.parent(), &language, 0, KEY_READ | KEY_SET_VALUE).unwrap();
+        entry.set_dword(&tip, 1).unwrap();
+        entry.set_dword("0C04:00000409", 2).unwrap();
+        let mut errors = Errors::default();
+        for view in VIEWS {
+            cleanup_references(root.parent(), view, USER_LANGUAGES, 1, &mut errors);
         }
+        errors.finish().unwrap();
+        assert!(entry.dword(&tip).is_none());
+        assert_eq!(entry.dword("0C04:00000409"), Some(2));
+        drop(entry);
+        drop(root);
+        Key::remove_tree(HKCU, &path, KEY_WOW64_64KEY).unwrap();
         assert!(owned_tip(&tip.to_lowercase()));
         assert!(!owned_tip(&format!("junk:{CLSID_TEXT}{PROFILE_TEXT}")));
         assert!(!owned_tip(&format!(

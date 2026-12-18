@@ -69,6 +69,7 @@ fn check_ancestors(path: &Path) -> Result<(), String> {
 
 fn security() -> Result<LocalMemory, String> {
     let mut descriptor = LocalMemory(ptr::null_mut());
+    // SAFETY: 描述字串有效至轉換完畢，Windows 配置由 LocalMemory 管理。
     if unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
             wide(ACL_TEXT).as_ptr(),
@@ -90,6 +91,7 @@ fn create_protected(path: &Path) -> Result<(), String> {
         lpSecurityDescriptor: descriptor.0,
         bInheritHandle: 0,
     };
+    // SAFETY: 目錄路徑及 SECURITY_ATTRIBUTES 引用嘅安全描述均存活至建立返回。
     if unsafe { CreateDirectoryW(wide_os(path.as_os_str()).as_ptr(), &attributes) } == 0 {
         return Err(io_error(path, io::Error::last_os_error()));
     }
@@ -111,6 +113,7 @@ fn open_protected(path: &Path) -> Result<File, String> {
     let mut descriptor = LocalMemory(ptr::null_mut());
     let mut owner = ptr::null_mut();
     let mut acl = ptr::null_mut();
+    // SAFETY: 目錄控制代碼仍然有效，查得嘅 ACL 依附於持有嘅安全描述。
     let rc = unsafe {
         GetSecurityInfo(
             file.as_raw_handle(),
@@ -129,6 +132,7 @@ fn open_protected(path: &Path) -> Result<File, String> {
     let expected = security()?;
     let (mut expected_owner, mut expected_acl) = (ptr::null_mut(), ptr::null_mut());
     let (mut present, mut defaulted, mut revision, mut control) = (0, 0, 0, 0);
+    // SAFETY: 安全描述仍存活，控制位元及版本輸出獨立可寫。
     let protected = unsafe {
         GetSecurityDescriptorControl(descriptor.0, &mut control, &mut revision) != 0
             && control & SE_DACL_PROTECTED != 0
@@ -152,6 +156,7 @@ fn open_protected(path: &Path) -> Result<File, String> {
     Ok(file)
 }
 
+// SAFETY: 兩份 ACL 須來自仍存活嘅安全描述；GetAce 成功先按 ACE_HEADER 長度比較。
 unsafe fn same_aces(left: *const ACL, right: *const ACL) -> bool {
     if left.is_null() || right.is_null() || (*left).AceCount != (*right).AceCount {
         return false;

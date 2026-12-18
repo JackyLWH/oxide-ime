@@ -33,6 +33,7 @@ extern "system" {
     fn SendMessageW(window: Raw, message: u32, wparam: usize, lparam: isize) -> isize;
 }
 
+// SAFETY: window 只借用作類別查詢，名稱陣列容量按 UTF-16 單元提供。
 unsafe fn has_class(window: Raw, class: &str) -> bool {
     let mut name = [0; 32];
     let len = GetClassNameW(window, name.as_mut_ptr(), name.len() as i32);
@@ -43,10 +44,12 @@ unsafe fn has_class(window: Raw, class: &str) -> bool {
             .eq(class.encode_utf16())
 }
 
+// SAFETY: 只對已核對嘅同執行緒 Scintilla 視窗送出毋須指標參數嘅查詢訊息。
 unsafe fn query(window: Raw, message: u32) -> isize {
     SendMessageW(window, message, 0, 0)
 }
 
+// SAFETY: 只返回本執行緒且類別同祖先吻合嘅編輯視窗，使用前須重新驗證。
 pub(super) unsafe fn focused_editor() -> Option<Raw> {
     let window = GetFocus();
     (!window.is_null()
@@ -66,6 +69,7 @@ pub(super) struct Selection {
 }
 
 impl Selection {
+    // SAFETY: 查詢期間視窗仍屬本執行緒，Scintilla 訊息只取得數值，文件指標僅作身分比較。
     pub(super) unsafe fn focused() -> Option<Self> {
         let window = focused_editor()?;
         // 視窗式 IME 的預編輯在文件外部。也確認批量取代符合原本的單一選取範圍。
@@ -95,6 +99,7 @@ impl Selection {
     }
 
     /// 在同一執行緒同步傳送；Scintilla 自行將取代合併成一次復原。
+    // SAFETY: 先確認同一編輯器及文件選區，UTF-8 C 字串喺同步 SCI_REPLACESEL 返回前有效。
     pub(super) unsafe fn replace(self, text: &CStr) -> bool {
         let started = Instant::now();
         SendMessageW(self.window, SCI_REPLACESEL, 0, text.as_ptr() as isize);

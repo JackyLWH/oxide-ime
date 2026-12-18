@@ -7,7 +7,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::super::ffi::{
     self, ComPtr, CompartmentMgrVtbl, CompartmentVtbl, ContextFullVtbl, Guid, HResult,
-    PropertyVtbl, Raw, UnknownVtbl, Variant, VariantData,
+    PropertyVtbl, Raw, UnknownVtbl, Variant,
 };
 use super::focus::{is_current_context, FocusStamp};
 use super::{edit, input::DispatchGuard, TextService};
@@ -42,6 +42,7 @@ const VT_UNKNOWN: u16 = 13;
 const EM_GETPASSWORDCHAR: u32 = 0x00d2;
 
 #[repr(C)]
+// SAFETY: 對應 ITfInputScope 首個方法，輸出陣列同元素數量配對，使用完交還 COM。
 struct InputScopeVtbl {
     base: UnknownVtbl,
     get_input_scopes: unsafe extern "system" fn(Raw, *mut *mut i32, *mut u32) -> HResult,
@@ -57,6 +58,7 @@ extern "system" {
     fn CoTaskMemFree(memory: Raw);
 }
 
+// SAFETY: 透過有效 context 取得 compartment，檢查 VARIANT 類型先讀對應欄位。
 unsafe fn keyboard_disabled(context: Raw) -> bool {
     let Ok(manager) = ComPtr::query(context, &IID_COMPARTMENT_MGR) else {
         return false;
@@ -70,7 +72,7 @@ unsafe fn keyboard_disabled(context: Raw) -> bool {
     let Ok(channel) = ComPtr::from_out(hr, channel) else {
         return false;
     };
-    let mut value: Variant = std::mem::zeroed();
+    let mut value = Variant::EMPTY;
     let hr =
         (ffi::vtable::<CompartmentVtbl>(channel.as_raw()).get_value)(channel.as_raw(), &mut value);
     let disabled = hr == ffi::S_OK && value.kind == VT_I4 && value.data.long != 0;
@@ -78,6 +80,7 @@ unsafe fn keyboard_disabled(context: Raw) -> bool {
     disabled
 }
 
+// SAFETY: context 係由宿主保活嘅 ITfContext，成功後先接管屬性介面。
 pub(super) unsafe fn property(context: Raw) -> Option<ComPtr> {
     let mut property = ptr::null_mut();
     let hr = (ffi::vtable::<ContextFullVtbl>(context).get_app_property)(
@@ -92,6 +95,7 @@ pub(super) unsafe fn property(context: Raw) -> Option<ComPtr> {
     }
 }
 
+// SAFETY: 於有效讀鎖內查詢屬性，按 VARIANT 類型讀取，釋放輸入範圍陣列前完成檢查。
 pub(super) unsafe fn read_property(context: Raw, cookie: u32, property: Raw) -> bool {
     // InputScope 屬於整個 TSF context。以文件起點取得屬性，無需讀取文字。
     let mut range = ptr::null_mut();
@@ -99,11 +103,7 @@ pub(super) unsafe fn read_property(context: Raw, cookie: u32, property: Raw) -> 
     let Ok(range) = ComPtr::from_out(hr, range) else {
         return false;
     };
-    let mut variant = Variant {
-        kind: 0,
-        reserved: [0; 3],
-        data: VariantData { storage: [0; 2] },
-    };
+    let mut variant = Variant::EMPTY;
     let hr = (ffi::vtable::<PropertyVtbl>(property).get_value)(
         property,
         cookie,
@@ -131,6 +131,7 @@ pub(super) unsafe fn read_property(context: Raw, cookie: u32, property: Raw) -> 
         if hr < 0 || values.is_null() || count as usize > isize::MAX as usize / size_of::<i32>() {
             false
         } else {
+            // SAFETY: GetInputScopes 成功，已檢查非空同切片長度，CoTaskMemFree 前讀完。
             let values = std::slice::from_raw_parts(values, count as usize);
             // Password、NumericPassword、NumericPin、AlphanumericPin、AlphanumericPinSet。
             // Chromium 密碼欄同時標示 IS_PRIVATE 及停用 TSF 鍵盤；
@@ -142,6 +143,7 @@ pub(super) unsafe fn read_property(context: Raw, cookie: u32, property: Raw) -> 
     password
 }
 
+// SAFETY: 只查詢目前執行緒嘅原生編輯視窗，訊息唔傳遞借用指標。
 unsafe fn native_password() -> bool {
     let window = GetFocus();
     if window.is_null() || GetWindowThreadProcessId(window, ptr::null_mut()) != GetCurrentThreadId()
@@ -167,6 +169,7 @@ unsafe fn native_password() -> bool {
             || SendMessageW(window, EM_GETPASSWORDCHAR, 0, 0) != 0)
 }
 
+// SAFETY: 由按鍵回呼持有服務及 context，跨屬性查詢須防止重入。
 pub(super) unsafe fn bypass(service: *mut TextService, context: Raw) -> bool {
     if (*service).dispatching || (*service).client_id == 0 {
         return true;
@@ -193,6 +196,7 @@ pub(super) unsafe fn bypass(service: *mut TextService, context: Raw) -> bool {
     password
 }
 
+// SAFETY: 延期操作須持有原 context，寫入前再核對焦點及密碼標記。
 pub(super) unsafe fn can_write_deferred(
     service: *const TextService,
     context: Raw,

@@ -76,6 +76,7 @@ extern "system" {
     ) -> i32;
 }
 
+// SAFETY: DC 須有效，還原原有筆刷及畫筆後先刪除自建筆刷，唔釋放共用畫筆。
 unsafe fn fill_round_rect(dc: Raw, rect: &Rect, radius: i32, color: u32) {
     let brush = CreateSolidBrush(color);
     let pen = GetStockObject(8); // NULL_PEN：不要讓筆畫伸出選取區。
@@ -101,6 +102,7 @@ unsafe fn fill_round_rect(dc: Raw, rect: &Rect, radius: i32, color: u32) {
     DeleteObject(brush);
 }
 
+// SAFETY: 目標表面須涵蓋模型尺寸，存取像素前先完成 GDI 操作。
 unsafe fn paint_background(dc: Raw, model: &PaintModel) {
     let bounds = Rect {
         left: 0,
@@ -133,6 +135,7 @@ unsafe fn paint_background(dc: Raw, model: &PaintModel) {
     DeleteObject(background);
 }
 
+// SAFETY: 注音嘅字體同目標 DC 喺整段 DrawTextW 呼叫期間有效。
 unsafe fn paint_reading(dc: Raw, reading: &PaintReading, mut rect: Rect) {
     let text = &reading.text[..reading.text.len() - 1];
     let width = rect.right - rect.left;
@@ -181,6 +184,7 @@ unsafe fn paint_reading(dc: Raw, reading: &PaintReading, mut rect: Rect) {
     );
 }
 
+// SAFETY: 保持模型、文字及字型存活至同步繪圖結束，唔轉移 DC 擁有權。
 unsafe fn paint_items(dc: Raw, model: &PaintModel, mask: bool, emoji_painted: bool) {
     let mut old_font = if model.font.is_null() {
         ptr::null_mut()
@@ -257,6 +261,7 @@ unsafe fn paint_items(dc: Raw, model: &PaintModel, mask: bool, emoji_painted: bo
     }
 }
 
+// SAFETY: 頁碼字體由模型持有，繪圖期間目的 DC 必須有效。
 unsafe fn paint_page(dc: Raw, model: &PaintModel) {
     let Some(page) = &model.page else { return };
     let font = if model.page_font.is_null() {
@@ -284,6 +289,7 @@ unsafe fn paint_page(dc: Raw, model: &PaintModel) {
     }
 }
 
+// SAFETY: 繪製期間模型及所有字體仍有效，目的 DC 由呼叫端持有。
 unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
     paint_background(dc, model);
     let emoji_painted = paint_emoji(dc, model);
@@ -291,6 +297,7 @@ unsafe fn paint_contents(dc: Raw, model: &PaintModel) {
     paint_page(dc, model);
 }
 
+// SAFETY: WM_PAINT 嘅目標 DC 只借用至 EndPaint，暫存表面須存活至複製完成。
 pub(super) unsafe fn paint_buffered(dc: Raw, model: &PaintModel) {
     let memory = CreateCompatibleDC(dc);
     if memory.is_null() {
@@ -388,6 +395,7 @@ fn composite_text(model: &PaintModel, mask: &[u32], output: &mut [u32]) {
     }
 }
 
+// SAFETY: 表面尺寸須同模型一致，GDI 完成後先直接借用點陣圖像素。
 pub(super) unsafe fn render_surface(model: &PaintModel) -> Option<Surface> {
     let width = model.width.checked_mul(SUPERSAMPLE)?;
     let height = model.height.checked_mul(SUPERSAMPLE)?;
@@ -445,6 +453,7 @@ pub(super) unsafe fn render_surface(model: &PaintModel) -> Option<Surface> {
     Some(output)
 }
 
+// SAFETY: 呼叫端持有分層視窗，來源表面保持至同步更新完成。
 pub(super) unsafe fn paint_layered(window: Raw, model: &PaintModel, x: i32, y: i32) -> bool {
     let Some(surface) = render_surface(model) else {
         return false;

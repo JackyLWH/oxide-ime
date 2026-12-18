@@ -88,6 +88,7 @@ pub(super) fn updates_for(owner: HWND, setting: &Path, installed: bool) -> Resul
         match (message, command(wparam)) {
             (WM_INITDIALOG, _) => {
                 for (index, enabled) in selected.into_iter().enumerate() {
+                    // SAFETY: 使用目前對話框同已定義嘅控制項編號，狀態以數值傳遞。
                     unsafe {
                         CheckDlgButton(window, FIRST_GROUP + index as i32, u32::from(enabled));
                     }
@@ -109,6 +110,7 @@ pub(super) fn updates_for(owner: HWND, setting: &Path, installed: bool) -> Resul
                     .into_iter()
                     .enumerate()
                     .filter_map(|(index, key)| {
+                        // SAFETY: 只讀現有對話框核取狀態，冇傳入指標。
                         (unsafe { IsDlgButtonChecked(window, FIRST_GROUP + index as i32) }
                             == BST_CHECKED)
                             .then_some(key)
@@ -139,10 +141,12 @@ impl RestartEditor<'_> {
             (SPIN, UDN_DELTAPOS) if self.selection.get().is_some() => {
                 let current = edit_text(window, DELAY);
                 let current = parse_delay(&current).unwrap_or(DEFAULT_DELAY_MS) as i64;
+                // SAFETY: 此分支已辨認 UDN_DELTAPOS，lparam 喺通知期間指向 NMUPDOWN。
                 let delta = unsafe { (*(lparam as *const NMUPDOWN)).iDelta };
                 let next = (current - i64::from(delta) * 250).clamp(0, MAX_DELAY_MS as i64);
                 set_text(window, DELAY, &format_delay(next as u64));
                 // 數值以毫秒保存，原生微調控制項只提供上／下操作。
+                // SAFETY: DWLP_MSGRESULT 只寫入本次對話框訊息嘅整數結果。
                 unsafe { SetWindowLongPtrW(window, DWLP_MSGRESULT as i32, 1) };
                 return Ok(1);
             }
@@ -164,6 +168,7 @@ impl RestartEditor<'_> {
                 Ok(1)
             }
             (WM_NOTIFY, _) if lparam != 0 => {
+                // SAFETY: 已檢查 WM_NOTIFY 同非空 lparam，NMHDR 只喺通知期間借用。
                 let header = unsafe { &*(lparam as *const NMHDR) };
                 self.notify(window, header, lparam)
             }
@@ -211,6 +216,7 @@ impl RestartEditor<'_> {
             ..Default::default()
         };
         let mut list_bounds = RECT::default();
+        // SAFETY: 對話框仍開啟，矩形同控制項訊息資料均保持至同步呼叫返回。
         unsafe {
             MapDialogRect(window, &mut bounds);
             GetClientRect(GetDlgItem(window, PROGRAMS), &mut list_bounds);
@@ -242,6 +248,7 @@ impl RestartEditor<'_> {
             window,
             SPIN,
             UDM_SETBUDDY,
+            // SAFETY: 只查詢對話框子視窗，回傳 HWND 由父視窗擁有。
             unsafe { GetDlgItem(window, DELAY) } as usize,
             0,
         );
@@ -311,6 +318,7 @@ impl RestartEditor<'_> {
         );
         let selection = usize::try_from(index).ok();
         for control in [DELAY, SPIN, REMOVE] {
+            // SAFETY: 控制項由目前對話框持有，傳入布林狀態。
             unsafe { EnableWindow(GetDlgItem(window, control), i32::from(selection.is_some())) };
         }
         if self.selection.replace(selection) == selection && selection.is_some() {
@@ -397,6 +405,7 @@ pub(super) fn restart(setting: &Path) -> Result<bool, String> {
         dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
         dwICC: ICC_LISTVIEW_CLASSES | ICC_UPDOWN_CLASS,
     };
+    // SAFETY: 傳入已設定大小及類別旗標嘅初始化結構。
     if unsafe { InitCommonControlsEx(&classes) } == 0 {
         return Err(format!(
             "無法初始化 Windows 視窗元件（{}）",
@@ -458,22 +467,27 @@ fn command(wparam: WPARAM) -> i32 {
 }
 
 fn send(window: HWND, control: i32, message: u32, wparam: WPARAM, lparam: LPARAM) -> isize {
+    // SAFETY: 僅供本模組同步傳送控制項訊息，指標參數嘅儲存由呼叫端維持至返回。
     unsafe { SendDlgItemMessageW(window, control, message, wparam, lparam) }
 }
 
 fn set_text(window: HWND, control: i32, text: &str) {
+    // SAFETY: wide 產生嘅 NUL 結尾文字有效至同步設定完成。
     unsafe { SetDlgItemTextW(window, control, wide(text).as_ptr()) };
 }
 
 fn edit_text(window: HWND, control: i32) -> String {
+    // SAFETY: 讀取對話框子視窗文字長度，唔借用文字內容。
     let length = unsafe { GetWindowTextLengthW(GetDlgItem(window, control)) } as usize;
     let mut value = vec![0u16; length + 1];
     let length =
+        // SAFETY: 傳入 UTF-16 緩衝區嘅實際容量，包含終止符空間。
         unsafe { GetDlgItemTextW(window, control, value.as_mut_ptr(), value.len() as i32) };
     String::from_utf16_lossy(&value[..length as usize])
 }
 
 fn accept(window: HWND) -> Result<isize, String> {
+    // SAFETY: 只結束本次模態對話框，結果係數值。
     unsafe { EndDialog(window, IDOK as isize) };
     Ok(1)
 }
@@ -496,6 +510,7 @@ where
         init_error: RefCell<Option<String>>,
     }
 
+    // SAFETY: 回呼資料須指向啟動模態視窗時傳入嘅同型別狀態，直至模態函數返回。
     unsafe extern "system" fn callback<F>(
         window: HWND,
         message: u32,
@@ -536,6 +551,7 @@ where
         handle,
         init_error: RefCell::new(None),
     };
+    // SAFETY: 模態呼叫期間 state 留喺原位，範本 ID 同 callback 泛型對應同一份狀態。
     let result = unsafe {
         DialogBoxParamW(
             GetModuleHandleW(ptr::null()),

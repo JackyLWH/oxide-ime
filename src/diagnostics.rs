@@ -1,5 +1,5 @@
 //! Windows 事件記錄。呼叫端只提供固定事件名稱及數值欄位。
-use crate::win32::{wide, GetLastError};
+use crate::win32::wide;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
@@ -91,14 +91,16 @@ impl Level {
 
 fn with_provider<T>(action: impl FnOnce(u64) -> T) -> T {
     // Windows 輸入宿主可能在呼叫前保留 Win32 錯誤碼。
-    let last_error = unsafe { GetLastError() };
+    let last_error = crate::win32::last_error_code();
     REGISTERED.get_or_init(|| {
         // 不註冊回呼，也不在 DllMain 啟動事件供應者。
         let mut handle = 0;
+        // SAFETY: 提供固定供應者 GUID 同有效輸出槽，冇傳入回呼或上下文。
         unsafe { EventRegister(&PROVIDER, ptr::null(), ptr::null(), &mut handle) };
         HANDLE.store(handle, Ordering::Release);
     });
     let result = action(HANDLE.load(Ordering::Acquire));
+    // SAFETY: 恢復本執行緒進入診斷前保存嘅錯誤碼。
     unsafe { SetLastError(last_error) };
     result
 }
@@ -106,11 +108,13 @@ fn with_provider<T>(action: impl FnOnce(u64) -> T) -> T {
 pub(crate) fn shutdown() {
     let handle = HANDLE.swap(0, Ordering::AcqRel);
     if handle != 0 {
+        // SAFETY: 只解除先前成功登記嘅 ETW 提供者。
         unsafe { EventUnregister(handle) };
     }
 }
 
 pub(crate) fn detailed() -> bool {
+    // SAFETY: 登記控制代碼及事件描述有效，查詢唔會保留描述指標。
     with_provider(|handle| unsafe { EventEnabled(handle, &Level::Detail.descriptor()) != 0 })
 }
 
@@ -135,6 +139,7 @@ pub(crate) fn event(
 ) {
     with_provider(|handle| {
         let descriptor = level.descriptor();
+        // SAFETY: 提供已登記嘅 ETW 控制代碼同當次事件描述。
         if unsafe { EventEnabled(handle, &descriptor) } == 0 {
             return;
         }
@@ -152,6 +157,7 @@ pub(crate) fn event(
                 size: std::mem::size_of_val(text) as u32,
                 reserved: 0,
             });
+        // SAFETY: 描述陣列及每個欄位嘅底層緩衝區均存活至同步寫入返回。
         unsafe { EventWrite(handle, &descriptor, payload.len() as u32, payload.as_ptr()) };
     });
 }

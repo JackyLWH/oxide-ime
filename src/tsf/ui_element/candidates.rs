@@ -27,6 +27,7 @@ const ELEMENT_GUID: Guid = Guid::new(
 #[derive(Clone, Copy)]
 pub(crate) struct Callbacks {
     pub owner: Raw,
+    // SAFETY: 四個回呼共用同一個 owner，解除連接後不可再經佢存取文字服務。
     pub set_selection: unsafe fn(Raw, usize) -> bool,
     pub finalize: unsafe fn(Raw) -> bool,
     pub abort: unsafe fn(Raw) -> bool,
@@ -98,6 +99,7 @@ impl CandidateUi {
         }
     }
 
+    // SAFETY: 管理器同回呼擁有者喺連接期間有效，跨呼叫保留嘅 COM 介面須持有引用。
     pub(crate) unsafe fn attach(
         &mut self,
         manager: Raw,
@@ -127,6 +129,7 @@ impl CandidateUi {
         self.registration.has_manager()
     }
 
+    // SAFETY: this 指向存活嘅候選 UI，非空 element 由註冊物件持有。
     pub(crate) unsafe fn show_allowed(this: *const Self) -> bool {
         if (*this).element.is_null() {
             (*this).registration.fallback_show()
@@ -135,6 +138,7 @@ impl CandidateUi {
         }
     }
 
+    // SAFETY: 候選介面仍然有效，取得嘅文件指標只可喺引用仍存活時使用。
     pub(crate) unsafe fn context(this: *const Self) -> Raw {
         if (*this).element.is_null() {
             ptr::null_mut()
@@ -144,6 +148,7 @@ impl CandidateUi {
     }
 
     /// 外部宿主繪製時，數字鍵使用該宿主分頁後的可見列。
+    // SAFETY: 由服務持有候選物件，按宿主頁面範圍核對列號先存取。
     pub(crate) unsafe fn index_for_host_row(
         this: *const Self,
         session: &Session,
@@ -168,6 +173,7 @@ impl CandidateUi {
     }
 
     /// 傳入原始指標，避免 TSF 同步回呼時保留跨 COM 呼叫的 Rust 可變參考。
+    // SAFETY: 註冊物件及管理器由服務持有，宿主同步重入時唔可沿用未保護嘅可變引用。
     pub(crate) unsafe fn update(this: *mut Self, snapshot: Session, context: Raw) -> bool {
         let count = snapshot.ui_count();
         if count == 0 {
@@ -263,6 +269,7 @@ impl CandidateUi {
         (*this).element == element.cast() && (*element).shown
     }
 
+    // SAFETY: 結束通知期間保留註冊介面，通知後唔可重用已交還嘅 UI 識別碼。
     pub(crate) unsafe fn end(this: *mut Self) {
         let element = std::mem::replace(&mut (*this).element, ptr::null_mut()) as *mut Element;
         let context = if element.is_null() {
@@ -281,6 +288,7 @@ impl CandidateUi {
         }
     }
 
+    // SAFETY: 先撤銷對擁有者嘅回呼，再交還仍持有嘅介面引用，喺原執行緒執行。
     pub(crate) unsafe fn detach(this: *mut Self) {
         (*this).callbacks = None;
         Self::end(this);
@@ -290,10 +298,12 @@ impl CandidateUi {
 
 impl Drop for CandidateUi {
     fn drop(&mut self) {
+        // SAFETY: 候選介面仍由物件持有，先結束 TSF 顯示再解除回呼。
         unsafe { Self::detach(self) }
     }
 }
 
+// SAFETY: 輸入介面須持有 COM 引用，IID 可讀，成功時將增加引用嘅介面交畀呼叫端。
 unsafe extern "system" fn query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
     crate::tsf::panic_boundary::run("candidates.query", ffi::E_FAIL, || {
         if iid.is_null() || out.is_null() {
@@ -313,6 +323,7 @@ unsafe extern "system" fn query(this: Raw, iid: *const Guid, out: *mut Raw) -> H
     })
 }
 
+// SAFETY: 介面必須仍有有效引用，透過所屬物件增加引用，唔可復活已釋放物件。
 unsafe extern "system" fn add_ref(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("candidates.add_ref", 0, || {
         (*(this as *mut Element))
@@ -322,6 +333,7 @@ unsafe extern "system" fn add_ref(this: Raw) -> u32 {
     })
 }
 
+// SAFETY: 呼叫端交還一個有效引用；可能觸發最終釋放，返回後不可再經該引用存取。
 unsafe extern "system" fn release(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("candidates.release", 0, || {
         let element = this as *mut Element;
@@ -335,6 +347,7 @@ unsafe extern "system" fn release(this: Raw) -> u32 {
     })
 }
 
+// SAFETY: this 指向仍由 TSF 持有嘅介面，回呼先確認擁有者仍連接。
 unsafe fn element_callback(
     this: Raw,
     entry: &'static str,
@@ -344,11 +357,13 @@ unsafe fn element_callback(
     crate::tsf::service::guard_callback(owner, entry, action).unwrap_or(ffi::E_FAIL)
 }
 
+// SAFETY: 非空 out 可接收 BSTR，成功後由呼叫端釋放。
 unsafe extern "system" fn description(this: Raw, out: *mut Raw) -> HResult {
     element_callback(this, "candidates.description", || {
         ffi::write_bstr("Oxide IME 候選", out)
     })
 }
+// SAFETY: out 須可寫入一個 GUID，元素本身由 TSF 保活。
 unsafe extern "system" fn guid(this: Raw, out: *mut Guid) -> HResult {
     element_callback(this, "candidates.guid", || {
         if out.is_null() {
@@ -358,6 +373,7 @@ unsafe extern "system" fn guid(this: Raw, out: *mut Guid) -> HResult {
         ffi::S_OK
     })
 }
+// SAFETY: this 係仍有效嘅 UI 介面，顯示通知期間擁有者可能同步重入。
 unsafe extern "system" fn show(this: Raw, value: i32) -> HResult {
     element_callback(this, "candidates.show", || {
         let element = this as *mut Element;
@@ -370,6 +386,7 @@ unsafe extern "system" fn show(this: Raw, value: i32) -> HResult {
         ffi::S_OK
     })
 }
+// SAFETY: this 係有效 UI 元素，非空 out 可寫入 BOOL。
 unsafe extern "system" fn is_shown(this: Raw, out: *mut i32) -> HResult {
     element_callback(this, "candidates.is_shown", || {
         if out.is_null() {
@@ -379,6 +396,7 @@ unsafe extern "system" fn is_shown(this: Raw, out: *mut i32) -> HResult {
         ffi::S_OK
     })
 }
+// SAFETY: 非空 out 須可接收 DWORD，依目前 UI 元素狀態寫入。
 unsafe extern "system" fn flags(this: Raw, out: *mut u32) -> HResult {
     element_callback(this, "candidates.flags", || {
         if out.is_null() {
@@ -388,6 +406,7 @@ unsafe extern "system" fn flags(this: Raw, out: *mut u32) -> HResult {
         ffi::S_OK
     })
 }
+// SAFETY: this 所持有嘅 context 喺查詢期間存活，成功後將文件引用交畀宿主。
 unsafe extern "system" fn document(this: Raw, out: *mut Raw) -> HResult {
     element_callback(this, "candidates.document", || {
         if out.is_null() {
@@ -401,6 +420,7 @@ unsafe extern "system" fn document(this: Raw, out: *mut Raw) -> HResult {
         (ffi::vtable::<ContextFullVtbl>(context).get_document_mgr)(context, out)
     })
 }
+// SAFETY: 存活嘅候選快照提供數量，非空輸出槽可寫入 u32。
 unsafe extern "system" fn count(this: Raw, out: *mut u32) -> HResult {
     element_callback(this, "candidates.count", || {
         if out.is_null() {
@@ -413,6 +433,7 @@ unsafe extern "system" fn count(this: Raw, out: *mut u32) -> HResult {
         ffi::S_OK
     })
 }
+// SAFETY: 由候選介面讀取選取狀態，非空 out 可接收索引。
 unsafe extern "system" fn selection(this: Raw, out: *mut u32) -> HResult {
     element_callback(this, "candidates.selection", || {
         if out.is_null() {
@@ -430,6 +451,7 @@ unsafe extern "system" fn selection(this: Raw, out: *mut u32) -> HResult {
         }
     })
 }
+// SAFETY: 候選快照喺索引查詢期間存活，輸出 BSTR 成功後交畀宿主。
 unsafe extern "system" fn string(this: Raw, index: u32, out: *mut Raw) -> HResult {
     element_callback(this, "candidates.string", || {
         if out.is_null() {
@@ -448,6 +470,7 @@ unsafe extern "system" fn string(this: Raw, index: u32, out: *mut Raw) -> HResul
         }
     })
 }
+// SAFETY: 輸出陣列必須容納所報容量，寫入上限取實際頁數同容量較小者。
 unsafe extern "system" fn page_index(
     this: Raw,
     out: *mut u32,
@@ -466,6 +489,7 @@ unsafe extern "system" fn page_index(
         ffi::S_OK
     })
 }
+// SAFETY: 非空 pages 須可讀 count 個 u32，先核對數目同排序，複製後唔保存宿主指標。
 unsafe extern "system" fn set_page_index(this: Raw, pages: *const u32, count: u32) -> HResult {
     element_callback(this, "candidates.set_page_index", || {
         if pages.is_null() || count == 0 {
@@ -487,6 +511,7 @@ unsafe extern "system" fn set_page_index(this: Raw, pages: *const u32, count: u3
         ffi::S_OK
     })
 }
+// SAFETY: 候選介面須存活至讀完分頁狀態，非空 out 可寫入 u32。
 unsafe extern "system" fn current_page(this: Raw, out: *mut u32) -> HResult {
     element_callback(this, "candidates.current_page", || {
         if out.is_null() {
@@ -497,6 +522,7 @@ unsafe extern "system" fn current_page(this: Raw, out: *mut u32) -> HResult {
         ffi::S_OK
     })
 }
+// SAFETY: this 係仍有效嘅候選介面，驗證索引後先通知服務，通知可同步重入。
 unsafe extern "system" fn set_selection(this: Raw, index: u32) -> HResult {
     element_callback(this, "candidates.set_selection", || {
         let element = this as *mut Element;
@@ -508,6 +534,7 @@ unsafe extern "system" fn set_selection(this: Raw, index: u32) -> HResult {
         }
     })
 }
+// SAFETY: 宿主持有候選介面，轉交選字前須確認 owner 仍連接。
 unsafe extern "system" fn finalize(this: Raw) -> HResult {
     element_callback(this, "candidates.finalize", || {
         let element = this as *mut Element;
@@ -519,6 +546,7 @@ unsafe extern "system" fn finalize(this: Raw) -> HResult {
         }
     })
 }
+// SAFETY: 宿主持有候選介面，取消回呼可能同步結束本次 UI。
 unsafe extern "system" fn abort(this: Raw) -> HResult {
     element_callback(this, "candidates.abort", || {
         let element = this as *mut Element;
@@ -560,6 +588,7 @@ mod tests {
         end: manager_end,
     };
 
+    // SAFETY: 輸入介面須持有 COM 引用，IID 可讀，成功時將增加引用嘅介面交畀呼叫端。
     unsafe extern "system" fn manager_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
         if iid.is_null() || out.is_null() {
             return ffi::E_POINTER;
@@ -572,18 +601,21 @@ mod tests {
         manager_add_ref(this);
         ffi::S_OK
     }
+    // SAFETY: 介面必須仍有有效引用，透過所屬物件增加引用，唔可復活已釋放物件。
     unsafe extern "system" fn manager_add_ref(this: Raw) -> u32 {
         (*(this as *mut Manager))
             .refs
             .fetch_add(1, Ordering::SeqCst)
             + 1
     }
+    // SAFETY: 呼叫端交還一個有效引用；可能觸發最終釋放，返回後不可再經該引用存取。
     unsafe extern "system" fn manager_release(this: Raw) -> u32 {
         (*(this as *mut Manager))
             .refs
             .fetch_sub(1, Ordering::SeqCst)
             - 1
     }
+    // SAFETY: 測試管理器持有元素引用，show 同 id 指向獨立可寫槽。
     unsafe extern "system" fn manager_begin(
         this: Raw,
         element: Raw,
@@ -598,11 +630,13 @@ mod tests {
         *id = 17;
         ffi::S_OK
     }
+    // SAFETY: this 係測試配置嘅 Manager，測試串行派送更新通知。
     unsafe extern "system" fn manager_update(this: Raw, id: u32) -> HResult {
         assert_eq!(id, 17);
         (*(this as *mut Manager)).updates += 1;
         ffi::S_OK
     }
+    // SAFETY: 測試管理器仍存活，取出元素並交還開始時取得嘅引用。
     unsafe extern "system" fn manager_end(this: Raw, id: u32) -> HResult {
         assert_eq!(id, 17);
         let manager = &mut *(this as *mut Manager);
@@ -622,19 +656,19 @@ mod tests {
     thread_local! {
         static CALLS: std::cell::RefCell<Calls> = std::cell::RefCell::default();
     }
-    unsafe fn selected(_: Raw, index: usize) -> bool {
+    fn selected(_: Raw, index: usize) -> bool {
         CALLS.with_borrow_mut(|calls| calls.selection = index);
         true
     }
-    unsafe fn finalized(_: Raw) -> bool {
+    fn finalized(_: Raw) -> bool {
         CALLS.with_borrow_mut(|calls| calls.finalized += 1);
         true
     }
-    unsafe fn aborted(_: Raw) -> bool {
+    fn aborted(_: Raw) -> bool {
         CALLS.with_borrow_mut(|calls| calls.aborted += 1);
         true
     }
-    unsafe fn shown(_: Raw, value: bool) {
+    fn shown(_: Raw, value: bool) {
         CALLS.with_borrow_mut(|calls| calls.shown = value);
     }
 
@@ -658,6 +692,7 @@ mod tests {
         ));
         session.handle(Key::ToggleMode);
         session.handle(Key::Letter('a'));
+        // SAFETY: 測試擁有者由 COM 引用保持至模擬介面釋放。
         let owner = unsafe { crate::tsf::service::test_owner() };
         let mut manager = Manager {
             vtbl: &MANAGER_VTABLE,
@@ -668,6 +703,7 @@ mod tests {
             ends: 0,
         };
         let mut ui = CandidateUi::new();
+        // SAFETY: 模擬管理器同擁有者喺 UI 回呼及解除訂閱期間保持有效。
         unsafe {
             ui.attach(
                 (&mut manager as *mut Manager).cast(),
@@ -698,6 +734,8 @@ mod tests {
             assert_eq!(value, 0);
             let mut text = ptr::null_mut();
             assert_eq!((table.string)(element, 2, &mut text), ffi::S_OK);
+            assert!(!text.is_null());
+            // SAFETY: 成功取得非空 BSTR，SysStringLen 回傳 UTF-16 長度，釋放前完成比較。
             let slice = std::slice::from_raw_parts(text.cast::<u16>(), SysStringLen(text) as usize);
             assert_eq!(String::from_utf16_lossy(slice), "昌");
             SysFreeString(text);

@@ -22,6 +22,7 @@ pub(super) struct WriteLock {
 }
 
 /// owner 為 Rust TextService（或空指標），由同一 TSF apartment 呼叫。
+// SAFETY: 非空 owner 必須指向尚未釋放嘅 TextService，執行 action 前保留引用。
 pub(in crate::tsf) unsafe fn guard_callback<T: Copy>(
     owner: Raw,
     entry: &'static str,
@@ -30,6 +31,7 @@ pub(in crate::tsf) unsafe fn guard_callback<T: Copy>(
     guard(owner, entry, None, action)
 }
 
+// SAFETY: owner 必須仍有效，寫鎖只可喺對應編輯回呼內使用，最外層守衛負責清理。
 pub(super) unsafe fn guard<T: Copy>(
     owner: Raw,
     entry: &'static str,
@@ -80,6 +82,7 @@ pub(super) unsafe fn guard<T: Copy>(
     }
 }
 
+// SAFETY: 只使用當前 context 有效嘅寫入 cookie，失敗組字仍由服務持有。
 unsafe fn cancel_locked(service: *mut TextService, lock: WriteLock) {
     let state = ptr::addr_of_mut!((*service).composition);
     if let Some(target) = (*state).begin_panic_cancellation(Some(lock.context)) {
@@ -89,6 +92,7 @@ unsafe fn cancel_locked(service: *mut TextService, lock: WriteLock) {
     }
 }
 
+// SAFETY: 服務仍由回呼守衛保活，取消前先移出組字狀態，唔沿用已失效嘅鎖。
 unsafe fn cancel_outside_lock(service: *mut TextService) {
     if let Some(target) = (*service).composition.begin_panic_cancellation(None) {
         // 只排程取消操作。舊按鍵同提交工作階段已經失效。

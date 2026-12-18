@@ -61,6 +61,7 @@ struct Size {
 }
 
 #[repr(C)]
+#[derive(Default)]
 struct PaintStruct {
     dc: Raw,
     erase: i32,
@@ -130,6 +131,7 @@ struct PaintModel {
     layered: bool,
     clickable_count: usize,
     click_owner: Raw,
+    // SAFETY: 點擊同視窗事件共用 click_owner，計時器使用 timer_owner，回呼唔延長擁有者壽命。
     click_handler: Option<unsafe fn(Raw, usize)>,
     event_handler: Option<unsafe fn(Raw, usize, isize)>,
     timer_owner: Raw,
@@ -224,11 +226,13 @@ fn candidate_label(items: &[PanelItem<'_>], page: usize) -> String {
         .join("   ")
 }
 
+// SAFETY: 只喺擁有者執行緒隱藏仍綁定模型嘅 HWND。
 unsafe fn hide_window(window: Raw) {
     KillTimer(window, 1);
     hide_visible_window(window);
 }
 
+// SAFETY: HWND 喺隱藏及無障礙通知期間仍屬本執行緒。
 unsafe fn hide_visible_window(window: Raw) {
     if IsWindowVisible(window) != 0 {
         ShowWindow(window, SW_HIDE);
@@ -236,6 +240,7 @@ unsafe fn hide_visible_window(window: Raw) {
     }
 }
 
+// SAFETY: GWLP_USERDATA 非零時必須指向仍存活嘅 PaintModel，移除關聯先釋放模型。
 unsafe extern "system" fn window_proc(
     window: Raw,
     message: u32,
@@ -257,6 +262,7 @@ unsafe extern "system" fn window_proc(
     .unwrap_or(0)
 }
 
+// SAFETY: model 係該 HWND 綁定嘅模型，回呼擁有者須保持到派送完畢，WM_PAINT 配對 EndPaint。
 unsafe fn window_message(
     model: *const PaintModel,
     window: Raw,
@@ -325,12 +331,13 @@ unsafe fn window_message(
         struct Paint(Raw, PaintStruct);
         impl Drop for Paint {
             fn drop(&mut self) {
+                // SAFETY: Paint 守衛只配對本次 BeginPaint 嘅 HWND 同 PAINTSTRUCT。
                 unsafe {
                     EndPaint(self.0, &self.1);
                 }
             }
         }
-        let mut paint = Paint(window, std::mem::zeroed());
+        let mut paint = Paint(window, PaintStruct::default());
         let dc = BeginPaint(window, &mut paint.1);
         #[cfg(feature = "integration-fixtures")]
         super::panic_fixture::inject(super::panic_fixture::Point::Paint);
@@ -409,11 +416,13 @@ impl CandidateWindow {
     pub(crate) fn hide(&mut self) {
         self.painted = None;
         if self.has_window() {
+            // SAFETY: has_window 已核對 HWND 屬於此模型，只隱藏本身視窗。
             unsafe { hide_window(self.window) };
         }
     }
 
     /// owner 必須係同一執行緒嘅文字服務，並持有此視窗直至視窗銷毀。
+    // SAFETY: owner 必須符合 handler 所要求嘅型別，解除回呼前唔可以釋放。
     pub(crate) unsafe fn set_click_handler(&mut self, owner: Raw, handler: unsafe fn(Raw, usize)) {
         self.model.click_owner = owner;
         self.model.click_handler = Some(handler);
@@ -423,15 +432,18 @@ impl CandidateWindow {
         !window.is_null() && self.window == window
     }
 
-    pub(crate) fn set_event_handler(&mut self, handler: unsafe fn(Raw, usize, isize)) {
+    // SAFETY: handler 須接受 set_click_handler 綁定嘅 owner，並可處理視窗事件嘅數值參數。
+    pub(crate) unsafe fn set_event_handler(&mut self, handler: unsafe fn(Raw, usize, isize)) {
         self.model.event_handler = Some(handler);
     }
 
     pub(crate) fn post_event(&self, kind: usize, token: isize) -> bool {
+        // SAFETY: 只張貼整數事件同代號，唔傳遞短命指標。
         self.has_window() && unsafe { PostMessageW(self.window, WM_OXIDE_EVENT, kind, token) != 0 }
     }
 
     pub(crate) fn start_hidden_timer(&mut self, kind: usize, interval: u32) -> bool {
+        // SAFETY: 先確保視窗仍屬此物件，計時器由視窗程序處理，唔傳入外部回呼。
         unsafe {
             if !self.ensure_window() || IsWindowVisible(self.window) != 0 {
                 return false;
@@ -447,6 +459,7 @@ impl CandidateWindow {
     }
 
     pub(crate) fn start_event_timer(&mut self, kind: usize, interval: u32) {
+        // SAFETY: 本執行緒建立視窗計時器，事件透過 WM_TIMER 送返視窗程序。
         unsafe {
             if self.ensure_window() {
                 SetTimer(self.window, kind, interval, ptr::null_mut());
@@ -456,6 +469,7 @@ impl CandidateWindow {
 
     pub(crate) fn cancel_event_timer(&self, kind: usize) {
         if self.has_window() {
+            // SAFETY: has_window 已核對 HWND，按原有識別碼移除計時器。
             unsafe { KillTimer(self.window, kind) };
         }
     }
@@ -463,6 +477,7 @@ impl CandidateWindow {
     pub(crate) fn visible_rect(&self) -> Option<Rect> {
         let mut rect = Rect::default();
         (self.has_window()
+            // SAFETY: 查詢時視窗仍屬此模型，矩形輸出獨立可寫。
             && unsafe {
                 IsWindowVisible(self.window) != 0 && GetWindowRect(self.window, &mut rect) != 0
             })
@@ -471,17 +486,20 @@ impl CandidateWindow {
 
     fn has_window(&self) -> bool {
         !self.window.is_null()
+            // SAFETY: 只比較 GWLP_USERDATA 同穩定嘅 Box 地址，唔解參考未知值。
             && unsafe { GetWindowLongPtrW(self.window, GWLP_USERDATA) }
                 == (&*self.model as *const PaintModel) as isize
     }
 
     /// owner 嘅有效期同 set_click_handler 相同。
+    // SAFETY: owner 必須涵蓋計時器回呼生命週期，並由視窗執行緒使用。
     pub(crate) unsafe fn set_timer_handler(&mut self, owner: Raw, handler: unsafe fn(Raw)) {
         self.model.timer_owner = owner;
         self.model.timer_handler = Some(handler);
     }
 
     pub(crate) fn start_mode_timer(&mut self) {
+        // SAFETY: 計時器同回呼狀態由目前視窗持有，擁有者有效至回呼解除。
         unsafe {
             if self.ensure_window() {
                 KillTimer(self.window, 1);
@@ -528,12 +546,15 @@ impl CandidateWindow {
         ) {
             if let Some(work_area) = self
                 .anchor
+                // SAFETY: anchor 係已保存嘅螢幕座標，工作區由系統填入本地結構。
                 .and_then(|rect| unsafe { monitor_work_area(rect) })
             {
                 self.painted = Some(PaintedCandidates {
                     items: candidates.to_vec(),
                     page,
+                    // SAFETY: 只查詢本次繪製視窗嘅擁有者，取值唔轉移擁有權。
                     owner: unsafe { GetWindowLongPtrW(self.window, GWLP_HWNDPARENT) },
+                    // SAFETY: DPI 查詢使用同一視窗，冇借用外部資料。
                     dpi: unsafe { GetDpiForWindow(self.window) },
                     work_area,
                 });
@@ -575,6 +596,7 @@ impl CandidateWindow {
         let (Some(rect), Some(anchor)) = (self.visible_rect(), self.anchor) else {
             return;
         };
+        // SAFETY: 提示視窗仍由目前執行緒持有，定位只傳數值，唔改焦點。
         unsafe {
             let work = monitor_work_area(anchor);
             match fit_toast(anchor, self.model.width, self.model.height, work, avoid) {
@@ -608,6 +630,7 @@ impl CandidateWindow {
         let Some(rect) = self.visible_rect() else {
             return false;
         };
+        // SAFETY: 已核對視窗及快取，重新定位只傳座標同旗標。
         unsafe {
             let owner = GetWindowLongPtrW(self.window, GWLP_HWNDPARENT);
             if painted.owner != owner
@@ -656,6 +679,7 @@ impl CandidateWindow {
             self.hide();
             return false;
         }
+        // SAFETY: PaintModel 由 Box 固定地址，視窗建立同繪製喺同一執行緒，DC 使用完交還。
         unsafe {
             if !self.ensure_window() {
                 return false;
@@ -747,6 +771,7 @@ impl CandidateWindow {
         }
     }
 
+    // SAFETY: Box 內模型地址保持穩定，建立子類別後須喺模型析構前銷毀視窗。
     pub(crate) unsafe fn ensure_window(&mut self) -> bool {
         if self.has_window() {
             return true;
@@ -836,6 +861,7 @@ impl CandidateWindow {
     }
 }
 
+// SAFETY: 取得嘅 HWND 只借用作當次視窗擁有者查詢，唔負責銷毀。
 unsafe fn focused_owner() -> Option<isize> {
     let focus = GetFocus();
     if focus.is_null() {
@@ -850,6 +876,7 @@ impl Drop for CandidateWindow {
         self.model.click_owner = ptr::null_mut();
         self.model.timer_owner = ptr::null_mut();
         self.model.event_handler = None;
+        // SAFETY: 喺視窗所屬執行緒銷毀，模型保持至銷毀訊息處理完。
         unsafe {
             if self.has_window() {
                 DestroyWindow(self.window);

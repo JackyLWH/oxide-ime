@@ -22,6 +22,7 @@ static FACTORY_VTBL: ClassFactoryVtbl = ClassFactoryVtbl {
     lock_server,
 };
 
+// SAFETY: iid 可讀、out 可寫，工廠初始引用喺 QueryInterface 後釋放。
 pub unsafe fn create_factory(iid: *const Guid, out: *mut Raw) -> HResult {
     let factory = Box::into_raw(Box::new(Factory {
         vtbl: &FACTORY_VTBL,
@@ -33,6 +34,7 @@ pub unsafe fn create_factory(iid: *const Guid, out: *mut Raw) -> HResult {
     hr
 }
 
+// SAFETY: 輸入介面須持有 COM 引用，IID 可讀，成功時將增加引用嘅介面交畀呼叫端。
 unsafe extern "system" fn query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
     crate::tsf::panic_boundary::run("com.query", ffi::E_FAIL, || {
         if out.is_null() {
@@ -52,6 +54,7 @@ unsafe extern "system" fn query(this: Raw, iid: *const Guid, out: *mut Raw) -> H
     })
 }
 
+// SAFETY: 介面必須仍有有效引用，透過所屬物件增加引用，唔可復活已釋放物件。
 unsafe extern "system" fn add_ref(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("com.add_ref", 0, || {
         (*(this as *mut Factory))
@@ -61,6 +64,7 @@ unsafe extern "system" fn add_ref(this: Raw) -> u32 {
     })
 }
 
+// SAFETY: 呼叫端交還一個有效引用；可能觸發最終釋放，返回後不可再經該引用存取。
 unsafe extern "system" fn release(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("com.release", 0, || {
         let factory = this as *mut Factory;
@@ -74,6 +78,7 @@ unsafe extern "system" fn release(this: Raw) -> u32 {
     })
 }
 
+// SAFETY: 外層未知介面只作聚合檢查，要求嘅 IID 可讀且輸出槽可寫。
 unsafe extern "system" fn create_instance(
     _this: Raw,
     outer: Raw,
@@ -95,7 +100,7 @@ unsafe extern "system" fn create_instance(
     })
 }
 
-unsafe extern "system" fn lock_server(_this: *mut c_void, lock: i32) -> HResult {
+extern "system" fn lock_server(_this: *mut c_void, lock: i32) -> HResult {
     crate::tsf::panic_boundary::run("com.lock_server", ffi::E_FAIL, || {
         if lock != 0 {
             OBJECTS.fetch_add(1, Ordering::SeqCst);

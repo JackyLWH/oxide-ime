@@ -44,6 +44,7 @@ pub(crate) fn dll_path() -> Result<String, HResult> {
         return Err(ffi::E_UNEXPECTED);
     }
     let mut path = vec![0u16; 32768];
+    // SAFETY: 路徑緩衝區容量以 UTF-16 單元傳入，成功後先使用返回長度。
     let len = unsafe { GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) };
     let len = len as usize;
     if len == 0 || len >= path.len() {
@@ -102,9 +103,7 @@ pub(crate) fn maintenance(root: &Path) -> PathBuf {
     let bin = binaries(root);
     if installed(root) {
         // 應用程式仍可能載入上一版 DLL。維護操作一律使用已登錄的正式版。
-        let key = unsafe {
-            registry::Key::open(registry::HKLM, crate::tsf::registration::SERVER_KEY, 0x0101)
-        };
+        let key = registry::Key::open(registry::HKLM, crate::tsf::registration::SERVER_KEY, 0x0101);
         if let Ok(Some(server)) = key.and_then(|key| key.string(None)) {
             if let Some(active) = registered_release(Path::new(&server), &bin) {
                 let executable = Binary::Maintenance.path(&bin, active);
@@ -158,8 +157,10 @@ pub(crate) fn install_root() -> Result<PathBuf, String> {
 pub(crate) fn installation_in_progress() -> Result<bool, String> {
     // 安裝和解除安裝持有同一個跨工作階段的 Windows 物件。
     let name = wide(r"Global\OxideIme.Installing");
+    // SAFETY: mutex 名稱以 NUL 結尾，只借用至 OpenMutexW 返回。
     let raw = unsafe { OpenMutexW(SYNCHRONIZE, 0, name.as_ptr()) };
     if !raw.is_null() {
+        // SAFETY: OpenMutexW 非空結果只接管一次。
         let _handle = unsafe { OwnedHandle::from_raw_handle(raw) };
         return Ok(true);
     }
@@ -173,6 +174,7 @@ pub(crate) fn installation_in_progress() -> Result<bool, String> {
 }
 
 fn known_folder(folder: &GUID, token: Raw) -> Result<PathBuf, String> {
+    // SAFETY: 成功且非空先複製系統 UTF-16 路徑，配置交回 CoTaskMemFree。
     unsafe {
         let mut path = std::ptr::null_mut();
         let hr = SHGetKnownFolderPath(folder, 0, token, &mut path);
@@ -180,8 +182,7 @@ fn known_folder(folder: &GUID, token: Raw) -> Result<PathBuf, String> {
             CoTaskMemFree(path.cast());
             return Err(format!("找不到 Windows 資料夾（0x{:08X}）", hr as u32));
         }
-        let len = (0..).take_while(|index| *path.add(*index) != 0).count();
-        let directory = PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(path, len)));
+        let directory = PathBuf::from(crate::win32::copy_wide(path));
         CoTaskMemFree(path.cast());
         Ok(directory)
     }
@@ -202,9 +203,10 @@ fn configured_data_directory() -> Option<PathBuf> {
     let name = wide("DataDirectory");
     let mut path = vec![0u16; 32768];
     let mut size = (path.len() * 2) as u32;
+    // SAFETY: HKCU 同寬字串路徑喺查詢期間有效，輸出容量以位元組表示。
     let result = unsafe {
         RegGetValueW(
-            registry::HKCU,
+            registry::HKCU.as_raw(),
             key.as_ptr(),
             name.as_ptr(),
             RRF_RT_REG_SZ,
@@ -216,14 +218,12 @@ fn configured_data_directory() -> Option<PathBuf> {
     if result != 0 {
         return None;
     }
-    let directory = PathBuf::from(std::ffi::OsString::from_wide(
-        path.split(|unit| *unit == 0).next()?,
-    ));
+    let directory = PathBuf::from(OsString::from_wide(path.split(|unit| *unit == 0).next()?));
     directory.is_absolute().then_some(directory)
 }
 
 pub(crate) fn configure_user_data(directory: &Path) -> Result<(), String> {
-    let (key, _) = unsafe { registry::Key::create(registry::HKCU, DATA_KEY, 0, 2) }
+    let (key, _) = registry::Key::create(registry::HKCU, DATA_KEY, 0, 2)
         .map_err(|rc| format!("無法開啟資料目錄設定（{rc}）"))?;
     key.set_string(Some("DataDirectory"), directory.as_os_str())
         .map_err(|rc| format!("無法寫入登錄設定（{rc}）"))
@@ -310,6 +310,7 @@ pub(crate) fn write_new_file(destination: &Path, contents: &[u8]) -> io::Result<
 pub(crate) fn publish_new(stage: &Path, destination: &Path) -> io::Result<()> {
     let source = wide_os(stage.as_os_str());
     let target = wide_os(destination.as_os_str());
+    // SAFETY: 兩個路徑以 NUL 結尾，保持至同步移動完成。
     if unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), MOVEFILE_WRITE_THROUGH) } != 0 {
         Ok(())
     } else {
@@ -345,6 +346,7 @@ pub(crate) fn move_open_file(file: &fs::File, destination: &Path) -> io::Result<
     let buffer = info.as_mut_ptr().cast::<FILE_RENAME_INFO>();
     // 緩衝區使用 FILE_RENAME_INFO 所需對齊，並含完整寬字元名稱。
     // 全零旗標表示目的地若已有檔案就拒絕移動。
+    // SAFETY: usize 提供 FILE_RENAME_INFO 對齊，尾端包含完整檔名，來源與目標配置互不重疊。
     let renamed = unsafe {
         (*buffer).FileNameLength = ((name.len() - 1) * size_of::<u16>()) as u32;
         let target = buffer.cast::<u8>().add(name_offset).cast::<u16>();
@@ -365,6 +367,7 @@ pub(crate) fn move_open_file(file: &fs::File, destination: &Path) -> io::Result<
 
 pub(crate) fn file_identity(file: &fs::File) -> io::Result<(u64, [u8; 16])> {
     let mut info = FILE_ID_INFO::default();
+    // SAFETY: 借用開啟嘅檔案，FILE_ID_INFO 大小同資訊類別相符。
     let found = unsafe {
         GetFileInformationByHandleEx(
             file.as_raw_handle().cast(),
@@ -382,6 +385,7 @@ pub(crate) fn file_identity(file: &fs::File) -> io::Result<(u64, [u8; 16])> {
 
 pub(crate) fn rename_stable_identity(file: &fs::File) -> Option<(u64, [u8; 16])> {
     let mut name = [0u16; 32];
+    // SAFETY: 檔案仍開啟，未要求嘅緩衝區以空指標及零長度表示。
     let found = unsafe {
         GetVolumeInformationByHandleW(
             file.as_raw_handle().cast(),

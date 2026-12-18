@@ -21,6 +21,7 @@ thread_local! {
     static MOUSE_HOOK_OWNER: Cell<*mut TextService> = const { Cell::new(ptr::null_mut()) };
 }
 
+// SAFETY: 掛鈎擁有者必須活到解除掛鈎，執行緒本地狀態只記錄本服務。
 pub(super) unsafe fn install_mouse_hook(service: *mut TextService, menu: bool) {
     MOUSE_HOOK_OWNER.with(|owner| {
         let previous = owner.get();
@@ -52,6 +53,7 @@ pub(super) unsafe fn install_mouse_hook(service: *mut TextService, menu: bool) {
     });
 }
 
+// SAFETY: 只解除原服務所持有嘅掛鈎，釋放服務前清除本地指標。
 pub(super) unsafe fn remove_mouse_hook(service: *mut TextService) {
     let _ = MOUSE_HOOK_OWNER.try_with(|owner| {
         if owner.get() == service {
@@ -62,6 +64,7 @@ pub(super) unsafe fn remove_mouse_hook(service: *mut TextService) {
     unhook(&mut (*service).menu_mouse_hook);
 }
 
+// SAFETY: 只處理 SetWindowsHookExW 取得嘅掛鈎，取出後先解除以防重入。
 unsafe fn unhook(handle: &mut Raw) {
     let hook = std::mem::replace(handle, ptr::null_mut());
     if !hook.is_null() {
@@ -69,6 +72,7 @@ unsafe fn unhook(handle: &mut Raw) {
     }
 }
 
+// SAFETY: 只喺 HC_ACTION 且非空時按低階滑鼠掛鈎 ABI 讀取 MSLLHOOKSTRUCT。
 unsafe extern "system" fn desktop_mouse_hook(code: i32, wparam: usize, lparam: isize) -> isize {
     if code == HC_ACTION as i32
         && lparam != 0
@@ -96,6 +100,7 @@ unsafe extern "system" fn desktop_mouse_hook(code: i32, wparam: usize, lparam: i
     CallNextHookEx(ptr::null_mut(), code, wparam, lparam)
 }
 
+// SAFETY: 掛鈎訊息只喺系統回呼期間有效，先核對事件種類同本地服務指標。
 unsafe extern "system" fn mouse_message_hook(code: i32, wparam: usize, lparam: isize) -> isize {
     if code == HC_ACTION as i32 && wparam == PM_REMOVE as usize && lparam != 0 {
         let message = &*(lparam as *const MSG);

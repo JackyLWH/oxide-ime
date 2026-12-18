@@ -3,9 +3,7 @@ use super::{wide, wide_os};
 use std::ffi::{c_void, OsStr, OsString};
 use std::os::windows::ffi::OsStringExt;
 use std::ptr;
-pub(crate) use windows_sys::Win32::System::Registry::{
-    HKEY_CURRENT_USER as HKCU, HKEY_LOCAL_MACHINE as HKLM,
-};
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 use windows_sys::Win32::{
     Foundation::{
         ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS,
@@ -20,28 +18,54 @@ use windows_sys::Win32::{
     },
 };
 
-pub(crate) struct Key(pub(crate) HKEY);
+pub(crate) struct Key(HKEY);
 
-// HKEY 可跨執行緒使用。Key 獨佔一次 RegCloseKey；服務端以 Mutex 協調模式讀寫。
+#[derive(Clone, Copy)]
+pub(crate) enum Parent<'a> {
+    User,
+    Machine,
+    Open(&'a Key),
+}
+
+pub(crate) const HKCU: Parent<'static> = Parent::User;
+pub(crate) const HKLM: Parent<'static> = Parent::Machine;
+
+impl Parent<'_> {
+    pub(crate) fn as_raw(self) -> HKEY {
+        match self {
+            Self::User => HKEY_CURRENT_USER,
+            Self::Machine => HKEY_LOCAL_MACHINE,
+            Self::Open(key) => key.0,
+        }
+    }
+}
+
+// SAFETY: HKEY 可跨執行緒使用。Key 獨佔一次 RegCloseKey；服務端以 Mutex 協調模式讀寫。
 unsafe impl Send for Key {}
 
 impl Drop for Key {
     fn drop(&mut self) {
+        // SAFETY: Key 只接管成功開啟嘅控制代碼，析構時只關閉一次。
         unsafe { RegCloseKey(self.0) };
     }
 }
 
 impl Key {
-    pub(crate) unsafe fn open(parent: HKEY, path: &str, access: u32) -> Result<Self, i32> {
+    pub(crate) fn parent(&self) -> Parent<'_> {
+        Parent::Open(self)
+    }
+
+    pub(crate) fn open(parent: Parent<'_>, path: &str, access: u32) -> Result<Self, i32> {
         let mut key = ptr::null_mut();
-        match RegOpenKeyExW(parent, wide(path).as_ptr(), 0, access, &mut key) {
+        // SAFETY: 父鍵借用同 NUL 結尾路徑保持至返回，輸出槽獨立可寫。
+        match unsafe { RegOpenKeyExW(parent.as_raw(), wide(path).as_ptr(), 0, access, &mut key) } {
             ERROR_SUCCESS => Ok(Self(key)),
             code => Err(code as i32),
         }
     }
 
-    pub(crate) unsafe fn open_optional(
-        parent: HKEY,
+    pub(crate) fn open_optional(
+        parent: Parent<'_>,
         path: &str,
         access: u32,
     ) -> Result<Option<Self>, i32> {
@@ -56,13 +80,14 @@ impl Key {
 
     pub(crate) fn current_user(access: u32) -> Result<Self, i32> {
         let mut key = ptr::null_mut();
+        // SAFETY: 開啟目前身分嘅使用者鍵，成功先接管輸出。
         match unsafe { RegOpenCurrentUser(access, &mut key) } {
             ERROR_SUCCESS => Ok(Self(key)),
             code => Err(code as i32),
         }
     }
 
-    pub(crate) unsafe fn remove_tree(parent: HKEY, path: &str, view: u32) -> Result<(), i32> {
+    pub(crate) fn remove_tree(parent: Parent<'_>, path: &str, view: u32) -> Result<(), i32> {
         let (container, name) = path
             .rsplit_once('\\')
             .ok_or(ERROR_INVALID_PARAMETER as i32)?;
@@ -70,13 +95,15 @@ impl Key {
         let Some(key) = Self::open_optional(parent, container, access)? else {
             return Ok(());
         };
-        match RegDeleteTreeW(key.0, wide(name).as_ptr()) {
+        // SAFETY: 父鍵仍開啟，子鍵名稱以 NUL 結尾。
+        match unsafe { RegDeleteTreeW(key.0, wide(name).as_ptr()) } {
             ERROR_SUCCESS | ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(()),
             code => Err(code as i32),
         }
     }
 
     pub(crate) fn subkeys(&self) -> Result<Vec<String>, i32> {
+        // SAFETY: enum_names 提供可寫 UTF-16 緩衝區，len 係單元容量。
         enum_names(256, |index, buffer, len| unsafe {
             RegEnumKeyExW(
                 self.0,
@@ -92,6 +119,7 @@ impl Key {
     }
 
     pub(crate) fn value_names(&self) -> Result<Vec<String>, i32> {
+        // SAFETY: enum_names 每次按實際陣列容量重設 len，唔要求讀取值資料。
         enum_names(16_384, |index, buffer, len| unsafe {
             RegEnumValueW(
                 self.0,
@@ -109,6 +137,7 @@ impl Key {
     pub(crate) fn string(&self, name: Option<&str>) -> Result<Option<OsString>, i32> {
         let name = name.map(wide);
         let name = name.as_ref().map_or(ptr::null(), |name| name.as_ptr());
+        // SAFETY: 名稱由外層緩衝區持有，空指標查詢長度後按位元組數配置。
         let read = |buffer: *mut c_void, size: &mut u32| unsafe {
             RegGetValueW(
                 self.0,
@@ -145,6 +174,7 @@ impl Key {
     }
 
     pub(crate) fn remove_value(&self, name: &str) -> Result<(), i32> {
+        // SAFETY: 借用已開啟嘅鍵，值名以 NUL 結尾。
         match unsafe { RegDeleteValueW(self.0, wide(name).as_ptr()) } {
             ERROR_SUCCESS | ERROR_FILE_NOT_FOUND => Ok(()),
             code => Err(code as i32),
@@ -152,10 +182,11 @@ impl Key {
     }
 
     pub(crate) fn dword(&self, name: &str) -> Option<u32> {
-        unsafe { read_dword(self.0, ptr::null(), name) }
+        read_dword(self.parent(), None, name)
     }
 
     pub(crate) fn set_dword(&self, name: &str, value: u32) -> Result<(), String> {
+        // SAFETY: REG_DWORD 來源指向存活嘅四位元組整數。
         let rc = unsafe {
             RegSetValueExW(
                 self.0,
@@ -180,6 +211,7 @@ impl Key {
     ) -> Result<(), i32> {
         let name = name.map(wide);
         let value = wide_os(value.as_ref());
+        // SAFETY: REG_SZ 緩衝區含終止符，傳入長度以位元組計算。
         let rc = unsafe {
             RegSetValueExW(
                 self.0,
@@ -197,25 +229,28 @@ impl Key {
         }
     }
 
-    pub(crate) unsafe fn create(
-        parent: HKEY,
+    pub(crate) fn create(
+        parent: Parent<'_>,
         path: &str,
         options: u32,
         access: u32,
     ) -> Result<(Self, u32), i32> {
         let mut key = ptr::null_mut();
         let mut disposition = 0;
-        let rc = RegCreateKeyExW(
-            parent,
-            wide(path).as_ptr(),
-            0,
-            ptr::null(),
-            options,
-            access,
-            ptr::null(),
-            &mut key,
-            &mut disposition,
-        );
+        // SAFETY: 父鍵及路徑保持有效，控制代碼同 disposition 分別寫入獨立輸出。
+        let rc = unsafe {
+            RegCreateKeyExW(
+                parent.as_raw(),
+                wide(path).as_ptr(),
+                0,
+                ptr::null(),
+                options,
+                access,
+                ptr::null(),
+                &mut key,
+                &mut disposition,
+            )
+        };
         if rc == ERROR_SUCCESS {
             Ok((Self(key), disposition))
         } else {
@@ -241,18 +276,21 @@ fn enum_names(
     unreachable!()
 }
 
-/// subkey 可為空指標，或指向有效、以 NUL 結束的 UTF-16 路徑。
-pub(crate) unsafe fn read_dword(key: HKEY, subkey: *const u16, name: &str) -> Option<u32> {
+pub(crate) fn read_dword(key: Parent<'_>, subkey: Option<&str>, name: &str) -> Option<u32> {
     let mut value = 0u32;
     let mut size = 4;
-    let rc = RegGetValueW(
-        key,
-        subkey,
-        wide(name).as_ptr(),
-        RRF_RT_REG_DWORD,
-        ptr::null_mut(),
-        (&mut value as *mut u32).cast(),
-        &mut size,
-    );
+    let subkey = subkey.map(wide);
+    // SAFETY: 子鍵可為空，值名有效，輸出只容納一個 DWORD。
+    let rc = unsafe {
+        RegGetValueW(
+            key.as_raw(),
+            subkey.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+            wide(name).as_ptr(),
+            RRF_RT_REG_DWORD,
+            ptr::null_mut(),
+            (&mut value as *mut u32).cast(),
+            &mut size,
+        )
+    };
     (rc == ERROR_SUCCESS && size == 4).then_some(value)
 }

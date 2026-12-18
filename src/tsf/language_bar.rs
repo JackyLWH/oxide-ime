@@ -42,6 +42,7 @@ struct Button {
     icon_reported: AtomicBool,
     owner: Raw,
     thread_manager: Raw,
+    // SAFETY: toggle 同 owner 由同一服務提供，解除連接後禁止再呼叫。
     toggle: unsafe fn(Raw),
     sink: Raw,
 }
@@ -95,6 +96,7 @@ impl LanguageBar {
         }
     }
 
+    // SAFETY: 管理器同回呼擁有者喺連接期間有效，跨呼叫保留嘅 COM 介面須持有引用。
     pub(crate) unsafe fn attach(
         &mut self,
         thread_manager: Raw,
@@ -176,18 +178,21 @@ impl LanguageBar {
         }
     }
 
+    // SAFETY: 語言列按鈕仍連接服務，通知期間由擁有者維持引用。
     pub(crate) unsafe fn set_ascii(&mut self, ascii: bool) {
         if !self.button.is_null() {
             update_ascii(self.button.cast(), ascii);
         }
     }
 
+    // SAFETY: 已連接嘅語言列及通知介面喺模式同步時仍存活。
     pub(crate) unsafe fn broadcast_ascii(&self, client_id: u32, ascii: bool) {
         if let Some(notification) = self.notification.as_ref() {
             notification.publish(client_id, ascii);
         }
     }
 
+    // SAFETY: 先撤銷對擁有者嘅回呼，再交還仍持有嘅介面引用，喺原執行緒執行。
     pub(crate) unsafe fn detach(&mut self) {
         let button = std::mem::replace(&mut self.button, ptr::null_mut());
         let manager = std::mem::replace(&mut self.manager, ptr::null_mut());
@@ -207,6 +212,7 @@ impl LanguageBar {
     }
 }
 
+// SAFETY: 按鈕指標須對應仍存活嘅 Button，通知期間維持引用。
 unsafe fn update_ascii(button: *mut Button, ascii: bool) -> bool {
     if (*button).ascii.swap(ascii, Ordering::SeqCst) == ascii {
         return false;
@@ -220,6 +226,7 @@ unsafe fn update_ascii(button: *mut Button, ascii: bool) -> bool {
     true
 }
 
+// SAFETY: 按鈕由呼叫端持有，模式快取經原子欄位讀取。
 unsafe fn displayed_ascii(button: *mut Button) -> bool {
     let cached = (*button).ascii.load(Ordering::SeqCst);
     if (*button).owner.is_null() {
@@ -231,20 +238,24 @@ unsafe fn displayed_ascii(button: *mut Button) -> bool {
 
 impl Drop for LanguageBar {
     fn drop(&mut self) {
+        // SAFETY: 按鈕同管理器仍由此物件持有，解除訂閱後先釋放。
         unsafe {
             self.detach();
         }
     }
 }
 
+// SAFETY: 傳入指標須指向 repr(C) 擁有者內對應嘅介面欄位，按欄位偏移還原仍存活嘅物件。
 unsafe fn source_owner(this: Raw) -> Raw {
     (this as *mut u8)
         .sub(offset_of!(Button, source_vtbl))
         .cast()
 }
+// SAFETY: 傳入指標須指向 repr(C) 擁有者內對應嘅介面欄位，按欄位偏移還原仍存活嘅物件。
 unsafe fn mode_owner(this: Raw) -> Raw {
     (this as *mut u8).sub(offset_of!(Button, mode_vtbl)).cast()
 }
+// SAFETY: 輸入介面須持有 COM 引用，IID 可讀，成功時將增加引用嘅介面交畀呼叫端。
 unsafe extern "system" fn query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
     crate::tsf::panic_boundary::run("language_bar.query", ffi::E_FAIL, || {
         if out.is_null() {
@@ -270,6 +281,7 @@ unsafe extern "system" fn query(this: Raw, iid: *const Guid, out: *mut Raw) -> H
         ffi::S_OK
     })
 }
+// SAFETY: 介面必須仍有有效引用，透過所屬物件增加引用，唔可復活已釋放物件。
 unsafe extern "system" fn add_ref(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("language_bar.add_ref", 0, || {
         (*(this as *mut Button))
@@ -278,6 +290,7 @@ unsafe extern "system" fn add_ref(this: Raw) -> u32 {
             + 1
     })
 }
+// SAFETY: 呼叫端交還一個有效引用；可能觸發最終釋放，返回後不可再經該引用存取。
 unsafe extern "system" fn release(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("language_bar.release", 0, || {
         let button = this as *mut Button;
@@ -293,32 +306,39 @@ unsafe extern "system" fn release(this: Raw) -> u32 {
         refs
     })
 }
+// SAFETY: 輸入介面須持有 COM 引用，IID 可讀，成功時將增加引用嘅介面交畀呼叫端。
 unsafe extern "system" fn source_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
     crate::tsf::panic_boundary::run("language_bar.source_query", ffi::E_FAIL, || {
         query(source_owner(this), iid, out)
     })
 }
+// SAFETY: 介面必須仍有有效引用，透過所屬物件增加引用，唔可復活已釋放物件。
 unsafe extern "system" fn source_add_ref(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("language_bar.source_add_ref", 0, || {
         add_ref(source_owner(this))
     })
 }
+// SAFETY: 呼叫端交還一個有效引用；可能觸發最終釋放，返回後不可再經該引用存取。
 unsafe extern "system" fn source_release(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("language_bar.source_release", 0, || {
         release(source_owner(this))
     })
 }
+// SAFETY: 輸入介面須持有 COM 引用，IID 可讀，成功時將增加引用嘅介面交畀呼叫端。
 unsafe extern "system" fn mode_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
     crate::tsf::panic_boundary::run("language_bar.mode_query", ffi::E_FAIL, || {
         query(mode_owner(this), iid, out)
     })
 }
+// SAFETY: 介面必須仍有有效引用，透過所屬物件增加引用，唔可復活已釋放物件。
 unsafe extern "system" fn mode_add_ref(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("language_bar.mode_add_ref", 0, || add_ref(mode_owner(this)))
 }
+// SAFETY: 呼叫端交還一個有效引用；可能觸發最終釋放，返回後不可再經該引用存取。
 unsafe extern "system" fn mode_release(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("language_bar.mode_release", 0, || release(mode_owner(this)))
 }
+// SAFETY: 按鈕同所屬文字服務仍有效，進入可能重入嘅宿主操作前先取得守衛。
 unsafe fn button_callback(
     this: Raw,
     entry: &'static str,
@@ -328,6 +348,7 @@ unsafe fn button_callback(
     crate::tsf::service::guard_callback(owner, entry, action).unwrap_or(ffi::E_FAIL)
 }
 
+// SAFETY: this 係按鈕內嵌嘅模式通知介面，非空 guid 喺通知期間可讀。
 unsafe extern "system" fn mode_changed(this: Raw, guid: *const Guid) -> HResult {
     button_callback(mode_owner(this), "language_bar.mode_changed", || {
         let button = mode_owner(this) as *mut Button;
@@ -347,6 +368,7 @@ unsafe extern "system" fn mode_changed(this: Raw, guid: *const Guid) -> HResult 
     })
 }
 
+// SAFETY: this 係按鈕介面，非空 info 須可寫入完整 LangBarInfo，包括固定長度嘅說明。
 unsafe extern "system" fn get_info(this: Raw, info: *mut LangBarInfo) -> HResult {
     button_callback(this, "language_bar.get_info", || {
         if info.is_null() {
@@ -369,6 +391,7 @@ unsafe extern "system" fn get_info(this: Raw, info: *mut LangBarInfo) -> HResult
         ffi::S_OK
     })
 }
+// SAFETY: 語言列按鈕由呼叫端保活，非空 status 可接收一個 DWORD。
 unsafe extern "system" fn get_status(this: Raw, status: *mut u32) -> HResult {
     button_callback(this, "language_bar.get_status", || {
         if status.is_null() {
@@ -378,9 +401,11 @@ unsafe extern "system" fn get_status(this: Raw, status: *mut u32) -> HResult {
         ffi::S_OK
     })
 }
+// SAFETY: this 係仍有效嘅 UI 介面，顯示通知期間擁有者可能同步重入。
 unsafe extern "system" fn show(this: Raw, _show: i32) -> HResult {
     button_callback(this, "language_bar.show", || ffi::S_OK)
 }
+// SAFETY: this 屬於存活嘅按鈕，僅喺 owner 仍連接時呼叫，座標按 ABI 以值傳入。
 unsafe extern "system" fn on_click(
     this: Raw,
     click: i32,
@@ -402,21 +427,25 @@ unsafe extern "system" fn on_click(
         }
     })
 }
+// SAFETY: menu 由 TSF 提供，僅喺語言列初始化通知期間借用。
 unsafe extern "system" fn init_menu(this: Raw, menu: Raw) -> HResult {
     button_callback(this, "language_bar.init_menu", || {
         super::maintenance_menu::initialize(menu)
     })
 }
+// SAFETY: 按鈕介面在選單回呼期間存活，選項以數值傳入。
 unsafe extern "system" fn menu_select(this: Raw, id: u32) -> HResult {
     button_callback(this, "language_bar.menu_select", || {
         super::maintenance_menu::select(id)
     })
 }
+// SAFETY: result 可接收由 COM 配置嘅 BSTR，成功後交由呼叫端釋放。
 unsafe extern "system" fn get_tooltip(this: Raw, result: *mut Raw) -> HResult {
     button_callback(this, "language_bar.get_tooltip", || {
         ffi::write_bstr("Oxide IME　左鍵切換中英，右鍵開啟選單", result)
     })
 }
+// SAFETY: 非空 icon 可接收新建嘅 HICON，成功後由呼叫端管理。
 unsafe extern "system" fn get_icon(this: Raw, icon: *mut Raw) -> HResult {
     button_callback(this, "language_bar.get_icon", || {
         if icon.is_null() {
@@ -444,12 +473,14 @@ unsafe extern "system" fn get_icon(this: Raw, icon: *mut Raw) -> HResult {
         hr
     })
 }
+// SAFETY: result 須可寫入一個 BSTR，系統複製文字後接管配置。
 unsafe extern "system" fn get_text(this: Raw, result: *mut Raw) -> HResult {
     button_callback(this, "language_bar.get_text", || {
         let ascii = displayed_ascii(this.cast());
         ffi::write_bstr(mode_label(ascii), result)
     })
 }
+// SAFETY: 來源同 sink 須符合指定 IID，訂閱 cookie 由同一來源解除。
 unsafe extern "system" fn advise(
     this: Raw,
     iid: *const Guid,
@@ -476,6 +507,7 @@ unsafe extern "system" fn advise(
         ffi::S_OK
     })
 }
+// SAFETY: this 屬於有效訂閱來源，只解除對應 cookie 嘅 sink。
 unsafe extern "system" fn unadvise(this: Raw, cookie: u32) -> HResult {
     button_callback(source_owner(this), "language_bar.unadvise", || {
         let button = source_owner(this) as *mut Button;
@@ -506,16 +538,17 @@ extern "system" {
     fn CreateIconIndirect(info: *const IconInfo) -> Raw;
     fn GetSysColor(index: i32) -> u32;
 }
+// SAFETY: 只讀目前用戶登錄同系統顏色，寬字串保持至同步查詢返回。
 unsafe fn light_taskbar() -> bool {
-    let path = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-    if let Some(light) = registry::read_dword(registry::HKCU, path.as_ptr(), "SystemUsesLightTheme")
-    {
+    let path = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+    if let Some(light) = registry::read_dword(registry::HKCU, Some(path), "SystemUsesLightTheme") {
         return light != 0;
     }
     let text = GetSysColor(8); // COLOR_WINDOWTEXT：讀取設定失敗時採用系統文字對比。
     (text & 255) + ((text >> 8) & 255) + ((text >> 16) & 255) < 3 * 128
 }
 
+// SAFETY: 呼叫端須接管新 HICON，建立時保持像素緩衝區有效。
 unsafe fn make_icon(ascii: bool) -> Raw {
     let Some(pixels) = icon_pixels(ascii, light_taskbar()) else {
         return ptr::null_mut();
@@ -523,6 +556,7 @@ unsafe fn make_icon(ascii: bool) -> Raw {
     icon_from_pixels(&pixels)
 }
 
+// SAFETY: 像素數量須匹配圖標尺寸，來源喺系統複製完成前仍然可讀。
 unsafe fn icon_from_pixels(pixels: &[u32; 256]) -> Raw {
     let Some(mut color) = Dib::new(ptr::null_mut(), 16, 16) else {
         return ptr::null_mut();
@@ -554,6 +588,7 @@ unsafe fn icon_from_pixels(pixels: &[u32; 256]) -> Raw {
     icon
 }
 
+// SAFETY: 使用本執行緒擁有嘅繪圖表面，完成 GDI 繪製後先借用像素。
 unsafe fn icon_pixels(ascii: bool, light: bool) -> Option<[u32; 256]> {
     let surface = Surface::new(16, 16)?;
     let dc = surface.dc;
@@ -628,6 +663,7 @@ mod tests {
         },
         on_update: sink_update,
     };
+    // SAFETY: 輸入介面須持有 COM 引用，IID 可讀，成功時將增加引用嘅介面交畀呼叫端。
     unsafe extern "system" fn sink_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
         if out.is_null() || iid.is_null() {
             return ffi::E_POINTER;
@@ -640,12 +676,15 @@ mod tests {
         sink_add_ref(this);
         ffi::S_OK
     }
+    // SAFETY: 介面必須仍有有效引用，透過所屬物件增加引用，唔可復活已釋放物件。
     unsafe extern "system" fn sink_add_ref(this: Raw) -> u32 {
         (*(this as *mut Sink)).refs.fetch_add(1, Ordering::SeqCst) + 1
     }
+    // SAFETY: 呼叫端交還一個有效引用；可能觸發最終釋放，返回後不可再經該引用存取。
     unsafe extern "system" fn sink_release(this: Raw) -> u32 {
         (*(this as *mut Sink)).refs.fetch_sub(1, Ordering::SeqCst) - 1
     }
+    // SAFETY: 測試通知介面由測試程式持有，呼叫期間保持有效。
     unsafe extern "system" fn sink_update(this: Raw, flags: u32) -> HResult {
         let sink = &*(this as *mut Sink);
         sink.calls.fetch_add(1, Ordering::SeqCst);
@@ -670,6 +709,7 @@ mod tests {
 
     #[test]
     fn mode_icons_have_distinct_visible_glyphs() {
+        // SAFETY: 測試喺同一 GDI 執行緒建立及讀取圖標像素。
         unsafe {
             let chinese = icon_pixels(false, true).unwrap();
             let english = icon_pixels(true, true).unwrap();
@@ -708,7 +748,8 @@ mod tests {
 
     #[test]
     fn mode_change_notifies_registered_language_bar_sink() {
-        unsafe fn noop(_: Raw) {}
+        fn noop(_: Raw) {}
+        // SAFETY: 測試按鈕配置保持至模擬通知完成，再按引用計數釋放。
         unsafe {
             let button = Box::into_raw(Box::new(Button {
                 button_vtbl: &BUTTON_VTBL,

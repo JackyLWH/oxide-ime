@@ -25,10 +25,10 @@ struct ActiveComposition {
 }
 
 impl ActiveComposition {
-    unsafe fn cancellation(&self) -> Cancellation {
+    fn cancellation(&self) -> Cancellation {
         Cancellation {
-            context: ComPtr::retain(self.context.as_raw()),
-            object: ComPtr::retain(self.object.as_raw()),
+            context: self.context.clone(),
+            object: self.object.clone(),
         }
     }
 }
@@ -109,14 +109,14 @@ impl CompositionState {
             .map_or(ptr::null_mut(), |active| active.object.as_raw())
     }
 
-    pub(super) unsafe fn begin_cancel(&mut self) -> Option<Cancellation> {
+    pub(super) fn begin_cancel(&mut self) -> Option<Cancellation> {
         let active = self.active.take()?;
         let target = active.cancellation();
         self.cancelling.push(active);
         Some(target)
     }
 
-    pub(super) unsafe fn begin_panic_cancellation(
+    pub(super) fn begin_panic_cancellation(
         &mut self,
         context: Option<Raw>,
     ) -> Option<Cancellation> {
@@ -159,10 +159,12 @@ impl CompositionState {
     }
 }
 
+// SAFETY: context 須係有效 ITfContext，cookie 來自該文件目前嘅編輯工作階段。
 unsafe fn selection_range(context: Raw, cookie: u32) -> Result<ComPtr, HResult> {
     get_selection(context, cookie).map(|(range, _)| range)
 }
 
+// SAFETY: 讀鎖覆蓋 GetSelection，成功取得嘅範圍須接管一次引用。
 unsafe fn get_selection(context: Raw, cookie: u32) -> Result<(ComPtr, Selection), HResult> {
     let mut selection = Selection {
         range: ptr::null_mut(),
@@ -187,22 +189,26 @@ unsafe fn get_selection(context: Raw, cookie: u32) -> Result<(ComPtr, Selection)
     Ok((ComPtr::from_out(hr, selection.range)?, selection))
 }
 
+// SAFETY: range 須係有效 ITfRange，Clone 成功後由 ComPtr 接管新引用。
 unsafe fn clone_range(range: Raw) -> Result<ComPtr, HResult> {
     let mut result = ptr::null_mut();
     let hr = (ffi::vtable::<RangeVtbl>(range).clone_range)(range, &mut result);
     ComPtr::from_out(hr, result)
 }
 
+// SAFETY: 仍持有 ITfComposition 引用，取得範圍後以獨立引用維持生命週期。
 unsafe fn composition_range(composition: Raw) -> Result<ComPtr, HResult> {
     let mut range = ptr::null_mut();
     let hr = (ffi::vtable::<CompositionVtbl>(composition).get_range)(composition, &mut range);
     ComPtr::from_out(hr, range)
 }
 
+// SAFETY: 範圍同編輯鎖須屬同一文件，讀取上限以 UTF-16 單元計。
 unsafe fn read_range(range: Raw, cookie: u32, limit: usize) -> Result<Vec<u16>, HResult> {
     read_range_within(range, cookie, limit)?.ok_or(ffi::E_FAIL)
 }
 
+// SAFETY: 在有效讀鎖下操作範圍複本，傳入嘅長度唔超過可寫陣列。
 unsafe fn read_range_within(
     range: Raw,
     cookie: u32,
@@ -265,6 +271,7 @@ fn write_details(text: &[u16]) -> [(&'static str, i64); 5] {
     ]
 }
 
+// SAFETY: 寫入後仍持有同一範圍及編輯鎖，驗證只讀取受限長度。
 unsafe fn inspect_write(range: Raw, cookie: u32, expected: &[u16], edit_id: u32) {
     if expected.len() > MAX_DIAGNOSTIC_UTF16 {
         return;
@@ -300,6 +307,7 @@ fn trace_write(operation: &'static str, text: &[u16], edit_id: u32, hr: HResult)
     diagnostics::event(Level::Detail, "edit", operation, &fields);
 }
 
+// SAFETY: range 同寫入 cookie 必須匹配，文字切片保持至 SetText 返回。
 unsafe fn set_range_text(range: Raw, cookie: u32, text: &[u16]) -> HResult {
     if text.len() > i32::MAX as usize {
         return ffi::E_FAIL;
@@ -312,6 +320,7 @@ unsafe fn set_range_text(range: Raw, cookie: u32, text: &[u16]) -> HResult {
     (ffi::vtable::<RangeVtbl>(range).set_text)(range, cookie, 0, data, text.len() as i32)
 }
 
+// SAFETY: 須持有該 context 嘅寫鎖，插入文字同範圍輸出槽喺呼叫期間有效。
 unsafe fn insert_at_selection(
     context: Raw,
     cookie: u32,
@@ -358,6 +367,7 @@ unsafe fn insert_at_selection(
     Ok(range)
 }
 
+// SAFETY: context 必須支援 ITfContext vtable，屬性引用只喺成功後接管。
 unsafe fn attribute_property(context: Raw) -> Result<ComPtr, HResult> {
     let mut property = ptr::null_mut();
     let hr = (ffi::vtable::<ContextFullVtbl>(context).get_property)(
@@ -368,6 +378,7 @@ unsafe fn attribute_property(context: Raw) -> Result<ComPtr, HResult> {
     ComPtr::from_out(hr, property)
 }
 
+// SAFETY: 組字物件同屬性範圍屬於同一 context，寫入期間須有有效 cookie。
 unsafe fn apply_display_attribute(
     state: *mut CompositionState,
     object: Raw,
@@ -420,6 +431,7 @@ unsafe fn apply_display_attribute(
     }
 }
 
+// SAFETY: 清除範圍須屬於目前 context，並持有寫鎖。
 unsafe fn clear_display_attribute(context: Raw, cookie: u32, range: Raw) {
     if let Ok(property) = attribute_property(context) {
         let _ = (ffi::vtable::<PropertyVtbl>(property.as_raw()).clear)(
@@ -430,12 +442,14 @@ unsafe fn clear_display_attribute(context: Raw, cookie: u32, range: Raw) {
     }
 }
 
+// SAFETY: range 仍受有效編輯鎖保護，移動嘅係獨立範圍複本。
 unsafe fn caret_at_end(range: Raw, cookie: u32) -> Option<ComPtr> {
     let caret = clone_range(range).ok()?;
     let hr = (ffi::vtable::<RangeVtbl>(caret.as_raw()).collapse)(caret.as_raw(), cookie, 1); // TF_ANCHOR_END
     (hr >= 0).then_some(caret)
 }
 
+// SAFETY: 由同一組字範圍嘅複本計算插入點，偏移以 UTF-16 單元表示。
 unsafe fn preedit_caret(range: Raw, cookie: u32, from_end: usize) -> Option<ComPtr> {
     let caret = caret_at_end(range, cookie)?;
     if from_end == 0 {
@@ -453,10 +467,12 @@ unsafe fn preedit_caret(range: Raw, cookie: u32, from_end: usize) -> Option<ComP
     (hr >= 0).then_some(caret)
 }
 
+// SAFETY: caret 範圍同 cookie 屬於該 context，設定期間保持引用。
 unsafe fn set_caret(context: Raw, cookie: u32, caret: Raw) -> HResult {
     set_selection(context, cookie, caret, 0) // TF_AE_NONE
 }
 
+// SAFETY: 傳給 TSF 嘅選區結構及其範圍保持到同步設定完畢，cookie 必須可寫。
 unsafe fn set_selection(context: Raw, cookie: u32, range: Raw, active_end: i32) -> HResult {
     let selection = Selection {
         range,
@@ -466,6 +482,7 @@ unsafe fn set_selection(context: Raw, cookie: u32, range: Raw, active_end: i32) 
     (ffi::vtable::<ContextFullVtbl>(context).set_selection)(context, cookie, 1, &selection)
 }
 
+// SAFETY: 當前寫鎖及選區必須屬於同一份多行提交文件。
 unsafe fn confirm_multiline_caret(context: Raw, cookie: u32, inserted: Raw) -> Result<(), HResult> {
     let selection = selection_range(context, cookie)?;
     let raw = selection.as_raw();
@@ -494,6 +511,7 @@ unsafe fn confirm_multiline_caret(context: Raw, cookie: u32, inserted: Raw) -> R
     }
 }
 
+// SAFETY: 在有效讀鎖下查詢同一個 context 嘅範圍，view 引用涵蓋座標查詢。
 unsafe fn text_anchor(context: Raw, cookie: u32, caret: Raw) -> Option<Rect> {
     let mut view = ptr::null_mut();
     let hr = (ffi::vtable::<ContextFullVtbl>(context).get_active_view)(context, &mut view);
@@ -510,12 +528,14 @@ unsafe fn text_anchor(context: Raw, cookie: u32, caret: Raw) -> Option<Rect> {
     (hr >= 0 && clipped == 0 && rect.bottom > rect.top && rect.right >= rect.left).then_some(rect)
 }
 
+// SAFETY: 目前工作階段可寫入選區，讀座標時保留插入點引用。
 unsafe fn caret_and_anchor(context: Raw, cookie: u32, range: Raw) -> Option<Rect> {
     let caret = caret_at_end(range, cookie)?;
     set_caret(context, cookie, caret.as_raw());
     text_anchor(context, cookie, caret.as_raw())
 }
 
+// SAFETY: range 屬於目前文件，在編輯鎖內只收合範圍複本。
 unsafe fn anchor_at_start(context: Raw, cookie: u32, range: Raw) -> Option<Rect> {
     let anchor = clone_range(range).ok()?;
     let raw = anchor.as_raw();
@@ -525,6 +545,7 @@ unsafe fn anchor_at_start(context: Raw, cookie: u32, range: Raw) -> Option<Rect>
         .flatten()
 }
 
+// SAFETY: state 由當前服務持有，先確認組字 context，再喺同一讀鎖查詢範圍。
 pub(crate) unsafe fn inspect_anchor(
     state: *const CompositionState,
     context: Raw,
@@ -537,6 +558,7 @@ pub(crate) unsafe fn inspect_anchor(
     anchor_at_start(context, cookie, range.as_raw())
 }
 
+// SAFETY: 須喺同一個 context 嘅編輯工作階段比較保留範圍同目前選區。
 unsafe fn matches_selection(
     prepared: &MultilineSelection,
     context: Raw,
@@ -564,6 +586,7 @@ unsafe fn matches_selection(
     Ok(current_text.as_slice() == prepared.original.as_ref())
 }
 
+// SAFETY: 選區及替換範圍由同一文件提供，設定時仍持有寫鎖。
 unsafe fn select_replacement(
     prepared: &MultilineSelection,
     context: Raw,
@@ -582,6 +605,7 @@ unsafe fn select_replacement(
     Ok(())
 }
 
+// SAFETY: 啟動時 context 同 sink 必須仍有效，組字物件成功後由服務持有。
 unsafe fn start(
     state: *mut CompositionState,
     context: Raw,
@@ -622,6 +646,7 @@ unsafe fn start(
     Ok(())
 }
 
+// SAFETY: 當前組字相關引用須保持至 EndComposition，同步回呼期間可能結束組字。
 unsafe fn finish(state: *mut CompositionState, object: Raw, cookie: u32) {
     if (*state).object() == object {
         // 先取走組字狀態，避免 TSF 同步結束回呼再次還原原文。
@@ -631,6 +656,7 @@ unsafe fn finish(state: *mut CompositionState, object: Raw, cookie: u32) {
     }
 }
 
+// SAFETY: 呼叫時須持有有效嘅 ITfComposition 同該 context 嘅寫鎖。
 unsafe fn end_composition(object: Raw, cookie: u32) {
     let hr = (ffi::vtable::<CompositionVtbl>(object).end)(object, cookie);
     if hr < 0 {
@@ -638,6 +664,7 @@ unsafe fn end_composition(object: Raw, cookie: u32) {
     }
 }
 
+// SAFETY: 取消目標持有原組字同 context 嘅引用，只能用對應編輯鎖更新。
 pub(super) unsafe fn cancel_external(
     state: *mut CompositionState,
     object: Raw,
@@ -680,6 +707,7 @@ pub(super) unsafe fn cancel_external(
     Ok(None)
 }
 
+// SAFETY: 取消期間須保留目標組字引用，結束回呼後不可再沿用舊狀態。
 unsafe fn finish_cancelled(state: *mut CompositionState, object: Raw, cookie: u32) {
     if let Some(active) = (*state).take_cancel(object) {
         clear_cancelled_attribute(&active, cookie);
@@ -687,6 +715,7 @@ unsafe fn finish_cancelled(state: *mut CompositionState, object: Raw, cookie: u3
     }
 }
 
+// SAFETY: 屬性、取消範圍同編輯 cookie 須屬同一文件。
 unsafe fn clear_cancelled_attribute(active: &ActiveComposition, cookie: u32) {
     if active.display_applied {
         if let Ok(range) = composition_range(active.object.as_raw()) {
@@ -695,6 +724,7 @@ unsafe fn clear_cancelled_attribute(active: &ActiveComposition, cookie: u32) {
     }
 }
 
+// SAFETY: 只喺取消目標嘅工作階段內操作，所用原始範圍須保持有效。
 unsafe fn restore_cancelled(
     context: Raw,
     object: Raw,
@@ -737,6 +767,7 @@ unsafe fn restore_cancelled(
     Ok(())
 }
 
+// SAFETY: 寫鎖涵蓋整次替換，跨宿主回呼保留組字引用，唔跨回呼持有獨佔借用。
 unsafe fn rewrite_and_finish(
     state: *mut CompositionState,
     context: Raw,
@@ -821,6 +852,7 @@ unsafe fn rewrite_and_finish(
     Ok(anchor)
 }
 
+// SAFETY: state 由服務持有，預備替換時鎖定嘅範圍同 context 一致。
 unsafe fn prepare_multiline(
     state: *mut CompositionState,
     context: Raw,
@@ -883,6 +915,7 @@ unsafe fn prepare_multiline(
 }
 
 /// `state` 由同一 TSF apartment 的文字服務擁有；不跨 COM 呼叫保留 Rust 可變參考。
+// SAFETY: 由 TSF 編輯工作階段傳入有效 cookie，涉及修改時須有寫鎖，state 存活至回呼完結。
 pub(crate) unsafe fn apply(
     state: *mut CompositionState,
     context: Raw,
@@ -1122,6 +1155,7 @@ pub(crate) unsafe fn apply(
 }
 
 /// 應用程式終止 composition 時，在其寫入鎖內還原原文並清除本服務的參考。
+// SAFETY: TSF 傳入仍在終止通知期間有效嘅組字介面，服務狀態由回呼守衛保持。
 pub(crate) unsafe fn terminated(
     state: *mut CompositionState,
     composition: Raw,

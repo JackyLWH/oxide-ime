@@ -6,7 +6,7 @@ use crate::{
 };
 use std::ptr;
 use windows_sys::Win32::{
-    Foundation::{GetLastError, ERROR_FILE_NOT_FOUND},
+    Foundation::ERROR_FILE_NOT_FOUND,
     Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME},
     System::Registry::{
         RegGetValueW, RegSetValueExW, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, REG_MULTI_SZ,
@@ -38,9 +38,10 @@ fn language_tags(buffer: &[u16]) -> Result<Vec<String>, HResult> {
 
 fn read_languages(key: &Key) -> Result<Option<Vec<String>>, HResult> {
     let value = wide(LANGUAGES);
+    // SAFETY: 保留登錄鍵及值名，先查容量再按位元組數讀取 MULTI_SZ。
     let read = |buffer, size| unsafe {
         RegGetValueW(
-            key.0,
+            key.parent().as_raw(),
             ptr::null(),
             value.as_ptr(),
             RRF_RT_REG_MULTI_SZ,
@@ -64,15 +65,16 @@ fn read_languages(key: &Key) -> Result<Option<Vec<String>>, HResult> {
 
 fn default_languages() -> Result<Vec<String>, HResult> {
     let (mut count, mut size) = (0, 0);
+    // SAFETY: 語言清單使用系統回報嘅 UTF-16 容量及獨立計數槽。
     let read = |buffer, count, size| unsafe {
         GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, count, buffer, size)
     };
     if read(ptr::null_mut(), &mut count, &mut size) == 0 {
-        return Err(win32_error(unsafe { GetLastError() } as i32));
+        return Err(win32_error(crate::win32::last_error_code() as i32));
     }
     let mut buffer = vec![0; size as usize];
     if read(buffer.as_mut_ptr(), &mut count, &mut size) == 0 {
-        return Err(win32_error(unsafe { GetLastError() } as i32));
+        return Err(win32_error(crate::win32::last_error_code() as i32));
     }
     language_tags(&buffer)
 }
@@ -83,9 +85,10 @@ fn write_languages(key: &Key, tags: &[String]) -> Result<(), HResult> {
         .flat_map(|tag| tag.encode_utf16().chain([0]))
         .chain([0])
         .collect();
+    // SAFETY: 寫入嘅 MULTI_SZ 包括結尾空字串，容量按位元組計算。
     let result = unsafe {
         RegSetValueExW(
-            key.0,
+            key.parent().as_raw(),
             wide(LANGUAGES).as_ptr(),
             0,
             REG_MULTI_SZ,
@@ -135,7 +138,7 @@ pub(super) struct HongKongPreferences {
 impl HongKongPreferences {
     pub(super) fn prepare() -> Result<Self, HResult> {
         let user = Key::current_user(KEY_READ).map_err(win32_error)?;
-        let (key, _) = unsafe { Key::create(user.0, USER_LANGUAGES, 0, KEY_READ | KEY_SET_VALUE) }
+        let (key, _) = Key::create(user.parent(), USER_LANGUAGES, 0, KEY_READ | KEY_SET_VALUE)
             .map_err(win32_error)?;
         let original = read_languages(&key)?;
         let mut updated = match &original {
@@ -159,8 +162,8 @@ impl HongKongPreferences {
                 if index != first && !tag.eq_ignore_ascii_case("zh-HK") {
                     continue;
                 }
-                let Some(source) = (unsafe { Key::open_optional(key.0, tag, KEY_QUERY_VALUE) })
-                    .map_err(win32_error)?
+                let Some(source) =
+                    Key::open_optional(key.parent(), tag, KEY_QUERY_VALUE).map_err(win32_error)?
                 else {
                     continue;
                 };
@@ -184,7 +187,7 @@ impl HongKongPreferences {
             updated.insert(first, HONG_KONG.to_owned());
         }
         if let Some(target_key) =
-            unsafe { Key::open_optional(key.0, HONG_KONG, KEY_QUERY_VALUE) }.map_err(win32_error)?
+            Key::open_optional(key.parent(), HONG_KONG, KEY_QUERY_VALUE).map_err(win32_error)?
         {
             carried.retain(|(_, name)| target_key.dword(name).is_none());
         }
@@ -216,7 +219,7 @@ impl HongKongPreferences {
             return Err(ffi::E_FAIL);
         }
         let target =
-            unsafe { Key::open(self.key.0, HONG_KONG, KEY_QUERY_VALUE) }.map_err(win32_error)?;
+            Key::open(self.key.parent(), HONG_KONG, KEY_QUERY_VALUE).map_err(win32_error)?;
         if target.dword(&selected).is_none() {
             return Err(ffi::E_FAIL);
         }
@@ -233,7 +236,7 @@ impl HongKongPreferences {
                     if name == &selected && tag.eq_ignore_ascii_case(HONG_KONG) {
                         continue;
                     }
-                    let Some(key) = (unsafe { Key::open_optional(self.key.0, &tag, VALUE_ACCESS) })
+                    let Some(key) = Key::open_optional(self.key.parent(), &tag, VALUE_ACCESS)
                         .map_err(win32_error)?
                     else {
                         continue;
@@ -258,7 +261,7 @@ impl HongKongPreferences {
         if self.original.as_ref() == Some(&self.updated) {
             return;
         }
-        if let Ok(target) = unsafe { Key::open(self.key.0, HONG_KONG, VALUE_ACCESS) } {
+        if let Ok(target) = Key::open(self.key.parent(), HONG_KONG, VALUE_ACCESS) {
             for (_, name) in &self.carried {
                 let _ = target.remove_value(name);
             }

@@ -1,7 +1,5 @@
 //! Windows 檔案與資料夾對話框。回傳原生路徑，毋須經文字命令傳遞。
-use std::ffi::OsString;
 use std::io;
-use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
@@ -52,6 +50,7 @@ struct Filter {
 }
 
 #[repr(C)]
+// SAFETY: IFileDialog 由 IModalWindow 繼承，保留未呼叫嘅槽位，所有方法都要傳入同一介面嘅 this。
 struct FileDialogVtbl {
     base: UnknownVtbl,
     show: unsafe extern "system" fn(Raw, HWND) -> HResult,
@@ -72,6 +71,7 @@ struct FileDialogVtbl {
 }
 
 #[repr(C)]
+// SAFETY: 依 IShellItem 方法次序呼叫 GetDisplayName，字串由 COM 配置。
 struct ShellItemVtbl {
     base: UnknownVtbl,
     _bind_to_handler_and_get_parent: [usize; 2],
@@ -87,6 +87,7 @@ struct Apartment;
 
 impl Apartment {
     fn enter() -> Result<Self, String> {
+        // SAFETY: 保留參數為空，成功初始化嘅 COM 由同執行緒守衛配對清理。
         check(unsafe { ffi::CoInitializeEx(ptr::null_mut(), 2) })?;
         Ok(Self)
     }
@@ -94,6 +95,7 @@ impl Apartment {
 
 impl Drop for Apartment {
     fn drop(&mut self) {
+        // SAFETY: 當前執行緒成功初始化過一次 COM，守衛只配對釋放一次。
         unsafe { ffi::CoUninitialize() };
     }
 }
@@ -102,6 +104,7 @@ struct Owner(HWND);
 
 impl Owner {
     fn create() -> Result<Self, String> {
+        // SAFETY: 視窗類別同名稱有效，建立成功先由物件持有 HWND。
         let window = unsafe {
             CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
@@ -124,6 +127,7 @@ impl Owner {
                 io::Error::last_os_error()
             ));
         }
+        // SAFETY: 使用本執行緒剛建立嘅視窗，冇傳入資料指標。
         unsafe { ShowWindow(window, SW_SHOWNORMAL) };
         Ok(Self(window))
     }
@@ -131,6 +135,7 @@ impl Owner {
 
 impl Drop for Owner {
     fn drop(&mut self) {
+        // SAFETY: 擁有者喺建立視窗嘅執行緒銷毀 HWND。
         unsafe { DestroyWindow(self.0) };
     }
 }
@@ -184,6 +189,7 @@ fn choose(owner: HWND, selection: Selection<'_>) -> Result<Option<PathBuf>, Stri
             Some(("JSON Lines 日誌 (*.jsonl)", "*.jsonl")),
         ),
     };
+    // SAFETY: COM 已初始化，IID 同檔案對話框及 ShellItem 介面一致，系統字串複製後用 CoTaskMemFree 釋放。
     unsafe {
         let dialog = ffi::create_instance(class, &FILE_DIALOG).map_err(error)?;
         let this = dialog.as_raw();
@@ -238,8 +244,7 @@ fn choose(owner: HWND, selection: Selection<'_>) -> Result<Option<PathBuf>, Stri
         if value.is_null() {
             return Err("檔案選擇器無法取得檔案系統路徑".into());
         }
-        let length = (0..).take_while(|offset| *value.add(*offset) != 0).count();
-        let path = OsString::from_wide(std::slice::from_raw_parts(value, length));
+        let path = crate::win32::copy_wide(value);
         CoTaskMemFree(value.cast());
         Ok(Some(PathBuf::from(path)))
     }

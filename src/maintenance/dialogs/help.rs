@@ -41,6 +41,7 @@ fn initial_size(dpi: u32, (work_width, work_height): (i32, i32)) -> (i32, i32) {
     (fit(1200, work_width), fit(852, work_height))
 }
 
+// SAFETY: 視窗由目前 UI 執行緒持有，座標及工作區結構按 SDK 大小配置。
 unsafe fn size_initial_window(dialog: HWND) {
     let mut monitor = MONITORINFO {
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -84,6 +85,7 @@ impl Imaging {
             SuppressExternalCodecs: 1,
             ..Default::default()
         };
+        // SAFETY: 啟動結構已填寫版本，輸出權杖成功後先交由守衛持有。
         let result = unsafe { GdiplusStartup(&mut token, &input, ptr::null_mut()) };
         if result == 0 {
             Ok(Self(token))
@@ -95,6 +97,7 @@ impl Imaging {
 
 impl Drop for Imaging {
     fn drop(&mut self) {
+        // SAFETY: 每個成功啟動嘅 GDI+ 權杖只關閉一次。
         unsafe { GdiplusShutdown(self.0) };
     }
 }
@@ -109,6 +112,7 @@ impl Image {
     fn open(path: &Path) -> Result<Self, String> {
         let mut raw = ptr::null_mut();
         let name = wide_os(path.as_os_str());
+        // SAFETY: 圖片路徑以 NUL 結尾，輸出指標成功後由圖片物件管理。
         let status = unsafe { GdipLoadImageFromFile(name.as_ptr(), &mut raw) };
         if status != 0 {
             return Err(format!("無法載入說明圖片 {}（{status}）", path.display()));
@@ -119,7 +123,9 @@ impl Image {
             height: 0,
         };
         let (mut width, mut height) = (0, 0);
+        // SAFETY: 圖片尚未釋放，寬度輸出可寫。
         if unsafe { GdipGetImageWidth(raw, &mut width) } != 0
+            // SAFETY: 高度輸出可寫，查詢期間圖片保持有效。
             || unsafe { GdipGetImageHeight(raw, &mut height) } != 0
             || !(1..=32_768).contains(&width)
             || !(1..=32_768).contains(&height)
@@ -133,6 +139,7 @@ impl Image {
 
     fn draw(&self, dc: HDC, x: i32, y: i32, width: i32, height: i32) {
         let mut graphics = ptr::null_mut();
+        // SAFETY: HDC 只借用至繪製完畢，建立嘅 Graphics 喺返回前釋放。
         unsafe {
             if GdipCreateFromHDC(dc, &mut graphics) == 0 {
                 GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
@@ -145,6 +152,7 @@ impl Image {
 
 impl Drop for Image {
     fn drop(&mut self) {
+        // SAFETY: 此物件獨佔成功載入嘅 GDI+ 圖片，析構時只釋放一次。
         unsafe { GdipDisposeImage(self.raw) };
     }
 }
@@ -177,6 +185,7 @@ impl Guide {
             return;
         }
         self.page.set(index);
+        // SAFETY: 頁籤文字及描述保持至同步訊息返回。
         unsafe {
             SendDlgItemMessageW(dialog, TABS, TCM_SETCURSEL, index, 0);
             SetDlgItemTextW(
@@ -193,6 +202,7 @@ impl Guide {
         }
     }
 
+    // SAFETY: 佈局期間對話框同子控制項仍有效，移動視窗可能同步觸發訊息。
     unsafe fn layout(&self, dialog: HWND) {
         let mut client = RECT::default();
         GetClientRect(dialog, &mut client);
@@ -268,6 +278,7 @@ impl Guide {
         InvalidateRect(canvas, ptr::null(), 0);
     }
 
+    // SAFETY: DRAWITEMSTRUCT 同借用嘅 HDC 只喺 WM_DRAWITEM 期間有效。
     unsafe fn draw(&self, item: &DRAWITEMSTRUCT) {
         FillRect(item.hDC, &item.rcItem, GetSysColorBrush(COLOR_WINDOW));
         let image = self.page();
@@ -298,6 +309,7 @@ impl Guide {
     }
 }
 
+// SAFETY: 子類別回呼嘅參照資料須保持至解除 subclass，訊息參數只喺回呼內使用。
 unsafe extern "system" fn canvas_event(
     canvas: HWND,
     message: u32,
@@ -342,6 +354,7 @@ unsafe extern "system" fn canvas_event(
     0
 }
 
+// SAFETY: 視窗初始化參數同視窗保存嘅狀態必須屬於同一次對話框，銷毀後不可再存取。
 unsafe extern "system" fn event(
     dialog: HWND,
     message: u32,
@@ -455,6 +468,7 @@ pub(super) fn show(assets: &Path) -> Result<(), String> {
         original: Cell::new(false),
         init_error: RefCell::new(None),
     };
+    // SAFETY: 控制項初始化結構大小正確，對話框存活期間保留說明狀態同資源。
     unsafe {
         if InitCommonControlsEx(&controls) == 0 {
             return Err(io::Error::last_os_error().to_string());

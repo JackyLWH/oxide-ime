@@ -89,12 +89,16 @@ fn win32_error(code: i32) -> HResult {
     }
 }
 
-unsafe fn create_key(parent: Raw, path: &str) -> Result<(Key, u32), HResult> {
+fn create_key(
+    parent: crate::win32::registry::Parent<'_>,
+    path: &str,
+) -> Result<(Key, u32), HResult> {
     Key::create(parent, path, 0, KEY_WRITE_VIEW).map_err(win32_error)
 }
 
 struct ComApartment(bool);
 impl ComApartment {
+    // SAFETY: 在當前執行緒初始化 COM，守衛不可轉移到另一執行緒析構。
     unsafe fn enter() -> Result<Self, HResult> {
         let hr = ffi::CoInitializeEx(ptr::null_mut(), 2); // STA；regsvr32 可能已初始化 COM。
         if hr == ffi::RPC_E_CHANGED_MODE {
@@ -109,6 +113,7 @@ impl ComApartment {
 impl Drop for ComApartment {
     fn drop(&mut self) {
         if self.0 {
+            // SAFETY: 只配對同執行緒成功嘅 CoInitializeEx。
             unsafe {
                 ffi::CoUninitialize();
             }
@@ -116,6 +121,7 @@ impl Drop for ComApartment {
     }
 }
 
+// SAFETY: 要求 COM 已初始化，指定 CLSID 同 IID 對應設定檔管理器。
 unsafe fn profiles() -> Result<ComPtr, HResult> {
     ffi::create_instance(
         &ffi::CLSID_TF_InputProcessorProfiles,
@@ -124,6 +130,7 @@ unsafe fn profiles() -> Result<ComPtr, HResult> {
 }
 
 pub(crate) fn active_language() -> Option<InputLanguage> {
+    // SAFETY: 保留 COM 管理器至讀取完成，僅喺 S_OK 後讀取已填寫嘅設定檔。
     unsafe {
         let _apartment = ComApartment::enter().ok()?;
         let manager = profiles().ok()?;
@@ -137,6 +144,7 @@ pub(crate) fn active_language() -> Option<InputLanguage> {
         if hr != ffi::S_OK {
             return None;
         }
+        // SAFETY: GetActiveProfile 返回 S_OK，已完整填寫設定檔。
         let active = active.assume_init();
         if active.clsid != CLSID || active.profile != PROFILE {
             return None;
@@ -152,20 +160,20 @@ pub(crate) fn profile_is_active() -> bool {
 }
 
 pub(crate) fn installed_language() -> Result<InputLanguage, HResult> {
-    let key = unsafe { Key::open(HKLM, CLASS_KEY, 0x0101) }.map_err(win32_error)?;
+    let key = Key::open(HKLM, CLASS_KEY, 0x0101).map_err(win32_error)?;
     match key.string(Some(LANGUAGE_VALUE)).map_err(win32_error)? {
         Some(value) => InputLanguage::parse(&value).ok_or(ffi::E_INVALIDARG),
         None => Ok(InputLanguage::Taiwan),
     }
 }
 
-unsafe fn machine_registered(language: InputLanguage) -> Result<bool, HResult> {
+fn machine_registered(language: InputLanguage) -> Result<bool, HResult> {
     Key::open_optional(HKLM, &language.profile_key(), 0x0101)
         .map(|key| key.is_some())
         .map_err(win32_error)
 }
 
-unsafe fn user_enabled(language: InputLanguage) -> Result<bool, HResult> {
+fn user_enabled(language: InputLanguage) -> Result<bool, HResult> {
     // GetProfile 可能仍回傳本程序的舊快取。只讀取 Windows 剛寫入的用戶狀態。
     Key::open_optional(HKCU, &language.profile_key(), 0x0101)
         .map(|key| key.is_some_and(|key| key.dword("Enable").unwrap_or_default() != 0))
@@ -174,6 +182,7 @@ unsafe fn user_enabled(language: InputLanguage) -> Result<bool, HResult> {
 
 pub(crate) fn enable_profile_for_user(language: InputLanguage) -> Result<(), HResult> {
     const DISABLE_LAYOUT: u32 = 0x80;
+    // SAFETY: 只載入 System32 嘅 input.dll，InstallLayoutOrTip 使用系統 ABI，呼叫期間保留模組同寬字串。
     unsafe {
         let _apartment = ComApartment::enter()?;
         if !machine_registered(language)? {
@@ -192,6 +201,7 @@ pub(crate) fn enable_profile_for_user(language: InputLanguage) -> Result<(), HRe
         }
         let result = match GetProcAddress(library, c"InstallLayoutOrTip".as_ptr().cast()) {
             Some(function) => {
+                // SAFETY: 系統匯出嘅 InstallLayoutOrTip 簽名為 BOOL WINAPI(PCWSTR, DWORD)。
                 let install: unsafe extern "system" fn(*const u16, u32) -> i32 =
                     std::mem::transmute(function);
                 let update = |tip: &str, flags| {
@@ -262,6 +272,7 @@ pub(crate) fn change_profile(activate: bool, language: InputLanguage) -> Result<
     const ENABLE_PROFILE: u32 = 1;
     const IGNORE_INPUT_LANGUAGE: u32 = 4;
     const FREE_UNUSED_LIBRARIES: u32 = 1;
+    // SAFETY: COM 工作階段涵蓋執行緒管理器及設定檔操作，介面使用對應 IID 嘅 vtable。
     unsafe {
         let _apartment = ComApartment::enter()?;
         let thread = ffi::create_instance(&ffi::CLSID_TF_ThreadMgr, &ffi::IID_ITfThreadMgr)?;
@@ -321,10 +332,12 @@ pub(crate) fn change_profile(activate: bool, language: InputLanguage) -> Result<
         }
     }
 }
+// SAFETY: 呼叫時 COM 已初始化，以類別管理器 IID 接管成功輸出。
 unsafe fn categories() -> Result<ComPtr, HResult> {
     ffi::create_instance(&ffi::CLSID_TF_CategoryMgr, &ffi::IID_ITfCategoryMgr)
 }
 
+// SAFETY: 所引用嘅 GUID 由 Windows 匯入庫提供，具備靜態生命週期。
 unsafe fn profile_categories() -> [&'static ffi::Guid; 5] {
     [
         &ffi::GUID_TFCAT_TIP_KEYBOARD,
@@ -336,6 +349,7 @@ unsafe fn profile_categories() -> [&'static ffi::Guid; 5] {
 }
 
 // x86 與 x64 共用 TSF 設定檔，只需在 32 位元 COM 登錄檢視註冊各自的 DLL。
+// SAFETY: 路徑來自目前 DLL，以本架構登錄檢視寫入，失敗時只回滾新建項目。
 unsafe fn register_class_only(path: &str) -> Result<(), HResult> {
     let (class, class_disposition) = create_key(HKLM, CLASS_KEY)?;
     let mut server_created = false;
@@ -343,7 +357,7 @@ unsafe fn register_class_only(path: &str) -> Result<(), HResult> {
         if class_disposition == 1 {
             class.set_string(None, DESCRIPTION).map_err(win32_error)?;
         }
-        let (server, disposition) = create_key(class.0, "InprocServer32")?;
+        let (server, disposition) = create_key(class.parent(), "InprocServer32")?;
         if disposition != 1 {
             return Err(win32_error(183));
         }
@@ -356,15 +370,16 @@ unsafe fn register_class_only(path: &str) -> Result<(), HResult> {
     if result.is_err() {
         drop(class);
         if class_disposition == 1 {
-            let _ = RegDeleteTreeW(HKLM, wide(CLASS_KEY).as_ptr());
+            let _ = RegDeleteTreeW(HKLM.as_raw(), wide(CLASS_KEY).as_ptr());
         } else if server_created {
             let server = wide(&format!(r"{CLASS_KEY}\InprocServer32"));
-            let _ = RegDeleteKeyExW(HKLM, server.as_ptr(), KEY_WOW64_32KEY, 0);
+            let _ = RegDeleteKeyExW(HKLM.as_raw(), server.as_ptr(), KEY_WOW64_32KEY, 0);
         }
     }
     result
 }
 
+// SAFETY: manager 須為設定檔管理器介面，圖標路徑及設定檔 GUID 保留至登記完成。
 unsafe fn register_profile(
     manager: Raw,
     language: InputLanguage,
@@ -394,6 +409,7 @@ unsafe fn register_profile(
     }
 }
 
+// SAFETY: manager 須為已初始化 COM 執行緒持有嘅設定檔管理器。
 unsafe fn unregister_profile(manager: Raw, language: InputLanguage) -> Result<(), HResult> {
     let hr = (ffi::vtable::<ProfileMgrVtbl>(manager).unregister_profile)(
         manager,
@@ -411,6 +427,7 @@ unsafe fn unregister_profile(manager: Raw, language: InputLanguage) -> Result<()
 
 /// 覆蓋安裝可補登記新的語言設定檔，既有的 COM 與其他設定檔仍有效。
 pub(crate) fn register_language(language: InputLanguage, path: &OsStr) -> Result<(), HResult> {
+    // SAFETY: 工作階段涵蓋管理器引用同登錄呼叫，路徑保持至返回。
     unsafe {
         let _apartment = ComApartment::enter()?;
         let manager = profiles()?;
@@ -419,6 +436,7 @@ pub(crate) fn register_language(language: InputLanguage, path: &OsStr) -> Result
 }
 
 pub(crate) fn unregister_language(language: InputLanguage) -> Result<(), HResult> {
+    // SAFETY: 管理器喺 COM 工作階段內建立，解除登記完成後先釋放。
     unsafe {
         let _apartment = ComApartment::enter()?;
         if !machine_registered(language)? {
@@ -429,6 +447,7 @@ pub(crate) fn unregister_language(language: InputLanguage) -> Result<(), HResult
     }
 }
 
+// SAFETY: 初始化 COM 後先使用類別同設定檔管理器，介面先於工作階段釋放。
 unsafe fn register_inner(path: &str) -> Result<(), HResult> {
     let _apartment = ComApartment::enter()?;
     let profile_mgr = profiles()?;
@@ -446,7 +465,7 @@ unsafe fn register_inner(path: &str) -> Result<(), HResult> {
         class
             .set_string(Some(LANGUAGE_VALUE), InputLanguage::HongKong.code())
             .map_err(win32_error)?;
-        let (server, _) = create_key(class.0, "InprocServer32")?;
+        let (server, _) = create_key(class.parent(), "InprocServer32")?;
         server.set_string(None, path).map_err(win32_error)?;
         server
             .set_string(Some("ThreadingModel"), "Apartment")
@@ -485,11 +504,12 @@ unsafe fn register_inner(path: &str) -> Result<(), HResult> {
             let _ = unregister_profile(profile_mgr.as_raw(), language);
         }
         drop(class);
-        let _ = RegDeleteTreeW(HKLM, wide(CLASS_KEY).as_ptr());
+        let _ = RegDeleteTreeW(HKLM.as_raw(), wide(CLASS_KEY).as_ptr());
     }
     result
 }
 
+// SAFETY: 只喺系統登錄入口使用，DLL 保持載入至讀取模組路徑及完成登錄。
 pub unsafe fn register() -> HResult {
     match project_files::dll_path().and_then(|path| {
         if cfg!(target_arch = "x86") {
@@ -503,6 +523,7 @@ pub unsafe fn register() -> HResult {
     }
 }
 
+// SAFETY: 由目前載入嘅 DLL 解除對應架構登記，清理期間模組仍然有效。
 pub unsafe fn unregister() -> HResult {
     match unregister_owned_view(cfg!(target_arch = "x86")) {
         Ok(()) => ffi::S_OK,
@@ -511,6 +532,7 @@ pub unsafe fn unregister() -> HResult {
 }
 
 /// 維護程式只有在確認此登錄檢視指向本安裝後才呼叫。
+// SAFETY: 須核對檢視屬於目前安裝，64 位元流程會喺原執行緒成對管理 COM。
 pub(crate) unsafe fn unregister_owned_view(x86: bool) -> Result<(), HResult> {
     if x86 {
         remove_com_server(HKLM, CLASS_KEY, 0x0200)
@@ -519,10 +541,15 @@ pub(crate) unsafe fn unregister_owned_view(x86: bool) -> Result<(), HResult> {
     }
 }
 
-unsafe fn remove_com_server(parent: Raw, class: &str, view: u32) -> Result<(), HResult> {
+fn remove_com_server(
+    parent: crate::win32::registry::Parent<'_>,
+    class: &str,
+    view: u32,
+) -> Result<(), HResult> {
     Key::remove_tree(parent, class, view).map_err(win32_error)
 }
 
+// SAFETY: 清理期間保持管理器同類別 GUID 有效，先釋放介面後結束 COM。
 unsafe fn unregister_inner() -> Result<(), HResult> {
     let _apartment = ComApartment::enter()?;
     for language in InputLanguage::ALL {
@@ -549,11 +576,13 @@ unsafe fn unregister_inner() -> Result<(), HResult> {
 }
 
 #[repr(C)]
+// SAFETY: 按 IEnumGUID 嘅 IUnknown、Next 次序宣告；每次只要求一個 GUID，另傳已讀數量。
 struct EnumGuidVtbl {
     base: ffi::UnknownVtbl,
     next: unsafe extern "system" fn(Raw, u32, *mut ffi::Guid, *mut u32) -> HResult,
 }
 
+// SAFETY: manager 須係 ITfCategoryMgr，列舉指標同 GUID 輸出保持至讀取返回。
 unsafe fn registered_categories(manager: Raw) -> Result<Vec<ffi::Guid>, HResult> {
     let mut enumerator = ptr::null_mut();
     let hr = (ffi::vtable::<CategoryMgrVtbl>(manager).enum_categories_in_item)(
@@ -587,16 +616,14 @@ mod tests {
         use crate::win32::registry::HKCU;
         let class = format!(r"Software\OxideIME-Test-{}", std::process::id());
         let server = format!(r"{class}\InprocServer32");
-        unsafe {
-            let (key, _) = Key::create(HKCU, &server, 0, 0x0202).unwrap();
-            key.set_string(None, r"C:\missing\oxide_ime_v3.0_x86.dll")
-                .unwrap();
-            drop(key);
-            remove_com_server(HKCU, &class, 0x0200).unwrap();
-            remove_com_server(HKCU, &class, 0x0200).unwrap();
-            assert!(matches!(Key::open(HKCU, &server, 0x0201), Err(2 | 3)));
-            assert!(matches!(Key::open(HKCU, &class, 0x0201), Err(2 | 3)));
-        }
+        let (key, _) = Key::create(HKCU, &server, 0, 0x0202).unwrap();
+        key.set_string(None, r"C:\missing\oxide_ime_v3.0_x86.dll")
+            .unwrap();
+        drop(key);
+        remove_com_server(HKCU, &class, 0x0200).unwrap();
+        remove_com_server(HKCU, &class, 0x0200).unwrap();
+        assert!(matches!(Key::open(HKCU, &server, 0x0201), Err(2 | 3)));
+        assert!(matches!(Key::open(HKCU, &class, 0x0201), Err(2 | 3)));
     }
 
     #[test]
@@ -608,6 +635,7 @@ mod tests {
             [0x9b, 0x21, 0xb9, 0x3b, 0x81, 0xaa, 0xbc, 0x1b],
         );
         assert_eq!(
+            // SAFETY: 讀取 Windows SDK 匯出嘅唯讀顯示屬性 GUID。
             unsafe { ffi::GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER },
             expected
         );
@@ -621,6 +649,7 @@ mod tests {
             0x11d7,
             [0xa6, 0xd3, 0, 6, 0x5b, 0x84, 0x43, 0x5c],
         );
+        // SAFETY: 讀取 Windows SDK 匯出嘅唯讀 UIElement GUID。
         assert_eq!(unsafe { ffi::GUID_TFCAT_TIPCAP_UIELEMENTENABLED }, expected);
     }
 
@@ -632,6 +661,7 @@ mod tests {
             0x46cd,
             [0x94, 0x7a, 0x4c, 0x3a, 0xf1, 0xe0, 0xe3, 0x5d],
         );
+        // SAFETY: 讀取 Windows SDK 匯出嘅唯讀沉浸式輸入 GUID。
         assert_eq!(unsafe { ffi::GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT }, expected);
     }
 }

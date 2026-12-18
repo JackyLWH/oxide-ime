@@ -38,6 +38,7 @@ extern "system" {
 
 pub(super) fn system_directory() -> Result<PathBuf, String> {
     let mut buffer = [0; 1024];
+    // SAFETY: 提供可寫 UTF-16 陣列同實際單元數，按返回長度檢查容量。
     let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
     if length == 0 || length >= buffer.len() {
         return Err("找不到 Windows 系統目錄".into());
@@ -82,6 +83,7 @@ pub(super) fn run_elevated(program: &Path, arguments: &str) -> Result<(), String
         nShow: SW_HIDE,
         ..Default::default()
     };
+    // SAFETY: SHELLEXECUTEINFO 已設定尺寸，所引用嘅字串保持至呼叫返回。
     if unsafe { ShellExecuteExW(&mut info) } == 0 {
         let error = io::Error::last_os_error();
         return Err(if error.raw_os_error() == Some(ERROR_CANCELLED as i32) {
@@ -93,9 +95,12 @@ pub(super) fn run_elevated(program: &Path, arguments: &str) -> Result<(), String
     if info.hProcess.is_null() {
         return Err("無法取得管理員程序的執行結果".into());
     }
+    // SAFETY: 已檢查啟動成功同程序控制代碼非空，只接管一次。
     let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
     let mut code = 0;
+    // SAFETY: 等候期間保留子程序控制代碼。
     if unsafe { WaitForSingleObject(process.as_raw_handle(), u32::MAX) } != WAIT_OBJECT_0
+        // SAFETY: 子程序控制代碼仍然開啟，結束碼槽可寫。
         || unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } == 0
     {
         return Err(io::Error::last_os_error().to_string());
@@ -109,11 +114,13 @@ pub(super) fn run_elevated(program: &Path, arguments: &str) -> Result<(), String
 
 pub(super) fn expand_environment(path: &OsStr) -> io::Result<OsString> {
     let source = wide_os(path);
+    // SAFETY: 輸入係 NUL 結尾字串，空輸出配零容量只查詢長度。
     let length = unsafe { ExpandEnvironmentStringsW(source.as_ptr(), ptr::null_mut(), 0) };
     if length == 0 {
         return Err(io::Error::last_os_error());
     }
     let mut target = vec![0; length as usize];
+    // SAFETY: 第二次傳入實際 UTF-16 容量，返回後檢查長度。
     let length = unsafe { ExpandEnvironmentStringsW(source.as_ptr(), target.as_mut_ptr(), length) };
     if length == 0 || length as usize > target.len() {
         return Err(io::Error::last_os_error());
@@ -124,6 +131,7 @@ pub(super) fn expand_environment(path: &OsStr) -> io::Result<OsString> {
 pub(super) fn equal(left: &OsStr, right: &OsStr) -> bool {
     let left = wide_os(left);
     let right = wide_os(right);
+    // SAFETY: 兩組 UTF-16 切片喺比較期間有效，長度同指標相符。
     unsafe { CompareStringOrdinal(left.as_ptr(), -1, right.as_ptr(), -1, 1) == CSTR_EQUAL }
 }
 
@@ -145,11 +153,14 @@ impl Lock {
             r"Local\OxideIme.{operation}.{}",
             crate::broker::current_logon_sid()?
         );
+        // SAFETY: 名稱以 NUL 結尾，建立結果經檢查先接管。
         let raw = unsafe { CreateMutexW(ptr::null(), 0, wide(&name).as_ptr()) };
         if raw.is_null() {
             return Err(io::Error::last_os_error().to_string());
         }
+        // SAFETY: 成功建立嘅 mutex 控制代碼只轉移一次。
         let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+        // SAFETY: 取得鎖期間 mutex 控制代碼保持有效。
         match unsafe { WaitForSingleObject(handle.as_raw_handle(), timeout_ms) } {
             WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Some(Self { handle })),
             WAIT_TIMEOUT => Ok(None),
@@ -160,6 +171,7 @@ impl Lock {
 
 impl Drop for Lock {
     fn drop(&mut self) {
+        // SAFETY: 只由取得 mutex 嘅執行緒釋放該次擁有權。
         unsafe { ReleaseMutex(self.handle.as_raw_handle()) };
     }
 }
@@ -168,6 +180,7 @@ pub(super) fn replace_setting(stage: &Path, destination: &Path) -> io::Result<()
     let replacement = wide_os(stage.as_os_str());
     let existing = wide_os(destination.as_os_str());
     // ReplaceFileW 保留既有設定檔的 ACL。新檔案從同一目錄發佈。
+    // SAFETY: 路徑均以 NUL 結尾，選用嘅保留參數為空。
     if unsafe {
         ReplaceFileW(
             existing.as_ptr(),
@@ -225,6 +238,7 @@ impl Drop for ManifestFile {
 pub(super) fn clean_binaries(root: &Path, current: &str) -> Result<bool, String> {
     clean_binary_group(root, current, |path| {
         let path = wide_os(path.as_os_str());
+        // SAFETY: 來源路徑保持有效，空目的地配延後至重新開機嘅刪除旗標。
         if unsafe { MoveFileExW(path.as_ptr(), ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT) } != 0 {
             Ok(())
         } else {

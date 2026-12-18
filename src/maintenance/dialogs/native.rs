@@ -34,6 +34,7 @@ impl Task<'_> {
     where
         F: Fn(HWND, i32, WPARAM, LPARAM) -> i32,
     {
+        // SAFETY: 回呼資料須指向啟動模態視窗時傳入嘅同型別狀態，直至模態函數返回。
         unsafe extern "system" fn callback<F>(
             window: HWND,
             event: u32,
@@ -76,6 +77,7 @@ impl Task<'_> {
         };
         let mut button = 0;
         let result =
+            // SAFETY: 設定、字串同回呼資料均維持到同步 TaskDialogIndirect 返回。
             unsafe { TaskDialogIndirect(&config, &mut button, ptr::null_mut(), ptr::null_mut()) };
         if result < 0 {
             Err(format!(
@@ -91,6 +93,7 @@ impl Task<'_> {
 /// 依無擁有者的原生對話框所在的主螢幕量度含連結的正文。
 pub(super) fn linked_content_width(body: &str) -> Option<u32> {
     let body = wide(body);
+    // SAFETY: DPI 同字體查詢喺對話框執行緒進行，GDI 物件按選入次序還原。
     unsafe {
         let dpi = GetDpiForSystem();
         let units = (GetDialogBaseUnits() & 0xffff) as u32;
@@ -180,6 +183,7 @@ pub(super) fn linked_content_width(body: &str) -> Option<u32> {
 }
 
 pub(super) fn module() -> windows_sys::Win32::Foundation::HMODULE {
+    // SAFETY: 空名稱取得當前模組嘅借用控制代碼，毋須釋放。
     unsafe { GetModuleHandleW(ptr::null()) }
 }
 
@@ -188,8 +192,10 @@ pub(super) fn resource(id: u16) -> *const u16 {
 }
 
 pub(super) fn set_icon(window: HWND) {
+    // SAFETY: 圖標識別碼對應模組資源，LoadIconW 回傳共用圖標。
     let icon = unsafe { LoadIconW(module(), resource(1)) };
     if !icon.is_null() {
+        // SAFETY: WM_SETICON 使用共用圖標，視窗唔會取得釋放責任。
         unsafe {
             SendMessageW(window, WM_SETICON, ICON_SMALL as usize, icon as isize);
             SendMessageW(window, WM_SETICON, ICON_BIG as usize, icon as isize);
@@ -198,6 +204,7 @@ pub(super) fn set_icon(window: HWND) {
 }
 
 /// 視窗存續期間處理原生對話框訊息。額外鍵盤操作由視窗本身決定。
+// SAFETY: 本執行緒擁有目標視窗，只有成功讀到嘅 MSG 先可派送。
 pub(super) unsafe fn message_loop(
     window: HWND,
     handle: impl Fn(&MSG) -> bool,
@@ -247,6 +254,7 @@ pub(in crate::maintenance) fn message(window: HWND, text: &str, flags: u32) -> i
         default_button,
         ..Default::default()
     };
+    // SAFETY: 訊息及標題係存活至對話框返回嘅 NUL 結尾字串。
     task.show(|_, _, _, _| 0).unwrap_or_else(|_| unsafe {
         MessageBoxW(
             window,
@@ -258,6 +266,7 @@ pub(in crate::maintenance) fn message(window: HWND, text: &str, flags: u32) -> i
 }
 
 pub(super) fn open(target: &OsStr) -> Result<(), String> {
+    // SAFETY: 動作同目標字串保持至 ShellExecuteW 返回，選用參數可傳空。
     let result = unsafe {
         ShellExecuteW(
             ptr::null_mut(),

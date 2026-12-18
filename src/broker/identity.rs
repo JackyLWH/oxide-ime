@@ -41,6 +41,7 @@ struct Impersonation;
 impl Drop for Impersonation {
     fn drop(&mut self) {
         // 此執行緒若不能還原，不得再以錯誤身分存取資料。
+        // SAFETY: 同一執行緒成功模擬管道客戶後，由守衛還原身分。
         if unsafe { RevertToSelf() } == 0 {
             std::process::abort();
         }
@@ -48,20 +49,26 @@ impl Drop for Impersonation {
 }
 
 pub(super) fn client_appcontainer_sid(pipe: &OwnedHandle) -> Result<Option<String>, String> {
+    // SAFETY: 管道由本次連線持有，成功先建立還原守衛。
     if unsafe { ImpersonateNamedPipeClient(pipe.as_raw_handle()) } == 0 {
         return Err(last_error());
     }
     let identity = Impersonation;
     let mut raw = ptr::null_mut();
+    // SAFETY: 目前執行緒已模擬客戶，raw 係可寫嘅權杖輸出槽。
     if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut raw) } == 0 {
         return Err(last_error());
     }
+    // SAFETY: OpenThreadToken 成功，唯一擁有權交畀 OwnedHandle。
     let token = unsafe { own_handle(raw) }?;
     drop(identity);
     let info = token_information(&token, TokenAppContainerSid as u32)?;
-    match info[0] as Raw {
+    // SAFETY: TokenAppContainerSid 成功回傳至少一個對齊嘅指標欄位。
+    let sid = unsafe { info.as_ptr().cast::<Raw>().read() };
+    match sid {
         sid if sid.is_null() => Ok(None),
-        sid => sid_string(sid).map(Some),
+        // SAFETY: 非空 SID 屬於仍然存活嘅權杖查詢緩衝區。
+        sid => unsafe { sid_string(sid) }.map(Some),
     }
 }
 
@@ -81,10 +88,12 @@ pub(super) fn verify_server(
         }
     }
     verify_server_session(pipe)?;
+    // SAFETY: 只按系統提供嘅 PID 開啟程序，傳回值交由 own_handle 檢查及接管。
     let process = unsafe { own_handle(OpenProcess(QUERY_ACCESS, 0, pid)) }?;
     let root = project_files::runtime_root().ok_or("無法定位字庫服務目錄")?;
     let mut image = vec![0; 32_768];
     let mut length = image.len() as u32;
+    // SAFETY: 程序控制代碼仍開啟，length 以 UTF-16 單元表示 image 容量。
     if unsafe {
         QueryFullProcessImageNameW(process.as_raw_handle(), 0, image.as_mut_ptr(), &mut length)
     } == 0
@@ -105,6 +114,7 @@ pub(super) fn verify_server(
 }
 
 fn running(process: &OwnedHandle) -> bool {
+    // SAFETY: 等待期間保留程序控制代碼，零逾時唔會阻塞。
     unsafe { WaitForSingleObject(process.as_raw_handle(), 0) == WAIT_TIMEOUT }
 }
 
@@ -124,13 +134,16 @@ fn same_directory(left: &Path, right: &Path) -> bool {
     let right: Vec<u16> = right.as_os_str().encode_wide().chain([0]).collect();
     let left = left.strip_prefix(VERBATIM).unwrap_or(&left);
     let right = right.strip_prefix(VERBATIM).unwrap_or(&right);
+    // SAFETY: 兩組 UTF-16 資料同各自長度一致，呼叫期間唔會釋放。
     unsafe { CompareStringOrdinal(left.as_ptr(), -1, right.as_ptr(), -1, 1) == CSTR_EQUAL }
 }
 
 pub(super) fn allow_process_query() -> Result<(), String> {
+    // SAFETY: 只取目前程序嘅虛擬控制代碼，唔交畀 CloseHandle。
     let process = unsafe { GetCurrentProcess() };
     let mut security = LocalMemory(ptr::null_mut());
     let mut old_acl = ptr::null_mut();
+    // SAFETY: 輸出槽獨立，原 ACL 由 security 保持到合併完成。
     status(unsafe {
         GetSecurityInfo(
             process,
@@ -157,14 +170,18 @@ pub(super) fn allow_process_query() -> Result<(), String> {
         .zip(&mut sids)
         .zip(["S-1-15-2-1", "S-1-15-2-2"])
     {
+        // SAFETY: SID 字串以 NUL 結尾，輸出配置由 LocalMemory 接管。
         if unsafe { ConvertStringSidToSidW(wide(value).as_ptr(), &mut sid.0) } == 0 {
             return Err(last_error());
         }
+        // SAFETY: Trustee 只借用 sid，建立 ACL 前保留配置。
         unsafe { BuildTrusteeWithSidW(&mut entry.Trustee, sid.0) };
     }
     let mut acl = ptr::null_mut();
+    // SAFETY: 權限項目同原 ACL 仍然有效，新 ACL 由 LocalMemory 接管。
     status(unsafe { SetEntriesInAclW(entries.len() as u32, entries.as_ptr(), old_acl, &mut acl) })?;
     let acl = LocalMemory(acl.cast());
+    // SAFETY: 新 ACL 同程序控制代碼均保持至系統複製權限資料後。
     status(unsafe {
         SetSecurityInfo(
             process,

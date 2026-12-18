@@ -1,5 +1,5 @@
 //! Windows 命名管道、工作階段與存取權杖。
-use crate::win32::{wide, GetLastError, LocalMemory};
+use crate::win32::{wide, LocalMemory};
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -24,18 +24,6 @@ struct SecurityAttributes {
     length: u32,
     descriptor: Raw,
     inherit: i32,
-}
-
-#[repr(C)]
-struct SidAndAttributes {
-    sid: Raw,
-    attributes: u32,
-}
-
-#[repr(C)]
-struct TokenGroups {
-    count: u32,
-    groups: [SidAndAttributes; 1],
 }
 
 #[repr(C)]
@@ -74,6 +62,7 @@ impl From<TransferError> for String {
 
 impl OverlappedIo {
     fn new() -> Result<Self, String> {
+        // SAFETY: 建立無名事件，空參數使用預設權限，結果只接管一次。
         let event = unsafe { own_handle(CreateEventW(ptr::null(), 1, 0, ptr::null())) }?;
         let data = UnsafeCell::new(Overlapped {
             internal: 0,
@@ -93,6 +82,7 @@ impl OverlappedIo {
     ) -> Result<usize, TransferError> {
         let mut transferred = 0;
         if pending {
+            // SAFETY: OVERLAPPED 擁有事件，等待期間唔會關閉。
             let result = unsafe { WaitForSingleObject(self.event.as_raw_handle(), timeout) };
             if result != 0 {
                 let error = if result == WAIT_TIMEOUT {
@@ -104,6 +94,7 @@ impl OverlappedIo {
                 return Err(error);
             }
         }
+        // SAFETY: 管道同 OVERLAPPED 仍屬於本次傳輸，transferred 係獨立輸出。
         if unsafe {
             GetOverlappedResult(pipe.as_raw_handle(), self.data.get(), &mut transferred, 0)
         } == 0
@@ -115,6 +106,7 @@ impl OverlappedIo {
 
     fn cancel(&self, pipe: &OwnedHandle) {
         let mut transferred = 0;
+        // SAFETY: 使用同一管道及 OVERLAPPED 取消並等候完成，期間保留傳輸緩衝區。
         unsafe {
             CancelIoEx(pipe.as_raw_handle(), self.data.get());
             // Windows 完成取消之前仍會存取 OVERLAPPED 及緩衝區。
@@ -126,7 +118,6 @@ impl OverlappedIo {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetCurrentProcess() -> Raw;
-    fn GetCurrentProcessId() -> u32;
     fn ProcessIdToSessionId(pid: u32, session: *mut u32) -> i32;
     fn SetLastError(error: u32);
     fn CreateEventW(
@@ -202,6 +193,7 @@ extern "system" {
 }
 
 /// raw 必須是由 Windows 成功傳回且由呼叫者獨佔的 HANDLE，或其失敗值。
+// SAFETY: 呼叫者只可轉交尚未被接管、可由 CloseHandle 關閉嘅控制代碼或失敗值。
 pub(super) unsafe fn own_handle(raw: Raw) -> Result<OwnedHandle, String> {
     if raw.is_null() || raw == INVALID {
         Err(last_error())
@@ -211,7 +203,7 @@ pub(super) unsafe fn own_handle(raw: Raw) -> Result<OwnedHandle, String> {
 }
 
 pub(super) fn last_error() -> String {
-    win32_error(unsafe { GetLastError() })
+    win32_error(crate::win32::last_error_code())
 }
 
 fn win32_error(error: u32) -> String {
@@ -226,20 +218,24 @@ fn win32_error(error: u32) -> String {
 
 fn token() -> Result<OwnedHandle, String> {
     let mut token = ptr::null_mut();
+    // SAFETY: 目前程序虛擬控制代碼毋須關閉，token 用作輸出。
     if unsafe { OpenProcessToken(GetCurrentProcess(), 8, &mut token) } == 0 {
         return Err(last_error());
     }
+    // SAFETY: 成功開啟權杖後只轉移一次擁有權。
     unsafe { own_handle(token) }
 }
 
 pub(super) fn token_information(token: &OwnedHandle, class: u32) -> Result<Vec<usize>, String> {
     let mut size = 0;
+    // SAFETY: 空緩衝區配零長度，只要求 Windows 填寫所需位元組數。
     unsafe { GetTokenInformation(token.as_raw_handle(), class, ptr::null_mut(), 0, &mut size) };
     if size == 0 || size > 1024 * 1024 {
         return Err(last_error());
     }
     // usize 對齊 TOKEN_USER 和 TOKEN_GROUPS 內的 SID 指標。
     let mut buffer = vec![0usize; (size as usize).div_ceil(std::mem::size_of::<usize>())];
+    // SAFETY: usize 陣列提供指標對齊，已按第一次查詢嘅位元組數向上取整。
     if unsafe {
         GetTokenInformation(
             token.as_raw_handle(),
@@ -255,19 +251,15 @@ pub(super) fn token_information(token: &OwnedHandle, class: u32) -> Result<Vec<u
     Ok(buffer)
 }
 
-pub(super) fn sid_string(sid: Raw) -> Result<String, String> {
+// SAFETY: sid 須指向有效 SID，權杖緩衝區須存活至 ConvertSidToStringSidW 返回。
+pub(super) unsafe fn sid_string(sid: Raw) -> Result<String, String> {
     let mut text = ptr::null_mut();
-    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
+    if ConvertSidToStringSidW(sid, &mut text) == 0 {
         return Err(last_error());
     }
     let memory = LocalMemory(text.cast());
-    let mut length = 0;
-    unsafe {
-        while *text.add(length) != 0 {
-            length += 1;
-        }
-    }
-    let value = String::from_utf16(unsafe { std::slice::from_raw_parts(text, length) })
+    let value = windows::core::PCWSTR(text)
+        .to_string()
         .map_err(|_| "SID 編碼無效".to_owned())?;
     drop(memory);
     Ok(value)
@@ -276,26 +268,39 @@ pub(super) fn sid_string(sid: Raw) -> Result<String, String> {
 fn current_user_sid() -> Result<String, String> {
     let token = token()?;
     let info = token_information(&token, 1)?;
-    sid_string(unsafe { (*(info.as_ptr() as *const SidAndAttributes)).sid })
+    let user = info
+        .as_ptr()
+        .cast::<windows_sys::Win32::Security::TOKEN_USER>();
+    if std::mem::size_of_val(info.as_slice())
+        < std::mem::size_of::<windows_sys::Win32::Security::TOKEN_USER>()
+    {
+        return Err("使用者權杖資料無效".into());
+    }
+    // SAFETY: 已確認 TOKEN_USER 大小，SID 由此次查詢嘅 info 持有。
+    unsafe { sid_string((*user).User.Sid) }
 }
 
 pub(crate) fn current_logon_sid() -> Result<String, String> {
     let token = token()?;
     let info = token_information(&token, 2)?;
-    let groups = info.as_ptr() as *const TokenGroups;
-    let count = unsafe { (*groups).count as usize };
-    let offset = std::mem::offset_of!(TokenGroups, groups);
-    if count
-        > (info.len() * std::mem::size_of::<usize>() - offset)
-            / std::mem::size_of::<SidAndAttributes>()
-    {
+    use windows_sys::Win32::Security::{SID_AND_ATTRIBUTES, TOKEN_GROUPS};
+    let count = info[0] as u32 as usize;
+    let offset = std::mem::offset_of!(TOKEN_GROUPS, Groups);
+    let bytes = std::mem::size_of_val(info.as_slice());
+    if offset > bytes || count > (bytes - offset) / std::mem::size_of::<SID_AND_ATTRIBUTES>() {
         return Err("登入群組資料無效".into());
     }
-    let first = unsafe { ptr::addr_of!((*groups).groups).cast::<SidAndAttributes>() };
-    for index in 0..count {
-        let group = unsafe { &*first.add(index) };
-        if group.attributes & 0xc000_0000 == 0xc000_0000 {
-            return sid_string(group.sid);
+    // SAFETY: 已按 SDK 欄位偏移、陣列長度同元素大小檢查界限，usize 提供指標對齊。
+    let groups = unsafe {
+        std::slice::from_raw_parts(
+            info.as_ptr().byte_add(offset).cast::<SID_AND_ATTRIBUTES>(),
+            count,
+        )
+    };
+    for group in groups {
+        if group.Attributes & 0xc000_0000 == 0xc000_0000 {
+            // SAFETY: SID 指向仍由 info 持有嘅權杖資料，轉換期間唔會移動。
+            return unsafe { sid_string(group.Sid) };
         }
     }
     Err("找不到登入工作階段 SID".into())
@@ -309,6 +314,7 @@ pub(crate) fn is_appcontainer() -> Result<bool, String> {
     let token = token()?;
     let mut inside = 0u32;
     let mut size = 0;
+    // SAFETY: TokenIsAppContainer 回傳 DWORD，輸出大小與 inside 相同。
     if unsafe {
         GetTokenInformation(
             token.as_raw_handle(),
@@ -336,7 +342,8 @@ pub(super) fn project_id(root: &Path) -> u64 {
 
 fn broker_name(root: &Path) -> Result<String, String> {
     let mut session = 0;
-    if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) } == 0 {
+    // SAFETY: 目前程序 ID 配可寫嘅工作階段編號。
+    if unsafe { ProcessIdToSessionId(std::process::id(), &mut session) } == 0 {
         return Err(last_error());
     }
     let hash = project_id(root);
@@ -375,7 +382,7 @@ fn transfer_all(
         let operation = OverlappedIo::new()?;
         let size = (length - offset).min(u32::MAX as usize) as u32;
         let pending = transfer(offset, size, operation.data.get()) == 0;
-        if pending && unsafe { GetLastError() } != ERROR_IO_PENDING {
+        if pending && crate::win32::last_error_code() != ERROR_IO_PENDING {
             return Err(last_error().into());
         }
         let timeout = if pending { deadline_ms(deadline) } else { 0 };
@@ -397,6 +404,7 @@ pub(super) fn read_all(
         pipe,
         buffer.len(),
         deadline,
+        // SAFETY: 讀取範圍喺獨佔切片內，transfer_all 等候完成或取消後先放開緩衝區同 OVERLAPPED。
         |offset, size, operation| unsafe {
             ReadFile(
                 pipe.as_raw_handle(),
@@ -418,6 +426,7 @@ pub(super) fn write_all(
         pipe,
         buffer.len(),
         deadline,
+        // SAFETY: 寫入範圍喺借用切片內，transfer_all 等候完成或取消後先返回。
         |offset, size, operation| unsafe {
             WriteFile(
                 pipe.as_raw_handle(),
@@ -445,6 +454,7 @@ pub(super) fn make_security() -> Result<LocalMemory, String> {
 fn security_descriptor(sddl: &str) -> Result<LocalMemory, String> {
     let sddl = wide(sddl);
     let mut descriptor = ptr::null_mut();
+    // SAFETY: 安全描述字串以 NUL 結尾，成功配置嘅描述由 LocalMemory 釋放。
     if unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
             sddl.as_ptr(),
@@ -475,14 +485,16 @@ pub(super) fn create_stop_event(root: &Path) -> Result<OwnedHandle, String> {
         descriptor: security.0,
         inherit: 0,
     };
+    // SAFETY: 事件名稱同安全描述保持到建立完成，先重設錯誤碼以辨認既有事件。
     let raw = unsafe {
         SetLastError(0);
         CreateEventW(&attributes, 1, 0, name.as_ptr())
     };
-    let error = unsafe { GetLastError() };
+    let error = crate::win32::last_error_code();
     if raw.is_null() {
         return Err(win32_error(error));
     }
+    // SAFETY: 已排除建立失敗值，事件控制代碼只交畀一個擁有者。
     let event = unsafe { OwnedHandle::from_raw_handle(raw) };
     if error == ERROR_ALREADY_EXISTS {
         return Err("字庫服務的停止事件已被佔用".into());
@@ -492,16 +504,19 @@ pub(super) fn create_stop_event(root: &Path) -> Result<OwnedHandle, String> {
 
 pub(super) fn request_stop(root: &Path) -> Result<(), String> {
     let name = stop_event_name(root)?;
+    // SAFETY: 事件名稱以 NUL 結尾，唔繼承控制代碼。
     let raw = unsafe { OpenEventW(2, 0, name.as_ptr()) }; // EVENT_MODIFY_STATE
     if raw.is_null() {
-        let error = unsafe { GetLastError() };
+        let error = crate::win32::last_error_code();
         return if error == ERROR_FILE_NOT_FOUND {
             Ok(())
         } else {
             Err(win32_error(error))
         };
     }
+    // SAFETY: OpenEventW 已成功，唯一控制代碼交由 OwnedHandle 關閉。
     let event = unsafe { OwnedHandle::from_raw_handle(raw) };
+    // SAFETY: 設定訊號期間事件仍然開啟。
     if unsafe { SetEvent(event.as_raw_handle()) } == 0 {
         return Err(last_error());
     }
@@ -521,6 +536,7 @@ pub(super) fn create_pipe(
     };
     let flags = 0x0000_0003 | 0x4000_0000 | if first { 0x0008_0000 } else { 0 };
     loop {
+        // SAFETY: 管道名稱同安全描述有效至建立完成，回傳值交由 own_handle 檢查。
         let raw = unsafe {
             CreateNamedPipeW(
                 name.as_ptr(),
@@ -534,9 +550,10 @@ pub(super) fn create_pipe(
             )
         };
         if raw != INVALID {
+            // SAFETY: 建立管道所得控制代碼未轉交其他擁有者。
             return unsafe { own_handle(raw) };
         }
-        let error = unsafe { GetLastError() };
+        let error = crate::win32::last_error_code();
         if error != ERROR_ACCESS_DENIED
             || !retry_until.is_some_and(|deadline| Instant::now() < deadline)
         {
@@ -547,6 +564,7 @@ pub(super) fn create_pipe(
 }
 
 pub(super) fn stopped(event: &OwnedHandle) -> Result<bool, String> {
+    // SAFETY: 停止事件由呼叫者持有，零逾時只檢查訊號。
     match unsafe { WaitForSingleObject(event.as_raw_handle(), 0) } {
         0 => Ok(true),
         WAIT_TIMEOUT => Ok(false),
@@ -556,10 +574,11 @@ pub(super) fn stopped(event: &OwnedHandle) -> Result<bool, String> {
 
 pub(super) fn connect(pipe: &OwnedHandle, stop: Option<&OwnedHandle>) -> Result<bool, String> {
     let operation = OverlappedIo::new()?;
+    // SAFETY: 管道同連線用 OVERLAPPED 保留至完成或取消。
     if unsafe { ConnectNamedPipe(pipe.as_raw_handle(), operation.data.get()) } != 0 {
         return Ok(true);
     }
-    match unsafe { GetLastError() } {
+    match crate::win32::last_error_code() {
         ERROR_PIPE_CONNECTED => Ok(true),
         ERROR_IO_PENDING => {
             let Some(stop) = stop else {
@@ -567,6 +586,7 @@ pub(super) fn connect(pipe: &OwnedHandle, stop: Option<&OwnedHandle>) -> Result<
                 return Ok(true);
             };
             let handles = [stop.as_raw_handle(), operation.event.as_raw_handle()];
+            // SAFETY: 陣列數量同傳入長度一致，兩個事件喺等待期間均有效。
             match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, u32::MAX) } {
                 0 => {
                     operation.cancel(pipe);
@@ -589,6 +609,7 @@ pub(super) fn connect(pipe: &OwnedHandle, stop: Option<&OwnedHandle>) -> Result<
 
 pub(super) fn server_process(pipe: &OwnedHandle) -> Result<u32, String> {
     let mut pid = 0;
+    // SAFETY: 使用已連線管道，PID 輸出指向 DWORD。
     if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) } == 0 {
         return Err(last_error());
     }
@@ -598,8 +619,10 @@ pub(super) fn server_process(pipe: &OwnedHandle) -> Result<u32, String> {
 pub(super) fn verify_server_session(pipe: &OwnedHandle) -> Result<(), String> {
     let mut server = 0;
     let mut current = 0;
+    // SAFETY: 管道仍開啟，伺服器工作階段輸出可寫。
     if unsafe { GetNamedPipeServerSessionId(pipe.as_raw_handle(), &mut server) } == 0
-        || unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut current) } == 0
+        // SAFETY: 本機程序編號配獨立 DWORD 輸出。
+        || unsafe { ProcessIdToSessionId(std::process::id(), &mut current) } == 0
         || server != current
     {
         return Err("字庫服務不屬於目前工作階段".into());
@@ -609,6 +632,7 @@ pub(super) fn verify_server_session(pipe: &OwnedHandle) -> Result<(), String> {
 
 pub(super) fn open_client(name: &[u16], deadline: Instant) -> Result<OwnedHandle, String> {
     loop {
+        // SAFETY: 管道名稱以 NUL 結尾，空模板同安全參數符合 OPEN_EXISTING。
         let raw = unsafe {
             CreateFileW(
                 name.as_ptr(),
@@ -621,16 +645,19 @@ pub(super) fn open_client(name: &[u16], deadline: Instant) -> Result<OwnedHandle
             )
         };
         if raw != INVALID {
+            // SAFETY: CreateFileW 成功後轉移唯一擁有權。
             return unsafe { own_handle(raw) };
         }
-        if unsafe { GetLastError() } != ERROR_PIPE_BUSY || deadline_ms(deadline) == 0 {
+        if crate::win32::last_error_code() != ERROR_PIPE_BUSY || deadline_ms(deadline) == 0 {
             return Err(last_error());
         }
+        // SAFETY: 等待期間管道名稱嘅 UTF-16 緩衝區仍有效。
         unsafe { WaitNamedPipeW(name.as_ptr(), deadline_ms(deadline).min(30)) };
     }
 }
 
 pub(super) fn open_anchor(name: &[u16]) -> Result<OwnedHandle, String> {
+    // SAFETY: 重試沿用同一有效管道名稱，控制代碼只由 own_handle 接管。
     unsafe {
         own_handle(CreateFileW(
             name.as_ptr(),
@@ -648,9 +675,12 @@ pub(super) fn client_process(pipe: &OwnedHandle) -> Result<u32, String> {
     let mut client_session = 0;
     let mut server_session = 0;
     let mut client_process = 0;
+    // SAFETY: 管道仍開啟，客戶工作階段輸出可寫。
     if unsafe { GetNamedPipeClientSessionId(pipe.as_raw_handle(), &mut client_session) } == 0
+        // SAFETY: 連線仍存活，PID 使用獨立 DWORD 輸出。
         || unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut client_process) } == 0
-        || unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut server_session) } == 0
+        // SAFETY: 以目前程序編號查詢工作階段，提供可寫 DWORD。
+        || unsafe { ProcessIdToSessionId(std::process::id(), &mut server_session) } == 0
         || client_session != server_session
     {
         return Err("連線並非來自目前登入工作階段".into());

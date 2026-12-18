@@ -46,6 +46,7 @@ struct WaitingTransition {
 }
 
 impl DeferredInput {
+    // SAFETY: context 係有效 ITfContext，延期佇列會以 AddRef 保留獨立引用。
     unsafe fn new(context: Raw, focus: FocusStamp) -> Self {
         Self {
             id: 0,
@@ -56,6 +57,7 @@ impl DeferredInput {
         }
     }
 
+    // SAFETY: 延期工作持有 context，service 由同一執行緒保活至焦點查詢完成。
     unsafe fn has_focus(&self, service: *const TextService) -> bool {
         self.focus.is_current(service, self.context.as_raw())
     }
@@ -139,6 +141,7 @@ pub(super) struct DispatchGuard {
 }
 
 impl DispatchGuard {
+    // SAFETY: 守衛借用服務嘅派送狀態，析構還原之前 TextService 必須仍存活。
     pub(super) unsafe fn enter(service: *mut TextService) -> Self {
         let previous = std::mem::replace(&mut (*service).dispatching, true);
         Self { service, previous }
@@ -147,10 +150,12 @@ impl DispatchGuard {
 
 impl Drop for DispatchGuard {
     fn drop(&mut self) {
+        // SAFETY: 守衛只喺文字服務回呼期間存活，退出時還原原有派送狀態。
         unsafe { (*self.service).dispatching = self.previous }
     }
 }
 
+// SAFETY: 須喺持有服務引用時取消，先移出延期狀態再呼叫可重入嘅 TSF 介面。
 pub(super) unsafe fn cancel_pending(service: *mut TextService) {
     let _dispatch = DispatchGuard::enter(service);
     let had_deferred = (*service).deferred.take().is_some();
@@ -170,6 +175,7 @@ pub(super) unsafe fn cancel_pending(service: *mut TextService) {
     }
 }
 
+// SAFETY: 僅喺服務執行緒借用 session，呼叫端不可同時持有其可變引用。
 unsafe fn reset_session(service: *mut TextService) -> bool {
     (*service).session.as_mut().is_some_and(|session| {
         session.clear_candidate_context();
@@ -178,6 +184,7 @@ unsafe fn reset_session(service: *mut TextService) -> bool {
     })
 }
 
+// SAFETY: 服務仍由最外層回呼持有，清理前已退出失敗操作嘅借用。
 pub(super) unsafe fn reset_after_panic(service: *mut TextService) {
     let _dispatch = DispatchGuard::enter(service);
     (*service).deferred.take();
@@ -193,6 +200,7 @@ pub(super) unsafe fn reset_after_panic(service: *mut TextService) {
     super::ToastUi::end(ptr::addr_of_mut!((*service).toast_ui));
 }
 
+// SAFETY: 只喺掛鈎仍綁定有效文字服務時取消組字，唔保留滑鼠事件指標。
 pub(super) unsafe fn cancel_from_click(service: *mut TextService) {
     // 點擊仍由宿主處理。
     if (*service).composition.is_active() {
@@ -201,6 +209,7 @@ pub(super) unsafe fn cancel_from_click(service: *mut TextService) {
     cancel_pending(service);
 }
 
+// SAFETY: service 由目前回呼持有，清理前文期間無其他 session 借用。
 pub(super) unsafe fn clear_candidate_context(service: *mut TextService) {
     if let Some(session) = (*service)
         .session
@@ -220,6 +229,7 @@ pub(super) unsafe fn clear_candidate_context(service: *mut TextService) {
     }
 }
 
+// SAFETY: service 同非空 context 必須喺按鍵回呼期間有效，延期前另持引用。
 pub(super) unsafe fn perform_key(service: *mut TextService, context: Raw, key: Key) -> KeyResult {
     if (*service).dispatching || (*service).callbacks.blocked || (*service).client_id == 0 {
         return KeyResult::Pass;
@@ -337,6 +347,7 @@ fn prepare_key(source: &Session, key: Key, queued: bool) -> Option<Transition> {
     })
 }
 
+// SAFETY: UI 回呼擁有者仍然有效，選字時核對候選快照及文件狀態。
 pub(super) unsafe fn perform_ui_selection(
     service: *mut TextService,
     context: Raw,
@@ -372,6 +383,7 @@ pub(super) unsafe fn perform_ui_selection(
     run_transition_with_retry(service, pending, transition, false).ui_accepted()
 }
 
+// SAFETY: 服務及目標 context 須有效至編輯要求建立，延期時另持引用。
 unsafe fn run_transition(
     service: *mut TextService,
     pending: DeferredInput,
@@ -380,6 +392,7 @@ unsafe fn run_transition(
     run_transition_with_retry(service, pending, transition, true)
 }
 
+// SAFETY: 原服務同文件嘅生命週期涵蓋編輯要求，延期分支自行持有引用。
 unsafe fn run_transition_with_retry(
     service: *mut TextService,
     mut pending: DeferredInput,
@@ -447,6 +460,7 @@ unsafe fn run_transition_with_retry(
     resolve_transition(service, pending, transition, result, false)
 }
 
+// SAFETY: 在原有文字服務執行緒處理結果，使用 context 前須核對焦點。
 unsafe fn resolve_transition(
     service: *mut TextService,
     pending: DeferredInput,
@@ -511,6 +525,7 @@ unsafe fn resolve_transition(
     }
 }
 
+// SAFETY: 完成編輯前仍持有目標文件同服務，呼叫 UI 時不可保留互斥借用。
 unsafe fn finish_transition(
     service: *mut TextService,
     context: Raw,
@@ -540,6 +555,7 @@ unsafe fn finish_transition(
     }
 }
 
+// SAFETY: 文字服務喺回呼期間存活，提交 session 後先透過宿主介面更新畫面。
 unsafe fn complete_key(
     service: *mut TextService,
     context: Raw,
@@ -647,6 +663,7 @@ unsafe fn complete_key(
     update_mouse_watch(service);
 }
 
+// SAFETY: 掛鈎只可喺服務所屬執行緒管理，服務銷毀前須解除。
 unsafe fn update_mouse_watch(service: *mut TextService) {
     let session = (*service).session.as_ref();
     let menu = session.is_some_and(|session| session.menu_open)
@@ -662,6 +679,7 @@ unsafe fn update_mouse_watch(service: *mut TextService) {
     }
 }
 
+// SAFETY: owner 由視窗建立時綁定，須指向存活嘅文字服務，張貼事件只帶數值。
 pub(super) unsafe fn window_event(owner: Raw, kind: usize, token: isize) {
     let service = owner as *mut TextService;
     match kind {
@@ -691,6 +709,7 @@ pub(super) unsafe fn window_event(owner: Raw, kind: usize, token: isize) {
     }
 }
 
+// SAFETY: 延期操作持有 context，訊息傳遞期間服務同視窗關聯仍有效。
 unsafe fn notice_input_cancelled(service: *mut TextService, pending: &DeferredInput) {
     if pending.has_focus(service) && (*service).window.ensure_window() {
         // 回呼有時仍持有編輯鎖，待離開回呼後才顯示提示。
@@ -701,6 +720,7 @@ unsafe fn notice_input_cancelled(service: *mut TextService, pending: &DeferredIn
     update_mouse_watch(service);
 }
 
+// SAFETY: 服務由派送守衛保活，逐次取出待處理工作再進入可重入回呼。
 unsafe fn process_ready(service: *mut TextService) {
     while (*service)
         .deferred
@@ -726,6 +746,7 @@ unsafe fn process_ready(service: *mut TextService) {
     }
 }
 
+// SAFETY: 服務仍由編輯回呼持有，只讀取目前延期要求嘅識別資料。
 unsafe fn is_pending_edit(service: *const TextService, id: u32) -> bool {
     (*service)
         .deferred
@@ -733,6 +754,7 @@ unsafe fn is_pending_edit(service: *const TextService, id: u32) -> bool {
         .is_some_and(|pending| id == pending.id && pending.waiting.is_some())
 }
 
+// SAFETY: 由同一 TSF 執行緒更新待處理要求，寫入期間不得重複借用。
 pub(super) unsafe fn begin_pending_edit(service: *mut TextService, id: u32) -> bool {
     (*service)
         .deferred
@@ -742,6 +764,7 @@ pub(super) unsafe fn begin_pending_edit(service: *mut TextService, id: u32) -> b
         .is_some_and(|waiting| !std::mem::replace(&mut waiting.started, true))
 }
 
+// SAFETY: 只喺現有服務上移除相符嘅延期狀態，釋放引用時須容許重入。
 pub(super) unsafe fn discard_pending_edit(service: *mut TextService, id: u32) -> bool {
     if !(*service).deferred.as_ref().is_some_and(|pending| {
         id == pending.id
@@ -757,6 +780,7 @@ pub(super) unsafe fn discard_pending_edit(service: *mut TextService, id: u32) ->
     true
 }
 
+// SAFETY: 由持有服務引用嘅編輯工作階段完成，結果只交畀對應要求。
 pub(super) unsafe fn finish_pending_edit(service: *mut TextService, id: u32, result: EditResult) {
     if !is_pending_edit(service, id) {
         return;
@@ -783,6 +807,7 @@ pub(super) fn edits_host_text(key: usize) -> bool {
     matches!(key, 0x08 | 0x0d | 0x2e)
 }
 
+// SAFETY: 文字服務由回呼保活，檢查狀態時不得同時修改延期佇列。
 pub(super) unsafe fn host_edit_waits(
     service: *const TextService,
     context: Raw,
@@ -798,6 +823,7 @@ pub(super) unsafe fn host_edit_waits(
         })
 }
 
+// SAFETY: 須喺原文字服務執行緒上處理宿主編輯，context 喺回呼期間有效。
 pub(super) unsafe fn before_host_edit(service: *mut TextService, context: Raw) -> bool {
     let _dispatch = DispatchGuard::enter(service);
     let focus = FocusStamp::capture(service);
@@ -830,14 +856,17 @@ pub(super) unsafe fn before_host_edit(service: *mut TextService, context: Raw) -
     }
 }
 
+// SAFETY: 目前服務仍有效，通知語言列前須結束 session 嘅可變借用。
 pub(super) unsafe fn synchronize_modes(service: *mut TextService) -> bool {
     read_modes(service, false)
 }
 
+// SAFETY: 由服務啟用流程呼叫，初始化期間 TextService 已完整配置。
 pub(super) unsafe fn initialize_modes(service: *mut TextService) -> bool {
     read_modes(service, true)
 }
 
+// SAFETY: 收到模式後只更新當前執行緒嘅服務，通知宿主時須容許重入。
 unsafe fn read_modes(service: *mut TextService, starting: bool) -> bool {
     let may_refresh = (*service).deferred.is_none();
     let Some(session) = (*service).session.as_mut() else {
@@ -874,6 +903,7 @@ unsafe fn read_modes(service: *mut TextService, starting: bool) -> bool {
     ascii
 }
 
+// SAFETY: service 仍然有效，返回嘅 session 狀態不得借用已釋放嘅延期資料。
 pub(super) unsafe fn effective_session<'a>(
     service: *const TextService,
     context: Raw,

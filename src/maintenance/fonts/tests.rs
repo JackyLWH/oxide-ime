@@ -24,7 +24,7 @@ impl Fixture {
     fn new() -> Self {
         let dir = crate::tests::fixture_dir("font-uninstall");
         let key = format!(r"Software\{}", dir.file_name().unwrap().to_str().unwrap());
-        let subkey = |name| unsafe {
+        let subkey = |name| {
             Key::create(HKCU, &format!(r"{key}\{name}"), 0, KEY_READ | KEY_SET_VALUE)
                 .unwrap()
                 .0
@@ -73,7 +73,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        unsafe { Key::remove_tree(HKCU, &self.key, 0).unwrap() };
+        Key::remove_tree(HKCU, &self.key, 0).unwrap();
         crate::tests::remove_fixture(&self.dir);
     }
 }
@@ -193,6 +193,7 @@ fn installs_records_and_removes_a_real_font() {
     struct Unload(Vec<u16>);
     impl Drop for Unload {
         fn drop(&mut self) {
+            // SAFETY: 測試加入嘅字型路徑保持至解除登記返回。
             unsafe { RemoveFontResourceW(self.0.as_ptr()) };
         }
     }

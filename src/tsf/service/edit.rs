@@ -110,6 +110,7 @@ static EDIT_VTBL: EditSessionVtbl = EditSessionVtbl {
     do_edit_session,
 };
 
+// SAFETY: service 同 context 喺送出要求期間有效，延期操作須自行持有文件引用。
 pub(super) unsafe fn request_edit(
     service: *mut TextService,
     context: Raw,
@@ -121,6 +122,7 @@ pub(super) unsafe fn request_edit(
     }
 }
 
+// SAFETY: 當前文字服務持有焦點狀態，交畀 TSF 嘅工作階段須持有獨立引用。
 pub(super) unsafe fn request_action(
     service: *mut TextService,
     context: Raw,
@@ -181,6 +183,7 @@ pub(super) unsafe fn request_action(
     }
 }
 
+// SAFETY: 跨編輯階段保留原文件引用，提交前重新核對焦點及工作階段。
 pub(super) unsafe fn continue_commit(
     service: *mut TextService,
     context: Raw,
@@ -218,6 +221,7 @@ pub(super) unsafe fn continue_commit(
     }
 }
 
+// SAFETY: 只喺原 context 仍有效時要求後續編輯，延期操作持有獨立引用。
 unsafe fn confirm_multiline(
     service: *mut TextService,
     context: Raw,
@@ -239,6 +243,7 @@ fn is_notepad_plus_plus() -> bool {
     })
 }
 
+// SAFETY: context 支援 ITfContext，編輯物件及 HRESULT 輸出須涵蓋同步回呼。
 unsafe fn request_session(
     service: *mut TextService,
     context: Raw,
@@ -277,6 +282,7 @@ pub(super) fn edit_result(result: Result<Option<Rect>, HResult>) -> EditResult {
     }
 }
 
+// SAFETY: 服務及 context 有效至同步唯讀編輯返回，位置查詢只使用該次獲授嘅鎖。
 pub(super) unsafe fn inspect_anchor(
     service: *mut TextService,
     context: Raw,
@@ -296,6 +302,7 @@ pub(super) unsafe fn inspect_anchor(
     .flatten()
 }
 
+// SAFETY: context 同輸入範圍屬性喺要求讀鎖期間有效，唔可保存借用嘅輸出指標。
 pub(super) unsafe fn read_scope(service: *mut TextService, context: Raw) -> bool {
     let Some(property) = super::scope::property(context) else {
         return false;
@@ -312,6 +319,7 @@ pub(super) unsafe fn read_scope(service: *mut TextService, context: Raw) -> bool
     password.get()
 }
 
+// SAFETY: 只對仍有效嘅原文件提出延期編輯，要求物件必須持有獨立引用。
 pub(super) unsafe fn retry_edit(
     service: *mut TextService,
     context: Raw,
@@ -330,6 +338,7 @@ pub(super) unsafe fn retry_edit(
     attempt.queued || attempt.invoked.is_some()
 }
 
+// SAFETY: 用原服務及持有嘅文件引用恢復工作，進入編輯前核對焦點。
 pub(super) unsafe fn resume_edit(
     service: *mut TextService,
     context: Raw,
@@ -349,6 +358,7 @@ pub(super) unsafe fn resume_edit(
     .is_some()
 }
 
+// SAFETY: 由服務持有取消目標同原文件引用，跨工作階段唔沿用舊 cookie。
 pub(super) unsafe fn cancel_external(service: *mut TextService, target: composition::Cancellation) {
     let context = target.context.as_raw();
     if (*service).client_id == 0 {
@@ -368,6 +378,7 @@ pub(super) unsafe fn cancel_external(service: *mut TextService, target: composit
     }
 }
 
+// SAFETY: 介面同輸出槽覆蓋 RequestEditSession，同步回呼可以重入，釋放前讀取結果。
 unsafe fn submit(
     service: *mut TextService,
     context: Raw,
@@ -482,6 +493,7 @@ unsafe fn submit(
     }
 }
 
+// SAFETY: 輸入介面須持有 COM 引用，IID 可讀，成功時將增加引用嘅介面交畀呼叫端。
 unsafe extern "system" fn edit_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
     crate::tsf::panic_boundary::run("edit.edit_query", ffi::E_FAIL, || {
         if out.is_null() {
@@ -499,6 +511,7 @@ unsafe extern "system" fn edit_query(this: Raw, iid: *const Guid, out: *mut Raw)
         ffi::S_OK
     })
 }
+// SAFETY: 介面必須仍有有效引用，透過所屬物件增加引用，唔可復活已釋放物件。
 unsafe extern "system" fn edit_add_ref(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("edit.edit_add_ref", 0, || {
         (*(this as *mut EditSession))
@@ -507,6 +520,7 @@ unsafe extern "system" fn edit_add_ref(this: Raw) -> u32 {
             + 1
     })
 }
+// SAFETY: 呼叫端交還一個有效引用；可能觸發最終釋放，返回後不可再經該引用存取。
 unsafe extern "system" fn edit_release(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("edit.edit_release", 0, || {
         let edit = this as *mut EditSession;
@@ -539,6 +553,7 @@ unsafe extern "system" fn edit_release(this: Raw) -> u32 {
         refs
     })
 }
+// SAFETY: this 係 TSF 持有嘅編輯介面，cookie 只喺本次回呼及對應 context 有效。
 unsafe extern "system" fn do_edit_session(this: Raw, cookie: u32) -> HResult {
     let edit = this as *mut EditSession;
     let lock = (*edit).writable.then_some(WriteLock {
@@ -556,6 +571,7 @@ unsafe extern "system" fn do_edit_session(this: Raw, cookie: u32) -> HResult {
     })
 }
 
+// SAFETY: 編輯物件持有服務同文件引用，所有範圍操作限於當前 cookie 權限。
 unsafe fn apply_edit_session(edit: *mut EditSession, cookie: u32) -> HResult {
     let service = (*edit).service;
     let id = (*edit).trace_id;

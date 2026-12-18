@@ -431,6 +431,7 @@ fn trim_snapshots(snapshots: &mut VecDeque<Arc<Snapshot>>, client: &Client, coun
 fn new_snapshot_token() -> Result<u64, String> {
     let mut token = [0u8; 8];
     loop {
+        // SAFETY: 使用系統隨機來源，輸出大小依實際陣列位元組數傳入。
         if unsafe { BCryptGenRandom(ptr::null_mut(), token.as_mut_ptr(), token.len() as u32, 2) }
             < 0
         {

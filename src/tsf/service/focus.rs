@@ -24,6 +24,7 @@ pub(super) struct SinkSubscription {
 }
 
 impl SinkSubscription {
+    // SAFETY: 來源同 sink 須符合指定 IID，訂閱 cookie 由同一來源解除。
     pub(super) unsafe fn advise(object: Raw, iid: &Guid, sink: Raw) -> Option<Self> {
         let source = ComPtr::query(object, &ffi::IID_ITfSource).ok()?;
         let raw = source.as_raw();
@@ -35,6 +36,7 @@ impl SinkSubscription {
 
 impl Drop for SinkSubscription {
     fn drop(&mut self) {
+        // SAFETY: source 持有訂閱來源，cookie 屬於該來源；先解除訂閱再釋放。
         unsafe {
             let raw = self.source.as_raw();
             (ffi::vtable::<SourceVtbl>(raw).unadvise)(raw, self.cookie);
@@ -50,6 +52,7 @@ pub(super) struct FocusStamp {
 }
 
 impl FocusStamp {
+    // SAFETY: 服務由當前回呼保活，視窗及焦點代號只喺同一 UI 執行緒比較。
     pub(super) unsafe fn capture(service: *const TextService) -> Self {
         Self {
             epoch: (*service).focus_epoch,
@@ -58,12 +61,14 @@ impl FocusStamp {
         }
     }
 
+    // SAFETY: 服務仍存活，非空 context 須可查詢 IUnknown；COM 呼叫前後均重新核對視窗。
     pub(super) unsafe fn is_current(self, service: *const TextService, context: Raw) -> bool {
         self.matches_windows(service)
             && is_current_context(service, context)
             && self.matches_windows(service)
     }
 
+    // SAFETY: service 喺當前執行緒有效，視窗只用作身分比較。
     pub(super) unsafe fn matches_windows(self, service: *const TextService) -> bool {
         !(*service).callbacks.blocked
             && self.epoch == (*service).focus_epoch
@@ -72,6 +77,7 @@ impl FocusStamp {
     }
 }
 
+// SAFETY: 非空介面均須可查詢 IUnknown，兩份臨時引用喺比較後釋放。
 pub(super) unsafe fn same_object(first: Raw, second: Raw) -> bool {
     if first == second {
         return true;
@@ -88,6 +94,7 @@ pub(super) unsafe fn same_object(first: Raw, second: Raw) -> bool {
     }
 }
 
+// SAFETY: 持有服務引用，透過同一 TSF 管理器取得焦點文件同頂層 context。
 pub(super) unsafe fn is_current_context(service: *const TextService, context: Raw) -> bool {
     let Some(manager) = (*service).focus.manager.as_ref().map(ComPtr::as_raw) else {
         // 只有不提供 ITfThreadMgr 的測試替身會走此路徑。
@@ -101,22 +108,26 @@ pub(super) unsafe fn is_current_context(service: *const TextService, context: Ra
     )
 }
 
+// SAFETY: service 指向當前回呼保活嘅 TextService，僅檢查所持有嘅管理器。
 pub(super) unsafe fn has_manager(service: *const TextService) -> bool {
     (*service).focus.manager.is_some()
 }
 
+// SAFETY: 當前服務同管理器仍有效，返回文件頂層時須維持相應引用。
 pub(super) unsafe fn current_context(service: *const TextService) -> Option<ComPtr> {
     let manager = (*service).focus.manager.as_ref()?;
-    let manager = ComPtr::retain(manager.as_raw());
+    let manager = manager.clone();
     focused_document(manager.as_raw()).and_then(|document| top_context(document.as_raw()))
 }
 
+// SAFETY: manager 須係有效 ITfThreadMgr，成功取得嘅文件由 ComPtr 接管。
 unsafe fn focused_document(manager: Raw) -> Option<ComPtr> {
     let mut doc = ptr::null_mut();
     let hr = (ffi::vtable::<ThreadManagerVtbl>(manager).get_focus)(manager, &mut doc);
     ComPtr::from_out(hr, doc).ok()
 }
 
+// SAFETY: document 須係 ITfDocumentMgr，GetTop 成功後接管 context。
 unsafe fn top_context(document: Raw) -> Option<ComPtr> {
     if document.is_null() {
         return None;
@@ -126,6 +137,7 @@ unsafe fn top_context(document: Raw) -> Option<ComPtr> {
     ComPtr::from_out(hr, context).ok()
 }
 
+// SAFETY: 管理器同回呼擁有者喺連接期間有效，跨呼叫保留嘅 COM 介面須持有引用。
 pub(super) unsafe fn attach(service: *mut TextService, manager: Raw) {
     let Ok(manager) = ComPtr::query(manager, &ffi::IID_ITfThreadMgr) else {
         return;
@@ -137,6 +149,7 @@ pub(super) unsafe fn attach(service: *mut TextService, manager: Raw) {
     (*service).focus.events = SinkSubscription::advise(raw, &ffi::IID_ITfThreadMgrEventSink, sink);
 }
 
+// SAFETY: 先撤銷對擁有者嘅回呼，再交還仍持有嘅介面引用，喺原執行緒執行。
 pub(super) unsafe fn detach(service: *mut TextService) {
     drop(std::mem::take(&mut (*service).focus));
 }
@@ -154,34 +167,39 @@ pub(super) static THREAD_SINK_VTBL: ThreadManagerSinkVtbl = ThreadManagerSinkVtb
     on_pop_context: pop_context,
 };
 
+// SAFETY: 傳入指標須指向 repr(C) 擁有者內對應嘅介面欄位，按欄位偏移還原仍存活嘅物件。
 unsafe fn thread_owner(this: Raw) -> *mut TextService {
     (this as *mut u8)
         .sub(offset_of!(TextService, thread_sink_vtbl))
         .cast()
 }
 
+// SAFETY: 輸入介面須持有 COM 引用，IID 可讀，成功時將增加引用嘅介面交畀呼叫端。
 unsafe extern "system" fn thread_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
     crate::tsf::panic_boundary::run("focus.thread_query", ffi::E_FAIL, || {
         processor_query(thread_owner(this).cast(), iid, out)
     })
 }
 
+// SAFETY: 介面必須仍有有效引用，透過所屬物件增加引用，唔可復活已釋放物件。
 unsafe extern "system" fn thread_add_ref(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("focus.thread_add_ref", 0, || {
         processor_add_ref(thread_owner(this).cast())
     })
 }
 
+// SAFETY: 呼叫端交還一個有效引用；可能觸發最終釋放，返回後不可再經該引用存取。
 unsafe extern "system" fn thread_release(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("focus.thread_release", 0, || {
         processor_release(thread_owner(this).cast())
     })
 }
 
-unsafe extern "system" fn ignore_document(_this: Raw, _document: Raw) -> HResult {
+extern "system" fn ignore_document(_this: Raw, _document: Raw) -> HResult {
     crate::tsf::panic_boundary::run("focus.ignore_document", ffi::E_FAIL, || ffi::S_OK)
 }
 
+// SAFETY: 只喺服務嘅 TSF 執行緒更新頂層文件，取消舊組字時須容許同步回呼。
 unsafe fn change_top(service: *mut TextService, top: Option<ComPtr>) {
     let raw = |context: Option<&ComPtr>| context.map_or(ptr::null_mut(), ComPtr::as_raw);
     let active = (*service).composition.context();
@@ -197,6 +215,7 @@ unsafe fn change_top(service: *mut TextService, top: Option<ComPtr>) {
     }
 }
 
+// SAFETY: 張貼事件唔持有文件借用，服務仍存活先可按當前焦點重新查詢。
 pub(super) unsafe fn reconcile_document(service: *mut TextService, epoch: u32) {
     if (*service).focus_epoch == epoch {
         let top = current_context(service);
@@ -204,6 +223,7 @@ pub(super) unsafe fn reconcile_document(service: *mut TextService, epoch: u32) {
     }
 }
 
+// SAFETY: this 來自文字服務嘅執行緒事件介面，文件指標只喺通知期間借用。
 unsafe extern "system" fn document_focus(this: Raw, document: Raw, previous: Raw) -> HResult {
     crate::tsf::service::guard_callback(thread_owner(this).cast(), "focus.document_focus", || {
         if !same_object(document, previous) {
@@ -243,6 +263,7 @@ unsafe extern "system" fn document_focus(this: Raw, document: Raw, previous: Raw
     .unwrap_or(ffi::E_FAIL)
 }
 
+// SAFETY: this 屬於已訂閱嘅文字服務，跨通知保存 context 前須增加引用。
 unsafe extern "system" fn push_context(this: Raw, context: Raw) -> HResult {
     crate::tsf::service::guard_callback(thread_owner(this).cast(), "focus.push_context", || {
         let service = thread_owner(this);
@@ -275,6 +296,7 @@ unsafe extern "system" fn push_context(this: Raw, context: Raw) -> HResult {
     .unwrap_or(ffi::E_FAIL)
 }
 
+// SAFETY: 服務保持至通知返回，移除文件後唔再借用已彈出嘅 context。
 unsafe extern "system" fn pop_context(this: Raw, context: Raw) -> HResult {
     crate::tsf::service::guard_callback(thread_owner(this).cast(), "focus.pop_context", || {
         let service = thread_owner(this);

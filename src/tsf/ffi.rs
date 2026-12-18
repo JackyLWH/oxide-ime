@@ -1,4 +1,6 @@
-//! 僅宣告原型所需的 Windows SDK COM ABI；介面順序依 msctf.h。
+//! Windows SDK COM ABI，介面順序依 msctf.h。
+//! SAFETY: 方法表保留 unsafe extern "system" 簽名。呼叫端須維持對應 IID、有效 this、
+//! 參數方向、陣列長度同 COM 執行緒規則，唔可以用安全函數指標代替呢啲約束。
 
 use std::ffi::c_void;
 use std::ptr;
@@ -251,6 +253,14 @@ pub struct Variant {
     pub kind: u16,
     pub reserved: [u16; 3],
     pub data: VariantData,
+}
+
+impl Variant {
+    pub const EMPTY: Self = Self {
+        kind: 0,
+        reserved: [0; 3],
+        data: VariantData { storage: [0; 2] },
+    };
 }
 
 #[repr(C)]
@@ -527,10 +537,12 @@ extern "system" {
     ) -> HResult;
 }
 
-pub unsafe fn vtable<T>(object: Raw) -> &'static T {
+// SAFETY: object 須指向首欄係 T 方法表嘅 COM 介面，借用期不得超過方法表及其模組嘅有效期。
+pub unsafe fn vtable<'a, T>(object: Raw) -> &'a T {
     &**(object as *const *const T)
 }
 
+// SAFETY: 輸入介面須持有 COM 引用，IID 可讀，成功時將增加引用嘅介面交畀呼叫端。
 pub unsafe fn query(object: Raw, iid: *const Guid) -> Result<Raw, HResult> {
     let mut result = ptr::null_mut();
     let hr = (vtable::<UnknownVtbl>(object).query)(object, iid, &mut result);
@@ -547,10 +559,12 @@ fn checked_out(hr: HResult, object: Raw) -> Result<Raw, HResult> {
     }
 }
 
+// SAFETY: 介面必須仍有有效引用，透過所屬物件增加引用，唔可復活已釋放物件。
 pub unsafe fn add_ref(object: Raw) -> u32 {
     (vtable::<UnknownVtbl>(object).add_ref)(object)
 }
 
+// SAFETY: 呼叫端交還一個有效引用；可能觸發最終釋放，返回後不可再經該引用存取。
 pub unsafe fn release(object: Raw) -> u32 {
     (vtable::<UnknownVtbl>(object).release)(object)
 }
@@ -558,15 +572,18 @@ pub unsafe fn release(object: Raw) -> u32 {
 pub struct ComPtr(Raw);
 
 impl ComPtr {
+    // SAFETY: 成功時 object 必須帶一個未被其他擁有者接管嘅 COM 引用。
     pub unsafe fn from_out(hr: HResult, object: Raw) -> Result<Self, HResult> {
         checked_out(hr, object).map(Self)
     }
 
+    // SAFETY: 呼叫者須持有活嘅 IUnknown 相容介面，AddRef 成功後由 ComPtr 歸還新引用。
     pub unsafe fn retain(object: Raw) -> Self {
         add_ref(object);
         Self(object)
     }
 
+    // SAFETY: 輸入介面須持有 COM 引用，IID 可讀，成功時將增加引用嘅介面交畀呼叫端。
     pub unsafe fn query(object: Raw, iid: *const Guid) -> Result<Self, HResult> {
         query(object, iid).map(Self)
     }
@@ -576,14 +593,23 @@ impl ComPtr {
     }
 }
 
+impl Clone for ComPtr {
+    fn clone(&self) -> Self {
+        // SAFETY: self 持有一個有效 COM 引用，複本以 AddRef 取得獨立引用。
+        unsafe { Self::retain(self.0) }
+    }
+}
+
 impl Drop for ComPtr {
     fn drop(&mut self) {
+        // SAFETY: ComPtr 只接管成功取得嘅非空 COM 引用，析構時歸還一次。
         unsafe {
             release(self.0);
         }
     }
 }
 
+// SAFETY: COM 已初始化，CLSID 同 IID 均可讀，成功後接管要求介面嘅一個引用。
 pub unsafe fn create_instance(clsid: *const Guid, iid: *const Guid) -> Result<ComPtr, HResult> {
     let mut result = ptr::null_mut();
     let hr = CoCreateInstance(clsid, ptr::null_mut(), 1, iid, &mut result);
@@ -595,6 +621,7 @@ extern "system" {
     fn SysAllocStringLen(text: *const u16, length: u32) -> Raw;
 }
 
+// SAFETY: 非空 out 須可接收 BSTR，來源 UTF-16 保留至配置完成，結果由 COM 呼叫者釋放。
 pub(super) unsafe fn write_bstr(value: &str, out: *mut Raw) -> HResult {
     if out.is_null() {
         return E_POINTER;

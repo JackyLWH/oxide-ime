@@ -27,6 +27,7 @@ impl Modifiers {
 }
 
 pub(super) fn modifiers() -> Modifiers {
+    // SAFETY: 喺輸入執行緒同步查詢虛擬鍵狀態，冇傳入緩衝區。
     unsafe {
         Modifiers {
             shift: GetKeyState(0x10) < 0,
@@ -59,6 +60,7 @@ impl KeyMessage {
         Self {
             key,
             flags,
+            // SAFETY: 只讀取目前執行緒嘅訊息時間。
             time: unsafe { GetMessageTime() },
         }
     }

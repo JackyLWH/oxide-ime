@@ -179,6 +179,7 @@ struct ClipboardGuard;
 #[cfg(not(feature = "integration-fixtures"))]
 impl Drop for ClipboardGuard {
     fn drop(&mut self) {
+        // SAFETY: 守衛只喺 OpenClipboard 成功後建立，同執行緒關閉一次。
         unsafe { CloseClipboard() };
     }
 }
@@ -188,6 +189,7 @@ struct GlobalGuard(*mut c_void);
 #[cfg(not(feature = "integration-fixtures"))]
 impl Drop for GlobalGuard {
     fn drop(&mut self) {
+        // SAFETY: 守衛對應一次成功 GlobalLock，解鎖早於關閉剪貼簿。
         unsafe { GlobalUnlock(self.0) };
     }
 }
@@ -203,29 +205,36 @@ pub(crate) fn read_clipboard() -> Option<String> {
 
 #[cfg(not(feature = "integration-fixtures"))]
 pub(crate) fn read_clipboard() -> Option<String> {
+    // SAFETY: 空 HWND 只開啟讀取，成功後由守衛關閉。
     if unsafe { OpenClipboard(ptr::null_mut()) } == 0 {
         return None;
     }
     let _clipboard = ClipboardGuard;
+    // SAFETY: 剪貼簿仍由本執行緒開啟，CF_UNICODETEXT 控制代碼只借用。
     let handle = unsafe { GetClipboardData(13) }; // CF_UNICODETEXT
     if handle.is_null() {
         return None;
     }
+    // SAFETY: 已排除空值，剪貼簿守衛保持 HGLOBAL 有效。
     let bytes = unsafe { GlobalSize(handle) };
     if !(2..=64 * 1024 * 1024).contains(&bytes) || bytes % 2 != 0 {
         return None;
     }
+    // SAFETY: 全域記憶體仍屬於開啟嘅剪貼簿，成功鎖定先讀取。
     let pointer = unsafe { GlobalLock(handle) }.cast::<u16>();
     if pointer.is_null() {
         return None;
     }
     let _lock = GlobalGuard(handle);
-    let words = unsafe { std::slice::from_raw_parts(pointer, bytes / 2) };
-    let end = words.iter().position(|word| *word == 0)?;
+    // GlobalSize 可能包括終止符後未填寫嘅空間，唔將整個配置當成已初始化嘅切片。
+    // SAFETY: CF_UNICODETEXT 係對齊嘅 UTF-16，索引受 GlobalSize 限制，遇首個 NUL 即停。
+    let end = (0..bytes / 2).find(|&i| unsafe { pointer.add(i).read() == 0 })?;
+    // SAFETY: 已逐個讀取終止符前嘅單元，長度不超過 64 MiB，兩個守衛仍在作用域內。
+    let words = unsafe { std::slice::from_raw_parts(pointer, end) };
     if end == 0 {
         return None;
     }
-    Some(String::from_utf16_lossy(&words[..end]))
+    Some(String::from_utf16_lossy(words))
 }
 
 struct Converter {

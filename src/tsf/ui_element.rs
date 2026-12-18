@@ -15,6 +15,7 @@ struct Registration {
 }
 
 impl Registration {
+    // SAFETY: 管理器同回呼擁有者喺連接期間有效，跨呼叫保留嘅 COM 介面須持有引用。
     unsafe fn attach(&mut self, manager: Raw, require_manager: bool) {
         self.manager = match ComPtr::query(manager, &ffi::IID_ITfUIElementMgr) {
             Ok(value) => Some(value),
@@ -48,6 +49,7 @@ impl Registration {
     }
 
     // TSF 可能同步回呼 Show，因而使用原始指標跨越 COM 呼叫。
+    // SAFETY: UI 元素及管理器喺通知期間仍有效，須容許宿主同步決定顯示方式。
     unsafe fn begin(this: *mut Self, element: Raw) -> bool {
         let Some(manager) = (*this).manager() else {
             return (*this).fallback_show();
@@ -57,6 +59,7 @@ impl Registration {
         show
     }
 
+    // SAFETY: manager 同 element 由呼叫端保活，宿主可喺 BeginUIElement 同步重入。
     unsafe fn begin_request(manager: Raw, element: Raw, fallback: bool) -> (bool, Option<u32>) {
         let mut show = 1;
         let mut id = 0;
@@ -81,6 +84,7 @@ impl Registration {
         (show != 0, Some(id))
     }
 
+    // SAFETY: 註冊物件及管理器由服務持有，宿主同步重入時唔可沿用未保護嘅可變引用。
     unsafe fn update(this: *const Self) {
         if let (Some(manager), Some(id)) = ((*this).manager(), (*this).id) {
             let hr = (ffi::vtable::<UiElementMgrVtbl>(manager).update)(manager, id);
@@ -96,6 +100,7 @@ impl Registration {
         }
     }
 
+    // SAFETY: 結束通知期間保留註冊介面，通知後唔可重用已交還嘅 UI 識別碼。
     unsafe fn end(this: *mut Self) {
         if let (Some(manager), Some(id)) = ((*this).manager(), (*this).id.take()) {
             let _ = (ffi::vtable::<UiElementMgrVtbl>(manager).end)(manager, id);

@@ -56,6 +56,7 @@ impl Process {
         let (key, process) = process_key(pid)?;
         let mut path = vec![0u16; 32768];
         let mut length = path.len() as u32;
+        // SAFETY: 路徑容量以 UTF-16 單元計算，程序控制代碼仍開啟。
         if unsafe {
             QueryFullProcessImageNameW(process.as_raw_handle(), 0, path.as_mut_ptr(), &mut length)
         } == 0
@@ -76,6 +77,7 @@ impl Process {
 }
 
 fn foreground_pid() -> Option<u32> {
+    // SAFETY: 前景 HWND 只供即時查詢，PID 輸出可寫。
     unsafe {
         let window = GetForegroundWindow();
         if window.is_null() || IsWindowVisible(window) == 0 || IsIconic(window) != 0 {
@@ -88,12 +90,15 @@ fn foreground_pid() -> Option<u32> {
 }
 
 fn process_key(pid: u32) -> Option<(ProcessKey, OwnedHandle)> {
+    // SAFETY: 以系統 PID 開啟查詢控制代碼，先檢查空值。
     let raw = unsafe { OpenProcess(0x1000, 0, pid) }; // PROCESS_QUERY_LIMITED_INFORMATION
     if raw.is_null() {
         return None;
     }
+    // SAFETY: 成功開啟程序後只轉移一次控制代碼。
     let process = unsafe { OwnedHandle::from_raw_handle(raw) };
     let (mut created, mut exited, mut kernel, mut user) = (0, 0, 0, 0);
+    // SAFETY: 四個 FILETIME 輸出互相獨立，程序控制代碼仍有效。
     (unsafe {
         GetProcessTimes(
             process.as_raw_handle(),
@@ -108,6 +113,7 @@ fn process_key(pid: u32) -> Option<(ProcessKey, OwnedHandle)> {
 
 fn filetime_now() -> u64 {
     let mut now = 0;
+    // SAFETY: FILETIME 輸出已配置，系統唔會保存指標。
     unsafe { GetSystemTimeAsFileTime(&mut now) };
     now
 }

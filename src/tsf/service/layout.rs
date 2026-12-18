@@ -30,6 +30,7 @@ struct InitialLayout {
     started: Instant,
 }
 
+// SAFETY: service 及 context 由組字持有，訂閱前另取引用，訂閱後須重驗焦點。
 pub(super) unsafe fn watch(service: *mut TextService, context: Raw) {
     let old = (*service)
         .layout
@@ -58,6 +59,7 @@ pub(super) unsafe fn watch(service: *mut TextService, context: Raw) {
     }
 }
 
+// SAFETY: 服務仍存活，先取出監察狀態，再釋放可能同步回呼嘅訂閱。
 pub(super) unsafe fn stop(service: *mut TextService) {
     let layout = (*service).layout.take();
     if layout
@@ -68,6 +70,7 @@ pub(super) unsafe fn stop(service: *mut TextService) {
     }
 }
 
+// SAFETY: 只喺焦點視窗所屬執行緒查詢，類別陣列同矩形按 API 大小提供。
 unsafe fn worksheet_top() -> Option<i32> {
     let window = GetFocus();
     let mut class = [0u16; 16];
@@ -79,6 +82,7 @@ unsafe fn worksheet_top() -> Option<i32> {
     (GetWindowRect(window, &mut rect) != 0).then_some(rect.top)
 }
 
+// SAFETY: 焦點 HWND 只供即時查詢，GetWindowRect 成功先讀取輸出。
 unsafe fn ready(anchor: Option<Rect>, worksheet_top: Option<i32>) -> bool {
     let Some(rect) = anchor else { return false };
     if worksheet_top.is_some_and(|top| rect.bottom <= top) {
@@ -95,6 +99,7 @@ unsafe fn ready(anchor: Option<Rect>, worksheet_top: Option<i32>) -> bool {
         && rect.left <= bounds.right
 }
 
+// SAFETY: 只喺服務視窗所屬執行緒啟動計時器，組字終止時必須取消。
 pub(super) unsafe fn await_initial_layout(service: *mut TextService, anchor: Option<Rect>) -> bool {
     let Some(layout) = (*service).layout.as_ref() else {
         return false;
@@ -143,6 +148,7 @@ pub(super) unsafe fn await_initial_layout(service: *mut TextService, anchor: Opt
     false
 }
 
+// SAFETY: 服務同視窗保持有效，先移除待定位狀態再取消對應計時器。
 unsafe fn finish_initial_wait(service: *mut TextService, timed_out: bool) {
     let Some(wait) = (*service)
         .layout
@@ -163,6 +169,7 @@ unsafe fn finish_initial_wait(service: *mut TextService, timed_out: bool) {
     );
 }
 
+// SAFETY: 由服務視窗派送嘅版面事件呼叫，須先核對焦點代號。
 pub(super) unsafe fn refresh(service: *mut TextService, epoch: u32) {
     if (*service).focus_epoch != epoch {
         return;
@@ -170,6 +177,7 @@ pub(super) unsafe fn refresh(service: *mut TextService, epoch: u32) {
     refresh_window(service, false);
 }
 
+// SAFETY: owner 必須係仍有效嘅文字服務，計時器同視窗由同一執行緒管理。
 pub(super) unsafe fn initial_timeout(service: *mut TextService) {
     if (*service)
         .layout
@@ -185,13 +193,14 @@ pub(super) unsafe fn initial_timeout(service: *mut TextService) {
     }
 }
 
+// SAFETY: 服務仍存活，跨唯讀編輯回呼保留 context，繪圖前重驗焦點。
 unsafe fn refresh_window(service: *mut TextService, timed_out: bool) {
     let Some(layout) = (*service).layout.as_mut() else {
         return;
     };
     layout.queued = false;
     let pending = layout.pending;
-    let context = ComPtr::retain(layout.context.as_raw());
+    let context = layout.context.clone();
     let focus = FocusStamp::capture(service);
     let anchor = edit::inspect_anchor(service, context.as_raw(), focus);
     if focus.is_current(service, context.as_raw())
@@ -227,30 +236,35 @@ pub(super) static LAYOUT_SINK_VTBL: TextLayoutSinkVtbl = TextLayoutSinkVtbl {
     on_layout_change: layout_changed,
 };
 
+// SAFETY: 傳入指標須指向 repr(C) 擁有者內對應嘅介面欄位，按欄位偏移還原仍存活嘅物件。
 unsafe fn layout_owner(this: Raw) -> *mut TextService {
     (this as *mut u8)
         .sub(offset_of!(TextService, layout_sink_vtbl))
         .cast()
 }
 
+// SAFETY: 輸入介面須持有 COM 引用，IID 可讀，成功時將增加引用嘅介面交畀呼叫端。
 unsafe extern "system" fn layout_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
     crate::tsf::panic_boundary::run("layout.layout_query", ffi::E_FAIL, || {
         processor_query(layout_owner(this).cast(), iid, out)
     })
 }
 
+// SAFETY: 介面必須仍有有效引用，透過所屬物件增加引用，唔可復活已釋放物件。
 unsafe extern "system" fn layout_add_ref(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("layout.layout_add_ref", 0, || {
         processor_add_ref(layout_owner(this).cast())
     })
 }
 
+// SAFETY: 呼叫端交還一個有效引用；可能觸發最終釋放，返回後不可再經該引用存取。
 unsafe extern "system" fn layout_release(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("layout.layout_release", 0, || {
         processor_release(layout_owner(this).cast())
     })
 }
 
+// SAFETY: this 係 ITfTextLayoutSink 子介面，通知嘅 context 只作身分比較，唔跨訊息借用。
 unsafe extern "system" fn layout_changed(
     this: Raw,
     context: Raw,

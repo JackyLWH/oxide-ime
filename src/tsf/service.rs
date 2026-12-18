@@ -57,6 +57,7 @@ static APP_CONTAINER: OnceLock<Result<bool, String>> = OnceLock::new();
 static DICTIONARY: Mutex<Option<DictionaryStore>> = Mutex::new(None);
 
 #[cfg(test)]
+// SAFETY: 測試以 IUnknown 取得服務首個介面，由 ComPtr 接管初始引用。
 pub(super) unsafe fn test_owner() -> ffi::ComPtr {
     let mut owner = ptr::null_mut();
     let hr = create(&ffi::IID_IUnknown, &mut owner);
@@ -175,6 +176,7 @@ static ATTRIBUTE_PROVIDER_VTBL: DisplayAttributeProviderVtbl = DisplayAttributeP
     get_info: attribute_get_info,
 };
 
+// SAFETY: iid 有效且 out 可寫，建立後以 QueryInterface 交出引用並歸還初始引用。
 pub unsafe fn create(iid: *const Guid, out: *mut Raw) -> HResult {
     let service = Box::into_raw(Box::new(TextService {
         processor_vtbl: &PROCESSOR_VTBL,
@@ -208,6 +210,7 @@ pub unsafe fn create(iid: *const Guid, out: *mut Raw) -> HResult {
         deferred_shift: None,
         eaten_keys: [false; 256],
     }));
+    // SAFETY: 服務已配置喺固定地址，兩個視窗由服務持有，所有回呼均以同一個 TextService 指標作 owner。
     (*service)
         .window
         .set_click_handler(service.cast(), candidate_clicked);
@@ -221,22 +224,26 @@ pub unsafe fn create(iid: *const Guid, out: *mut Raw) -> HResult {
     hr
 }
 
+// SAFETY: 傳入指標須指向 repr(C) 擁有者內對應嘅介面欄位，按欄位偏移還原仍存活嘅物件。
 unsafe fn key_owner(this: Raw) -> *mut TextService {
     (this as *mut u8)
         .sub(offset_of!(TextService, key_sink_vtbl))
         .cast()
 }
+// SAFETY: 傳入指標須指向 repr(C) 擁有者內對應嘅介面欄位，按欄位偏移還原仍存活嘅物件。
 unsafe fn composition_owner(this: Raw) -> *mut TextService {
     (this as *mut u8)
         .sub(offset_of!(TextService, composition_sink_vtbl))
         .cast()
 }
+// SAFETY: 傳入指標須指向 repr(C) 擁有者內對應嘅介面欄位，按欄位偏移還原仍存活嘅物件。
 unsafe fn attribute_owner(this: Raw) -> *mut TextService {
     (this as *mut u8)
         .sub(offset_of!(TextService, attribute_provider_vtbl))
         .cast()
 }
 
+// SAFETY: 輸入介面須持有 COM 引用，IID 可讀，成功時將增加引用嘅介面交畀呼叫端。
 unsafe extern "system" fn processor_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
     crate::tsf::panic_boundary::run("service.processor_query", ffi::E_FAIL, || {
         if out.is_null() {
@@ -270,6 +277,7 @@ unsafe extern "system" fn processor_query(this: Raw, iid: *const Guid, out: *mut
     })
 }
 
+// SAFETY: 介面必須仍有有效引用，透過所屬物件增加引用，唔可復活已釋放物件。
 unsafe extern "system" fn processor_add_ref(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("service.processor_add_ref", 0, || {
         (*(this as *mut TextService))
@@ -278,6 +286,7 @@ unsafe extern "system" fn processor_add_ref(this: Raw) -> u32 {
             + 1
     })
 }
+// SAFETY: 呼叫端交還一個有效引用；可能觸發最終釋放，返回後不可再經該引用存取。
 unsafe extern "system" fn processor_release(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("service.processor_release", 0, || {
         let object = this as *mut TextService;
@@ -292,51 +301,61 @@ unsafe extern "system" fn processor_release(this: Raw) -> u32 {
         refs
     })
 }
+// SAFETY: 輸入介面須持有 COM 引用，IID 可讀，成功時將增加引用嘅介面交畀呼叫端。
 unsafe extern "system" fn key_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
     crate::tsf::panic_boundary::run("service.key_query", ffi::E_FAIL, || {
         processor_query(key_owner(this).cast(), iid, out)
     })
 }
+// SAFETY: 介面必須仍有有效引用，透過所屬物件增加引用，唔可復活已釋放物件。
 unsafe extern "system" fn key_add_ref(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("service.key_add_ref", 0, || {
         processor_add_ref(key_owner(this).cast())
     })
 }
+// SAFETY: 呼叫端交還一個有效引用；可能觸發最終釋放，返回後不可再經該引用存取。
 unsafe extern "system" fn key_release(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("service.key_release", 0, || {
         processor_release(key_owner(this).cast())
     })
 }
+// SAFETY: 輸入介面須持有 COM 引用，IID 可讀，成功時將增加引用嘅介面交畀呼叫端。
 unsafe extern "system" fn composition_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
     crate::tsf::panic_boundary::run("service.composition_query", ffi::E_FAIL, || {
         processor_query(composition_owner(this).cast(), iid, out)
     })
 }
+// SAFETY: 介面必須仍有有效引用，透過所屬物件增加引用，唔可復活已釋放物件。
 unsafe extern "system" fn composition_add_ref(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("service.composition_add_ref", 0, || {
         processor_add_ref(composition_owner(this).cast())
     })
 }
+// SAFETY: 呼叫端交還一個有效引用；可能觸發最終釋放，返回後不可再經該引用存取。
 unsafe extern "system" fn composition_release(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("service.composition_release", 0, || {
         processor_release(composition_owner(this).cast())
     })
 }
+// SAFETY: 輸入介面須持有 COM 引用，IID 可讀，成功時將增加引用嘅介面交畀呼叫端。
 unsafe extern "system" fn attribute_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
     crate::tsf::panic_boundary::run("service.attribute_query", ffi::E_FAIL, || {
         processor_query(attribute_owner(this).cast(), iid, out)
     })
 }
+// SAFETY: 介面必須仍有有效引用，透過所屬物件增加引用，唔可復活已釋放物件。
 unsafe extern "system" fn attribute_add_ref(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("service.attribute_add_ref", 0, || {
         processor_add_ref(attribute_owner(this).cast())
     })
 }
+// SAFETY: 呼叫端交還一個有效引用；可能觸發最終釋放，返回後不可再經該引用存取。
 unsafe extern "system" fn attribute_release(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("service.attribute_release", 0, || {
         processor_release(attribute_owner(this).cast())
     })
 }
+// SAFETY: out 須可接收一個新列舉介面，呼叫端負責 Release。
 unsafe extern "system" fn attribute_enumerate(_this: Raw, out: *mut Raw) -> HResult {
     crate::tsf::service::guard_callback(
         attribute_owner(_this).cast(),
@@ -345,6 +364,7 @@ unsafe extern "system" fn attribute_enumerate(_this: Raw, out: *mut Raw) -> HRes
     )
     .unwrap_or(ffi::E_FAIL)
 }
+// SAFETY: 有效 GUID 同可寫輸出槽由 TSF 提供，成功先轉交屬性介面。
 unsafe extern "system" fn attribute_get_info(
     _this: Raw,
     guid: *const Guid,
@@ -358,10 +378,12 @@ unsafe extern "system" fn attribute_get_info(
     .unwrap_or(ffi::E_FAIL)
 }
 
+// SAFETY: TSF 提供有效處理器及執行緒管理器，跨回呼保存前須增加引用。
 unsafe extern "system" fn activate(this: Raw, manager: Raw, client_id: u32) -> HResult {
     guarded_activate(this, manager, client_id, 0)
 }
 
+// SAFETY: 處理器同管理器須屬目前 TSF 執行緒，啟用期間由宿主保活。
 unsafe extern "system" fn activate_ex(
     this: Raw,
     manager: Raw,
@@ -371,6 +393,7 @@ unsafe extern "system" fn activate_ex(
     guarded_activate(this, manager, client_id, flags)
 }
 
+// SAFETY: 處理器已完整建立，啟用回呼期間由守衛保留其引用。
 unsafe fn guarded_activate(this: Raw, manager: Raw, client_id: u32, flags: u32) -> HResult {
     guard_callback(this, "Activate", || {
         activate_with_flags(this, manager, client_id, flags)
@@ -382,6 +405,7 @@ unsafe fn guarded_activate(this: Raw, manager: Raw, client_id: u32, flags: u32) 
     })
 }
 
+// SAFETY: 服務同執行緒管理器保持有效，成功建立嘅訂閱須喺停用時配對解除。
 unsafe fn activate_with_flags(this: Raw, manager: Raw, client_id: u32, flags: u32) -> HResult {
     if manager.is_null() {
         return ffi::E_POINTER;
@@ -461,10 +485,12 @@ unsafe fn activate_with_flags(this: Raw, manager: Raw, client_id: u32, flags: u3
     hr
 }
 
+// SAFETY: this 係持有有效引用嘅文字處理器，停用期間須容許取消訂閱引致重入。
 unsafe extern "system" fn deactivate(this: Raw) -> HResult {
     guard_callback(this, "Deactivate", || deactivate_service(this.cast())).unwrap_or(ffi::E_FAIL)
 }
 
+// SAFETY: 服務仍有效，先清除視窗回呼同訂閱再釋放管理器。
 unsafe fn deactivate_service(service: *mut TextService) -> HResult {
     layout::stop(service);
     focus::detach(service);
@@ -495,6 +521,7 @@ unsafe fn deactivate_service(service: *mut TextService) -> HResult {
     hr
 }
 
+// SAFETY: this 係 ITfKeyEventSink 子介面，原文字服務仍由 TSF 保活。
 unsafe extern "system" fn on_set_focus(this: Raw, foreground: i32) -> HResult {
     guard_callback(
         key_owner(this).cast(),
@@ -504,6 +531,7 @@ unsafe extern "system" fn on_set_focus(this: Raw, foreground: i32) -> HResult {
     .unwrap_or(ffi::E_FAIL)
 }
 
+// SAFETY: 喺原執行緒修改焦點，跨語言列同模式回呼唔持有可變借用。
 unsafe fn set_focus(service: *mut TextService, foreground: i32) -> HResult {
     diagnostics::event(
         Level::Detail,
@@ -520,6 +548,7 @@ unsafe fn set_focus(service: *mut TextService, foreground: i32) -> HResult {
     ffi::S_OK
 }
 
+// SAFETY: 清理前服務仍有效，先停止視窗監察再釋放文件引用。
 unsafe fn lose_focus(service: *mut TextService) {
     (*service).focus_epoch = (*service).focus_epoch.wrapping_add(1);
     (*service).next_mode_check = None;
@@ -534,6 +563,7 @@ unsafe fn lose_focus(service: *mut TextService) {
     (*service).eaten_keys.fill(false);
 }
 
+// SAFETY: this 係服務嘅組字通知子介面，組字指標只喺回呼期間借用。
 unsafe extern "system" fn on_composition_terminated(
     this: Raw,
     cookie: u32,
@@ -546,6 +576,7 @@ unsafe extern "system" fn on_composition_terminated(
     .unwrap_or(ffi::E_FAIL)
 }
 
+// SAFETY: 服務仍然有效，只處理同目前組字相符嘅終止通知。
 unsafe fn composition_terminated(
     service: *mut TextService,
     cookie: u32,

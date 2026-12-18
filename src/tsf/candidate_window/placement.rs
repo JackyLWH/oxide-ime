@@ -32,6 +32,7 @@ extern "system" {
     fn GetMonitorInfoW(monitor: Raw, info: *mut MonitorInfo) -> i32;
 }
 
+// SAFETY: GUITHREADINFO 已設定尺寸，座標轉換喺焦點視窗所屬執行緒進行。
 pub(super) unsafe fn fallback_rect() -> Option<Rect> {
     let mut info = GuiThreadInfo {
         size: std::mem::size_of::<GuiThreadInfo>() as u32,
@@ -96,6 +97,7 @@ fn fit_vertical(anchor: Rect, height: i32, gap: i32, work: Rect) -> i32 {
     }
 }
 
+// SAFETY: 只按螢幕座標選取顯示器，查詢期間保留工作區輸出結構。
 pub(super) unsafe fn monitor_work_area(anchor: Rect) -> Option<Rect> {
     work_area_at(Point {
         x: anchor.left,
@@ -103,6 +105,7 @@ pub(super) unsafe fn monitor_work_area(anchor: Rect) -> Option<Rect> {
     })
 }
 
+// SAFETY: MONITORINFO 按 ABI 設定大小，成功先讀取工作區欄位。
 unsafe fn work_area_at(point: Point) -> Option<Rect> {
     let monitor = MonitorFromPoint(point, 2); // MONITOR_DEFAULTTONEAREST
     let mut info = MonitorInfo {

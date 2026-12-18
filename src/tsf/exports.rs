@@ -24,6 +24,7 @@ pub extern "system" fn DllMain(module: *mut c_void, reason: u32, reserved: *mut 
 ///
 /// # Safety
 /// 非空輸入指標必須指向有效的 GUID；`out` 必須可寫入一個 COM 指標。
+// SAFETY: COM 載入器提供可讀嘅 CLSID、IID 同可寫嘅輸出槽，空指標喺入口拒絕。
 pub unsafe extern "system" fn DllGetClassObject(
     clsid: *const Guid,
     iid: *const Guid,
@@ -62,6 +63,7 @@ pub extern "system" fn DllCanUnloadNow() -> HResult {
 #[no_mangle]
 pub extern "system" fn DllRegisterServer() -> HResult {
     crate::tsf::panic_boundary::run("exports.DllRegisterServer", ffi::E_FAIL, || {
+        // SAFETY: 登錄入口透過本 DLL 路徑同 Windows TSF 介面執行，內層管理 COM 生命週期。
         let result = unsafe { registration::register() };
         diagnostics::result("registration", "register", result);
         result
@@ -71,6 +73,7 @@ pub extern "system" fn DllRegisterServer() -> HResult {
 #[no_mangle]
 pub extern "system" fn DllUnregisterServer() -> HResult {
     crate::tsf::panic_boundary::run("exports.DllUnregisterServer", ffi::E_FAIL, || {
+        // SAFETY: 解除登錄使用本 DLL 對應架構，內層管理 COM 生命週期。
         let result = unsafe { registration::unregister() };
         diagnostics::result("registration", "unregister", result);
         result

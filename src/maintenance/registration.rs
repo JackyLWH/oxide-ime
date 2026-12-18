@@ -75,7 +75,7 @@ fn ordinary(path: &Path, directory: bool) -> Result<(), String> {
 }
 
 fn existing_key(view: u32, name: &str, access: u32) -> Result<Option<Key>, String> {
-    unsafe { Key::open_optional(HKLM, name, view | access) }
+    Key::open_optional(HKLM, name, view | access)
         .map_err(|code| format!("無法開啟 Windows 登錄 {name}（{code}）"))
 }
 
@@ -131,6 +131,7 @@ fn com_server(view: u32, dll: &Path) -> Result<(), String> {
 
 fn unregister_server(view: u32) -> Result<(), String> {
     let x86 = view == VIEW_32;
+    // SAFETY: 已核對目標登錄檢視屬於本次安裝，函數自行管理 COM 工作階段。
     unsafe { profile::unregister_owned_view(x86) }.map_err(|hr| {
         let architecture = if x86 { "x86" } else { "x64" };
         format!("無法移除 {architecture} TSF 登錄（0x{:08X}）", hr as u32)
@@ -156,6 +157,7 @@ fn grant_read(path: &Path, directory: bool, event_service: bool) -> Result<(), S
     let handle = file.as_raw_handle();
     let mut old_acl = ptr::null_mut();
     let mut security = LocalMemory(ptr::null_mut());
+    // SAFETY: 物件控制代碼喺查詢期間有效，描述配置由 LocalMemory 持有，ACL 借用該配置。
     win32_result(unsafe {
         GetSecurityInfo(
             handle,
@@ -188,18 +190,22 @@ fn grant_read(path: &Path, directory: bool, event_service: bool) -> Result<(), S
             .zip(&mut sids)
             .zip(["S-1-15-2-1", "S-1-15-2-2"])
         {
+            // SAFETY: SID 字串以 NUL 結尾，轉換成功後由 LocalMemory 接管。
             if unsafe { ConvertStringSidToSidW(wide(value).as_ptr(), &mut sid.0) } == 0 {
                 return Err(result(io::Error::last_os_error()));
             }
+            // SAFETY: ACL 建立期間保留 Trustee 所借用嘅 SID 配置。
             unsafe { BuildTrusteeWithSidW(&mut entry.Trustee, sid.0) };
         }
         &mut entries[..]
     };
     let service_name = wide(r"NT SERVICE\EventLog");
     if event_service {
+        // SAFETY: 帳戶名稱以 NUL 結尾，儲存期間涵蓋 ACL 合併。
         unsafe { BuildTrusteeWithNameW(&mut entries[0].Trustee, service_name.as_ptr()) };
     }
     let mut new_acl = ptr::null_mut();
+    // SAFETY: 權限陣列數目匹配，所有 Trustee 同原 ACL 保持至新 ACL 建立。
     win32_result(unsafe {
         SetEntriesInAclW(
             entries.len() as u32,
@@ -210,6 +216,7 @@ fn grant_read(path: &Path, directory: bool, event_service: bool) -> Result<(), S
     })
     .map_err(result)?;
     let acl = LocalMemory(new_acl.cast());
+    // SAFETY: 目標控制代碼及 ACL 有效至權限套用完畢。
     win32_result(unsafe {
         SetSecurityInfo(
             handle,
@@ -239,6 +246,7 @@ fn stop_owned(bin: &Path) -> Result<(), String> {
 }
 
 fn stop_binary(bin: &Path, binary: Binary) -> Result<(), String> {
+    // SAFETY: 僅要求程序快照，成功先接管傳回值。
     let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if raw == INVALID_HANDLE_VALUE {
         return Err(format!(
@@ -246,11 +254,13 @@ fn stop_binary(bin: &Path, binary: Binary) -> Result<(), String> {
             io::Error::last_os_error()
         ));
     }
+    // SAFETY: 已排除 INVALID_HANDLE_VALUE，快照擁有權只轉移一次。
     let snapshot = unsafe { OwnedHandle::from_raw_handle(raw) };
     let mut entry = PROCESSENTRY32W {
         dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
     };
+    // SAFETY: entry 已設定 dwSize，快照仍然開啟。
     let mut found = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) };
     let mut image = vec![0u16; 32_768];
     while found != 0 {
@@ -264,6 +274,7 @@ fn stop_binary(bin: &Path, binary: Binary) -> Result<(), String> {
         if entry.th32ProcessID != std::process::id() && binary.matches(Path::new(&name)) {
             let mut owned_image = |handle| {
                 let mut length = image.len() as u32;
+                // SAFETY: image 容量以 UTF-16 單元傳入，程序保持開啟。
                 let result = unsafe {
                     QueryFullProcessImageNameW(handle, 0, image.as_mut_ptr(), &mut length)
                 };
@@ -274,6 +285,7 @@ fn stop_binary(bin: &Path, binary: Binary) -> Result<(), String> {
                         binary,
                     )
             };
+            // SAFETY: 以快照 PID 查詢程序，失敗嘅空控制代碼唔會被接管。
             let raw = unsafe {
                 OpenProcess(
                     PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE,
@@ -283,16 +295,19 @@ fn stop_binary(bin: &Path, binary: Binary) -> Result<(), String> {
             };
             if raw.is_null() {
                 let error = io::Error::last_os_error();
+                // SAFETY: 以同一 PID 取得程序控制代碼，成功後重新核對映像。
                 let query = unsafe {
                     OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, entry.th32ProcessID)
                 };
                 if !query.is_null() {
+                    // SAFETY: 已排除空值，控制代碼只由此 OwnedHandle 關閉。
                     let process = unsafe { OwnedHandle::from_raw_handle(query) };
                     if owned_image(process.as_raw_handle()) {
                         return Err(format!("未能停止 Oxide IME 程序（{error}）"));
                     }
                 }
             } else {
+                // SAFETY: 已確認程序控制代碼非空，原始值唔再另行關閉。
                 let process = unsafe { OwnedHandle::from_raw_handle(raw) };
                 let handle = process.as_raw_handle();
                 if owned_image(handle) {
@@ -300,6 +315,7 @@ fn stop_binary(bin: &Path, binary: Binary) -> Result<(), String> {
                 }
             }
         }
+        // SAFETY: 沿用有效快照及已設定大小嘅 entry。
         found = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
     }
     let error = io::Error::last_os_error();
@@ -311,13 +327,16 @@ fn stop_binary(bin: &Path, binary: Binary) -> Result<(), String> {
 }
 
 fn stop_process(process: std::os::windows::io::RawHandle) -> Result<(), String> {
+    // SAFETY: 目標程序身分已核對，持有控制代碼至停止要求返回。
     if unsafe { TerminateProcess(process, 0) } == 0 {
         let error = io::Error::last_os_error();
+        // SAFETY: 等候期間程序控制代碼仍由呼叫端持有。
         if unsafe { WaitForSingleObject(process, 0) } == WAIT_OBJECT_0 {
             return Ok(());
         }
         return Err(format!("未能停止 Oxide IME 程序（{error}）"));
     }
+    // SAFETY: 等候期間保留程序控制代碼，唔會按 PID 重新開啟。
     match unsafe { WaitForSingleObject(process, 4_000) } {
         WAIT_OBJECT_0 => Ok(()),
         WAIT_TIMEOUT => Err("Oxide IME 程序未能在限時內停止".into()),

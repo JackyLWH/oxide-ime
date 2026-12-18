@@ -13,6 +13,7 @@ use super::{
 };
 use crate::engine::{Edit, Key};
 
+// SAFETY: 服務及繪圖模型由同一 UI 執行緒持有，顯示期間須容許視窗訊息重入。
 pub(super) unsafe fn render_window(service: *mut TextService, anchor: Option<Rect>) {
     let Some(session) = (*service).session.as_ref() else {
         (*service).window.reset();
@@ -32,6 +33,7 @@ pub(super) unsafe fn render_window(service: *mut TextService, anchor: Option<Rec
         .reposition_toast((*service).window.visible_rect());
 }
 
+// SAFETY: context 須與組字相同，交畀 TSF 嘅候選介面須維持獨立引用。
 pub(super) unsafe fn begin_candidates(
     service: *mut TextService,
     context: Raw,
@@ -46,6 +48,7 @@ pub(super) unsafe fn begin_candidates(
     }
 }
 
+// SAFETY: 服務存活至 UI 更新完成，跨宿主回呼使用候選快照，唔借用 session。
 pub(super) unsafe fn update_window(service: *mut TextService, anchor: Option<Rect>, context: Raw) {
     let candidate_ui = ptr::addr_of_mut!((*service).candidate_ui);
     let Some(snapshot) = (*service)
@@ -75,6 +78,7 @@ pub(super) unsafe fn update_window(service: *mut TextService, anchor: Option<Rec
     }
 }
 
+// SAFETY: 顯示及計時器回呼期間保留 owner，通知介面解除後先釋放服務。
 pub(super) unsafe fn show_mode_toast(
     service: *mut TextService,
     label: &'static str,
@@ -93,6 +97,7 @@ pub(super) unsafe fn show_mode_toast(
     }
 }
 
+// SAFETY: owner 來自仍連接嘅語言列，須喺所屬 TSF 執行緒操作。
 pub(super) unsafe fn mode_icon_clicked(owner: Raw) {
     let service = owner as *mut TextService;
     let context = super::focus::current_context(service);
@@ -103,6 +108,7 @@ pub(super) unsafe fn mode_icon_clicked(owner: Raw) {
     let _ = perform_key(service, context, Key::ToggleMode);
 }
 
+// SAFETY: owner 來自已綁定嘅候選窗，點擊期間服務受回呼守衛保護。
 pub(super) unsafe fn candidate_clicked(owner: Raw, index: usize) {
     let service = owner as *mut TextService;
     if (*service).deferred.is_none() && (*service).window.visible_rect().is_some() {
@@ -113,6 +119,7 @@ pub(super) unsafe fn candidate_clicked(owner: Raw, index: usize) {
     }
 }
 
+// SAFETY: 當前服務同管理器仍有效，返回文件頂層時須維持相應引用。
 unsafe fn current_context(service: *mut TextService) -> Raw {
     let context = (*service).composition.context();
     if context.is_null() {
@@ -122,12 +129,14 @@ unsafe fn current_context(service: *mut TextService) -> Raw {
     }
 }
 
+// SAFETY: 由候選介面傳回存活嘅 owner，按當前快照核對索引。
 pub(super) unsafe fn ui_set_selection(owner: Raw, index: usize) -> bool {
     let service = owner as *mut TextService;
     let context = current_context(service);
     !super::scope::bypass(service, context) && perform_ui_selection(service, context, index)
 }
 
+// SAFETY: 結束選字前 owner 同候選文件仍有效，可能同步觸發編輯回呼。
 pub(super) unsafe fn ui_finalize(owner: Raw) -> bool {
     let service = owner as *mut TextService;
     if (*service).deferred.is_some() {
@@ -145,6 +154,7 @@ pub(super) unsafe fn ui_finalize(owner: Raw) -> bool {
         && perform_key(service, context, Key::FinalizeCandidate(index)).ui_accepted()
 }
 
+// SAFETY: 介面仍連接目標服務，只可喺原執行緒取消對應組字。
 pub(super) unsafe fn ui_abort(owner: Raw) -> bool {
     let service = owner as *mut TextService;
     if (*service).deferred.is_some() {
@@ -156,6 +166,7 @@ pub(super) unsafe fn ui_abort(owner: Raw) -> bool {
         && perform_key(service, context, Key::Escape).ui_accepted()
 }
 
+// SAFETY: owner 由 UIElement 連接嘅服務保活，跨取座標回呼持有文件引用。
 pub(super) unsafe fn ui_show(owner: Raw, show: bool) {
     let service = owner as *mut TextService;
     let context = current_context(service);
@@ -186,6 +197,7 @@ pub(super) unsafe fn ui_show(owner: Raw, show: bool) {
     }
 }
 
+// SAFETY: owner 喺提示介面連接期間有效，只由原視窗執行緒顯示。
 pub(super) unsafe fn toast_show(owner: Raw, show: bool) {
     let service = owner as *mut TextService;
     if show {
@@ -200,6 +212,7 @@ pub(super) unsafe fn toast_show(owner: Raw, show: bool) {
     }
 }
 
+// SAFETY: 計時器傳入服務嘅綁定地址，解除視窗回呼前服務必須存活。
 pub(super) unsafe fn toast_expired(owner: Raw) {
     let service = owner as *mut TextService;
     ToastUi::end(ptr::addr_of_mut!((*service).toast_ui));
@@ -220,6 +233,7 @@ mod tests {
         snapshot.handle(crate::engine::Key::Letter('a'));
         assert!(snapshot.is_composing() && snapshot.ui_count() != 0);
 
+        // SAFETY: 測試服務由 ComPtr 保持有效，回呼解除前唔釋放擁有者。
         unsafe {
             let mut raw = ptr::null_mut();
             let hr = super::super::create(&ffi::IID_IUnknown, &mut raw);

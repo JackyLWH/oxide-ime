@@ -53,7 +53,7 @@ static ENUM_VTBL: EnumDisplayAttributeInfoVtbl = EnumDisplayAttributeInfoVtbl {
     skip: enum_skip,
 };
 
-unsafe fn new_info() -> Raw {
+fn new_info() -> Raw {
     let info = Box::into_raw(Box::new(Info {
         vtbl: &INFO_VTBL,
         refs: AtomicU32::new(1),
@@ -62,7 +62,7 @@ unsafe fn new_info() -> Raw {
     info.cast()
 }
 
-unsafe fn new_enum(used: bool) -> Raw {
+fn new_enum(used: bool) -> Raw {
     let value = Box::into_raw(Box::new(Enumerator {
         vtbl: &ENUM_VTBL,
         refs: AtomicU32::new(1),
@@ -72,6 +72,7 @@ unsafe fn new_enum(used: bool) -> Raw {
     value.cast()
 }
 
+// SAFETY: 非空 out 須可寫入一個介面指標，新列舉器轉交初始引用。
 pub(crate) unsafe fn enumerate(out: *mut Raw) -> HResult {
     if out.is_null() {
         return ffi::E_POINTER;
@@ -80,6 +81,7 @@ pub(crate) unsafe fn enumerate(out: *mut Raw) -> HResult {
     ffi::S_OK
 }
 
+// SAFETY: 來自 TSF 嘅 GUID 須可讀，非空輸出槽可寫入屬性介面。
 pub(crate) unsafe fn get_info(guid: *const Guid, out: *mut Raw) -> HResult {
     if guid.is_null() || out.is_null() {
         return ffi::E_POINTER;
@@ -92,6 +94,7 @@ pub(crate) unsafe fn get_info(guid: *const Guid, out: *mut Raw) -> HResult {
     ffi::S_OK
 }
 
+// SAFETY: 輸入介面須持有 COM 引用，IID 可讀，成功時將增加引用嘅介面交畀呼叫端。
 unsafe extern "system" fn info_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
     crate::tsf::panic_boundary::run("display_attribute.info_query", ffi::E_FAIL, || {
         if out.is_null() {
@@ -109,11 +112,13 @@ unsafe extern "system" fn info_query(this: Raw, iid: *const Guid, out: *mut Raw)
         ffi::S_OK
     })
 }
+// SAFETY: 介面必須仍有有效引用，透過所屬物件增加引用，唔可復活已釋放物件。
 unsafe extern "system" fn info_add_ref(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("display_attribute.info_add_ref", 0, || {
         (*(this as *mut Info)).refs.fetch_add(1, Ordering::Relaxed) + 1
     })
 }
+// SAFETY: 呼叫端交還一個有效引用；可能觸發最終釋放，返回後不可再經該引用存取。
 unsafe extern "system" fn info_release(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("display_attribute.info_release", 0, || {
         let object = this as *mut Info;
@@ -126,6 +131,7 @@ unsafe extern "system" fn info_release(this: Raw) -> u32 {
         refs
     })
 }
+// SAFETY: 非空 out 必須可寫入一個 GUID，只複製固定屬性識別碼。
 unsafe extern "system" fn info_guid(_this: Raw, out: *mut Guid) -> HResult {
     crate::tsf::panic_boundary::run("display_attribute.info_guid", ffi::E_FAIL, || {
         if out.is_null() {
@@ -135,11 +141,13 @@ unsafe extern "system" fn info_guid(_this: Raw, out: *mut Guid) -> HResult {
         ffi::S_OK
     })
 }
+// SAFETY: 非空 out 可接收 BSTR，成功後由 TSF 呼叫端釋放。
 unsafe extern "system" fn info_description(_this: Raw, out: *mut Raw) -> HResult {
     crate::tsf::panic_boundary::run("display_attribute.info_description", ffi::E_FAIL, || {
         ffi::write_bstr("倉頡組字", out)
     })
 }
+// SAFETY: 非空 out 可寫入完整 DisplayAttribute，結構按 TSF ABI 排列。
 unsafe extern "system" fn info_attribute(_this: Raw, out: *mut DisplayAttribute) -> HResult {
     crate::tsf::panic_boundary::run("display_attribute.info_attribute", ffi::E_FAIL, || {
         if out.is_null() {
@@ -152,7 +160,7 @@ unsafe extern "system" fn info_attribute(_this: Raw, out: *mut DisplayAttribute)
         ffi::S_OK
     })
 }
-unsafe extern "system" fn info_set(_this: Raw, value: *const DisplayAttribute) -> HResult {
+extern "system" fn info_set(_this: Raw, value: *const DisplayAttribute) -> HResult {
     crate::tsf::panic_boundary::run("display_attribute.info_set", ffi::E_FAIL, || {
         if value.is_null() {
             ffi::E_POINTER
@@ -161,10 +169,11 @@ unsafe extern "system" fn info_set(_this: Raw, value: *const DisplayAttribute) -
         }
     })
 }
-unsafe extern "system" fn info_reset(_this: Raw) -> HResult {
+extern "system" fn info_reset(_this: Raw) -> HResult {
     crate::tsf::panic_boundary::run("display_attribute.info_reset", ffi::E_FAIL, || ffi::S_OK)
 }
 
+// SAFETY: 輸入介面須持有 COM 引用，IID 可讀，成功時將增加引用嘅介面交畀呼叫端。
 unsafe extern "system" fn enum_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
     crate::tsf::panic_boundary::run("display_attribute.enum_query", ffi::E_FAIL, || {
         if out.is_null() {
@@ -182,6 +191,7 @@ unsafe extern "system" fn enum_query(this: Raw, iid: *const Guid, out: *mut Raw)
         ffi::S_OK
     })
 }
+// SAFETY: 介面必須仍有有效引用，透過所屬物件增加引用，唔可復活已釋放物件。
 unsafe extern "system" fn enum_add_ref(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("display_attribute.enum_add_ref", 0, || {
         (*(this as *mut Enumerator))
@@ -190,6 +200,7 @@ unsafe extern "system" fn enum_add_ref(this: Raw) -> u32 {
             + 1
     })
 }
+// SAFETY: 呼叫端交還一個有效引用；可能觸發最終釋放，返回後不可再經該引用存取。
 unsafe extern "system" fn enum_release(this: Raw) -> u32 {
     crate::tsf::panic_boundary::run("display_attribute.enum_release", 0, || {
         let object = this as *mut Enumerator;
@@ -202,6 +213,7 @@ unsafe extern "system" fn enum_release(this: Raw) -> u32 {
         refs
     })
 }
+// SAFETY: this 屬於有效列舉器，非空輸出可接收持有獨立進度嘅新介面。
 unsafe extern "system" fn clone_enum(this: Raw, out: *mut Raw) -> HResult {
     crate::tsf::panic_boundary::run("display_attribute.clone_enum", ffi::E_FAIL, || {
         if out.is_null() {
@@ -211,6 +223,7 @@ unsafe extern "system" fn clone_enum(this: Raw, out: *mut Raw) -> HResult {
         ffi::S_OK
     })
 }
+// SAFETY: 呼叫端提供與要求數量相符嘅輸出空間，成功交出嘅每個物件帶獨立引用。
 unsafe extern "system" fn enum_next(
     this: Raw,
     count: u32,
@@ -245,6 +258,7 @@ unsafe extern "system" fn enum_next(
         }
     })
 }
+// SAFETY: this 由列舉器 vtable 傳入，重設期間仍持有物件引用。
 unsafe extern "system" fn enum_reset(this: Raw) -> HResult {
     crate::tsf::panic_boundary::run("display_attribute.enum_reset", ffi::E_FAIL, || {
         (*(this as *mut Enumerator))
@@ -253,6 +267,7 @@ unsafe extern "system" fn enum_reset(this: Raw) -> HResult {
         ffi::S_OK
     })
 }
+// SAFETY: this 係有效列舉器，僅修改其原子列舉進度。
 unsafe extern "system" fn enum_skip(this: Raw, count: u32) -> HResult {
     crate::tsf::panic_boundary::run("display_attribute.enum_skip", ffi::E_FAIL, || {
         if count == 0 {
@@ -276,6 +291,7 @@ mod tests {
 
     #[test]
     fn provider_enumerates_a_solid_underline() {
+        // SAFETY: 測試輸出槽可寫，模擬介面依 QueryInterface 取得引用，測試結束配對釋放。
         unsafe {
             let mut provider = ptr::null_mut();
             assert_eq!(

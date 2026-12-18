@@ -20,6 +20,7 @@ pub(super) struct ModeNotification {
 }
 
 impl ModeNotification {
+    // SAFETY: 於已初始化嘅 TSF 執行緒取得通知介面，成功後持有引用。
     pub(super) unsafe fn open(manager: Raw) -> Result<Self, HResult> {
         let thread = ComPtr::query(manager, &ffi::IID_ITfThreadMgr)?;
         let mut global = ptr::null_mut();
@@ -40,6 +41,7 @@ impl ModeNotification {
         })
     }
 
+    // SAFETY: 來源同 sink 介面有效至訂閱完成，cookie 與來源配對解除。
     pub(super) unsafe fn subscribe(&mut self, sink: Raw) -> Result<(), HResult> {
         let source = ComPtr::query(self.compartment.as_raw(), &ffi::IID_ITfSource)?;
         let mut cookie = 0;
@@ -56,6 +58,7 @@ impl ModeNotification {
         Ok(())
     }
 
+    // SAFETY: 以正確類型嘅 VARIANT 同當前 TSF 用戶端識別碼更新狀態。
     pub(super) unsafe fn publish(&self, client: u32, ascii: bool) {
         // Compartment 只作通知。接收者以字庫服務的最新狀態為準。
         let value = Variant {
@@ -79,6 +82,7 @@ impl ModeNotification {
 impl Drop for ModeNotification {
     fn drop(&mut self) {
         if let Some((source, cookie)) = self.subscription.take() {
+            // SAFETY: 訂閱來源仍持有 COM 引用，使用 AdviseSink 回傳嘅 cookie 取消。
             unsafe {
                 (ffi::vtable::<SourceVtbl>(source.as_raw()).unadvise)(source.as_raw(), cookie);
             }

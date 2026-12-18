@@ -68,13 +68,11 @@ fn system_folder() -> Result<PathBuf, String> {
 }
 
 fn font_registry() -> Result<Key, String> {
-    unsafe {
-        Key::open(
-            HKLM,
-            REGISTRY,
-            KEY_WOW64_64KEY | KEY_QUERY_VALUE | KEY_SET_VALUE,
-        )
-    }
+    Key::open(
+        HKLM,
+        REGISTRY,
+        KEY_WOW64_64KEY | KEY_QUERY_VALUE | KEY_SET_VALUE,
+    )
     .map_err(registry_error)
 }
 
@@ -103,6 +101,7 @@ fn fingerprint(
 ) -> Result<String, String> {
     let (volume, id) = identity(file).map_err(|error| error.to_string())?;
     let mut basic = FILE_BASIC_INFO::default();
+    // SAFETY: 檔案借用期間保持開啟，結構大小同查詢類別相符。
     let result = unsafe {
         GetFileInformationByHandleEx(
             file.as_raw_handle(),
@@ -134,6 +133,7 @@ fn fingerprint(
 
 fn set_delete(file: &File, delete: bool) -> io::Result<()> {
     let info = FILE_DISPOSITION_INFO { DeleteFile: delete };
+    // SAFETY: 處置資訊按 SDK 結構傳入，檔案保持開啟至設定完成。
     let result = unsafe {
         SetFileInformationByHandle(
             file.as_raw_handle(),
@@ -150,6 +150,7 @@ fn set_delete(file: &File, delete: bool) -> io::Result<()> {
 }
 
 fn notify_font_change() {
+    // SAFETY: 字型變更廣播只帶整數，非同步訊息冇借用堆疊資料。
     unsafe { SendNotifyMessageW(HWND_BROADCAST, WM_FONTCHANGE, 0, 0) };
 }
 
@@ -169,8 +170,8 @@ pub(super) fn install(source: &Path, expected_hash: &str) -> Result<(), String> 
         .ok_or("無效的選用字體檔名")?;
     let folder = system_folder()?;
     let registry = font_registry()?;
-    let (receipts, _) = unsafe { Key::create(HKLM, RECEIPTS, 0, KEY_WOW64_64KEY | KEY_SET_VALUE) }
-        .map_err(registry_error)?;
+    let (receipts, _) =
+        Key::create(HKLM, RECEIPTS, 0, KEY_WOW64_64KEY | KEY_SET_VALUE).map_err(registry_error)?;
     install_file(font, source, expected_hash, &folder, &registry, &receipts)
 }
 
@@ -223,10 +224,12 @@ fn install_file(
             return Err("字體登錄在安裝期間已更改。".into());
         }
         let path = wide_os(destination.as_os_str());
+        // SAFETY: 字型檔名以 NUL 結尾，完整路徑有效至加入完成。
         if unsafe { AddFontResourceW(path.as_ptr()) } == 0 {
             return Err("Windows 未能載入字體。".into());
         }
         if let Err(code) = registry.set_string(Some(font.value), binding) {
+            // SAFETY: 回滾使用同一份仍有效嘅字型檔名。
             unsafe { RemoveFontResourceW(path.as_ptr()) };
             return Err(registry_error(code));
         }
@@ -251,9 +254,8 @@ fn install_file(
 }
 
 pub(super) fn remove_owned() -> Result<(), String> {
-    let Some(receipts) =
-        (unsafe { Key::open_optional(HKLM, RECEIPTS, KEY_WOW64_64KEY | KEY_QUERY_VALUE) })
-            .map_err(registry_error)?
+    let Some(receipts) = Key::open_optional(HKLM, RECEIPTS, KEY_WOW64_64KEY | KEY_QUERY_VALUE)
+        .map_err(registry_error)?
     else {
         return Ok(());
     };
@@ -332,6 +334,7 @@ fn remove_matching(
     }
     let path = wide_os(destination.as_os_str());
     // GDI 在卸載字體時會重新開啟檔案，因此先持有只讀控制代碼。
+    // SAFETY: 字型路徑緩衝區有效至同步移除返回。
     let unloaded = unsafe { RemoveFontResourceW(path.as_ptr()) } != 0;
     drop(file);
 
@@ -372,6 +375,7 @@ fn remove_matching(
                 .string(Some(font.value))
                 .is_ok_and(|value| value.as_deref() == Some(binding));
             if same_file && still_registered {
+                // SAFETY: 恢復登記使用存活嘅 NUL 結尾字型路徑。
                 unsafe { AddFontResourceW(path.as_ptr()) };
             }
         }

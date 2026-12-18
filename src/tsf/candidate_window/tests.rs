@@ -12,6 +12,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED,
 };
 #[repr(C)]
+#[derive(Default)]
 struct Message {
     window: Raw,
     message: u32,
@@ -22,6 +23,7 @@ struct Message {
     private: u32,
 }
 #[repr(C)]
+#[derive(Default)]
 struct LogFont {
     height: i32,
     width: i32,
@@ -64,6 +66,7 @@ extern "system" {
     fn GetCurrentProcess() -> Raw;
 }
 
+// SAFETY: 測試視窗同 DC 喺擷取期間仍存活，讀圖前須等繪圖完成。
 unsafe fn capture_if_requested(window: &CandidateWindow, name: &str) {
     let Some(requested) = std::env::var_os("RUST_IME_CAPTURE") else {
         return;
@@ -137,6 +140,7 @@ fn candidate_window_uses_installed_emoji_fonts() {
     for view in &mut views {
         view.selected = false;
     }
+    // SAFETY: 測試持有 DirectWrite 工廠及字型介面至查詢完成。
     unsafe {
         let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
         let mut fonts = None;
@@ -312,7 +316,7 @@ fn toast_fits_around_candidates_at_the_top_and_right_edge() {
 #[ignore = "需要 Windows 互動工作站；只在獨立且不可見的測試桌面建立視窗"]
 fn candidate_window_shows_and_hides_without_activation() {
     static CLICKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    unsafe fn record_click(_: Raw, index: usize) {
+    fn record_click(_: Raw, index: usize) {
         CLICKED.store(index + 1, std::sync::atomic::Ordering::SeqCst);
     }
     struct Desktop {
@@ -321,12 +325,14 @@ fn candidate_window_shows_and_hides_without_activation() {
     }
     impl Drop for Desktop {
         fn drop(&mut self) {
+            // SAFETY: 先還原原桌面，再關閉測試自行建立嘅桌面。
             unsafe {
                 SetThreadDesktop(self.old);
                 CloseDesktop(self.test);
             }
         }
     }
+    // SAFETY: 測試執行緒先切換到獨立桌面，視窗及回呼狀態喺還原桌面前清理。
     unsafe {
         let old = GetThreadDesktop(GetCurrentThreadId());
         let name = wide(&format!("rust-ime-ui-test-{}", std::process::id()));
@@ -419,7 +425,7 @@ fn candidate_window_shows_and_hides_without_activation() {
         let font_dpi = GetDeviceCaps(dc, LOGPIXELSY);
         assert_eq!(*key, font_dpi);
         for font in fonts {
-            let mut logical: LogFont = std::mem::zeroed();
+            let mut logical: LogFont = LogFont::default();
             let size = std::mem::size_of::<LogFont>() as i32;
             assert_eq!(
                 GetObjectW(font.handle, size, (&mut logical as *mut LogFont).cast()),
@@ -813,7 +819,7 @@ fn candidate_window_shows_and_hides_without_activation() {
         let latin = face(first.runs[0].font);
         assert_eq!(face(window.model.reading_font), latin);
         assert_eq!(face(window.model.page_font), latin);
-        let mut reading_font: LogFont = std::mem::zeroed();
+        let mut reading_font: LogFont = LogFont::default();
         let bytes = std::mem::size_of::<LogFont>() as i32;
         assert_eq!(
             GetObjectW(
@@ -927,7 +933,7 @@ fn candidate_window_shows_and_hides_without_activation() {
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         while IsWindowVisible(window.window) != 0 && std::time::Instant::now() < deadline {
-            let mut message: Message = std::mem::zeroed();
+            let mut message: Message = Message::default();
             while PeekMessageW(&mut message, ptr::null_mut(), 0, 0, 1) != 0 {
                 DispatchMessageW(&message);
             }
@@ -971,6 +977,7 @@ fn candidate_window_shows_and_hides_without_activation() {
 }
 #[test]
 fn an_oversized_sentence_wraps_inside_its_candidate_item() {
+    // SAFETY: 測試 Surface 喺讀取像素期間存活，同步完成繪圖後先讀取。
     unsafe {
         let dc = Surface::new(1, 1).expect("測試 DC");
         let mut window = CandidateWindow::new();

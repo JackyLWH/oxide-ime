@@ -34,6 +34,7 @@ fn with_progress<T: Send>(
         };
         let dialog = task.show(|window, event, _, _| {
             match event {
+                // SAFETY: TDN_CREATED 提供有效視窗，按鈕及進度範圍以整數傳入。
                 TDN_CREATED => unsafe {
                     SendMessageW(window, TDM_ENABLE_BUTTON as u32, IDOK as usize, 0);
                     if steps == 0 {
@@ -49,6 +50,7 @@ fn with_progress<T: Send>(
                 },
                 TDN_TIMER => loop {
                     match receive.try_recv() {
+                        // SAFETY: 狀態文字嘅 UTF-16 緩衝區保持到 TDM_SET_ELEMENT_TEXT 同步返回。
                         Ok((done, status)) => unsafe {
                             SendMessageW(window, TDM_SET_PROGRESS_BAR_POS as u32, done, 0);
                             SendMessageW(
@@ -59,6 +61,7 @@ fn with_progress<T: Send>(
                             );
                         },
                         Err(TryRecvError::Empty) => break,
+                        // SAFETY: 進度值同顯示文字只由同步控制項訊息讀取。
                         Err(TryRecvError::Disconnected) => unsafe {
                             if steps != 0 {
                                 SendMessageW(window, TDM_SET_PROGRESS_BAR_POS as u32, steps, 0);
@@ -128,6 +131,7 @@ fn show_report(
         scheduled: bool,
     }
 
+    // SAFETY: 視窗初始化參數同視窗保存嘅狀態必須屬於同一次對話框，銷毀後不可再存取。
     unsafe extern "system" fn event(
         window: HWND,
         message: u32,
@@ -205,6 +209,7 @@ fn show_report(
         dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
         dwICC: ICC_LINK_CLASS,
     };
+    // SAFETY: 控制項結構已設定大小，模態對話框返回前保留進度狀態。
     unsafe {
         if InitCommonControlsEx(&controls) == 0 {
             return Err(io::Error::last_os_error().to_string());

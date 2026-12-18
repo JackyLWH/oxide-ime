@@ -21,6 +21,7 @@ struct TestKeyboardState([u8; 256]);
 impl TestKeyboardState {
     fn neutral() -> Self {
         let mut saved = Self([0; 256]);
+        // SAFETY: 測試執行緒提供完整 256 鍵狀態陣列，成功先修改。
         unsafe {
             assert_ne!(GetKeyboardState(saved.0.as_mut_ptr()), 0);
             assert_ne!(SetKeyboardState([0u8; 256].as_ptr()), 0);
@@ -32,6 +33,7 @@ impl TestKeyboardState {
 impl Drop for TestKeyboardState {
     fn drop(&mut self) {
         // 只還原目前執行測試的執行緒，不送出實際按鍵。
+        // SAFETY: 用先前保存嘅同一執行緒 256 鍵狀態還原。
         unsafe { SetKeyboardState(self.0.as_ptr()) };
     }
 }
@@ -91,6 +93,7 @@ static MANAGER_VTBL: KeyStrokeMgrVtbl = KeyStrokeMgrVtbl {
     unadvise: manager_unadvise,
 };
 
+// SAFETY: 輸入介面須持有 COM 引用，IID 可讀，成功時將增加引用嘅介面交畀呼叫端。
 unsafe extern "system" fn manager_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
     *out = ptr::null_mut();
     if *iid != ffi::IID_IUnknown && *iid != ffi::IID_ITfKeystrokeMgr {
@@ -100,18 +103,21 @@ unsafe extern "system" fn manager_query(this: Raw, iid: *const Guid, out: *mut R
     manager_add_ref(this);
     ffi::S_OK
 }
+// SAFETY: 介面必須仍有有效引用，透過所屬物件增加引用，唔可復活已釋放物件。
 unsafe extern "system" fn manager_add_ref(this: Raw) -> u32 {
     (*(this as *mut FakeManager))
         .refs
         .fetch_add(1, Ordering::SeqCst)
         + 1
 }
+// SAFETY: 呼叫端交還一個有效引用；可能觸發最終釋放，返回後不可再經該引用存取。
 unsafe extern "system" fn manager_release(this: Raw) -> u32 {
     (*(this as *mut FakeManager))
         .refs
         .fetch_sub(1, Ordering::SeqCst)
         - 1
 }
+// SAFETY: 測試管理器同 sink 指向對應方法表，跨回呼保存前先取得獨立引用。
 unsafe extern "system" fn manager_advise(
     this: Raw,
     id: u32,
@@ -126,6 +132,7 @@ unsafe extern "system" fn manager_advise(
     ffi::add_ref(sink);
     ffi::S_OK
 }
+// SAFETY: 解除測試管理器先前保存嘅 sink，歸還一次訂閱引用。
 unsafe extern "system" fn manager_unadvise(this: Raw, id: u32) -> HResult {
     let manager = &mut *(this as *mut FakeManager);
     assert_eq!(manager.id, id);
@@ -164,11 +171,13 @@ static INSERT_VTBL: InsertAtSelectionVtbl = InsertAtSelectionVtbl {
     insert_text,
 };
 
+// SAFETY: 傳入指標須指向 repr(C) 擁有者內對應嘅介面欄位，按欄位偏移還原仍存活嘅物件。
 unsafe fn insert_owner(this: Raw) -> Raw {
     (this as *mut u8)
         .sub(offset_of!(FakeContext, insert_vtbl))
         .cast()
 }
+// SAFETY: 輸入介面須持有 COM 引用，IID 可讀，成功時將增加引用嘅介面交畀呼叫端。
 unsafe extern "system" fn context_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
     *out = ptr::null_mut();
     if *iid == ffi::IID_IUnknown {
@@ -181,27 +190,33 @@ unsafe extern "system" fn context_query(this: Raw, iid: *const Guid, out: *mut R
     context_add_ref(this);
     ffi::S_OK
 }
+// SAFETY: 介面必須仍有有效引用，透過所屬物件增加引用，唔可復活已釋放物件。
 unsafe extern "system" fn context_add_ref(this: Raw) -> u32 {
     (*(this as *mut FakeContext))
         .refs
         .fetch_add(1, Ordering::SeqCst)
         + 1
 }
+// SAFETY: 呼叫端交還一個有效引用；可能觸發最終釋放，返回後不可再經該引用存取。
 unsafe extern "system" fn context_release(this: Raw) -> u32 {
     (*(this as *mut FakeContext))
         .refs
         .fetch_sub(1, Ordering::SeqCst)
         - 1
 }
+// SAFETY: 輸入介面須持有 COM 引用，IID 可讀，成功時將增加引用嘅介面交畀呼叫端。
 unsafe extern "system" fn insert_query(this: Raw, iid: *const Guid, out: *mut Raw) -> HResult {
     context_query(insert_owner(this), iid, out)
 }
+// SAFETY: 介面必須仍有有效引用，透過所屬物件增加引用，唔可復活已釋放物件。
 unsafe extern "system" fn insert_add_ref(this: Raw) -> u32 {
     context_add_ref(insert_owner(this))
 }
+// SAFETY: 呼叫端交還一個有效引用；可能觸發最終釋放，返回後不可再經該引用存取。
 unsafe extern "system" fn insert_release(this: Raw) -> u32 {
     context_release(insert_owner(this))
 }
+// SAFETY: 測試 context 同 edit 方法表須保持至模擬編輯返回，result 係可寫嘅 HRESULT。
 unsafe extern "system" fn request_edit(
     this: Raw,
     id: u32,
@@ -228,6 +243,7 @@ unsafe extern "system" fn request_edit(
     *result = (ffi::vtable::<EditSessionVtbl>(edit).do_edit_session)(edit, 42);
     ffi::S_OK
 }
+// SAFETY: 測試提供 len 個有效 UTF-16 單元，輸出指標按插入模式提供。
 unsafe extern "system" fn insert_text(
     this: Raw,
     cookie: u32,
@@ -254,6 +270,7 @@ unsafe extern "system" fn insert_text(
 }
 
 #[repr(C)]
+// SAFETY: 測試用 ITfThreadMgr 保留 SDK 方法次序，輸出位址只喺同步呼叫期間有效。
 struct ThreadMgrVtbl {
     base: UnknownVtbl,
     activate: unsafe extern "system" fn(Raw, *mut u32) -> HResult,
@@ -280,6 +297,7 @@ fn text_service_lifecycle_and_native_tsf_manager() {
     std::fs::write(directory.join("cangjie3.dict.yaml"), "---\n...\n日\ta\n").unwrap();
     std::fs::write(directory.join("custom.dict.yaml"), "---\n...\n").unwrap();
     crate::tsf::service::set_test_dictionary(directory.clone());
+    // SAFETY: 測試物件及模擬介面喺回呼完成前存活，依 COM 擁有權配對釋放。
     unsafe {
         assert_eq!(DllCanUnloadNow(), ffi::S_OK);
         let mut factory = ptr::null_mut();

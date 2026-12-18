@@ -33,6 +33,7 @@ enum KeyCallback {
     Up,
 }
 
+// SAFETY: this 屬於服務嘅按鍵介面，非空 eaten 可寫，context 只喺按鍵回呼期間借用。
 unsafe fn guarded_key(
     this: Raw,
     context: Raw,
@@ -69,6 +70,7 @@ unsafe fn guarded_key(
     })
 }
 
+// SAFETY: TSF 按鍵回呼嘅介面同 context 喺呼叫期間有效，非空 eaten 可寫入一個 BOOL。
 pub(in crate::tsf::service) unsafe extern "system" fn on_test_key_down(
     this: Raw,
     context: Raw,
@@ -114,6 +116,7 @@ pub(in crate::tsf::service) unsafe extern "system" fn on_test_key_down(
     )
 }
 
+// SAFETY: TSF 按鍵回呼嘅介面同 context 喺呼叫期間有效，非空 eaten 可寫入一個 BOOL。
 pub(in crate::tsf::service) unsafe extern "system" fn on_test_key_up(
     this: Raw,
     context: Raw,
@@ -144,6 +147,7 @@ pub(in crate::tsf::service) unsafe extern "system" fn on_test_key_up(
     )
 }
 
+// SAFETY: TSF 按鍵回呼嘅介面同 context 喺呼叫期間有效，非空 eaten 可寫入一個 BOOL。
 pub(in crate::tsf::service) unsafe extern "system" fn on_key_down(
     this: Raw,
     context: Raw,
@@ -181,6 +185,7 @@ pub(in crate::tsf::service) unsafe extern "system" fn on_key_down(
     )
 }
 
+// SAFETY: TSF 按鍵回呼嘅介面同 context 喺呼叫期間有效，非空 eaten 可寫入一個 BOOL。
 pub(in crate::tsf::service) unsafe extern "system" fn on_key_up(
     this: Raw,
     context: Raw,
@@ -213,6 +218,7 @@ pub(in crate::tsf::service) unsafe extern "system" fn on_key_up(
     )
 }
 
+// SAFETY: TSF 按鍵回呼嘅介面同 context 喺呼叫期間有效，非空 eaten 可寫入一個 BOOL。
 pub(in crate::tsf::service) unsafe extern "system" fn on_preserved_key(
     _this: Raw,
     _context: Raw,
@@ -242,6 +248,7 @@ pub(in crate::tsf::service) enum KeyDecision {
     FinishHostEdit = 8,
 }
 
+// SAFETY: 原生按鍵交還前服務仍由按鍵守衛持有，取消組字時允許重入。
 unsafe fn before_native_key(service: *mut TextService, key: usize, decision: KeyDecision) {
     if matches!(
         decision,
@@ -256,6 +263,7 @@ unsafe fn before_native_key(service: *mut TextService, key: usize, decision: Key
     }
 }
 
+// SAFETY: 服務喺按鍵回呼期間有效，唔可跨 TSF 查詢持有 session 可變借用。
 unsafe fn observe_key_down(
     service: *mut TextService,
     context: Raw,
@@ -318,6 +326,7 @@ unsafe fn observe_key_down(
         .ok_or(KeyDecision::EngineDeclined)
 }
 
+// SAFETY: 按鍵同 context 來自當前 TSF 回呼，延期前須取得獨立引用。
 unsafe fn deliver_key_down(
     service: *mut TextService,
     context: Raw,
@@ -336,6 +345,7 @@ unsafe fn deliver_key_down(
     }
 }
 
+// SAFETY: 服務喺放鍵回呼期間有效，延期判斷須持有原文件引用。
 unsafe fn observe_shift_up(
     service: *mut TextService,
     context: Raw,
@@ -368,6 +378,7 @@ unsafe fn observe_shift_up(
     false
 }
 
+// SAFETY: 由按鍵執行緒消費尚存嘅 Shift 狀態，焦點變更後唔可沿用舊文件。
 unsafe fn resolve_shift_before(
     service: *mut TextService,
     context: Raw,
@@ -379,6 +390,7 @@ unsafe fn resolve_shift_before(
     }
 }
 
+// SAFETY: 計時器 owner 指向仍綁定視窗嘅服務，於原執行緒處理。
 pub(in crate::tsf::service) unsafe fn shift_timer(service: *mut TextService) {
     let Some(tap) = (*service).deferred_shift.as_ref() else {
         (*service).window.cancel_event_timer(FINISH_SHIFT_TAP);
@@ -391,6 +403,7 @@ pub(in crate::tsf::service) unsafe fn shift_timer(service: *mut TextService) {
     finish_shift_tap(service, toggle, None);
 }
 
+// SAFETY: 服務及延期文件仍然有效，切換前核對下一個 context。
 unsafe fn finish_shift_tap(service: *mut TextService, toggle: bool, next: Option<Raw>) {
     let Some(tap) = (*service).deferred_shift.take() else {
         return;
@@ -406,6 +419,7 @@ unsafe fn finish_shift_tap(service: *mut TextService, toggle: bool, next: Option
     }
 }
 
+// SAFETY: 清除計時器同延期狀態時服務視窗仍由原執行緒持有。
 pub(in crate::tsf::service) unsafe fn reset_shift(service: *mut TextService) {
     (*service).callbacks.failed_probe = None;
     (*service).shift_tap = ShiftTap::default();

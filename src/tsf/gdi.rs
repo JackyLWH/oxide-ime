@@ -30,6 +30,7 @@ pub(super) struct Dib {
 }
 
 impl Dib {
+    // SAFETY: DC 喺建立 DIB 時須有效，尺寸檢查確保 32 位元像素數量同配置相符。
     pub(super) unsafe fn new(dc: Raw, width: i32, height: i32) -> Option<Self> {
         if width <= 0 || height <= 0 || i64::from(width) * i64::from(height) > 32_000_000 {
             return None;
@@ -61,10 +62,12 @@ impl Dib {
     }
 
     /// 呼叫端須先以 GdiFlush 完成所有繪圖，再讀寫像素。
+    // SAFETY: 32 位元 DIB 已初始化，先 GdiFlush，借用期間禁止任何 GDI 或其他寫入。
     pub(super) unsafe fn pixels(&self) -> &[u32] {
         std::slice::from_raw_parts(self.bits, self.len)
     }
 
+    // SAFETY: 呼叫前須 GdiFlush，獨佔借用期間唔可再經 DC 或其他指標讀寫。
     pub(super) unsafe fn pixels_mut(&mut self) -> &mut [u32] {
         std::slice::from_raw_parts_mut(self.bits, self.len)
     }
@@ -72,6 +75,7 @@ impl Dib {
 
 impl Drop for Dib {
     fn drop(&mut self) {
+        // SAFETY: DIB 由目前物件獨佔，Surface 先解除 DC 選取。
         unsafe { DeleteObject(self.handle) };
     }
 }
@@ -83,6 +87,7 @@ pub(super) struct Surface {
 }
 
 impl Surface {
+    // SAFETY: 於繪圖執行緒建立相容 DC，先解除 DIB 選取先可釋放點陣圖。
     pub(super) unsafe fn new(width: i32, height: i32) -> Option<Self> {
         let dc = CreateCompatibleDC(ptr::null_mut());
         if dc.is_null() {
@@ -107,6 +112,7 @@ impl Surface {
 
 impl Drop for Surface {
     fn drop(&mut self) {
+        // SAFETY: DC 仍有效，先還原舊物件，再刪除 DC，最後由欄位釋放 DIB。
         unsafe {
             SelectObject(self.dc, self.previous);
             DeleteDC(self.dc);

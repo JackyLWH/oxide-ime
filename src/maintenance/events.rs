@@ -2,7 +2,6 @@
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::mem::size_of;
-use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
@@ -34,6 +33,7 @@ impl Handle {
 
 impl Drop for Handle {
     fn drop(&mut self) {
+        // SAFETY: 每個成功取得嘅事件控制代碼由 Handle 獨佔，只關閉一次。
         unsafe { EvtClose(self.0) };
     }
 }
@@ -47,6 +47,7 @@ fn check(result: i32) -> io::Result<()> {
 }
 
 fn open_channel(channel: &str) -> io::Result<Handle> {
+    // SAFETY: 通道名稱以 NUL 結尾，空工作階段指本機。
     Handle::open(unsafe { EvtOpenChannelConfig(0, wide(channel).as_ptr(), 0) })
 }
 
@@ -54,6 +55,7 @@ pub(super) fn detailed_enabled() -> io::Result<bool> {
     let config = open_channel(DIAGNOSTIC)?;
     let mut value = EVT_VARIANT::default();
     let mut used = 0;
+    // SAFETY: value 按 EVT_VARIANT 對齊，容量以位元組傳入，used 可寫。
     check(unsafe {
         EvtGetChannelConfigProperty(
             config.0,
@@ -67,6 +69,7 @@ pub(super) fn detailed_enabled() -> io::Result<bool> {
     if value.Type != EvtVarTypeBoolean as u32 {
         return Err(invalid_event());
     }
+    // SAFETY: 已檢查 Type 為 EvtVarTypeBoolean 先讀對應 union 成員。
     Ok(unsafe { value.Anonymous.BooleanVal != 0 })
 }
 
@@ -77,7 +80,9 @@ pub(super) fn enable_detailed() -> io::Result<()> {
         Type: EvtVarTypeBoolean as u32,
         Count: 0,
     };
+    // SAFETY: value 嘅 Type 同 BooleanVal 相符，設定控制代碼仍開啟。
     check(unsafe { EvtSetChannelConfigProperty(config.0, EvtChannelConfigEnabled, 0, &value) })?;
+    // SAFETY: 儲存同一完整設定控制代碼，保留參數為零。
     check(unsafe { EvtSaveChannelConfig(config.0, 0) })
 }
 
@@ -90,6 +95,7 @@ pub(super) fn clear(elevated: bool) -> Result<(), String> {
     let failures: Vec<_> = [OPERATIONAL, DIAGNOSTIC]
         .into_iter()
         .filter_map(|channel| {
+            // SAFETY: 本機通道名稱有效至返回，空備份路徑表示直接清除。
             check(unsafe { EvtClearLog(0, wide(channel).as_ptr(), ptr::null(), 0) })
                 .err()
                 .map(|error| format!("無法清空 {channel}（{error}）"))
@@ -103,6 +109,7 @@ pub(super) fn clear(elevated: bool) -> Result<(), String> {
 }
 
 pub(super) fn resource_path() -> io::Result<Option<PathBuf>> {
+    // SAFETY: 提供者名稱以 NUL 結尾，傳回嘅 metadata 控制代碼由 Handle 管理。
     let provider = match Handle::open(unsafe {
         EvtOpenPublisherMetadata(0, wide(PROVIDER).as_ptr(), ptr::null(), 0, 0)
     }) {
@@ -118,6 +125,7 @@ pub(super) fn resource_path() -> io::Result<Option<PathBuf>> {
         Err(error) => return Err(error),
     };
     let mut buffer = Buffer::new();
+    // SAFETY: fill 提供對齊緩衝區及實際位元組數，成功後先解析。
     let values = buffer.fill(|size, pointer, used, _| unsafe {
         EvtGetPublisherMetadataProperty(
             provider.0,
@@ -203,6 +211,7 @@ impl Buffer {
     }
 
     fn render(&mut self, context: &Handle, event: &Handle) -> io::Result<&[EVT_VARIANT]> {
+        // SAFETY: 事件及 render context 均由 Handle 借用，fill 管理容量同輸出數量。
         self.fill(|size, pointer, used, count| unsafe {
             EvtRender(
                 context.0,
@@ -222,15 +231,13 @@ fn os_string(value: &EVT_VARIANT) -> Option<OsString> {
         return None;
     }
     // 由 Windows 保證字串隨渲染緩衝區存活並以 NUL 結束。
+    // SAFETY: 已核對字串類型，StringVal 非空先喺 Windows 渲染緩衝區有效期內複製。
     unsafe {
         let text = value.Anonymous.StringVal;
         if text.is_null() {
             return None;
         }
-        let length = (0..).take_while(|offset| *text.add(*offset) != 0).count();
-        Some(OsString::from_wide(std::slice::from_raw_parts(
-            text, length,
-        )))
+        Some(crate::win32::copy_wide(text))
     }
 }
 
@@ -240,6 +247,7 @@ fn time_utc(ticks: u64) -> io::Result<String> {
         dwHighDateTime: (ticks >> 32) as u32,
     };
     let mut time = SYSTEMTIME::default();
+    // SAFETY: FILETIME 已初始化，SYSTEMTIME 輸出獨立可寫。
     check(unsafe { FileTimeToSystemTime(&filetime, &mut time) })?;
     Ok(format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:07}Z",
@@ -283,7 +291,11 @@ fn record(system: &[EVT_VARIANT], fields: &[EVT_VARIANT]) -> io::Result<Record> 
     let time = system(EvtSystemTimeCreated);
     let process = |field| {
         let value = system(field);
-        (value.Type == EvtVarTypeUInt32 as u32).then_some(unsafe { value.Anonymous.UInt32Val })
+        if value.Type != EvtVarTypeUInt32 as u32 {
+            return None;
+        }
+        // SAFETY: 已確認 Type 為 UInt32，先讀對應 union 成員。
+        Some(unsafe { value.Anonymous.UInt32Val })
     };
     if id.Type != EvtVarTypeUInt16 as u32
         || index.Type != EvtVarTypeUInt64 as u32
@@ -295,9 +307,12 @@ fn record(system: &[EVT_VARIANT], fields: &[EVT_VARIANT]) -> io::Result<Record> 
         return Err(invalid_event());
     };
     Ok(Record {
+        // SAFETY: 已核對事件時間類型為 FileTime。
         time_utc: time_utc(unsafe { time.Anonymous.FileTimeVal })?,
         channel: text(system(EvtSystemChannel))?,
+        // SAFETY: 已核對事件編號類型為 UInt16。
         id: unsafe { id.Anonymous.UInt16Val },
+        // SAFETY: 已核對記錄序號類型為 UInt64。
         record: unsafe { index.Anonymous.UInt64Val },
         pid: process(EvtSystemProcessID),
         tid: process(EvtSystemThreadID),
@@ -319,6 +334,7 @@ fn query(hours: u32) -> io::Result<Handle> {
         ));
     }
     xml.push_str("</Query></QueryList>");
+    // SAFETY: 查詢及通道使用 NUL 結尾 UTF-16，本機查詢結果交由 Handle 管理。
     Handle::open(unsafe {
         EvtQuery(
             0,
@@ -332,8 +348,10 @@ fn query(hours: u32) -> io::Result<Handle> {
 pub(super) fn write_jsonl(mut output: impl Write, hours: u32, limit: u32) -> io::Result<u32> {
     let query = query(hours)?;
     let system =
+        // SAFETY: 系統欄位由 Windows 選取，路徑陣列長度為零。
         Handle::open(unsafe { EvtCreateRenderContext(0, ptr::null(), EvtRenderContextSystem) })?;
     let user =
+        // SAFETY: 使用者欄位由 Windows 選取，唔傳入路徑陣列。
         Handle::open(unsafe { EvtCreateRenderContext(0, ptr::null(), EvtRenderContextUser) })?;
     let mut system_buffer = Buffer::new();
     let mut user_buffer = Buffer::new();
@@ -342,6 +360,7 @@ pub(super) fn write_jsonl(mut output: impl Write, hours: u32, limit: u32) -> io:
         let mut event = 0;
         let mut returned = 0;
         if let Err(error) =
+            // SAFETY: 控制代碼陣列容量同要求數量一致，實際筆數由獨立欄位接收。
             check(unsafe { EvtNext(query.0, 1, &mut event, 5_000, 0, &mut returned) })
         {
             if error.raw_os_error() == Some(ERROR_NO_MORE_ITEMS as i32) {

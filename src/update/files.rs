@@ -46,6 +46,7 @@ pub(crate) fn digest(bytes: &[u8]) -> Result<String, String> {
     use std::fmt::Write as _;
     let len = u32::try_from(bytes.len()).map_err(message)?;
     let mut handle = ptr::null_mut();
+    // SAFETY: 演算法名稱以 NUL 結尾，輸出控制代碼可寫。
     let status = unsafe {
         BCryptOpenAlgorithmProvider(&mut handle, wide("SHA256").as_ptr(), ptr::null(), 0)
     };
@@ -53,6 +54,7 @@ pub(crate) fn digest(bytes: &[u8]) -> Result<String, String> {
         return Err(format!("無法開啟 SHA-256（0x{:08X}）", status as u32));
     }
     let mut hash = [0u8; 32];
+    // SAFETY: 輸入及摘要緩衝區分開配置，長度按位元組傳入。
     let status = unsafe {
         BCryptHash(
             handle,
@@ -64,6 +66,7 @@ pub(crate) fn digest(bytes: &[u8]) -> Result<String, String> {
             hash.len() as u32,
         )
     };
+    // SAFETY: 所有雜湊操作已返回，成功開啟嘅提供者只關閉一次。
     unsafe { BCryptCloseAlgorithmProvider(handle, 0) };
     if status < 0 {
         return Err(format!("無法計算 SHA-256（0x{:08X}）", status as u32));

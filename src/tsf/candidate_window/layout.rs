@@ -31,6 +31,7 @@ pub(super) struct CandidateFont {
 
 impl Drop for CandidateFont {
     fn drop(&mut self) {
+        // SAFETY: 只刪除此物件建立嘅字體，繪製程式已還原 DC 原字體。
         unsafe { DeleteObject(self.handle) };
     }
 }
@@ -42,6 +43,7 @@ fn candidate_font(ch: char, fonts: &[CandidateFont], fallback: Raw) -> Raw {
         .map_or(fallback, |face| face.handle)
 }
 
+// SAFETY: DC 必須已選入有效字體，文字長度以 UTF-16 單元傳入。
 unsafe fn measure(dc: Raw, font: Raw, text: &[u16]) -> Size {
     if !font.is_null() {
         SelectObject(dc, font);
@@ -51,6 +53,7 @@ unsafe fn measure(dc: Raw, font: Raw, text: &[u16]) -> Size {
     size
 }
 
+// SAFETY: 所用 DC 同後備字體須涵蓋整次測量，字型控制代碼由字型快取持有。
 unsafe fn candidate_runs(
     text: &str,
     fonts: &[CandidateFont],
@@ -102,6 +105,7 @@ unsafe fn candidate_runs(
     runs
 }
 
+// SAFETY: 分段量度期間不可刪除 DC 或選入嘅字體。
 unsafe fn panel_runs(
     item: &PanelItem<'_>,
     fonts: &[CandidateFont],
@@ -138,6 +142,7 @@ unsafe fn panel_runs(
     }
 }
 
+// SAFETY: 所有文字片段引用嘅字體喺換行量度時必須仍然有效。
 unsafe fn wrap_runs(dc: Raw, runs: Vec<PaintRun>, limit: i32) -> (Vec<PaintRun>, i32, i32) {
     let mut wrapped = Vec::<PaintRun>::new();
     let (mut line, mut width, mut widest) = (0, 0, 0);
@@ -194,6 +199,7 @@ unsafe fn wrap_runs(dc: Raw, runs: Vec<PaintRun>, limit: i32) -> (Vec<PaintRun>,
 }
 
 impl CandidateWindow {
+    // SAFETY: 字型快取同繪圖目標須喺量度期間存活，字串只喺同步排版期間借用。
     pub(super) unsafe fn layout(
         &mut self,
         items: &[PanelItem<'_>],
@@ -375,6 +381,7 @@ impl CandidateWindow {
         Some((x, y))
     }
 
+    // SAFETY: 同一繪圖執行緒管理字體快取，替換前須解除舊字體嘅 DC 選取。
     unsafe fn ensure_styled_fonts(&mut self, dc: Raw, dpi: i32) {
         if self
             .styled_fonts

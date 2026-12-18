@@ -40,6 +40,7 @@ const TF_LBMENUF_SEPARATOR: u32 = 0x0004;
 const MF_SEPARATOR: u32 = 0x0800;
 
 #[repr(C)]
+// SAFETY: 按 ITfMenu 方法表排列，文字指標同字數須指向同一個 UTF-16 緩衝區。
 struct MenuVtbl {
     base: UnknownVtbl,
     add_menu_item:
@@ -55,6 +56,7 @@ extern "system" {
     fn GetActiveWindow() -> Raw;
 }
 
+// SAFETY: menu 須係目前語言列回呼提供嘅 ITfMenu，選單文字保持至新增完成。
 pub(super) unsafe fn initialize(menu: Raw) -> HResult {
     if menu.is_null() {
         return ffi::E_POINTER;
@@ -83,6 +85,7 @@ pub(super) unsafe fn initialize(menu: Raw) -> HResult {
     ffi::S_OK
 }
 
+// SAFETY: thread_manager 須為有效 ITfThreadMgr，保留文件、context 同 view 引用至取得 HWND。
 unsafe fn focused_context_window(thread_manager: Raw) -> Result<Raw, HResult> {
     let mut document = ptr::null_mut();
     let hr =
@@ -109,6 +112,7 @@ unsafe fn focused_context_window(thread_manager: Raw) -> Result<Raw, HResult> {
     }
 }
 
+// SAFETY: 由語言列回呼提供有效管理器，選單喺同一 UI 執行緒建立及釋放。
 pub(super) unsafe fn popup(point: i64, thread_manager: Raw) -> HResult {
     let owner = focused_context_window(thread_manager).unwrap_or_else(|_| {
         let focus = GetFocus();

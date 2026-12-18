@@ -56,6 +56,7 @@ struct EmojiFormat {
     format: IDWriteTextFormat,
 }
 
+// SAFETY: 字型面保持至 ReleaseFontTable，檢查大小及非空後只讀 COLR 頭四個位元組。
 unsafe fn needs_colrv1(face: &IDWriteFontFace) -> windows::core::Result<bool> {
     let (mut data, mut size, mut context, mut exists) = (
         std::ptr::null_mut(),
@@ -81,6 +82,7 @@ unsafe fn needs_colrv1(face: &IDWriteFontFace) -> windows::core::Result<bool> {
     Ok(required)
 }
 
+// SAFETY: 呼叫端持有同一 DirectWrite 工廠，輸出介面成功後先讀取。
 unsafe fn installed_noto_collection(
     factory: &IDWriteFactory,
     supports_colrv1: bool,
@@ -116,6 +118,7 @@ unsafe fn installed_noto_collection(
 }
 
 impl EmojiFormat {
+    // SAFETY: DirectWrite 同 Direct2D 介面由同一繪圖執行緒建立及使用，成功先讀取輸出。
     unsafe fn new(pixels: i32, supports_colrv1: bool) -> windows::core::Result<Self> {
         let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         let create_format = |family, collection: Option<&IDWriteFontCollection>| {
@@ -151,6 +154,7 @@ struct EmojiTarget {
 }
 
 impl EmojiTarget {
+    // SAFETY: DirectWrite 同 Direct2D 介面由同一繪圖執行緒建立及使用，成功先讀取輸出。
     unsafe fn new() -> windows::core::Result<Self> {
         let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
         let target = factory.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
@@ -191,10 +195,12 @@ impl EmojiTarget {
         self.target
             .cast::<ID2D1DeviceContext7>()
             .is_ok_and(|context| {
+                // SAFETY: 查詢已建立嘅繪圖內容，介面引用保持至返回。
                 unsafe { context.GetPaintFeatureLevel() }.0 >= DWRITE_PAINT_FEATURE_LEVEL_COLR_V1.0
             })
     }
 
+    // SAFETY: 繪圖目標、色刷及文字佈局屬同一繪圖執行緒，目標 DC 保持至 EndDraw。
     unsafe fn draw(&self, surface: &Surface, model: &PaintModel) -> windows::core::Result<()> {
         self.target.BindDC(
             HDC(surface.dc),
@@ -249,10 +255,12 @@ pub(super) struct EmojiRenderer {
 }
 
 pub(crate) fn supports_colrv1() -> bool {
+    // SAFETY: Direct2D 目標喺建立字型資源嘅同一繪圖執行緒使用。
     unsafe { EmojiTarget::new() }.is_ok_and(|target| target.supports_colrv1())
 }
 
 impl EmojiRenderer {
+    // SAFETY: 字型快取同繪圖目標須喺量度期間存活，字串只喺同步排版期間借用。
     pub(super) unsafe fn layout(&mut self, text: &[u16], pixels: i32) -> Option<EmojiLayout> {
         if self
             .format
@@ -290,6 +298,7 @@ impl EmojiRenderer {
     }
 }
 
+// SAFETY: 繪圖目標同字型佈局須屬於本執行緒，借用嘅 DC 保持到 EndDraw。
 pub(super) unsafe fn paint_emoji(dc: Raw, model: &PaintModel) -> bool {
     if !model
         .items

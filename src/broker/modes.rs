@@ -6,7 +6,7 @@ use crate::{
 };
 use std::path::{Path, PathBuf};
 
-use super::pipe::{current_logon_sid, project_id, Raw};
+use super::pipe::{current_logon_sid, project_id};
 
 const ASCII: u32 = 1;
 const SIMPLIFIED: u32 = 2;
@@ -214,9 +214,13 @@ impl TryFrom<u8> for ModeAction {
     }
 }
 
-fn mode_key(parent: Raw, path: &str, volatile: bool) -> Result<Key, String> {
+fn mode_key(
+    parent: crate::win32::registry::Parent<'_>,
+    path: &str,
+    volatile: bool,
+) -> Result<Key, String> {
     // QUERY_VALUE | SET_VALUE | CREATE_SUB_KEY | WOW64_64KEY
-    unsafe { Key::create(parent, path, u32::from(volatile), 0x0007 | 0x0100) }
+    Key::create(parent, path, u32::from(volatile), 0x0007 | 0x0100)
         .map(|(key, _)| key)
         .map_err(|rc| format!("無法開啟輸入設定（{rc}）"))
 }
@@ -241,11 +245,13 @@ fn configured_startup(path: &Path) -> u32 {
 pub(crate) fn startup_modes(root: &Path) -> Result<Modes, String> {
     const QUERY_VIEW: u32 = 0x0101;
     let path = settings_path(root, project_id(root));
-    let settings = unsafe { Key::open(HKCU, &path, QUERY_VIEW).ok() };
+    let settings = Key::open(HKCU, &path, QUERY_VIEW).ok();
     let startup = configured_startup(&startup_file(root)?);
     let live = settings.as_ref().and_then(|settings| {
         let path = format!(r"Logons\{}", current_logon_sid().ok()?);
-        unsafe { Key::open(settings.0, &path, QUERY_VIEW).ok()? }.dword("Modes")
+        Key::open(settings.parent(), &path, QUERY_VIEW)
+            .ok()?
+            .dword("Modes")
     });
     let preferences = preferences_or_default(
         settings
@@ -269,8 +275,8 @@ impl ModeStore {
     pub(super) fn new(project_id: u64, root: &Path) -> Result<Self, String> {
         let startup_file = startup_file(root)?;
         let settings = mode_key(HKCU, &settings_path(root, project_id), false)?;
-        let sessions = mode_key(settings.0, "Logons", true)?;
-        let login = mode_key(sessions.0, &current_logon_sid()?, true)?;
+        let sessions = mode_key(settings.parent(), "Logons", true)?;
+        let login = mode_key(sessions.parent(), &current_logon_sid()?, true)?;
         let startup = configured_startup(&startup_file);
         let live = match login.dword("Modes") {
             Some(live) => live,
