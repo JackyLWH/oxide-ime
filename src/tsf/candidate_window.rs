@@ -499,6 +499,10 @@ impl CandidateWindow {
         self.anchor = Some(anchor);
     }
 
+    pub(crate) fn has_anchor(&self) -> bool {
+        self.anchor.is_some()
+    }
+
     pub(crate) fn remember_anchor(&mut self, anchor: Option<Rect>) {
         if self.anchor.is_none() {
             self.anchor = anchor.filter(|rect| *rect != Rect::default());

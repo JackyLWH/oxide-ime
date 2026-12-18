@@ -507,7 +507,7 @@ unsafe fn text_anchor(context: Raw, cookie: u32, caret: Raw) -> Option<Rect> {
         &mut rect,
         &mut clipped,
     );
-    (hr >= 0 && rect != Rect::default()).then_some(rect)
+    (hr >= 0 && clipped == 0 && rect.bottom > rect.top && rect.right >= rect.left).then_some(rect)
 }
 
 unsafe fn caret_and_anchor(context: Raw, cookie: u32, range: Raw) -> Option<Rect> {

@@ -685,7 +685,7 @@ pub(super) unsafe fn window_event(owner: Raw, kind: usize, token: isize) {
         }
         super::layout::REFRESH_LAYOUT => super::layout::refresh(service, token as u32),
         super::focus::RECONCILE_DOCUMENT => super::focus::reconcile_document(service, token as u32),
-        super::layout::INITIAL_LAYOUT_TIMEOUT => super::layout::worksheet_timeout(service),
+        super::layout::INITIAL_LAYOUT_TIMEOUT => super::layout::initial_timeout(service),
         dispatch::FINISH_SHIFT_TAP => dispatch::shift_timer(service),
         _ => {}
     }

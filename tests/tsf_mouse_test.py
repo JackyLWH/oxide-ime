@@ -136,6 +136,8 @@ def worker(dll_path, ui_less=False, regression=None):
     document = t.PTR()
     t.checked("Document", t.call(manager, 5, [t.PPTR], c.byref(document)))
     store = t.MemoryTextStore()
+    if regression and regression != "anchor":
+        store.layout_origin = (108, 108)
     context, cookie = t.PTR(), t.DWORD()
     t.checked("Context", t.call(document, 3, [t.DWORD, t.DWORD, t.PTR, t.PPTR, c.POINTER(t.DWORD)],
                                 client.value, 0, store.ptr, c.byref(context), c.byref(cookie)))
@@ -148,7 +150,7 @@ def worker(dll_path, ui_less=False, regression=None):
         if not u.RegisterClassW(c.byref(window_class)):
             raise c.WinError(c.get_last_error())
     hwnd = u.CreateWindowExW(0x08000000, name, "隔離測試", 0x90000100,
-                             100, 100, 300, 100, None, None, instance, None)
+                             100, 100, 480, 230, None, None, instance, None)
     if not hwnd:
         raise OSError(c.get_last_error(), "無法建立隔離測試視窗")
     store.window = hwnd
@@ -243,6 +245,14 @@ def worker(dll_path, ui_less=False, regression=None):
         u.EnumThreadWindows(k.GetCurrentThreadId(), visit, 0)
         if allow_hidden and not found:
             return None
+        if not regression and not found:
+            # 無 TSF 版面嘅測試宿主須泵訊息，等首次定位逾時後顯示。
+            deadline = time.monotonic() + .5
+            while not found and time.monotonic() < deadline:
+                pump_messages()
+                u.EnumThreadWindows(k.GetCurrentThreadId(), visit, 0)
+                if not found:
+                    time.sleep(.003)
         if len(found) != 1:
             raise RuntimeError(f"候選窗數量不正確：{len(found)}")
         return found[0]
@@ -629,6 +639,51 @@ def worker(dll_path, ui_less=False, regression=None):
         assert rect.top < cell[1], "沒有新佈局時應使用公式列座標"
         press(0x1B)
         t.release(layout_owner)
+    elif regression == "initial-layout":
+        def wait_visible():
+            deadline = time.monotonic() + .8
+            while not candidate_window(allow_hidden=True) and time.monotonic() < deadline:
+                pump_messages()
+                time.sleep(.003)
+            rect = Rect()
+            assert u.GetWindowRect(candidate_window(), c.byref(rect))
+            return rect
+
+        store.layout_origin = (165, 130)
+        press(ord("T"))
+        window = candidate_window()  # 未泵訊息，可靠位置須即時顯示
+        store.layout_origin = None
+        press(0x28)
+        press(0x28)
+        assert candidate_window() == window
+        press(0x1B)
+
+        # 無版面通知時，計時器到期仍須重讀組字起點。
+        press(ord("A"))
+        assert not candidate_window(allow_hidden=True)
+        press(ord("A"))
+        assert not candidate_window(allow_hidden=True)
+        store.layout_origin = (173, 124)
+        assert wait_visible().left == 173
+        press(0x1B)
+
+        store.layout_origin = None
+        press(ord("A"))
+        assert not candidate_window(allow_hidden=True)
+        wait_visible()
+        press(0x1B)
+        press(ord("A"))
+        press(0x1B)
+        time.sleep(.09)
+        pump_messages()
+        assert not candidate_window(allow_hidden=True), "取消後唔應彈出候選窗"
+
+        store.layout_origin = (151, 350)  # 非空，但喺焦點視窗以外
+        press(ord("A"))
+        assert not candidate_window(allow_hidden=True), "首次顯示用咗視窗外嘅過時座標"
+        store.layout_origin = (155, 125)
+        assert wait_visible().left == 155
+        press(0x1B)
     elif regression == "anchor":
         hr, layout_owner = t.query(context, t.guid("b23eb630-3e1c-11d3-a745-0050040ab407"))
         t.checked("Query context owner services", hr)
@@ -638,13 +693,13 @@ def worker(dll_path, ui_less=False, regression=None):
             pump_messages()
 
         press(ord("A"))
-        window = candidate_window()
-        fallback, anchored, updated, scrolled = Rect(), Rect(), Rect(), Rect()
-        assert u.GetWindowRect(window, c.byref(fallback))
+        assert not candidate_window(allow_hidden=True), "未取得版面便顯示後備位置"
+        anchored, updated, scrolled = Rect(), Rect(), Rect()
         store.layout_origin = (400, 260)
         update_layout("Host reports caret layout")
+        window = candidate_window()
         assert u.GetWindowRect(window, c.byref(anchored))
-        assert (anchored.left, anchored.top) != (fallback.left, fallback.top), "候選停留在暫用座標"
+        assert anchored.left == 400 and anchored.top >= 280, "首次顯示未使用新座標"
         press(ord("A"))
         update_layout("Host reports longer preedit layout")
         assert u.GetWindowRect(window, c.byref(updated))

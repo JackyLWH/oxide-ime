@@ -63,11 +63,10 @@ pub(super) unsafe fn update_window(service: *mut TextService, anchor: Option<Rec
         }
         return;
     };
-    (*service).window.remember_anchor(anchor);
     let show = CandidateUi::update(candidate_ui, snapshot, context);
     if show {
         super::layout::watch(service, context);
-        if !super::layout::await_worksheet_layout(service, anchor) {
+        if !super::layout::await_initial_layout(service, anchor) {
             render_window(service, anchor);
         }
     } else {
@@ -174,11 +173,11 @@ pub(super) unsafe fn ui_show(owner: Raw, show: bool) {
         {
             return;
         }
-        if let Some(anchor) = anchor {
-            (*service).window.relocate(anchor);
-        }
         super::layout::watch(service, context.as_raw());
-        if !super::layout::await_worksheet_layout(service, anchor) {
+        if !super::layout::await_initial_layout(service, anchor) {
+            if let Some(anchor) = anchor {
+                (*service).window.relocate(anchor);
+            }
             render_window(service, None);
         }
     } else {

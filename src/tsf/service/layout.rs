@@ -15,18 +15,18 @@ use windows_sys::Win32::{
 
 pub(super) const REFRESH_LAYOUT: usize = 4;
 pub(super) const INITIAL_LAYOUT_TIMEOUT: usize = 6;
-const WORKSHEET_WAIT_MS: u32 = 60;
+const INITIAL_WAIT_MS: u32 = 60;
 
 pub(super) struct LayoutWatch {
     context: ComPtr,
-    _subscription: SinkSubscription,
+    _subscription: Option<SinkSubscription>,
     queued: bool,
-    worksheet: Option<WorksheetLayout>,
+    pending: Option<InitialLayout>,
 }
 
 #[derive(Clone, Copy)]
-struct WorksheetLayout {
-    top: i32,
+struct InitialLayout {
+    worksheet_top: Option<i32>,
     started: Instant,
 }
 
@@ -45,17 +45,16 @@ pub(super) unsafe fn watch(service: *mut TextService, context: Raw) {
     let context = ComPtr::retain(context);
     let scope = FocusStamp::capture(service);
     let sink = ptr::addr_of_mut!((*service).layout_sink_vtbl).cast();
-    if let Some(subscription) =
-        SinkSubscription::advise(context.as_raw(), &ffi::IID_ITfTextLayoutSink, sink)
-    {
-        if scope.is_current(service, context.as_raw()) {
-            (*service).layout = Some(LayoutWatch {
-                context,
-                _subscription: subscription,
-                queued: false,
-                worksheet: None,
-            });
-        }
+    // 即使宿主冇提供版面通知，仍可喺計時器到期時重讀座標。
+    let subscription =
+        SinkSubscription::advise(context.as_raw(), &ffi::IID_ITfTextLayoutSink, sink);
+    if scope.is_current(service, context.as_raw()) {
+        (*service).layout = Some(LayoutWatch {
+            context,
+            _subscription: subscription,
+            queued: false,
+            pending: None,
+        });
     }
 }
 
@@ -63,7 +62,7 @@ pub(super) unsafe fn stop(service: *mut TextService) {
     let layout = (*service).layout.take();
     if layout
         .as_ref()
-        .is_some_and(|layout| layout.worksheet.is_some())
+        .is_some_and(|layout| layout.pending.is_some())
     {
         (*service).window.cancel_event_timer(INITIAL_LAYOUT_TIMEOUT);
     }
@@ -80,38 +79,63 @@ unsafe fn worksheet_top() -> Option<i32> {
     (GetWindowRect(window, &mut rect) != 0).then_some(rect.top)
 }
 
-pub(super) unsafe fn await_worksheet_layout(
-    service: *mut TextService,
-    anchor: Option<Rect>,
-) -> bool {
+unsafe fn ready(anchor: Option<Rect>, worksheet_top: Option<i32>) -> bool {
+    let Some(rect) = anchor else { return false };
+    if worksheet_top.is_some_and(|top| rect.bottom <= top) {
+        return false;
+    }
+    // 視窗切換期間，TSF 可能仍回傳上一個版面嘅非空文字範圍。
+    let mut bounds = RECT::default();
+    if GetWindowRect(GetFocus(), &mut bounds) == 0 {
+        return true;
+    }
+    rect.bottom > bounds.top
+        && rect.top < bounds.bottom
+        && rect.right >= bounds.left
+        && rect.left <= bounds.right
+}
+
+pub(super) unsafe fn await_initial_layout(service: *mut TextService, anchor: Option<Rect>) -> bool {
     let Some(layout) = (*service).layout.as_ref() else {
         return false;
     };
-    if let Some(worksheet) = layout.worksheet {
-        if let Some(anchor) = anchor.filter(|anchor| anchor.bottom > worksheet.top) {
-            finish_worksheet_wait(service, false);
-            (*service).window.relocate(anchor);
-            return false;
+    if let Some(wait) = layout.pending {
+        if !ready(anchor, wait.worksheet_top) {
+            return true;
         }
-        return true;
-    }
-    if (*service).window.visible_rect().is_some() || anchor.is_none() {
+        finish_initial_wait(service, false);
+        if let Some(anchor) = anchor {
+            (*service).window.relocate(anchor);
+        }
         return false;
     }
-    let Some(top) = worksheet_top() else {
+    if (*service).window.has_anchor() || (*service).window.visible_rect().is_some() {
         return false;
-    };
-    // Excel 的首個組字範圍可能仍指向工作表上方的公式列。
-    // 等工作表的佈局通知，保留公式列編輯時的後備座標。
+    }
+    // Excel 工作表首個範圍可能仍指向公式列，保留原座標作逾時後備。
+    let top = worksheet_top();
+    if ready(anchor, top) {
+        return false;
+    }
     let started = Instant::now();
-    if anchor.is_some_and(|anchor| anchor.bottom <= top)
-        && (*service)
-            .window
-            .start_hidden_timer(INITIAL_LAYOUT_TIMEOUT, WORKSHEET_WAIT_MS)
+    if (*service)
+        .window
+        .start_hidden_timer(INITIAL_LAYOUT_TIMEOUT, INITIAL_WAIT_MS)
     {
         if let Some(layout) = (*service).layout.as_mut() {
-            layout.worksheet = Some(WorksheetLayout { top, started });
-            diagnostics::event(Level::Detail, "layout", "worksheet_wait", &[]);
+            layout.pending = Some(InitialLayout {
+                worksheet_top: top,
+                started,
+            });
+            diagnostics::event(
+                Level::Detail,
+                "layout",
+                "initial_wait",
+                &[("worksheet", i64::from(top.is_some()))],
+            );
+            if top.is_some() {
+                (*service).window.remember_anchor(anchor);
+            }
             return true;
         }
         (*service).window.cancel_event_timer(INITIAL_LAYOUT_TIMEOUT);
@@ -119,11 +143,11 @@ pub(super) unsafe fn await_worksheet_layout(
     false
 }
 
-unsafe fn finish_worksheet_wait(service: *mut TextService, timed_out: bool) {
+unsafe fn finish_initial_wait(service: *mut TextService, timed_out: bool) {
     let Some(wait) = (*service)
         .layout
         .as_mut()
-        .and_then(|layout| layout.worksheet.take())
+        .and_then(|layout| layout.pending.take())
     else {
         return;
     };
@@ -131,7 +155,7 @@ unsafe fn finish_worksheet_wait(service: *mut TextService, timed_out: bool) {
     diagnostics::event(
         Level::Detail,
         "layout",
-        "worksheet_position",
+        "initial_position",
         &[
             ("timed_out", i64::from(timed_out)),
             ("elapsed_ms", diagnostics::millis(wait.started.elapsed())),
@@ -146,15 +170,17 @@ pub(super) unsafe fn refresh(service: *mut TextService, epoch: u32) {
     refresh_window(service, false);
 }
 
-pub(super) unsafe fn worksheet_timeout(service: *mut TextService) {
+pub(super) unsafe fn initial_timeout(service: *mut TextService) {
     if (*service)
         .layout
         .as_ref()
-        .and_then(|layout| layout.worksheet)
+        .and_then(|layout| layout.pending)
         .is_some_and(|wait| {
-            wait.started.elapsed() >= Duration::from_millis(u64::from(WORKSHEET_WAIT_MS))
+            wait.started.elapsed() >= Duration::from_millis(u64::from(INITIAL_WAIT_MS))
         })
     {
+        // WM_TIMER 會重複觸發；先停錶，避免焦點喺讀取期間改變後再查舊文件。
+        (*service).window.cancel_event_timer(INITIAL_LAYOUT_TIMEOUT);
         refresh_window(service, true);
     }
 }
@@ -164,25 +190,29 @@ unsafe fn refresh_window(service: *mut TextService, timed_out: bool) {
         return;
     };
     layout.queued = false;
-    let worksheet = layout.worksheet;
+    let pending = layout.pending;
     let context = ComPtr::retain(layout.context.as_raw());
     let focus = FocusStamp::capture(service);
     let anchor = edit::inspect_anchor(service, context.as_raw(), focus);
     if focus.is_current(service, context.as_raw())
         && CandidateUi::show_allowed(ptr::addr_of!((*service).candidate_ui))
-        && (worksheet.is_some() || (*service).window.visible_rect().is_some())
+        && (pending.is_some() || (*service).window.visible_rect().is_some())
         && same_object((*service).composition.context(), context.as_raw())
     {
-        if let Some(worksheet) = worksheet {
-            if !timed_out && anchor.is_none_or(|anchor| anchor.bottom <= worksheet.top) {
-                return;
+        let position = match pending {
+            Some(wait) => {
+                let valid = ready(anchor, wait.worksheet_top);
+                if !valid && !timed_out {
+                    return;
+                }
+                finish_initial_wait(service, timed_out);
+                anchor.filter(|_| valid)
             }
-            finish_worksheet_wait(service, timed_out);
-        } else if anchor.is_none() {
-            return;
-        }
-        if let Some(anchor) = anchor {
-            (*service).window.relocate(anchor);
+            None if anchor.is_none() => return,
+            None => anchor,
+        };
+        if let Some(position) = position {
+            (*service).window.relocate(position);
         }
         super::presentation::render_window(service, None);
     }
@@ -238,7 +268,7 @@ unsafe extern "system" fn layout_changed(
         // 等宿主釋放目前的版面通知，再以唯讀編輯工作階段取得座標。
         if layout.context.as_raw() == context
             && !layout.queued
-            && (layout.worksheet.is_some() || (*service).window.visible_rect().is_some())
+            && (layout.pending.is_some() || (*service).window.visible_rect().is_some())
         {
             layout.queued = (*service)
                 .window
