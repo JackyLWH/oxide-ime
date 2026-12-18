@@ -71,11 +71,22 @@ impl ClipboardSnapshot {
         }
     }
 
-    pub(crate) fn simplified(&self, converter: &crate::simplify::Converter) -> Arc<str> {
+    pub(crate) fn simplified(
+        &self,
+        converter: &crate::simplify::Converter,
+        sandboxed: bool,
+    ) -> Arc<str> {
         self.simplified
-            .get_or_init(|| match converter.convert(&self.raw) {
-                Cow::Borrowed(_) => self.raw.clone(),
-                Cow::Owned(converted) => converted.into(),
+            .get_or_init(|| {
+                if sandboxed {
+                    if let Ok(converted) = crate::broker::simplify_clipboard(&self.raw) {
+                        return converted.into();
+                    }
+                }
+                match converter.convert(&self.raw) {
+                    Cow::Borrowed(_) => self.raw.clone(),
+                    Cow::Owned(converted) => converted.into(),
+                }
             })
             .clone()
     }

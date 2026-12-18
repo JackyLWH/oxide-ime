@@ -6,10 +6,10 @@ use super::identity;
 use super::pipe::{client_pipe_name, open_client, pipe_name, read_all, write_all, TransferError};
 use super::protocol::{
     decode_response, decode_single, encode_lookup_context, read_u32, split_texts, Operation,
-    Status, HOMOPHONE_NO_FUZZY, INDEPENDENT_MODES, JYUTPING_NO_FUZZY, JYUTPING_ORDER_AND_READINGS,
-    LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY, MAX_COUNT, MAX_PREFIX, MAX_SMART_BASE, MAX_SMART_BODY,
-    MAX_SMART_CANDIDATES, MAX_SMART_REQUEST, RAW_STROKE_KEYS, SMART_TIMEOUT, STROKE_PAGE_SIZE,
-    TIMEOUT,
+    Status, CLIPBOARD_T2S, HOMOPHONE_NO_FUZZY, INDEPENDENT_MODES, JYUTPING_NO_FUZZY,
+    JYUTPING_ORDER_AND_READINGS, LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY, MAX_COUNT, MAX_PREFIX,
+    MAX_SMART_BASE, MAX_SMART_BODY, MAX_SMART_CANDIDATES, MAX_SMART_REQUEST, RAW_STROKE_KEYS,
+    SMART_TIMEOUT, STROKE_PAGE_SIZE, TIMEOUT,
 };
 use super::smart::Options as SmartOptions;
 use super::{ModeAction, Modes, SmartResponse};
@@ -643,13 +643,21 @@ pub(crate) fn homophones(
 }
 
 pub(crate) fn convert_clipboard(text: &str) -> Result<String, String> {
+    convert_text(text, 0)
+}
+
+pub(crate) fn simplify_clipboard(text: &str) -> Result<String, String> {
+    convert_text(text, CLIPBOARD_T2S)
+}
+
+fn convert_text(text: &str, flags: u8) -> Result<String, String> {
     if text.is_empty() {
         return Err("剪貼簿文字為空".into());
     }
     let (count, body) = request(
         client_pipe_name()?,
         Operation::ConvertClipboard,
-        0,
+        flags,
         text.as_bytes(),
     )?;
     decode_single(&body, count, "轉換結果無效")

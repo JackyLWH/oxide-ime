@@ -9,7 +9,7 @@ mod smart;
 
 pub(crate) use client::{
     check, convert_clipboard, homophones, jyutping, lookup, modes, resolve, resolve_original,
-    reverse, reverse_match,
+    reverse, reverse_match, simplify_clipboard,
 };
 pub(crate) use client::{lookup_stroke_pages, smart_lookup, RemoteCandidates, RemoteStrokePages};
 pub(crate) use modes::{startup_modes, ModeAction, Modes, Prediction};

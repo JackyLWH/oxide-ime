@@ -14,10 +14,10 @@ use super::pipe::{
     project_id, read_all, request_stop, stopped, write_all, Raw,
 };
 use super::protocol::{
-    add_text, decode_lookup_context, read_u32, Operation, Status, HOMOPHONE_NO_FUZZY,
-    INDEPENDENT_MODES, JYUTPING_NO_FUZZY, JYUTPING_ORDER_AND_READINGS, LOOKUP_CONTEXT,
-    LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY, MAX_CONTEXT_REQUEST, MAX_COUNT, MAX_PREFIX, MAX_SMART_BASE,
-    MAX_SMART_REQUEST, RAW_STROKE_KEYS, SMART_REPLY_RESERVE, SMART_SERVER_TIMEOUT,
+    add_text, decode_lookup_context, read_u32, Operation, Status, CLIPBOARD_T2S,
+    HOMOPHONE_NO_FUZZY, INDEPENDENT_MODES, JYUTPING_NO_FUZZY, JYUTPING_ORDER_AND_READINGS,
+    LOOKUP_CONTEXT, LOOKUP_MODE_SHIFT, MAGIC, MAX_BODY, MAX_CONTEXT_REQUEST, MAX_COUNT, MAX_PREFIX,
+    MAX_SMART_BASE, MAX_SMART_REQUEST, RAW_STROKE_KEYS, SMART_REPLY_RESERVE, SMART_SERVER_TIMEOUT,
     STROKE_PAGE_SIZE,
 };
 use super::smart::{
@@ -462,7 +462,7 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
     let client = Client { process, sid };
     let mut length = u16::from_le_bytes([header[6], header[7]]) as usize;
     if operation == ConvertClipboard {
-        if flags != 0 {
+        if !matches!(flags, 0 | CLIPBOARD_T2S) {
             return reply(&pipe, Status::Invalid, 0, &[], deadline);
         }
         if length == 0 {
@@ -607,9 +607,13 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
         ConvertClipboard => {
             // 宿主讀取自己的剪貼簿；Broker 僅轉換本次要求傳入的文字。
             let text = std::str::from_utf8(&payload).map_err(|_| "轉換文字編碼無效")?;
-            let converted =
-                crate::commands::convert_clipboard_text(text).ok_or("無法讀取簡轉繁規則")?;
-            add_text(&mut body, &converted)?;
+            if flags == CLIPBOARD_T2S {
+                add_text(&mut body, &simplify::current().convert(text))?;
+            } else {
+                let converted =
+                    crate::commands::convert_clipboard_text(text).ok_or("無法讀取簡轉繁規則")?;
+                add_text(&mut body, &converted)?;
+            }
             1
         }
         Modes if length == 0 && flags & INDEPENDENT_MODES == INDEPENDENT_MODES => {

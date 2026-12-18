@@ -394,6 +394,9 @@ def main():
             shutil.copy2(templates / "stroke.dict.yaml", data)
             shutil.copy2(templates / "common-rank.txt", data)
             shutil.copytree(templates / "t2s", data / "t2s")
+            # 只有 Broker 可以讀取呢份測試字典，防止宿主用本機備援而誤過測試。
+            with (data / "t2s/TSPhrases.txt").open("a", encoding="utf-8") as table:
+                table.write("\n合成简体\t測試转换\n")
             # 固定粵拼及同音搜尋的候選，測試只使用這份隔離資料。
             (data / "jyut6ping3.chars.dict.csv.json").write_text(
                 '{"日":{"jat6":"預設"},"逸":{"jat6":"預設"},"我":{"ngo5":"預設"},"昂":{"ngong5":"預設"}}',

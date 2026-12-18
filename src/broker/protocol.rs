@@ -3,6 +3,7 @@ use std::{borrow::Cow, time::Duration};
 
 use crate::smart::CandidateContext;
 
+pub(super) const CLIPBOARD_T2S: u8 = 2;
 pub(super) const MAX_PREFIX: usize = crate::dictionary::MAX_CODE_LEN;
 pub(super) const MAX_BODY: usize = 64 * 1024 * 1024;
 // 筆劃單一通配碼可涵蓋十萬以上的異體與延伸區字。

@@ -250,13 +250,14 @@ impl Session {
                 if self.punctuation.is_some() {
                     return None;
                 }
+                let sandboxed = self.is_sandboxed();
                 let snapshot = self
                     .clipboard_snapshot
                     .get_or_insert_with(|| self.command_provider.clipboard().map(Arc::new))
                     .as_ref()?;
                 let text = match command {
                     Command::ClipboardRaw if self.simplification => {
-                        snapshot.simplified(&self.converter)
+                        snapshot.simplified(&self.converter, sandboxed)
                     }
                     Command::ClipboardRaw => snapshot.raw.clone(),
                     Command::ClipboardConverted => snapshot.converted.clone()?,

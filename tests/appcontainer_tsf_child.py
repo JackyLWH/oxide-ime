@@ -73,10 +73,10 @@ def main():
     if c.get_last_error() not in (2, 5):
         raise RuntimeError("字庫服務停止事件沒有以命名空間或存取權限隔離")
 
-    def convert(text, expected):
+    def convert(text, expected, flags=0):
         payload = text.encode("utf-8")
         short_length = len(payload) if len(payload) <= 0xffff else 0
-        request = struct.pack("<4sBBH", b"RI01", 0, 5, short_length)
+        request = struct.pack("<4sBBH", b"RI01", flags, 5, short_length)
         if not short_length:
             request += struct.pack("<I", len(payload))
         return clipboard_request(request + payload, 1, expected.encode("utf-8"))
@@ -417,6 +417,7 @@ def main():
         raise RuntimeError("測試未收到重啟訊號")
     # 驗證逾 64 KiB 的合成文字在重啟後仍能完整轉換。
     convert("简体" * 12000, "繁體" * 12000)
+    convert("繁體" * 12000, "繁体" * 12000, flags=2)
     press(ord("Z"))
     before_stale = store.content()
     print("READY_STALE", flush=True)
@@ -457,8 +458,8 @@ def main():
     press(ord("Z"))
     press(ord("V"))
     press(ord("1"))
-    if store.content() != before_clipboard + "合成简体\n第二行🙂":
-        raise RuntimeError("沙盒合成剪貼簿原文未完整上屏")
+    if store.content() != before_clipboard + "測試转换\n第二行🙂":
+        raise RuntimeError("沙盒剪貼簿未按 Broker 嘅繁轉簡規則完整上屏")
     check_menu()
     press(0x73)
     press(ord("1"))  # 簡 → 繁
