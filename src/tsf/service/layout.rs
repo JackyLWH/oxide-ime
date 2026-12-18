@@ -2,16 +2,13 @@
 use std::time::{Duration, Instant};
 use std::{mem::offset_of, ptr};
 
-use super::focus::{same_object, FocusStamp, SinkSubscription};
+use super::focus::{has_class, same_object, FocusStamp, SinkSubscription};
 use super::{edit, processor_add_ref, processor_query, processor_release, TextService};
 use crate::diagnostics::{self, Level};
 use crate::tsf::ffi::{self, ComPtr, Guid, HResult, Raw, Rect, TextLayoutSinkVtbl, UnknownVtbl};
 use crate::tsf::ui_element::CandidateUi;
 use crate::win32::GetFocus;
-use windows_sys::Win32::{
-    Foundation::RECT,
-    UI::WindowsAndMessaging::{GetClassNameW, GetWindowRect},
-};
+use windows_sys::Win32::{Foundation::RECT, UI::WindowsAndMessaging::GetWindowRect};
 
 pub(super) const REFRESH_LAYOUT: usize = 4;
 pub(super) const INITIAL_LAYOUT_TIMEOUT: usize = 6;
@@ -70,29 +67,26 @@ pub(super) unsafe fn stop(service: *mut TextService) {
     }
 }
 
-// SAFETY: 只喺焦點視窗所屬執行緒查詢，類別陣列同矩形按 API 大小提供。
-unsafe fn worksheet_top() -> Option<i32> {
-    let window = GetFocus();
-    let mut class = [0u16; 16];
-    let len = GetClassNameW(window, class.as_mut_ptr(), class.len() as i32);
-    if len != 6 || class[..6].iter().copied().ne("EXCEL7".encode_utf16()) {
+fn focused_bounds(class: Option<&str>) -> Option<RECT> {
+    // SAFETY: 焦點 HWND 只供即時查詢，唔會跨回呼保存。
+    let window = unsafe { GetFocus() };
+    if class.is_some_and(|name| !has_class(window, name)) {
         return None;
     }
     let mut rect = RECT::default();
-    (GetWindowRect(window, &mut rect) != 0).then_some(rect.top)
+    // SAFETY: 提供可寫嘅 RECT，GetWindowRect 成功先採用輸出。
+    (unsafe { GetWindowRect(window, &mut rect) } != 0).then_some(rect)
 }
 
-// SAFETY: 焦點 HWND 只供即時查詢，GetWindowRect 成功先讀取輸出。
-unsafe fn ready(anchor: Option<Rect>, worksheet_top: Option<i32>) -> bool {
+fn ready(anchor: Option<Rect>, worksheet_top: Option<i32>) -> bool {
     let Some(rect) = anchor else { return false };
     if worksheet_top.is_some_and(|top| rect.bottom <= top) {
         return false;
     }
     // 視窗切換期間，TSF 可能仍回傳上一個版面嘅非空文字範圍。
-    let mut bounds = RECT::default();
-    if GetWindowRect(GetFocus(), &mut bounds) == 0 {
+    let Some(bounds) = focused_bounds(None) else {
         return true;
-    }
+    };
     rect.bottom > bounds.top
         && rect.top < bounds.bottom
         && rect.right >= bounds.left
@@ -118,7 +112,7 @@ pub(super) unsafe fn await_initial_layout(service: *mut TextService, anchor: Opt
         return false;
     }
     // Excel 工作表首個範圍可能仍指向公式列，保留原座標作逾時後備。
-    let top = worksheet_top();
+    let top = focused_bounds(Some("EXCEL7")).map(|rect| rect.top);
     if ready(anchor, top) {
         return false;
     }

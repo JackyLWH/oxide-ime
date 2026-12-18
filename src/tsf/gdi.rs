@@ -3,11 +3,12 @@ use std::mem::size_of;
 use std::ptr;
 
 pub(super) use windows_sys::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateFontW, DeleteDC, DeleteObject, GdiFlush, SelectObject, SetBkMode,
-    SetTextColor,
+    CreateCompatibleDC, DeleteDC, DeleteObject, GdiFlush, SelectObject, SetBkMode, SetTextColor,
+    ANTIALIASED_QUALITY, DEFAULT_QUALITY,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateDIBSection, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    CreateDIBSection, CreateFontW, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DEFAULT_CHARSET,
+    DIB_RGB_COLORS, FONT_QUALITY, FW_NORMAL,
 };
 
 use super::ffi::{Raw, Rect};
@@ -21,6 +22,32 @@ extern "system" {
         rect: *mut Rect,
         format: u32,
     ) -> i32;
+}
+
+/// 成功後由呼叫端還原 DC 原字體，再用 DeleteObject 釋放。
+pub(super) fn create_font(height: i32, quality: FONT_QUALITY, face: &[u16]) -> Raw {
+    if !face.contains(&0) {
+        return ptr::null_mut();
+    }
+    // SAFETY: 字型名稱包含 NUL 結尾，整個 UTF-16 緩衝區喺同步呼叫期間可讀。
+    unsafe {
+        CreateFontW(
+            height,
+            0,
+            0,
+            0,
+            FW_NORMAL as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET.into(),
+            0,
+            0,
+            quality.into(),
+            0,
+            face.as_ptr(),
+        )
+    }
 }
 
 pub(super) struct Dib {

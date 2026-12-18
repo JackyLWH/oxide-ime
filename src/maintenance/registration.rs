@@ -27,10 +27,7 @@ use windows_sys::Win32::System::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
         TH32CS_SNAPPROCESS,
     },
-    Threading::{
-        OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
-    },
+    Threading::{TerminateProcess, WaitForSingleObject, PROCESS_TERMINATE},
 };
 
 use super::{events, fonts, profile, setup, uninstall, windows, RELEASE};
@@ -262,7 +259,6 @@ fn stop_binary(bin: &Path, binary: Binary) -> Result<(), String> {
     };
     // SAFETY: entry 已設定 dwSize，快照仍然開啟。
     let mut found = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) };
-    let mut image = vec![0u16; 32_768];
     while found != 0 {
         let name = OsString::from_wide(
             entry
@@ -272,46 +268,22 @@ fn stop_binary(bin: &Path, binary: Binary) -> Result<(), String> {
                 .unwrap_or(&[]),
         );
         if entry.th32ProcessID != std::process::id() && binary.matches(Path::new(&name)) {
-            let mut owned_image = |handle| {
-                let mut length = image.len() as u32;
-                // SAFETY: image 容量以 UTF-16 單元傳入，程序保持開啟。
-                let result = unsafe {
-                    QueryFullProcessImageNameW(handle, 0, image.as_mut_ptr(), &mut length)
-                };
-                result != 0
-                    && owned(
-                        bin,
-                        Path::new(&OsString::from_wide(&image[..length as usize])),
-                        binary,
-                    )
+            let owned_image = |process: &OwnedHandle| {
+                windows::process_image(process).is_some_and(|image| owned(bin, &image, binary))
             };
-            // SAFETY: 以快照 PID 查詢程序，失敗嘅空控制代碼唔會被接管。
-            let raw = unsafe {
-                OpenProcess(
-                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE,
-                    0,
-                    entry.th32ProcessID,
-                )
-            };
-            if raw.is_null() {
-                let error = io::Error::last_os_error();
-                // SAFETY: 以同一 PID 取得程序控制代碼，成功後重新核對映像。
-                let query = unsafe {
-                    OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, entry.th32ProcessID)
-                };
-                if !query.is_null() {
-                    // SAFETY: 已排除空值，控制代碼只由此 OwnedHandle 關閉。
-                    let process = unsafe { OwnedHandle::from_raw_handle(query) };
-                    if owned_image(process.as_raw_handle()) {
-                        return Err(format!("未能停止 Oxide IME 程序（{error}）"));
+            match windows::open_process(entry.th32ProcessID, PROCESS_TERMINATE | SYNCHRONIZE) {
+                Ok(process) => {
+                    if owned_image(&process) {
+                        stop_process(&process)?;
                     }
                 }
-            } else {
-                // SAFETY: 已確認程序控制代碼非空，原始值唔再另行關閉。
-                let process = unsafe { OwnedHandle::from_raw_handle(raw) };
-                let handle = process.as_raw_handle();
-                if owned_image(handle) {
-                    stop_process(handle)?;
+                Err(error) => {
+                    // 權限不足時以同一 PID 重新查詢，只有確認屬於本次安裝先報錯。
+                    if windows::open_process(entry.th32ProcessID, 0)
+                        .is_ok_and(|process| owned_image(&process))
+                    {
+                        return Err(format!("未能停止 Oxide IME 程序（{error}）"));
+                    }
                 }
             }
         }
@@ -326,7 +298,8 @@ fn stop_binary(bin: &Path, binary: Binary) -> Result<(), String> {
     }
 }
 
-fn stop_process(process: std::os::windows::io::RawHandle) -> Result<(), String> {
+fn stop_process(process: &OwnedHandle) -> Result<(), String> {
+    let process = process.as_raw_handle();
     // SAFETY: 目標程序身分已核對，持有控制代碼至停止要求返回。
     if unsafe { TerminateProcess(process, 0) } == 0 {
         let error = io::Error::last_os_error();

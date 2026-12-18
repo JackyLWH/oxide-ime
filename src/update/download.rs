@@ -25,9 +25,15 @@ pub(super) fn https_get(curl: &Path) -> Command {
     command
 }
 
+const REPO: &str = "JackyLWH/oxide-ime";
+
+fn file_url(sha: &str, path: &str) -> String {
+    format!("https://raw.githubusercontent.com/{REPO}/{sha}/{path}")
+}
+
 pub(super) struct Download {
     folder: PathBuf,
-    pub(super) curl: PathBuf,
+    curl: PathBuf,
 }
 
 pub(super) fn system_curl() -> Result<PathBuf, String> {
@@ -46,7 +52,7 @@ impl Download {
         })
     }
 
-    pub(super) fn get(&self, url: &str) -> Result<String, Failure> {
+    fn get(&self, url: &str) -> Result<String, Failure> {
         let path = self.folder.join(".download");
         let result = (|| {
             let output = https_get(&self.curl)
@@ -94,33 +100,37 @@ impl Download {
         result.map_err(Failure::Download)
     }
 
-    pub(super) fn latest(&self, repo: &'static str, branch: &str) -> Result<Revision<'_>, Failure> {
-        let url = format!("https://api.github.com/repos/{repo}/commits/{branch}");
+    pub(super) fn latest(&self) -> Result<String, Failure> {
+        let url = format!("https://api.github.com/repos/{REPO}/commits/main");
         let source = self.get(&url)?;
         let json: serde_json::Value = serde_json::from_str(&source).map_err(message)?;
         let sha = json["sha"]
             .as_str()
             .filter(|value| value.len() == 40 && value.bytes().all(|ch| ch.is_ascii_hexdigit()))
             .ok_or_else(|| "GitHub 修訂編號無效".to_owned())?;
-        Ok(Revision {
-            download: self,
-            repo,
-            sha: sha.to_owned(),
-        })
+        Ok(sha.to_owned())
+    }
+
+    pub(super) fn file(&self, sha: &str, path: &str) -> Result<String, Failure> {
+        self.get(&file_url(sha, path))
     }
 }
 
-pub(super) struct Revision<'a> {
-    download: &'a Download,
-    repo: &'static str,
-    pub(super) sha: String,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-impl Revision<'_> {
-    pub(super) fn file(&self, path: &str) -> Result<String, Failure> {
-        self.download.get(&format!(
-            "https://raw.githubusercontent.com/{}/{}/{path}",
-            self.repo, self.sha,
-        ))
+    #[test]
+    fn manifest_and_dictionary_urls_use_the_same_pinned_commit() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        for path in [
+            "assets/dictionary-build/manifest.json",
+            "assets/templates/stroke.dict.yaml",
+        ] {
+            assert_eq!(
+                file_url(sha, path),
+                format!("https://raw.githubusercontent.com/JackyLWH/oxide-ime/{sha}/{path}")
+            );
+        }
     }
 }

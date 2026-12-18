@@ -13,8 +13,8 @@ use super::ffi::{
     LangBarSinkVtbl, Raw, Rect, SourceVtbl, UnknownVtbl,
 };
 use super::gdi::{
-    CreateFontW, DeleteObject, Dib, DrawTextW, GdiFlush, SelectObject, SetBkMode, SetTextColor,
-    Surface,
+    create_font, DeleteObject, Dib, DrawTextW, GdiFlush, SelectObject, SetBkMode, SetTextColor,
+    Surface, ANTIALIASED_QUALITY,
 };
 use super::{CLSID, OBJECTS};
 use mode_notification::{ModeNotification, MODE_CHANGED};
@@ -592,22 +592,7 @@ unsafe fn icon_from_pixels(pixels: &[u32; 256]) -> Raw {
 unsafe fn icon_pixels(ascii: bool, light: bool) -> Option<[u32; 256]> {
     let surface = Surface::new(16, 16)?;
     let dc = surface.dc;
-    let font = CreateFontW(
-        -14,
-        0,
-        0,
-        0,
-        400,
-        0,
-        0,
-        0,
-        1,
-        0,
-        0,
-        4,
-        0,
-        wide(MODE_FACE).as_ptr(),
-    );
+    let font = create_font(-14, ANTIALIASED_QUALITY, &wide(MODE_FACE));
     if font.is_null() {
         return None;
     }

@@ -1,10 +1,11 @@
 //! Notepad++ 的相容路徑。Scintilla 會逐字處理一般 IME 結果，長文則可批量寫入。
-use crate::win32::{GetAncestor, GetCurrentThreadId, GetFocus};
-
 use super::ffi::Raw;
+use super::focus::{has_class, local_focus};
 use crate::diagnostics::{self, Level};
+use crate::win32::GetAncestor;
 use std::ffi::CStr;
 use std::time::Instant;
+use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, GA_ROOT};
 
 pub(super) const MIN_BATCH_BYTES: usize = 1024;
 
@@ -24,39 +25,20 @@ const SCI_GETIMEINTERACTION: u32 = 2678;
 const SC_IME_WINDOWED: isize = 0;
 const SC_SEL_STREAM: isize = 0;
 const SC_CP_UTF8: isize = 65001;
-const GA_ROOT: u32 = 2;
-
-#[link(name = "user32")]
-extern "system" {
-    fn GetClassNameW(window: Raw, class: *mut u16, max: i32) -> i32;
-    fn GetWindowThreadProcessId(window: Raw, process: *mut u32) -> u32;
-    fn SendMessageW(window: Raw, message: u32, wparam: usize, lparam: isize) -> isize;
-}
-
-// SAFETY: window 只借用作類別查詢，名稱陣列容量按 UTF-16 單元提供。
-unsafe fn has_class(window: Raw, class: &str) -> bool {
-    let mut name = [0; 32];
-    let len = GetClassNameW(window, name.as_mut_ptr(), name.len() as i32);
-    len > 0
-        && name[..len as usize]
-            .iter()
-            .copied()
-            .eq(class.encode_utf16())
-}
 
 // SAFETY: 只對已核對嘅同執行緒 Scintilla 視窗送出毋須指標參數嘅查詢訊息。
 unsafe fn query(window: Raw, message: u32) -> isize {
     SendMessageW(window, message, 0, 0)
 }
 
-// SAFETY: 只返回本執行緒且類別同祖先吻合嘅編輯視窗，使用前須重新驗證。
-pub(super) unsafe fn focused_editor() -> Option<Raw> {
-    let window = GetFocus();
-    (!window.is_null()
-        && GetWindowThreadProcessId(window, std::ptr::null_mut()) == GetCurrentThreadId()
-        && has_class(window, "Scintilla")
-        && has_class(GetAncestor(window, GA_ROOT), "Notepad++"))
-    .then_some(window)
+pub(super) fn focused_editor() -> Option<Raw> {
+    let window = local_focus()?;
+    if !has_class(window, "Scintilla") {
+        return None;
+    }
+    // SAFETY: 即時查詢本執行緒焦點視窗嘅祖先，寫入前須重新驗證。
+    let root = unsafe { GetAncestor(window, GA_ROOT) };
+    has_class(root, "Notepad++").then_some(window)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

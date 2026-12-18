@@ -2,16 +2,15 @@
 use std::{mem::size_of, ptr};
 
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetWindowLongW, GetWindowThreadProcessId, SendMessageW, ES_PASSWORD, GWL_STYLE,
+    GetClassNameW, GetWindowLongW, SendMessageW, ES_PASSWORD, GWL_STYLE,
 };
 
 use super::super::ffi::{
     self, ComPtr, CompartmentMgrVtbl, CompartmentVtbl, ContextFullVtbl, Guid, HResult,
     PropertyVtbl, Raw, UnknownVtbl, Variant,
 };
-use super::focus::{is_current_context, FocusStamp};
+use super::focus::{is_current_context, local_focus, FocusStamp};
 use super::{edit, input::DispatchGuard, TextService};
-use crate::win32::{GetCurrentThreadId, GetFocus};
 
 const INPUT_SCOPE_PROPERTY: Guid = Guid::new(
     0x1713dd5a,
@@ -145,11 +144,9 @@ pub(super) unsafe fn read_property(context: Raw, cookie: u32, property: Raw) -> 
 
 // SAFETY: 只查詢目前執行緒嘅原生編輯視窗，訊息唔傳遞借用指標。
 unsafe fn native_password() -> bool {
-    let window = GetFocus();
-    if window.is_null() || GetWindowThreadProcessId(window, ptr::null_mut()) != GetCurrentThreadId()
-    {
+    let Some(window) = local_focus() else {
         return false;
-    }
+    };
     let mut class = [0u16; 32];
     let len = GetClassNameW(window, class.as_mut_ptr(), class.len() as i32);
     if len <= 0 {

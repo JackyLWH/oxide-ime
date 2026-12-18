@@ -20,12 +20,10 @@ use windows_sys::Win32::System::Registry::{
     KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_32KEY,
     KEY_WOW64_64KEY,
 };
-use windows_sys::Win32::System::Threading::{
-    OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
-};
+use windows_sys::Win32::System::Threading::OpenProcessToken;
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
 
-use super::data;
+use super::{data, windows};
 use crate::project_files::{self, DATA_KEY};
 use crate::tsf::ffi::Raw;
 use crate::tsf::registration::{CLASS_KEY, CLSID_TEXT, PROFILE_TEXT, TIP_KEY, USER_LANGUAGES};
@@ -93,14 +91,8 @@ impl Impersonation {
         if pid == 0 {
             return Err("找不到桌面登入帳戶，未能清理該帳戶的登錄或資料。".into());
         }
-        // SAFETY: 以剛取得嘅 PID 開啟程序，檢查返回值後先接管。
-        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        let error = || format!("未能使用桌面登入帳戶（{}）", io::Error::last_os_error());
-        if process.is_null() {
-            return Err(error());
-        }
-        // SAFETY: 已排除空值，程序控制代碼只由 OwnedHandle 關閉。
-        let process = unsafe { OwnedHandle::from_raw_handle(process) };
+        let error = |error: io::Error| format!("未能使用桌面登入帳戶（{error}）");
+        let process = windows::open_process(pid, 0).map_err(error)?;
         let mut token = ptr::null_mut();
         // SAFETY: 程序仍開啟，token 輸出槽可寫。
         if unsafe {
@@ -111,13 +103,13 @@ impl Impersonation {
             )
         } == 0
         {
-            return Err(error());
+            return Err(error(io::Error::last_os_error()));
         }
         // SAFETY: 成功取得嘅權杖控制代碼未有其他擁有者。
         let token = unsafe { OwnedHandle::from_raw_handle(token) };
         // SAFETY: 權杖喺模擬期間保持有效，由本執行緒還原身分。
         if unsafe { ImpersonateLoggedOnUser(token.as_raw_handle()) } == 0 {
-            return Err(error());
+            return Err(error(io::Error::last_os_error()));
         }
         Ok(Self(token))
     }

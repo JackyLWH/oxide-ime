@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::ptr;
 
 use super::ffi::{Raw, Rect};
-use super::gdi::{CreateFontW, DeleteObject};
+use super::gdi::{create_font, DeleteObject, DEFAULT_QUALITY};
 use crate::engine::{CandidateView, SwitchView};
 use paint::{paint_buffered, paint_layered};
 
@@ -841,22 +841,7 @@ impl CandidateWindow {
             DeleteObject(self.model.font);
         }
         let height = -((PANEL_FONT_POINTS * dpi.max(1) + 36) / 72);
-        self.model.font = CreateFontW(
-            height,
-            0,
-            0,
-            0,
-            400,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            0,
-            wide("DFKai-SB").as_ptr(),
-        );
+        self.model.font = create_font(height, DEFAULT_QUALITY, &wide("DFKai-SB"));
         true
     }
 }
@@ -881,14 +866,14 @@ impl Drop for CandidateWindow {
             if self.has_window() {
                 DestroyWindow(self.window);
             }
-            if !self.model.font.is_null() {
-                DeleteObject(self.model.font);
-            }
-            if !self.model.page_font.is_null() {
-                DeleteObject(self.model.page_font);
-            }
-            if !self.model.reading_font.is_null() {
-                DeleteObject(self.model.reading_font);
+            for font in [
+                self.model.font,
+                self.model.page_font,
+                self.model.reading_font,
+            ] {
+                if !font.is_null() {
+                    DeleteObject(font);
+                }
             }
         }
     }

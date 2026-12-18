@@ -17,7 +17,11 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::{
     Environment::ExpandEnvironmentStringsW,
-    Threading::{CreateMutexW, GetExitCodeProcess, ReleaseMutex, WaitForSingleObject},
+    SystemInformation::GetSystemDirectoryW,
+    Threading::{
+        CreateMutexW, GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW, ReleaseMutex,
+        WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+    },
 };
 use windows_sys::Win32::UI::Shell::{
     ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
@@ -31,9 +35,24 @@ use crate::{
     win32::{wide, wide_os},
 };
 
-#[link(name = "kernel32")]
-extern "system" {
-    fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
+pub(super) fn open_process(pid: u32, extra_access: u32) -> io::Result<OwnedHandle> {
+    // SAFETY: 只以 PID 開啟不可繼承嘅程序控制代碼，失敗時唔接管空值。
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | extra_access, 0, pid) };
+    if raw.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: 成功開啟嘅程序控制代碼只轉移一次，由 OwnedHandle 關閉。
+    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
+}
+
+pub(super) fn process_image(process: &OwnedHandle) -> Option<PathBuf> {
+    let mut path = vec![0u16; 32_768];
+    let mut length = path.len() as u32;
+    // SAFETY: 借用嘅程序控制代碼保持有效，路徑容量以 UTF-16 單元計算。
+    let ok = unsafe {
+        QueryFullProcessImageNameW(process.as_raw_handle(), 0, path.as_mut_ptr(), &mut length)
+    };
+    (ok != 0).then(|| PathBuf::from(OsString::from_wide(&path[..length as usize])))
 }
 
 pub(super) fn system_directory() -> Result<PathBuf, String> {

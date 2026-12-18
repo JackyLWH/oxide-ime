@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 
 use super::{digest, files, message, status, validate, Failure, Update, Updated};
 
-const REPO: &str = "JackyLWH/oxide-ime";
 const MANIFEST: &str = "assets/dictionary-build/manifest.json";
 
 pub(super) struct Snapshot {
@@ -13,12 +12,10 @@ pub(super) struct Snapshot {
 
 impl Snapshot {
     pub(super) fn fetch(update: &Update<'_>) -> Result<Self, Failure> {
-        let revision = update.source.latest(REPO, "main")?;
-        let hashes = serde_json::from_str(&revision.file(MANIFEST)?).map_err(message)?;
-        Ok(Self {
-            revision: revision.sha,
-            hashes,
-        })
+        let revision = update.source.latest()?;
+        let manifest = update.source.file(&revision, MANIFEST)?;
+        let hashes = serde_json::from_str(&manifest).map_err(message)?;
+        Ok(Self { revision, hashes })
     }
 
     fn install_group(
@@ -63,12 +60,7 @@ impl Snapshot {
         names: &[&str],
         verified: &BTreeMap<String, String>,
     ) -> Result<Updated, Failure> {
-        let fetch = |path: &str| {
-            update.source.get(&format!(
-                "https://raw.githubusercontent.com/{REPO}/{}/{path}",
-                self.revision
-            ))
-        };
+        let fetch = |path: &str| update.source.file(&self.revision, path);
         let changed = self.install_group(update, names, verified, fetch)?;
         Ok(status(changed, &self.revision))
     }

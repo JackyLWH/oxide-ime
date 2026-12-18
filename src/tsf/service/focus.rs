@@ -7,9 +7,32 @@ use crate::tsf::ffi::{
     self, ComPtr, ContextFullVtbl, DocumentManagerVtbl, Guid, HResult, Raw, SourceVtbl,
     ThreadManagerSinkVtbl, ThreadManagerVtbl, UnknownVtbl,
 };
-use crate::win32::{GetFocus, GetForegroundWindow};
+use crate::win32::{GetCurrentThreadId, GetFocus, GetForegroundWindow};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowThreadProcessId};
 
 pub(super) const RECONCILE_DOCUMENT: usize = 5;
+
+/// 只供即時查詢。跨回呼使用前須重新確認焦點同所屬執行緒。
+pub(super) fn local_focus() -> Option<Raw> {
+    // SAFETY: 只借用焦點 HWND 查詢執行緒，唔要求寫入程序編號。
+    unsafe {
+        let window = GetFocus();
+        (!window.is_null()
+            && GetWindowThreadProcessId(window, ptr::null_mut()) == GetCurrentThreadId())
+        .then_some(window)
+    }
+}
+
+pub(super) fn has_class(window: Raw, class: &str) -> bool {
+    let mut name = [0; 32];
+    // SAFETY: window 只借用作類別查詢，名稱陣列容量按 UTF-16 單元提供。
+    let len = unsafe { GetClassNameW(window, name.as_mut_ptr(), name.len() as i32) };
+    len > 0
+        && name[..len as usize]
+            .iter()
+            .copied()
+            .eq(class.encode_utf16())
+}
 
 #[derive(Default)]
 pub(super) struct FocusState {

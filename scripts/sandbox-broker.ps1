@@ -8,7 +8,6 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'release-info.ps1')
 $release = Get-ImeRelease $Version
 $project = [IO.Path]::GetFullPath($release.Project).TrimEnd('\')
-$outputs = $release.Outputs
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $taskName = 'OxideIme-Development-' + (Get-ImeProjectSuffix $project)
 $oldTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
@@ -16,7 +15,7 @@ $oldWasRunning = $oldTask -and $oldTask.State -eq 'Running'
 $oldXml = $null
 if ($oldTask) {
     $actions = @($oldTask.Actions)
-    $expectedRoot = [IO.Path]::GetFullPath($outputs) + [IO.Path]::DirectorySeparatorChar
+    $expectedRoot = [IO.Path]::GetFullPath($release.Binaries) + [IO.Path]::DirectorySeparatorChar
     if ($actions.Count -ne 1 -or -not $actions[0].Execute -or
         -not [IO.Path]::GetFullPath($actions[0].Execute).StartsWith($expectedRoot, [StringComparison]::OrdinalIgnoreCase) -or
         [IO.Path]::GetFileName($actions[0].Execute) -notmatch '^oxide_ime_broker_v[1-9][0-9]*\.[0-9]+(?:\.[0-9]+)?\.exe$' -or

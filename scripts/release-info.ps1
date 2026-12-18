@@ -13,7 +13,6 @@ function Get-ImeRelease([string]$Version) {
         Version = $Version
         Number = $number
         Project = $project
-        Outputs = $outputs
         Binaries = $outputs
         Target = $target
         Dll = Join-Path $outputs "oxide_ime_$Version.dll"

@@ -5,7 +5,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::super::{
     font,
-    gdi::{CreateFontW, DeleteObject, SelectObject},
+    gdi::{create_font, DeleteObject, SelectObject, ANTIALIASED_QUALITY},
 };
 use super::emoji::{has_emoji_presentation, EmojiRenderer};
 use super::placement::{fallback_rect, fit_to_monitor, fit_toast, monitor_work_area};
@@ -391,22 +391,8 @@ impl CandidateWindow {
             return;
         }
         let create = |points: i32, face: &[u16]| {
-            CreateFontW(
-                -((points * dpi + 36) / 72),
-                0,
-                0,
-                0,
-                400,
-                0,
-                0,
-                0,
-                1,
-                0,
-                0,
-                4, // ANTIALIASED_QUALITY：灰階平滑，避免 ClearType 彩色子像素邊緣。
-                0,
-                face.as_ptr(),
-            )
+            // 灰階平滑，避免 ClearType 彩色子像素邊緣。
+            create_font(-((points * dpi + 36) / 72), ANTIALIASED_QUALITY, face)
         };
         let open = |names: &[&str]| {
             for name in names {
