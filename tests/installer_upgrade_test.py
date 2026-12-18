@@ -3,6 +3,7 @@ from hashlib import sha256
 from pathlib import Path
 import json
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -173,7 +174,11 @@ class UpgradeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         WORK.mkdir(parents=True, exist_ok=True)
-        cls.root = Path(tempfile.mkdtemp(dir=WORK))
+        # 只保留每個案例的安裝日誌和操作紀錄，避免每次留下多份模型及卸載程式。
+        scratch = tempfile.TemporaryDirectory(dir=WORK, prefix="fixture-")
+        cls.addClassCleanup(scratch.cleanup)
+        cls.root = Path(scratch.name)
+        cls.logs = WORK / "logs" / cls.root.name
         for file in ["stub", "oxide_ime_maintenance_v3.0.exe", "oxide_ime_broker_v3.0.exe",
                      "oxide_ime_v3.0.dll", "oxide_ime_v3.0_x86.dll"]:
             (cls.root / file).write_bytes(b"fixture only")
@@ -193,6 +198,7 @@ class UpgradeTests(unittest.TestCase):
     def check_install(self, case, version, expected, success):
         directory = self.root / case
         directory.mkdir()
+        self.addCleanup(self.save_evidence, directory)
         app = directory / "OxideIME"
         args = [*FLAGS, f"/CASE={case}", f"/VERSION={version}"]
         if version:
@@ -225,6 +231,14 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(lines, expected, directory)
         if version:
             self.assertEqual((app / "unins000.exe").exists(), case not in ("yes", "stale", "residue", "v1.0", "v1.1", "v12"))
+
+    def save_evidence(self, directory):
+        destination = self.logs / directory.name
+        destination.mkdir(parents=True, exist_ok=True)
+        for name in ("setup.log", "trace"):
+            source = directory / name
+            if source.is_file():
+                shutil.copy2(source, destination / name)
 
     def test_remove_all_before_install(self):
         for case, version in [("yes", "v2.1"), ("v12", "v1.2")]:

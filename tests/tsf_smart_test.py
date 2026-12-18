@@ -861,8 +861,16 @@ def check_jyutping_readings(pipe, asset_mode):
         rows = json.loads(body[8 + base_size:])
         bank = next(item for item in rows if item["text"] == "銀行")
         assert [part["reading"] for part in bank["parts"]] == ["ngan4", "hong4"]
-    if asset_mode == "all-assets":
-        request["code"] = "nin'hing'si'bin'zin'jin'ceot'sik'dik'gwan'si'coi'waa'cang'haau'lik'jyu'do'go'au'zau'gwok'gaa"
+    print("PASS　Broker 候選保留實際粵拼讀音。", flush=True)
+
+
+def check_long_sentence(pipe):
+    """分開核對指定聲調同無調首選，失敗時只列出候選文字。"""
+    code = "nin'hing'si'bin'zin'jin'ceot'sik'dik'gwan'si'coi'waa'cang'haau'lik'jyu'do'go'au'zau'gwok'gaa"
+    expected = "年輕士兵展現出色的軍事才華曾效力於多個歐洲國家"
+    for spelling in (code.replace("'jyu'", "'jyuv'"), code):
+        request = {"code": spelling, "locked": [], "position": None,
+                   "include_base": False, "include_readings": True}
         payload = json.dumps(request).encode()
         for _ in range(3):
             started = time.perf_counter()
@@ -872,11 +880,10 @@ def check_jyutping_readings(pipe, asset_mode):
             rows = json.loads(body[8:])
             if rows != "time":
                 break
-        assert isinstance(rows, list) and rows and rows[0]["text"] == (
-            "年輕士兵展現出色的軍事才華曾效力於多個歐洲國家"
-        ), rows
-        print(f"PASS　92 鍵粵拼長句，Broker 往返 {elapsed:.2f} ms", flush=True)
-    print("PASS　Broker 候選保留實際粵拼讀音。", flush=True)
+        assert isinstance(rows, list) and rows, rows
+        texts = [row["text"] for row in rows]
+        assert texts[0] == expected, (spelling, expected, texts)
+        print(f"PASS　{len(spelling)} 鍵粵拼長句，Broker 往返 {elapsed:.2f} ms", flush=True)
 
 
 def report_broker_memory(server):
@@ -1118,6 +1125,14 @@ def main():
         try:
             wait_for_broker(server, pipe, args.asset_mode)
             check_jyutping_readings(pipe, args.asset_mode)
+            # 排名錯誤仍須令測試失敗，但唔應阻止其餘宿主及重啟驗證。
+            ranking_error = None
+            if args.asset_mode == "all-assets":
+                try:
+                    check_long_sentence(pipe)
+                except AssertionError as error:
+                    ranking_error = error
+                    print(f"長句驗收失敗　{error}", flush=True)
             child_args = [dll, "--child", "--asset-mode", args.asset_mode, "--samples", str(args.samples)]
             if args.appcontainer:
                 pid = run_appcontainer(fixture, child_args, args.python_root)
@@ -1133,6 +1148,8 @@ def main():
             if args.asset_mode == "all-assets" and not args.appcontainer:
                 check_word_reload(pipe, fixture)
             check_diagnostics((initial_server, server.pid, pid, peer))
+            if ranking_error is not None:
+                raise ranking_error
         finally:
             if server.poll() is None:
                 server.terminate()
