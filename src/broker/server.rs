@@ -62,13 +62,6 @@ struct Snapshot {
     converter: Option<Arc<Converter>>,
 }
 
-struct Selection {
-    mode: InputMode,
-    dictionary: Arc<Dictionary>,
-    entry: DictionaryMatch,
-    converter: Option<Arc<Converter>>,
-}
-
 struct BrokerState {
     dictionary: Arc<Mutex<DictionaryStore>>,
     smart: SmartCache,
@@ -387,17 +380,6 @@ impl BrokerState {
         }
         snapshot.cloned().ok_or_else(|| "候選快照已過期".into())
     }
-
-    fn selected(&self, client: &Client, token: u64, index: usize) -> Result<Selection, String> {
-        let snapshot = self.snapshot(client, token)?;
-        let entry = *snapshot.matches.get(index).ok_or("候選編號無效")?;
-        Ok(Selection {
-            mode: snapshot.mode,
-            dictionary: snapshot.dictionary.clone(),
-            entry,
-            converter: snapshot.converter.clone(),
-        })
-    }
 }
 
 fn trim_snapshots(snapshots: &mut VecDeque<Arc<Snapshot>>, client: &Client, count: usize) {
@@ -580,18 +562,15 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
         {
             let token = u64::from_le_bytes(payload[..8].try_into().expect("八位元組"));
             let index = read_u32(&payload[8..]) as usize;
-            let Selection {
-                mode,
-                dictionary,
-                entry,
-                converter,
-            } = state.selected(&client, token, index)?;
+            let snapshot = state.snapshot(&client, token)?;
+            let entry = *snapshot.matches.get(index).ok_or("候選編號無效")?;
+            let dictionary = &snapshot.dictionary;
             let text = if operation == ReverseMatch {
-                Cow::Owned(dictionary.reverse(&dictionary.original(entry), mode))
+                Cow::Owned(dictionary.reverse(&dictionary.original(entry), snapshot.mode))
             } else if flags == 1 {
                 dictionary.original(entry)
             } else {
-                dictionary.text(entry, converter.as_deref())
+                dictionary.text(entry, snapshot.converter.as_deref())
             };
             add_text(&mut body, &text)?;
             1

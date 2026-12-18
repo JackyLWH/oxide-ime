@@ -379,7 +379,7 @@ impl Session {
         if let Some(strokes) = &self.remote_strokes {
             return strokes
                 .ui_preview(index)
-                .map(|text| self.with_confirmed(&text));
+                .map(|text| self.with_confirmed(text));
         }
         self.candidate_text(index)
     }
@@ -478,21 +478,22 @@ impl Session {
                 .get(index)
                 .map(|text| (*text).to_owned())
         } else if let Some(strokes) = &self.remote_strokes {
-            strokes
-                .preview(index)
-                .map(|text| self.with_confirmed(&text))
+            strokes.preview(index).map(|text| self.with_confirmed(text))
         } else if self.confirmed_only() {
             (index == 0).then(|| self.composition.prefix())
         } else {
             self.matches
                 .get(index)
-                .map(|entry| self.with_confirmed(&self.match_display(entry)))
+                .map(|entry| self.with_confirmed(self.match_display(entry)))
         }
     }
 
-    fn with_confirmed(&self, text: &str) -> String {
+    fn with_confirmed(&self, text: String) -> String {
+        if self.composition.start() == 0 {
+            return text;
+        }
         let mut prefix = self.composition.prefix();
-        prefix.push_str(text);
+        prefix.push_str(&text);
         prefix
     }
 

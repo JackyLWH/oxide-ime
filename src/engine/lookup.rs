@@ -305,16 +305,16 @@ pub(super) fn smart_readings(candidate: &Candidate, text: &str) -> Vec<Option<Ar
 
 fn align_readings(mut readings: Vec<Option<Arc<str>>>, text: &str) -> Vec<Option<Arc<str>>> {
     // 繁簡轉換後只有仍能逐字對齊時，才畫原詞的讀音。
-    let displayed = text.graphemes(true);
-    if displayed.clone().count() != readings.len() {
-        return Vec::new();
-    }
-    for (reading, grapheme) in readings.iter_mut().zip(displayed) {
+    let mut displayed = text.graphemes(true);
+    for reading in &mut readings {
+        let Some(grapheme) = displayed.next() else {
+            return Vec::new();
+        };
         if !grapheme.starts_with(|ch| ch == '〇' || crate::dictionary::is_han_ideograph(ch)) {
             *reading = None;
         }
     }
-    if readings.iter().all(Option::is_none) {
+    if displayed.next().is_some() || readings.iter().all(Option::is_none) {
         readings.clear();
     }
     readings

@@ -173,47 +173,49 @@ impl Data {
         out: &mut Vec<&'a Reading>,
     ) {
         if reading.contains(' ') {
-            let stem = strip_tone(reading);
-            let parts: Vec<_> = reading.split(' ').map(|part| fuzzy.codes(part)).collect();
+            let parts = use_fuzzy.then(|| {
+                reading
+                    .split(' ')
+                    .map(|part| fuzzy.codes(part))
+                    .collect::<Vec<_>>()
+            });
             out.extend(self.multisyllable.iter().map(Arc::as_ref).filter(|entry| {
                 if same_tone {
                     entry.reading.as_ref() == reading
-                } else if use_fuzzy {
-                    multisyllable_matches(fuzzy, &parts, &entry.reading)
+                } else if let Some(parts) = &parts {
+                    multisyllable_matches(fuzzy, parts, &entry.reading)
                 } else {
-                    strip_tone(&entry.reading) == stem
+                    // 字庫已驗證為 ASCII 音節及聲調。保留空格，逐音節比較。
+                    toneless(&entry.reading).eq(toneless(reading))
                 }
             }));
             return;
         }
         let stem = &reading[..reading.len() - 1];
-        let codes = if use_fuzzy {
-            fuzzy.codes(reading)
-        } else {
-            Cow::Owned(vec![stem.to_owned()])
-        };
-        out.extend(
-            codes
-                .iter()
-                .filter_map(|code| fuzzy.aliases.get(code))
-                .flatten()
-                .map(Arc::as_ref)
-                .filter(|entry| {
-                    if same_tone {
-                        entry.reading.as_ref() == reading
-                    } else {
-                        use_fuzzy || entry.stem() == stem
-                    }
-                }),
-        );
+        if use_fuzzy {
+            for code in fuzzy.codes(reading).iter() {
+                if let Some(entries) = fuzzy.aliases.get(code) {
+                    out.extend(entries.iter().map(Arc::as_ref));
+                }
+            }
+        } else if let Some(entries) = fuzzy.aliases.get(stem) {
+            out.extend(entries.iter().map(Arc::as_ref).filter(|entry| {
+                if same_tone {
+                    entry.reading.as_ref() == reading
+                } else {
+                    entry.stem() == stem
+                }
+            }));
+        }
     }
 }
 
+fn toneless(reading: &str) -> impl Iterator<Item = char> + '_ {
+    reading.chars().filter(|ch| !matches!(ch, '1'..='6'))
+}
+
 fn strip_tone(reading: &str) -> String {
-    reading
-        .chars()
-        .filter(|ch| !matches!(ch, '1'..='6'))
-        .collect()
+    toneless(reading).collect()
 }
 
 fn multisyllable_matches(fuzzy: &Fuzzy, left: &[Cow<'_, [String]>], right: &str) -> bool {
@@ -473,6 +475,27 @@ mod tests {
         assert!(!exact.iter().any(|candidate| candidate.0 == "一"));
         assert_eq!(lookup("日", 4)[0].0, "「輸入錯誤」");
         assert_eq!(lookup("測試無讀音", 0)[0].1, "無拼音數據");
+    }
+
+    #[test]
+    fn multisyllable_lookup_respects_tones_and_syllable_boundaries() {
+        let data = Data::from_json(
+            r#"{"甲":{"nei5 hou2":"預設"},"乙":{"nei5 hou2":"常用"},
+            "丙":{"nei1 hou6":"常用"},"丁":{"lei5 hou2":"常用"},
+            "戊":{"ne1 ihou2":"常用"}}"#,
+        )
+        .unwrap();
+        let fuzzy = Fuzzy::standard_for(Arc::new(data));
+        let results = |tone, enabled| {
+            super::lookup(&fuzzy, "甲", tone, enabled, &Ranking::default())
+                .into_iter()
+                .map(|(text, _)| text)
+                .collect::<String>()
+        };
+        assert_eq!(results(0, true), "甲乙丙丁");
+        assert_eq!(results(0, false), "甲乙丙");
+        assert_eq!(results(1, true), "甲乙");
+        assert_eq!(results(1, false), "甲乙");
     }
 
     #[test]

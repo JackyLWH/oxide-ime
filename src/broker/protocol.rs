@@ -97,11 +97,11 @@ pub(super) fn encode_lookup_context(
     if history.is_empty() {
         return (flags, Cow::Borrowed(code.as_bytes()));
     }
-    let text: String = history.chars().collect();
-    let mut payload = text.into_bytes();
-    payload.push(0);
-    payload.extend_from_slice(code.as_bytes());
-    (flags | LOOKUP_CONTEXT, Cow::Owned(payload))
+    let mut payload = String::with_capacity(CandidateContext::MAX_BYTES + 1 + code.len());
+    payload.extend(history.chars());
+    payload.push('\0');
+    payload.push_str(code);
+    (flags | LOOKUP_CONTEXT, Cow::Owned(payload.into_bytes()))
 }
 
 pub(super) fn decode_lookup_context(

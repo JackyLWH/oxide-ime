@@ -78,13 +78,7 @@ impl Session {
             if let Some(previous) = previous {
                 let key = ch.to_ascii_lowercase();
                 // 單獨輸入 xz 時照倉頡碼查字。尾 z 與同音搜尋重疊時優先查同音。
-                let ordinary_stroke = self.input_mode == InputMode::Stroke
-                    && raw.chars().all(|key| stroke_code_for_key(key).is_some());
-                let ordinary_code = !raw.eq_ignore_ascii_case("x")
-                    && raw
-                        .bytes()
-                        .all(|byte| (b'a'..=b'y').contains(&byte.to_ascii_lowercase()));
-                if key == 'z' && (previous.anchor.is_some() || ordinary_stroke || ordinary_code) {
+                if key == 'z' && (previous.anchor.is_some() || self.can_start_homophone(raw)) {
                     next.anchor = self.new_homophone_anchor(previous);
                 } else if key == 'x' && previous.anchor.is_some() {
                     next.anchor = previous.anchor.clone();
@@ -93,6 +87,15 @@ impl Session {
             }
         }
         self.homophone_frames.push(next);
+    }
+
+    fn can_start_homophone(&self, raw: &str) -> bool {
+        (self.input_mode == InputMode::Stroke
+            && raw.chars().all(|key| stroke_code_for_key(key).is_some()))
+            || (!raw.eq_ignore_ascii_case("x")
+                && raw
+                    .bytes()
+                    .all(|byte| (b'a'..=b'y').contains(&byte.to_ascii_lowercase())))
     }
 
     fn new_homophone_anchor(&self, previous: &HomophoneFrame) -> Option<Arc<HomophoneAnchor>> {

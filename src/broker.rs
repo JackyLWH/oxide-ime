@@ -1,4 +1,4 @@
-//! 為受 AppContainer 限制的宿主提供同一登入工作階段的字庫服務。
+//! 同一登入工作階段共用嘅字庫、組句及輸入模式服務。
 mod client;
 mod identity;
 mod modes;

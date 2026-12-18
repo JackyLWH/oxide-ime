@@ -152,12 +152,9 @@ impl Decoder {
             InputMode::Jyutping => (&self.jyutping, &self.jyutping_codes),
             InputMode::Stroke => return Decoded::default(),
         };
-        if code.ends_with('\'')
-            || (mode == InputMode::Jyutping
-                && request.position.is_none()
-                && request.locked.is_empty()
-                && spellings.is_full(code, use_fuzzy))
-        {
+        let prefer_full =
+            mode == InputMode::Jyutping && request.position.is_none() && request.locked.is_empty();
+        if code.ends_with('\'') || (prefer_full && spellings.is_full(code, use_fuzzy)) {
             return Decoded::default();
         }
         let mut search = Search {
@@ -169,8 +166,6 @@ impl Decoder {
             annotate: mode == InputMode::Jyutping && request.include_readings,
             budget: Budget(deadline),
         };
-        let prefer_full =
-            mode == InputMode::Jyutping && request.position.is_none() && request.locked.is_empty();
         let decoded = match search.run(spellings, use_fuzzy, prefer_full, converter, model) {
             Ok(decoded) => decoded,
             Err(limit) => Decoded::Exhausted(limit),
@@ -334,6 +329,16 @@ impl Search<'_> {
         after_separator(&self.request.code, end)
     }
 
+    fn words_at(&self, start: usize, path: WordPath) -> impl Iterator<Item = Word> + '_ {
+        self.lexicon.nodes[path.node]
+            .terms
+            .iter()
+            .copied()
+            .filter(|&term| !self.limit || self.decoder.terms[term].allowed)
+            .take(32)
+            .map(move |term| Word { start, term, path })
+    }
+
     fn word_paths(&mut self, start: usize, stop: usize) -> Result<Vec<Word>, SearchLimit> {
         let mut paths = vec![(start, WordPath::default())];
         let mut words = Vec::new();
@@ -349,24 +354,12 @@ impl Search<'_> {
                     if hit.end as usize > stop {
                         continue;
                     }
-                    let Some(&child) = self.lexicon.nodes[path.node].children.get(&hit.symbol)
-                    else {
+                    let Some(&child) = children.get(&hit.symbol) else {
                         continue;
                     };
                     let extended = path.extend(child, hit);
                     let node = &self.lexicon.nodes[child];
-                    words.extend(
-                        node.terms
-                            .iter()
-                            .copied()
-                            .filter(|&term| !self.limit || self.decoder.terms[term].allowed)
-                            .take(32)
-                            .map(|term| Word {
-                                start,
-                                term,
-                                path: extended,
-                            }),
-                    );
+                    words.extend(self.words_at(start, extended));
                     let after = self.next(extended.end());
                     if after < stop && !node.children.is_empty() {
                         next.push((after, extended));
@@ -408,18 +401,13 @@ impl Search<'_> {
         });
         let mut seen = HashSet::new();
         let mut previous_end = 0;
-        let mut count = 0;
         words.retain(|word| {
             let end = word.path.end();
             if end != previous_end {
                 previous_end = end;
-                count = 0;
+                seen.clear();
             }
-            if count >= BEAM || !seen.insert((end, word.term)) {
-                return false;
-            }
-            count += 1;
-            true
+            seen.len() < BEAM && seen.insert(word.term)
         });
         words
     }
@@ -504,18 +492,7 @@ impl Search<'_> {
                 let after = self.next(extended.end());
                 let node = &self.lexicon.nodes[child];
                 if after == length && extended.length > 1 {
-                    words.extend(
-                        node.terms
-                            .iter()
-                            .copied()
-                            .filter(|&term| !self.limit || self.decoder.terms[term].allowed)
-                            .take(32)
-                            .map(|term| Word {
-                                start: 0,
-                                term,
-                                path: extended,
-                            }),
-                    );
+                    words.extend(self.words_at(0, extended));
                 } else if after < length
                     && usize::from(extended.length) + suffix[after] <= MAX_WORD
                     && !node.children.is_empty()
@@ -604,7 +581,8 @@ impl Search<'_> {
                         if entries.len() == BEAM {
                             entries.pop();
                         }
-                        let mut words = prefix.words.clone();
+                        let mut words = Vec::with_capacity(prefix.words.len() + 1);
+                        words.extend_from_slice(&prefix.words);
                         words.push(word);
                         entries.insert(
                             index,
