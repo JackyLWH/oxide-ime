@@ -16,6 +16,11 @@ import dictionaries as ci
 
 OLD = {"candidates": ["昇平", "升平"], "output": "昇平"}
 NEW = {"candidates": ["紮着", "扎着"], "output": "紮着"}
+CANGJIE = (
+    "# source\n---\nname: cangjie3\nsort: original\n...\n"
+    "令\tomsl\n令\toii\n産\tyhhqm\n彦\tyhhhh\n𢒱\tyhhhh\n"
+)
+
 
 
 class UpdateTests(unittest.TestCase):
@@ -35,6 +40,8 @@ class UpdateTests(unittest.TestCase):
                 path = base / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"before")
+        cangjie = self.rules / "cangjie3-overrides.json"
+        cangjie.write_bytes((ROOT / "assets/dictionary-build" / cangjie.name).read_bytes())
         (self.templates / "s2t/s2t-phrase.min.json").write_bytes(
             json.dumps({"升平": "昇平"}).encode()
         )
@@ -62,6 +69,7 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual((Path(inputs) / "char.csv").read_bytes(), b"data\n")
             self.assertEqual((Path(inputs) / "cj3.sha").read_text(), self.sha)
             (Path(staged) / "common-rank.txt").write_bytes(b"rank")
+            (Path(staged) / "cangjie3.dict.yaml").write_bytes(CANGJIE.encode())
             Path(choices).write_bytes(json.dumps(self.choices).encode())
             if extra:
                 extra(Path(staged))
@@ -84,6 +92,36 @@ class UpdateTests(unittest.TestCase):
         self.build()
         (self.rules / "naer-112-charcount.csv").write_bytes(b"changed")
         self.assertTrue(ci.check(self.repo, self.work))
+
+    def test_cangjie_overrides_survive_regeneration_and_keep_candidate_order(self):
+        self.assertTrue(ci.check(self.repo, self.work))
+        self.build(lambda staged: (staged / "cangjie3.dict.yaml").write_bytes(
+            (CANGJIE + "產\tyhhqm\n彥\tyhhhh\n").encode()
+        ))
+        path = self.templates / "cangjie3.dict.yaml"
+        expected = (
+            "令\toii\n產\tyhhqm\n産\tyhhqm\n彥\tyhhhh\n彦\tyhhhh\n𢒱\tyhhhh\n"
+        )
+        self.assertEqual(path.read_bytes().decode().partition("...\n")[2], expected)
+        manifest = json.loads((self.rules / "manifest.json").read_bytes())
+        self.assertEqual(manifest[path.name], hashlib.sha256(path.read_bytes()).hexdigest())
+        self.assertFalse(ci.check(self.repo, self.work))
+        self.build()
+        self.assertEqual(path.read_bytes().decode().partition("...\n")[2], expected)
+        rules = self.rules / "cangjie3-overrides.json"
+        rules.write_bytes(rules.read_bytes() + b"\n")
+        self.assertTrue(ci.check(self.repo, self.work))
+
+    def test_cangjie_missing_anchor_does_not_publish(self):
+        self.assertTrue(ci.check(self.repo, self.work))
+        output = self.templates / "cangjie3.dict.yaml"
+        before = output.read_bytes()
+        with self.assertRaisesRegex(ValueError, "彦"):
+            self.build(lambda staged: (staged / output.name).write_bytes(
+                CANGJIE.replace("彦\tyhhhh\n", "").encode()
+            ))
+        self.assertEqual(output.read_bytes(), before)
+        self.assertFalse(self.state.exists())
 
     def test_unrelated_repository_commits_do_not_change_cangjie_revision(self):
         ci.check(self.repo, self.work)

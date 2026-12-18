@@ -19,6 +19,8 @@
 
 工作流程使用 `GITHUB_TOKEN` 的 `contents: write` 權限直接提交到 `main`。分支規則須允許此提交。沒有另設發佈分支、標籤或 Release。Maintenance 按同一修訂讀取成品清單及所選組別的成品。
 
+倉頡生成後會套用[本地候選規則](../assets/dictionary-build/cangjie3-overrides.json)，只刪除指定字碼組合，並將指定候選插在現有候選之前。規則納入輸入雜湊；如上游變更導致插入位置無法唯一識別，流程會中止發佈。
+
 ## 通知設定
 
 如公開倉庫連續 60 日冇活動，GitHub 可能停用排程。喺 **Actions → Oxide IME 字庫** 撳 **Enable workflow** 重新啟用，再撳 **Run workflow** 選擇 `main` 即可即時檢查。[GitHub 排程停用及重開說明](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)

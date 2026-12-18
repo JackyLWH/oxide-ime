@@ -22,7 +22,9 @@ GENERATED = (
 TEMPLATES = GENERATED + (
     "custom.dict.yaml", "homophone.fuzzy.yaml", "s2t/custom.json", "s2t/s2t-char.min.json",
 )
+CANGJIE_OVERRIDES = "cangjie3-overrides.json"
 RULES = (
+    CANGJIE_OVERRIDES,
     "naer-112-charcount.csv", "s2t-rules/STPhrasesMultiOverrideHK.json",
     "s2t-rules/uncommon-fonts.json", "s2t-rules/exclusions.json",
 )
@@ -112,6 +114,26 @@ def identity(word, choice):
     return sha256(data.encode()).hexdigest()
 
 
+def apply_cangjie_overrides(path, rules):
+    header, separator, body = path.read_bytes().decode().partition("\n...\n")
+    if not separator:
+        raise ValueError("倉頡字庫缺少正文")
+    rows = body.split("\n")
+    before = rules["insert_before"]
+    skip = set(rules["remove"]) | set(before.values())
+    for anchor in before:
+        if rows.count(anchor) != 1:
+            raise ValueError(f"倉頡字庫找不到唯一插入位置：{anchor}")
+
+    output = []
+    for row in rows:
+        if row not in skip:
+            if row in before:
+                output.append(before[row])
+            output.append(row)
+    path.write_bytes((header + separator + "\n".join(output)).encode())
+
+
 def generate(repo, work, generator, failure_test=False):
     templates = repo / "assets/templates"
     rules = repo / "assets/dictionary-build"
@@ -128,6 +150,7 @@ def generate(repo, work, generator, failure_test=False):
             raise RuntimeError("生成器未能拒絕無效的倉頡資料")
         if {p.relative_to(staged).as_posix() for p in staged.rglob("*") if p.is_file()} != set(TEMPLATES):
             raise ValueError("暫存目錄的字庫清單異常")
+        apply_cangjie_overrides(staged / "cangjie3.dict.yaml", read(rules / CANGJIE_OVERRIDES))
         manifest = hashes(staged, TEMPLATES)
         before = hashes(templates, TEMPLATES)
         changed = {name for name in TEMPLATES if before[name] != manifest[name]}

@@ -1,0 +1,9 @@
+{
+  "remove": [
+    "令\tomsl"
+  ],
+  "insert_before": {
+    "産\tyhhqm": "產\tyhhqm",
+    "彦\tyhhhh": "彥\tyhhhh"
+  }
+}
