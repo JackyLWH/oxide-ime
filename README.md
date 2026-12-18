@@ -10,7 +10,7 @@ Oxide IME 係一款用 Rust 同 Windows 原生 Text Services Framework（TSF）�
 
 **安裝 3.0 前請先備份舊版私人資料。** 如已安裝低於 3.0 嘅版本，安裝程式會先要求確認完整卸載。撳「是」會永久刪除舊版嘅自訂字典、設定、字庫生成材料、圖像同日誌，並清理有紀錄而未被替換嘅代裝字體。撳「否」、取消或清理失敗都會停止安裝。全新安裝同 3.0 或以上版本唔會觸發呢個步驟。
 
-1. 喺 [GitHub Releases](https://github.com/JackyLWH/oxide-ime/releases) 下載已發佈版本嘅 `OxideIme-Setup-vX.Y.exe`。本文跟隨目前分支，部分功能可能尚未發佈。
+1. 喺 [GitHub Releases](https://github.com/JackyLWH/oxide-ime/releases) 下載已發佈版本嘅 `OxideIme-Setup-vX.Y.exe`。
 2. 選擇香港或台灣繁體中文。安裝時可以自訂資料目錄及詞庫更新項目，亦可以選擇安裝電腦未有嘅 TeX Gyre Termes、TW-Kai 或 Noto Color Emoji。
 3. 喺輸入框撳 **Win+Space** 選擇 Oxide IME。工作列顯示「英」時，單獨撳 **Shift** 切換到中文。撳 **F4**，揀第 **7** 項循環切換輸入方案。
 
