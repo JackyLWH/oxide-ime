@@ -1,12 +1,6 @@
 # 字庫生成與電郵通知
 
-[Oxide IME 字庫工作流程](../.github/workflows/dictionaries.yml) 在每週日 UTC 21:17（香港及台北時間週一 05:17）排程檢查，使用 GitHub 託管的標準 Windows runner。也可在 GitHub Actions 選擇「Oxide IME 字庫」及「Run workflow」，指定 `main` 後選擇模式。
-
-| 模式 | 用途 | 是否修改倉庫 |
-| --- | --- | --- |
-| `update` | 執行與每週排程相同的檢查。輸入與範本均無變動時，跳過編譯、生成和發佈。 | 只提交變動的成品、清單及紀錄。 |
-| `smtp-test` | 只向 `SMTP_TO` 寄一封測試郵件。請在收件匣核對送達情況。 | 否 |
-| `failure-test` | 在暫存副本破壞倉頡碼表，再執行生成器。預期作業在驗證步驟失敗，藉此檢查 GitHub Actions 失敗通知。 | 否 |
+[Oxide IME 字庫工作流程](../.github/workflows/dictionaries.yml) 在每週日 UTC 21:17（香港及台北時間週一 05:17）排程檢查，使用 GitHub 託管的標準 Windows runner。也可在 GitHub Actions 選擇「Oxide IME 字庫」及「Run workflow」，指定 `main` 後手動執行。兩種方式都會先核對來源及範本。冇變動就略過編譯、生成同發佈，有待寄通知仍會重試。
 
 ## 來源和發佈
 
@@ -27,7 +21,7 @@
 
 ## 通知設定
 
-如公開倉庫連續 60 日冇活動，GitHub 可能停用排程。喺 **Actions → Oxide IME 字庫** 撳 **Enable workflow** 重新啟用，再撳 **Run workflow** 選擇 `main` 同 `update` 即可即時檢查。[GitHub 排程停用及重開說明](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)
+如公開倉庫連續 60 日冇活動，GitHub 可能停用排程。喺 **Actions → Oxide IME 字庫** 撳 **Enable workflow** 重新啟用，再撳 **Run workflow** 選擇 `main` 即可即時檢查。[GitHub 排程停用及重開說明](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)
 
 請喺 GitHub 個人 **Settings → Notifications → Actions** 啟用電郵並選擇只收失敗通知。排程通知會送畀最後修改排程嘅帳戶。正常更新唔另寄成功信。手動測試失敗只驗證手動執行通知，排程通知要以實際 `schedule` 事件核對。
 
@@ -44,7 +38,7 @@
 
 [choices.json](../scripts/dictionaries/choices.json) 保存當前自動選詞，[state.json](../scripts/dictionaries/state.json) 保存輸入雜湊和已通知紀錄。每個原文、候選順序與選詞結果的組合只計一次。每批新組合合併成一封摘要。沒有新組合及待重試郵件就不寄信，也不開 Issue。
 
-成品提交成功後才寄信。SMTP 失敗會令作業失敗並保留待寄紀錄，下次 `update` 即使毋須重建也會重試。SMTP 接收郵件後，工作流程會另行提交已通知紀錄。若郵件已獲接收而紀錄提交失敗，重試可能重複寄信，請先核對收件匣及該次作業日誌。
+成品提交成功後才寄信。SMTP 失敗會令作業失敗並保留待寄紀錄，下次執行 即使毋須重建也會重試。SMTP 接收郵件後，工作流程會另行提交已通知紀錄。若郵件已獲接收而紀錄提交失敗，重試可能重複寄信，請先核對收件匣及該次作業日誌。
 
 ## 本機驗證
 
