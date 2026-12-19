@@ -4,7 +4,7 @@
 
 ## 來源和發佈
 
-[檢查腳本](../scripts/dictionaries/dictionaries.py) 按 GitHub 專案固定修訂再下載所需檔案，統一換行後比對 SHA-256。倉頡碼表首行的修訂只跟隨 `cj3.txt` 的最後一次更改。建置資料位於 [assets/dictionary-build](../assets/dictionary-build/)，包括固定的國教院字頻 CSV 及三份簡轉繁規則。這些檔案也參與比對。
+[檢查腳本](../scripts/dictionaries/dictionaries.py) 按 GitHub 專案固定修訂再下載所需檔案，統一換行後比對 SHA-256。倉頡碼表首行的修訂只跟隨 `cj3.txt` 的最後一次更改。建置資料位於 [assets/dictionary-build](../assets/dictionary-build/)，包括倉頡候選修正、固定的國教院字頻 CSV 及三份簡轉繁規則。這些檔案也參與比對。
 
 | 組別 | 來源 | 更新的範本 |
 | --- | --- | --- |
@@ -44,6 +44,8 @@
 
 ## 本機驗證
 
+GitHub Actions 只提供正常更新流程。本機命令列另外保留兩個專用診斷指令。`failure-test` 會破壞暫存副本以驗證生成器拒絕錯誤來源，預期以失敗結束。`smtp-test` 會用環境變數嘅實際 SMTP 設定寄出電郵，唔屬於下方離線單元測試。
+
 在 Windows 專案根目錄執行以下指令。測試使用隔離目錄及模擬 SMTP。第二條只下載及核對來源，暫存資料位於 `work/ci-generation`。
 
 ~~~powershell
@@ -62,5 +64,7 @@ cargo build --release --locked --features dictionary-build --bin oxide-ime-maint
 python -B scripts/dictionaries/dictionaries.py generate --repo $copy
 python -B scripts/dictionaries/dictionaries.py check --repo $copy
 ~~~
+
+安裝及下載用嘅 `assets/templates/` 同開發用嘅 `data/dictionaries/` 各自獨立。工作流程只更新公開範本。手動同步開發用字庫時，要先確認開發副本同公開範本逐個位元組一致，先至可以更新 `data/.initialized` 入面對應嘅 SHA-256。唔好用私人修改重寫基準。
 
 相同來源再次檢查應顯示 `changed=false`。沒有待寄通知時亦會顯示 `pending=false`。

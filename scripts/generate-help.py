@@ -249,7 +249,7 @@ def general(guide):
     guide.card((46, 781, 787, 1001), "常用指令", "cyan", (
         "ztime 時間（24 小時制），zdate 日期（日／月／年）。",
         "倉頡、速成、筆劃用 zv，粵拼用 zc，可揀原文或簡轉繁候選。",
-        "全域輸入剪貼簿原文：預設關閉，\n可自行喺custom.dict.yaml設定，例如 Alt+V。",
+        "全域輸入剪貼簿原文：預設關閉，\n可喺 custom.dict.yaml 設定，例如 Alt+V。長按只輸入一次。",
     ))
     guide.panel((813, 455, 1554, 1001), "F4 設定選單", "purple")
     for index, (label, detail) in enumerate(F4_ROWS):

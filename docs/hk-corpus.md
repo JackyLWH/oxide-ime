@@ -105,7 +105,7 @@ B 用 P 配原有語言模型／詞頻權重 0.8／0.4。C 只改粵拼解碼排
 |27-train.parquet|粵日 train.parquet|c7e512f70a9d1afe71dab96ab4d65a53dad3c3ff36c8200cb9b211b637bd2f25|
 |55-train.jsonl|data/train.jsonl|35b7bbedff3adddf079823f4255e87f5dadd77bfa4f154506f8bdd8651c0cf04d|
 
-另需本機保留嘅上輪 `work/corpus30/{train.jsonl,dev.json,final.json}` 同 `work/candidate-model/expanded/final/corpus.jsonl`。基準 `base.bin` 為提交 `112a88a` 嘅 `assets/models/hk-candidate.bin`。實驗唔會改動正式模型。先用 validation-all.json 評測配方，揀定後先用 final.json。原有驗證案例分首 120 段同餘下 240 段兩批量度，重新執行可合併。最終案例 SHA-256 為 `6b169bdac103f2e645f44759084a12d1b87a7f6c7ccb46d67e1cb84e360d079a`。
+重跑完整實驗前，先從[本機存檔](README.md#模型同評測)還原上輪嘅 `work/corpus30/{train.jsonl,dev.json,final.json}` 同 `work/candidate-model/expanded/final/corpus.jsonl`。基準 `base.bin` 為提交 `112a88a` 嘅 `assets/models/hk-candidate.bin`。實驗唔會改動正式模型。先用 validation-all.json 評測配方，揀定後先用 final.json。原有驗證案例分首 120 段同餘下 240 段兩批量度，重新執行可合併。最終案例 SHA-256 為 `6b169bdac103f2e645f44759084a12d1b87a7f6c7ccb46d67e1cb84e360d079a`。
 
 ~~~powershell
 $w = 'work/yue30'

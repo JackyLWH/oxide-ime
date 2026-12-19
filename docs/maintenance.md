@@ -108,7 +108,7 @@ foreach ($target in 'x86_64-pc-windows-msvc','i686-pc-windows-msvc') {
 python -X utf8 -B -m unittest discover -s tests -p 'test_*.py'
 pwsh -NoProfile -File .\tests\lol_readonly_trace_test.ps1
 pwsh -NoProfile -File .\tests\tsf_xaml_test.ps1 -FixtureOnly
-pwsh -NoProfile -File .\tests\tsf_x86_test.ps1 -FixtureOnly
+pwsh -NoProfile -File .\tests\tsf_xaml_test.ps1 -Architecture x86 -FixtureOnly
 ~~~
 
 建置發行 DLL 後，可在隔離資料下核對選字、滑鼠點擊、長文提交、密碼欄和 TSF 候選介面。
@@ -145,13 +145,13 @@ Maintenance 登入程序會監察實際資料目錄內嘅 `dictionaries/custom.d
 
 發行版必須使用 `panic = "unwind"`。每個 COM 或 Win32 回呼都要在返回 Windows 前攔截 panic。涉及組字的入口要經過文字服務的回呼保護，令同步重入的外層操作一併失效。持有寫鎖時只清理仍屬於本次組字的範圍。宿主已接收文字或寫入結果未明時，清理只結束組字，避免改寫或重送。
 
-以下測試用 `integration-fixtures` 建立有故障注入功能的 Release DLL，逐項在獨立 Windows TSF 宿主執行。請使用與 DLL 位元相同的 Python。正式組建會排除故障注入入口。
+以下測試用 `integration-fixtures` 建立有故障注入功能的 Release DLL，逐項在獨立 Windows TSF 宿主執行。請使用與 DLL 位元相同的 Python。以下假設 `python` 為 x64，`py -3-32` 為 x86。如未有 Python Launcher，可改用對應嘅 Python 執行檔完整路徑。正式組建會排除故障注入入口。
 
 ~~~powershell
 cargo build --release --locked --offline --lib --features integration-fixtures --target x86_64-pc-windows-msvc
 python -X utf8 -B tests/tsf_panic_test.py work/build/cargo/x86_64-pc-windows-msvc/release/oxide_ime.dll
 cargo build --release --locked --offline --lib --features integration-fixtures --target i686-pc-windows-msvc
-& .\work\toolchain\python-x86\python.exe -X utf8 -B tests/tsf_panic_test.py work/build/cargo/i686-pc-windows-msvc/release/oxide_ime.dll
+py -3-32 -X utf8 -B tests/tsf_panic_test.py work/build/cargo/i686-pc-windows-msvc/release/oxide_ime.dll
 ~~~
 
 故障案例會輸出合成 panic 訊息。測試會核對文件內容、候選關閉、同一宿主下一次上屏及 COM 物件釋放。正式使用時，事件日誌的 `tsf_panic` 只記錄回呼名稱，方便定位發生問題的入口。
@@ -194,4 +194,17 @@ cargo test --locked --offline --release --lib benchmark_held_out_sentences -- --
 | [scripts/](../scripts/) 及 [tests/](../tests/) | 建置、診斷及隔離宿主。開發版安裝或覆蓋安裝用 `register.ps1`，解除登錄用 `unregister.ps1`。 |
 | [scripts/smart/](../scripts/smart/) | 組句詞庫重建、模型訓練及評測。 |
 | [assets/](../assets/) 及 [data/](../data/) | 安裝範本、模型、操作圖及開發資料。 |
-| `outputs/`、`work/`、`backups/` | 發行產物、建置快取與過程紀錄、必要備份。固定上游快照分別在 `work/candidate-model/sources/` 和 `work/smart-data/sources/`。 |
+| `outputs/`、`work/`、`backups/` | 發行產物、建置快取與過程紀錄、必要備份。重建來源見下方清單。 |
+
+## 清理工作目錄
+
+停用開發版測試宿主後，可以清走 `work/build/` 嘅編譯快取，下次建置會重新生成。請保留以下固定快照，避免上游更新後無法重建同一版本。
+
+| 路徑 | 用途 |
+| --- | --- |
+| `work/candidate-model/sources/` | 粵語同書面語原始語料、解析工具快照 |
+| `work/corpus30/cmn.bz2` | Tatoeba 中文語料 |
+| `work/yue30/21-train.json` | CCPC Base 粵語訓練集 |
+| `work/smart-data/sources/` | 組句詞表嘅字典同詞頻快照 |
+
+[完整來源、雜湊同重建指令](../licenses/智能組句資料來源.md)。如需重播歷史實驗，先將本機 `work/retention-check/evidence.zip` 所需嘅項目按相對路徑解壓到獨立測試目錄，避免覆蓋現有資料。存檔可能包含本機診斷資料，唔應加入 Git 或安裝包。
