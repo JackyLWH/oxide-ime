@@ -655,7 +655,7 @@ begin
   end;
   if Names <> '' then
     Result := '舊版 Oxide IME 的 DLL 尚未移除：' + Names + '。已停止安裝。' + #13#10 +
-      '這些檔案可能仍由其他程式使用。請重新啟動 Windows，再次執行 3.0 安裝程式。' + #13#10 +
+      '這些檔案可能仍由其他程式使用。請重新啟動 Windows，再次執行 {#Release} 安裝程式。' + #13#10 +
       '若重啟後仍出現此提示，請先完成舊版清理，再試安裝。';
 end;
 
@@ -680,7 +680,7 @@ begin
     RaiseException('舊版 Oxide IME 的卸載資料不完整或路徑不符，已停止安裝。');
 
   if WizardSilent then RaiseException('需要互動確認才能完整卸載舊版 Oxide IME。');
-  if MsgBox('偵測到 Oxide IME ' + Release + '，與 3.0 不相容。' + #13#10#13#10 +
+  if MsgBox('偵測到 Oxide IME ' + Release + '，與 {#Release} 不相容。' + #13#10#13#10 +
     '繼續將先完整卸載舊版，啟用全部清理選項，永久刪除目前桌面帳戶的所有 Oxide IME 資料，' +
     '包括自訂字典、設定、dictionaries\build、圖像和日誌，並移除有安裝紀錄且未被替換的字體。' + #13#10#13#10 +
     '請先備份需要保留的資料。是否完整卸載舊版並繼續安裝？',

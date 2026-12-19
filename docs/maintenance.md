@@ -77,7 +77,9 @@ python -B scripts/generate-help.py --font 'C:\Fonts\NotoSansCJKhk-Bold.otf' --ou
 
 如需重新擷取固定語料，先核對[國教院附錄 1](https://teric.naer.edu.tw/wSite/DoDownload?xmlId=2068770&fileName=1761555949158&format=xlsx)嘅 SHA-256，再用 `python scripts/extract-naer-112-charcount.py work/naer-112.xlsx work/naer-112-charcount.csv` 讀取「112年語料字頻表」。核對後只更新 `assets/dictionary-build/naer-112-charcount.csv`，由工作流程重建排名。
 
-## 安裝 3.0 前嘅檢查
+## 安裝版本判斷
+
+v3.1 沿用 v3.0 嘅相容性分界。安裝測試從 `release-version.txt` 讀取目標版本，分開測試由 v3.0 升級同原版本覆蓋安裝。
 
 低於 3.0 時必須明確撳「是」先可以繼續。安裝程式核對版本、固定安裝路徑、卸載命令同執行檔。確認後鎖定安裝，停止相關程序，以桌面使用者權限清理實際資料目錄內嘅管理項，並保留其他檔案。舊維護程式支援清理參數時會啟用資料同字體兩項。最早兩版冇字體收據，唔會刪除無法證明歸屬嘅字體。之後執行舊 Inno 卸載程式，核對退出碼、登錄同殘留檔案。未清乾淨就停止，唔會覆蓋未移除嘅 DLL。如卸載途中失敗，已刪除嘅資料唔會自動復原，請先備份。全新或已安裝 3.0 或以上版本沿用一般安裝流程。
 

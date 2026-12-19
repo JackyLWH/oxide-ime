@@ -12,7 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "assets"
 WORK = ROOT / "work/install3"
 FLAGS = ["/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES", "/SP-"]
-DATA_CLEANUP = "oxide_ime_maintenance_v3.0.exe --cleanup-legacy-data"
+RELEASE = (ROOT / "release-version.txt").read_text(encoding="utf-8").strip()
+MAINTENANCE = f"oxide_ime_maintenance_{RELEASE}.exe"
+DATA_CLEANUP = f"{MAINTENANCE} --cleanup-legacy-data"
 
 SETUP = r"""
 [Setup]
@@ -74,7 +76,7 @@ function FixtureQuery(Root: Integer; const Key, Name: String; var Value: String)
 begin
   if (Key = ClassKey) and FileExists(ExpandConstant('{app}\unins000.dat')) then begin
     Value := ExpandConstant('{app}\bin\oxide_ime_') + Version;
-    if Scenario = 'mismatch' then Value := ExpandConstant('{app}\bin\oxide_ime_v3.0');
+    if Scenario = 'mismatch' then Value := ExpandConstant('{app}\bin\oxide_ime_{#Release}');
     if Root = HKLM32 then Value := Value + '_x86';
     Value := Value + '.dll';
     Result := True;
@@ -151,8 +153,7 @@ end;
     code = code.replace("procedure EndRuntimeOperation;", STUBS + "\nprocedure EndRuntimeOperation;")
     # 禁止任何未隔離的外部操作。唯一允許啟動的是本測試生成的 Inno 卸載程式。
     assert not re.search(r"\b(?:Reg\w+|ExecAsOriginalUser|ExecAndCapture\w*|Download\w*)\(", code)
-    return (f'#define Assets "{ASSETS}"\n' + r"""
-#define Release "v3.0"
+    return (f'#define Assets "{ASSETS}"\n' + f'#define Release "{RELEASE}"\n' + r"""
 #define Binaries "."
 #define TemplateManifest "manifest.json"
 """ + header + SETUP + "Uninstallable=no\n[Files]\n" + files + "\n" + code + r"""
@@ -179,8 +180,8 @@ class UpgradeTests(unittest.TestCase):
         cls.addClassCleanup(scratch.cleanup)
         cls.root = Path(scratch.name)
         cls.logs = WORK / "logs" / cls.root.name
-        for file in ["stub", "oxide_ime_maintenance_v3.0.exe", "oxide_ime_broker_v3.0.exe",
-                     "oxide_ime_v3.0.dll", "oxide_ime_v3.0_x86.dll"]:
+        for file in ["stub", MAINTENANCE, f"oxide_ime_broker_{RELEASE}.exe",
+                     f"oxide_ime_{RELEASE}.dll", f"oxide_ime_{RELEASE}_x86.dll"]:
             (cls.root / file).write_bytes(b"fixture only")
         templates = ASSETS / "templates"
         cls.inventory = {p.relative_to(templates).as_posix(): sha256(p.read_bytes()).hexdigest()
@@ -226,7 +227,7 @@ class UpgradeTests(unittest.TestCase):
                 self.assertIn("卸載登錄" if case == "stale" else "退出碼", failure)
                 self.assertNotIn("重新啟動 Windows", log)
         if success:
-            expected += ["oxide_ime_maintenance_v3.0.exe --prepare-install", *self.inventory.values()]
+            expected += [f"{MAINTENANCE} --prepare-install", *self.inventory.values()]
             self.assertEqual(model.read_bytes(), (ASSETS / "models/hk-candidate.bin").read_bytes())
         self.assertEqual(lines, expected, directory)
         if version:
@@ -275,7 +276,7 @@ class UpgradeTests(unittest.TestCase):
                 self.check_install(case, "v2.1x" if case == "invalid" else "v2.1", [], False)
 
     def test_new_and_current_versions(self):
-        for case, version in [("new", ""), ("same", "v3.0"), ("later", "v10.0")]:
+        for case, version in [("new", ""), ("upgrade", "v3.0"), ("same", RELEASE), ("later", "v10.0")]:
             with self.subTest(case=case):
                 self.check_install(case, version, [], True)
 
