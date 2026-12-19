@@ -1,7 +1,7 @@
 {
   "format": 1,
   "sha256": {
-    "cangjie3.dict.yaml": "7eb2d59d4083f369101cd2b437b1eae36c31b1569ee36d5dae0aa12db0e74a4e",
+    "cangjie3.dict.yaml": "bc78100519988263295935d548fbea5b87ad824f07c8406ea69aaea92eab27e0",
     "common-rank.txt": "e63b30a6bf505863d000cf7c7241fdefb64da8d7cd8c94db9e6678f3e6d0388e",
     "custom.dict.yaml": "d0f59d9feabeedc55f0598cae3261e8f44b4740351d1f875e5ea0fd34775e926",
     "homophone.fuzzy.yaml": "63e9eddadb0944e557259eed49cddbe1d340969bf06311cdc72a7dc108f14d88",

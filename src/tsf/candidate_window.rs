@@ -8,6 +8,7 @@ mod paint;
 mod placement;
 use layout::{CandidateFont, PANEL_FONT_POINTS};
 use placement::{fit_to_monitor, fit_toast, monitor_work_area};
+use windows_sys::Win32::Foundation::POINT as Point;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 
 use std::cell::RefCell;
@@ -46,12 +47,6 @@ const WM_TIMER: u32 = 0x0113;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_OXIDE_EVENT: u32 = 0x8000;
 const MA_NOACTIVATE: isize = 3;
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct Point {
-    x: i32,
-    y: i32,
-}
 
 #[repr(C)]
 #[derive(Default)]
@@ -544,11 +539,7 @@ impl CandidateWindow {
             &candidate_label(&items, page),
             anchor,
         ) {
-            if let Some(work_area) = self
-                .anchor
-                // SAFETY: anchor 係已保存嘅螢幕座標，工作區由系統填入本地結構。
-                .and_then(|rect| unsafe { monitor_work_area(rect) })
-            {
+            if let Some(work_area) = self.anchor.and_then(monitor_work_area) {
                 self.painted = Some(PaintedCandidates {
                     items: candidates.to_vec(),
                     page,

@@ -1,81 +1,51 @@
 //! 以組字起點定位候選窗及狀態提示，並限制在目前螢幕的工作區。
-use super::{Point, Raw, Rect};
+use super::{Point, Rect};
 use crate::win32::GetCurrentThreadId;
-use std::ptr;
+use windows_sys::Win32::Graphics::Gdi::{
+    ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, GUITHREADINFO};
 
-#[repr(C)]
-struct GuiThreadInfo {
-    size: u32,
-    flags: u32,
-    active: Raw,
-    focus: Raw,
-    capture: Raw,
-    menu_owner: Raw,
-    move_size: Raw,
-    caret: Raw,
-    caret_rect: Rect,
-}
-
-#[repr(C)]
-struct MonitorInfo {
-    size: u32,
-    monitor: Rect,
-    work: Rect,
-    flags: u32,
-}
-
-#[link(name = "user32")]
-extern "system" {
-    fn GetGUIThreadInfo(thread: u32, info: *mut GuiThreadInfo) -> i32;
-    fn ClientToScreen(window: Raw, point: *mut Point) -> i32;
-    fn MonitorFromPoint(point: Point, flags: u32) -> Raw;
-    fn GetMonitorInfoW(monitor: Raw, info: *mut MonitorInfo) -> i32;
-}
-
-// SAFETY: GUITHREADINFO 已設定尺寸，座標轉換喺焦點視窗所屬執行緒進行。
-pub(super) unsafe fn fallback_rect() -> Option<Rect> {
-    let mut info = GuiThreadInfo {
-        size: std::mem::size_of::<GuiThreadInfo>() as u32,
-        flags: 0,
-        active: ptr::null_mut(),
-        focus: ptr::null_mut(),
-        capture: ptr::null_mut(),
-        menu_owner: ptr::null_mut(),
-        move_size: ptr::null_mut(),
-        caret: ptr::null_mut(),
-        caret_rect: Rect::default(),
+pub(super) fn fallback_rect() -> Option<Rect> {
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
     };
-    if GetGUIThreadInfo(GetCurrentThreadId(), &mut info) == 0 {
+    // SAFETY: 查詢本執行緒，輸出結構已設定尺寸，系統唔保留指標。
+    if unsafe { GetGUIThreadInfo(GetCurrentThreadId(), &mut info) } == 0 {
         return None;
     }
-    if !info.caret.is_null() {
-        let mut top = Point {
-            x: info.caret_rect.left,
-            y: info.caret_rect.top,
+    let to_screen = |window, mut point: Point| {
+        // SAFETY: 只借用本執行緒剛取得嘅視窗，座標喺呼叫期間獨佔可寫。
+        (unsafe { ClientToScreen(window, &mut point) } != 0).then_some(point)
+    };
+    if !info.hwndCaret.is_null() {
+        let rect = info.rcCaret;
+        let top = Point {
+            x: rect.left,
+            y: rect.top,
         };
-        let mut bottom = Point {
-            x: info.caret_rect.right,
-            y: info.caret_rect.bottom,
+        let bottom = Point {
+            x: rect.right,
+            y: rect.bottom,
         };
-        if ClientToScreen(info.caret, &mut top) != 0 && ClientToScreen(info.caret, &mut bottom) != 0
-        {
-            return Some(Rect {
-                left: top.x,
-                top: top.y,
-                right: bottom.x,
-                bottom: bottom.y,
-            });
+        if let Some(top) = to_screen(info.hwndCaret, top) {
+            if let Some(bottom) = to_screen(info.hwndCaret, bottom) {
+                return Some(Rect {
+                    left: top.x,
+                    top: top.y,
+                    right: bottom.x,
+                    bottom: bottom.y,
+                });
+            }
         }
     }
     // 部分應用程式沒有傳回 TSF 文字座標，也不使用系統插入點。
     // 至少將候選窗放在取得焦點的控制項內，避免候選完全無法顯示。
-    if info.focus.is_null() {
+    if info.hwndFocus.is_null() {
         return None;
     }
-    let mut top = Point { x: 8, y: 8 };
-    if ClientToScreen(info.focus, &mut top) == 0 {
-        return None;
-    }
+    let top = to_screen(info.hwndFocus, Point { x: 8, y: 8 })?;
     Some(Rect {
         left: top.x,
         top: top.y,
@@ -97,24 +67,28 @@ fn fit_vertical(anchor: Rect, height: i32, gap: i32, work: Rect) -> i32 {
     }
 }
 
-// SAFETY: 只按螢幕座標選取顯示器，查詢期間保留工作區輸出結構。
-pub(super) unsafe fn monitor_work_area(anchor: Rect) -> Option<Rect> {
-    work_area_at(Point {
+pub(super) fn monitor_work_area(anchor: Rect) -> Option<Rect> {
+    let point = Point {
         x: anchor.left,
         y: anchor.bottom,
-    })
-}
-
-// SAFETY: MONITORINFO 按 ABI 設定大小，成功先讀取工作區欄位。
-unsafe fn work_area_at(point: Point) -> Option<Rect> {
-    let monitor = MonitorFromPoint(point, 2); // MONITOR_DEFAULTTONEAREST
-    let mut info = MonitorInfo {
-        size: std::mem::size_of::<MonitorInfo>() as u32,
-        monitor: Rect::default(),
-        work: Rect::default(),
-        flags: 0,
     };
-    (!monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0).then_some(info.work)
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: 只傳座標，借用系統傳回嘅顯示器控制代碼，輸出結構已設定尺寸。
+    unsafe {
+        let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+        if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+    }
+    Some(Rect {
+        left: info.rcWork.left,
+        top: info.rcWork.top,
+        right: info.rcWork.right,
+        bottom: info.rcWork.bottom,
+    })
 }
 
 pub(super) fn fit_to_monitor(

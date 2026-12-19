@@ -20,7 +20,7 @@ use crate::public_data::{CUSTOM, MAX_BYTES};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Hotkey {
     modifiers: u32,
-    vk: u32,
+    vk: u16,
 }
 
 const INVALID: &str = "custom.dict.yaml 的剪貼簿快捷鍵格式有誤。請用一個 Tab 分隔 __oxide_send_input_clipboard_raw__ 和快捷鍵，例如 Alt+V、Ctrl+8 或 Ctrl+Alt+V。";
@@ -105,7 +105,7 @@ pub(in crate::maintenance) fn listen(root: &Path) {
             continue;
         };
         // 只追蹤主鍵。按住主鍵期間改動修飾鍵，唔算再次按下。
-        if edge.sample(binding, down(binding.vk as u16)) && binding.modifiers_match() {
+        if edge.sample(binding, down(binding.vk)) && binding.modifiers_match() {
             if let Some(target) = focus() {
                 send_clipboard(target);
             }

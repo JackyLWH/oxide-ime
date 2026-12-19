@@ -232,7 +232,7 @@ impl CandidateWindow {
         if self.anchor.is_none() {
             self.anchor = fallback_rect();
         }
-        let work = self.anchor.and_then(|anchor| monitor_work_area(anchor));
+        let work = self.anchor.and_then(monitor_work_area);
         let page_width = page.as_ref().map_or(0, |(_, size)| size.cx + scale(7));
         let trailing = margin.max(page_width);
         let reading_height = if items.iter().any(|item| !item.readings.is_empty()) {

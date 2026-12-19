@@ -1,5 +1,4 @@
 //! 設定視窗與儲存。Windows 對話框只在 Maintenance 程序內執行。
-use std::cell::RefCell;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -72,122 +71,18 @@ pub(super) fn updates_for(owner: HWND, setting: &Path, installed: bool) -> Resul
         .iter()
         .position(|days| *days == stored)
         .unwrap_or_default();
-    show_for(owner, |window, message, wparam, _| {
-        match (message, command(wparam)) {
-            (WM_INITDIALOG, _) => {
-                for (index, enabled) in selected.into_iter().enumerate() {
-                    // SAFETY: 使用目前對話框同已定義嘅控制項編號，狀態以數值傳遞。
-                    unsafe {
-                        CheckDlgButton(window, FIRST_GROUP + index as i32, u32::from(enabled));
-                    }
-                }
-                for label in PERIOD_LABELS {
-                    send(
-                        window,
-                        INTERVAL,
-                        CB_ADDSTRING,
-                        0,
-                        wide(label).as_ptr() as LPARAM,
-                    );
-                }
-                send(window, INTERVAL, CB_SETCURSEL, period, 0);
-                Ok(1)
-            }
-            (WM_COMMAND, IDOK) => {
-                let choices: Vec<_> = GROUPS
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(index, key)| {
-                        // SAFETY: 只讀現有對話框核取狀態，冇傳入指標。
-                        (unsafe { IsDlgButtonChecked(window, FIRST_GROUP + index as i32) }
-                            == BST_CHECKED)
-                            .then_some(key)
-                    })
-                    .collect();
-                let period = send(window, INTERVAL, CB_GETCURSEL, 0, 0);
-                let &period = PERIODS.get(period as usize).ok_or("請選擇更新週期")?;
-                save_updates(setting, &choices, period)?;
-                accept(window)
-            }
-            _ => Ok(0),
-        }
-    })
-}
-
-fn command(wparam: WPARAM) -> i32 {
-    (wparam & 0xffff) as i32
-}
-
-fn send(window: HWND, control: i32, message: u32, wparam: WPARAM, lparam: LPARAM) -> isize {
-    // SAFETY: 僅供本模組同步傳送控制項訊息，指標參數嘅儲存由呼叫端維持至返回。
-    unsafe { SendDlgItemMessageW(window, control, message, wparam, lparam) }
-}
-
-fn accept(window: HWND) -> Result<isize, String> {
-    // SAFETY: 只結束本次模態對話框，結果係數值。
-    unsafe { EndDialog(window, IDOK as isize) };
-    Ok(1)
-}
-
-type Reply = Result<isize, String>;
-
-fn show_for<F>(owner: HWND, handle: F) -> Result<(), String>
-where
-    F: Fn(HWND, u32, WPARAM, LPARAM) -> Reply,
-{
-    struct Dialog<F> {
-        handle: F,
-        init_error: RefCell<Option<String>>,
-    }
-
-    // SAFETY: 回呼資料須指向啟動模態視窗時傳入嘅同型別狀態，直至模態函數返回。
-    unsafe extern "system" fn callback<F>(
-        window: HWND,
-        message: u32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> isize
-    where
-        F: Fn(HWND, u32, WPARAM, LPARAM) -> Reply,
-    {
-        const USER: i32 = (2 * std::mem::size_of::<isize>()) as i32; // DWLP_USER
-        if message == WM_INITDIALOG {
-            SetWindowLongPtrW(window, USER, lparam as _);
-            native::set_icon(window);
-        }
-        let state = GetWindowLongPtrW(window, USER) as *const Dialog<F>;
-        let Some(state) = state.as_ref() else {
-            return 0;
-        };
-        if message == WM_CLOSE || (message == WM_COMMAND && command(wparam) == IDCANCEL) {
-            EndDialog(window, IDCANCEL as isize);
-            return 1;
-        }
-        match (state.handle)(window, message, wparam, lparam) {
-            Ok(result) => result,
-            Err(error) if message == WM_INITDIALOG => {
-                state.init_error.replace(Some(error));
-                EndDialog(window, IDCANCEL as isize);
-                1
-            }
-            Err(error) => {
-                windows::show_message(window, &error, MB_ICONERROR);
-                1
-            }
-        }
-    }
-
-    let state = Dialog {
-        handle,
-        init_error: RefCell::new(None),
+    let state = UpdateDialog {
+        setting,
+        selected,
+        period,
     };
-    // SAFETY: 模態呼叫期間 state 留喺原位，範本 ID 同 callback 泛型對應同一份狀態。
+    // SAFETY: 模態視窗返回前 state 同設定目錄一直有效，回呼只借用資料。
     let result = unsafe {
         DialogBoxParamW(
             GetModuleHandleW(ptr::null()),
             UPDATES as usize as *const u16,
             owner,
-            Some(callback::<F>),
+            Some(update_dialog),
             ptr::from_ref(&state) as LPARAM,
         )
     };
@@ -197,10 +92,77 @@ where
             io::Error::last_os_error()
         ));
     }
-    if let Some(error) = state.init_error.into_inner() {
-        return Err(error);
-    }
     Ok(())
+}
+
+struct UpdateDialog<'a> {
+    setting: &'a Path,
+    selected: [bool; GROUPS.len()],
+    period: usize,
+}
+
+// SAFETY: 只供上面嘅 DialogBoxParamW 呼叫。WM_INITDIALOG 收到 UpdateDialog 指標，
+// 其他訊息只喺同一模態視窗存續期間讀取，唔會將指標交畀其他執行緒。
+unsafe extern "system" fn update_dialog(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> isize {
+    const USER: i32 = (2 * size_of::<isize>()) as i32; // DWLP_USER
+    let command = (wparam & 0xffff) as i32;
+    match (message, command) {
+        (WM_INITDIALOG, _) => {
+            SetWindowLongPtrW(window, USER, lparam as _);
+            native::set_icon(window);
+            let state = &*(lparam as *const UpdateDialog<'_>);
+            for (index, enabled) in state.selected.into_iter().enumerate() {
+                CheckDlgButton(window, FIRST_GROUP + index as i32, u32::from(enabled));
+            }
+            for label in PERIOD_LABELS {
+                SendDlgItemMessageW(
+                    window,
+                    INTERVAL,
+                    CB_ADDSTRING,
+                    0,
+                    wide(label).as_ptr() as LPARAM,
+                );
+            }
+            SendDlgItemMessageW(window, INTERVAL, CB_SETCURSEL, state.period, 0);
+        }
+        (WM_COMMAND, IDOK) => {
+            let Some(state) = (GetWindowLongPtrW(window, USER) as *const UpdateDialog<'_>).as_ref()
+            else {
+                return 0;
+            };
+            let choices: Vec<_> = GROUPS
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, key)| {
+                    (IsDlgButtonChecked(window, FIRST_GROUP + index as i32) == BST_CHECKED)
+                        .then_some(key)
+                })
+                .collect();
+            let index = SendDlgItemMessageW(window, INTERVAL, CB_GETCURSEL, 0, 0);
+            let result = PERIODS
+                .get(index as usize)
+                .ok_or_else(|| "請選擇更新週期".to_owned())
+                .and_then(|&period| save_updates(state.setting, &choices, period));
+            match result {
+                Ok(()) => {
+                    EndDialog(window, IDOK as isize);
+                }
+                Err(error) => {
+                    windows::show_message(window, &error, MB_ICONERROR);
+                }
+            }
+        }
+        (WM_CLOSE, _) | (WM_COMMAND, IDCANCEL) => {
+            EndDialog(window, IDCANCEL as isize);
+        }
+        _ => return 0,
+    }
+    1
 }
 
 #[cfg(test)]

@@ -21,7 +21,7 @@ pub(crate) const CANGJIE: &str = "cangjie3.dict.yaml";
 pub(crate) const CUSTOM: &str = "custom.dict.yaml";
 pub(crate) const STROKE: &str = "stroke.dict.yaml";
 pub(crate) const FUZZY: &str = "homophone.fuzzy.yaml";
-pub(crate) const DICTIONARY_NAMES: &[&str] = &[
+const DICTIONARY_NAMES: &[&str] = &[
     S2T[0],
     S2T[1],
     S2T[2],

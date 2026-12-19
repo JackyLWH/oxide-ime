@@ -8,18 +8,14 @@ use unicode_segmentation::UnicodeSegmentation;
 
 impl Session {
     pub(super) fn match_display(&self, item: &Match) -> String {
-        if let Match::Remote { preview, .. } = item {
-            return preview.to_string();
-        }
-        if let Match::Smart(candidate) = item {
-            return candidate.text.clone();
-        }
-        let mut text = preview(&self.match_text(item), self.input_mode);
         let comment = match item {
+            Match::Remote { preview, .. } => return preview.to_string(),
+            Match::Smart(candidate) => return candidate.text.clone(),
             Match::Homophone { comment, .. } => comment.as_ref(),
             Match::Generated { comment, .. } => comment,
-            _ => "",
+            Match::Local(_) | Match::Jyutping(_) => "",
         };
+        let mut text = preview(&self.match_text(item), self.input_mode);
         if !comment.is_empty() {
             text.push(' ');
             text.push_str(comment);
@@ -179,16 +175,12 @@ impl Session {
     }
 
     pub(super) fn lookup_context(&self) -> CandidateContext {
-        if self.input_mode == InputMode::Jyutping
-            && self.prediction.context_enabled(self.input_mode)
-        {
-            return self.composition.with_history(self.candidate_context);
-        }
-        if self.composition.start() != 0
-            && (self.smart_mode() || self.prediction.context_enabled(self.input_mode))
-        {
+        let context_enabled = self.prediction.context_enabled(self.input_mode);
+        if self.input_mode == InputMode::Jyutping && context_enabled {
+            self.composition.with_history(self.candidate_context)
+        } else if self.composition.start() != 0 && (self.smart_mode() || context_enabled) {
             self.composition.context()
-        } else if self.prediction.context_enabled(self.input_mode) {
+        } else if context_enabled {
             self.candidate_context
         } else {
             CandidateContext::default()
@@ -278,9 +270,9 @@ impl Session {
             Match::Local(index) => self.local_dictionary().text(*index, self.converter()),
             Match::Smart(candidate) => Cow::Borrowed(&candidate.text),
             Match::Jyutping(candidate) => Cow::Borrowed(&candidate.text),
-            Match::Remote { preview, .. } => Cow::Borrowed(preview),
-            Match::Homophone { text, .. } => Cow::Borrowed(text),
-            Match::Generated { text, .. } => Cow::Borrowed(text),
+            Match::Remote { preview: text, .. }
+            | Match::Homophone { text, .. }
+            | Match::Generated { text, .. } => Cow::Borrowed(text),
         }
     }
 }

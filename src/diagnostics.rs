@@ -3,6 +3,7 @@ use crate::win32::wide;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -123,9 +124,11 @@ fn host() -> &'static [u16] {
     HOST.get_or_init(|| {
         std::env::current_exe()
             .ok()
-            .and_then(|path| Some(path.file_name()?.encode_wide().take(96).collect::<Vec<_>>()))
+            .as_deref()
+            .and_then(Path::file_name)
             .unwrap_or_default()
-            .into_iter()
+            .encode_wide()
+            .take(96)
             .chain([0])
             .collect()
     })
