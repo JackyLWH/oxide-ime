@@ -1,33 +1,21 @@
 //! 設定視窗與儲存。Windows 對話框只在 Maintenance 程序內執行。
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::fs;
 use std::io;
 use std::path::Path;
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::{
-    Controls::*, Input::KeyboardAndMouse::EnableWindow, WindowsAndMessaging::*,
-};
+use windows_sys::Win32::UI::{Controls::*, WindowsAndMessaging::*};
 
-use super::{native, picker, windows};
-use crate::maintenance::session::programs::{
-    self, Rule, DEFAULT_DELAY_MS, MAX_DELAY_MS, MAX_RULES, RULES_FILE,
-};
+use super::{native, windows};
 use crate::update::settings::{self, GROUPS, INTERVAL as INTERVAL_FILE, PERIODS, POLICY};
-use crate::win32::{wide, wide_os};
+use crate::win32::wide;
 
 const UPDATES: u16 = 101;
-const RESTART: u16 = 102;
 const FIRST_GROUP: i32 = 110;
 const INTERVAL: i32 = 116;
-const PROGRAMS: i32 = 120;
-const ADD: i32 = 121;
-const REMOVE: i32 = 122;
-const DELAY: i32 = 123;
-const SPIN: i32 = 124;
-
 const PERIOD_LABELS: [&str; PERIODS.len()] =
     ["每 7 天", "每天", "每 14 天", "每 30 天", "只手動檢查"];
 
@@ -84,7 +72,7 @@ pub(super) fn updates_for(owner: HWND, setting: &Path, installed: bool) -> Resul
         .iter()
         .position(|days| *days == stored)
         .unwrap_or_default();
-    show_for(owner, UPDATES, |window, message, wparam, _| {
+    show_for(owner, |window, message, wparam, _| {
         match (message, command(wparam)) {
             (WM_INITDIALOG, _) => {
                 for (index, enabled) in selected.into_iter().enumerate() {
@@ -123,343 +111,7 @@ pub(super) fn updates_for(owner: HWND, setting: &Path, installed: bool) -> Resul
             }
             _ => Ok(0),
         }
-    })?;
-    Ok(())
-}
-
-struct RestartEditor<'a> {
-    setting: &'a Path,
-    rules: RefCell<Vec<Rule>>,
-    selection: Cell<Option<usize>>,
-    filling: Cell<bool>,
-}
-
-impl RestartEditor<'_> {
-    fn notify(&self, window: HWND, notification: &NMHDR, lparam: LPARAM) -> Result<isize, String> {
-        match (notification.idFrom as i32, notification.code) {
-            (PROGRAMS, LVN_ITEMCHANGED) if !self.filling.get() => self.selection_changed(window),
-            (SPIN, UDN_DELTAPOS) if self.selection.get().is_some() => {
-                let current = edit_text(window, DELAY);
-                let current = parse_delay(&current).unwrap_or(DEFAULT_DELAY_MS) as i64;
-                // SAFETY: 此分支已辨認 UDN_DELTAPOS，lparam 喺通知期間指向 NMUPDOWN。
-                let delta = unsafe { (*(lparam as *const NMUPDOWN)).iDelta };
-                let next = (current - i64::from(delta) * 250).clamp(0, MAX_DELAY_MS as i64);
-                set_text(window, DELAY, &format_delay(next as u64));
-                // 數值以毫秒保存，原生微調控制項只提供上／下操作。
-                // SAFETY: DWLP_MSGRESULT 只寫入本次對話框訊息嘅整數結果。
-                unsafe { SetWindowLongPtrW(window, DWLP_MSGRESULT as i32, 1) };
-                return Ok(1);
-            }
-            _ => (),
-        }
-        Ok(0)
-    }
-
-    fn handle(
-        &self,
-        window: HWND,
-        message: u32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> Result<isize, String> {
-        match (message, command(wparam)) {
-            (WM_INITDIALOG, _) => {
-                self.init(window)?;
-                Ok(1)
-            }
-            (WM_NOTIFY, _) if lparam != 0 => {
-                // SAFETY: 已檢查 WM_NOTIFY 同非空 lparam，NMHDR 只喺通知期間借用。
-                let header = unsafe { &*(lparam as *const NMHDR) };
-                self.notify(window, header, lparam)
-            }
-            (WM_COMMAND, ADD) => {
-                self.add(window)?;
-                Ok(1)
-            }
-            (WM_COMMAND, REMOVE) => {
-                if let Some(index) = self.selection.get() {
-                    self.rules.borrow_mut().remove(index);
-                    let next = index.min(self.rules.borrow().len().saturating_sub(1));
-                    self.fill(window, Some(next))?;
-                }
-                Ok(1)
-            }
-            (WM_COMMAND, DELAY) if (wparam >> 16) as u32 == EN_CHANGE => {
-                if !self.filling.get() {
-                    // 輸入小數期間容許暫時留空，按儲存時再驗證。
-                    let _ = self.store_edit(window);
-                }
-                Ok(1)
-            }
-            (WM_COMMAND, IDOK) => {
-                self.store_edit(window)?;
-                let bytes = serde_json::to_vec_pretty(&*self.rules.borrow())
-                    .map_err(|error| error.to_string())?;
-                fs::create_dir_all(self.setting).map_err(|error| error.to_string())?;
-                save(&self.setting.join(RULES_FILE), &bytes)?;
-                accept(window)
-            }
-            _ => Ok(0),
-        }
-    }
-
-    fn init(&self, window: HWND) -> Result<(), String> {
-        send(
-            window,
-            PROGRAMS,
-            LVM_SETEXTENDEDLISTVIEWSTYLE,
-            0,
-            LVS_EX_FULLROWSELECT as LPARAM,
-        );
-        let mut bounds = RECT {
-            right: 102,
-            ..Default::default()
-        };
-        let mut list_bounds = RECT::default();
-        // SAFETY: 對話框仍開啟，矩形同控制項訊息資料均保持至同步呼叫返回。
-        unsafe {
-            MapDialogRect(window, &mut bounds);
-            GetClientRect(GetDlgItem(window, PROGRAMS), &mut list_bounds);
-        }
-        for (column, title, width) in [
-            (0, "執行檔路徑或名稱", list_bounds.right - bounds.right - 2),
-            (1, "前景等待（秒）", bounds.right),
-        ] {
-            let mut title = wide(title);
-            let value = LVCOLUMNW {
-                mask: LVCF_TEXT | LVCF_WIDTH,
-                cx: width,
-                pszText: title.as_mut_ptr(),
-                ..Default::default()
-            };
-            if send(
-                window,
-                PROGRAMS,
-                LVM_INSERTCOLUMNW,
-                column,
-                ptr::from_ref(&value) as LPARAM,
-            ) == -1
-            {
-                return Err("無法建立指定程式清單".into());
-            }
-        }
-        send(window, DELAY, EM_LIMITTEXT, 8, 0);
-        send(
-            window,
-            SPIN,
-            UDM_SETBUDDY,
-            // SAFETY: 只查詢對話框子視窗，回傳 HWND 由父視窗擁有。
-            unsafe { GetDlgItem(window, DELAY) } as usize,
-            0,
-        );
-        // 由應用程式計算小數，讓控制項每次都可往上或往下發出通知。
-        send(window, SPIN, UDM_SETRANGE32, 0, 2);
-        send(window, SPIN, UDM_SETPOS32, 0, 1);
-        self.fill(window, Some(0))
-    }
-
-    fn fill(&self, window: HWND, select: Option<usize>) -> Result<(), String> {
-        self.filling.set(true);
-        let result = self.fill_list(window, select);
-        self.selection.set(None);
-        self.filling.set(false);
-        self.selection_changed(window);
-        result
-    }
-
-    fn fill_list(&self, window: HWND, select: Option<usize>) -> Result<(), String> {
-        let rules = self.rules.borrow();
-        send(window, PROGRAMS, LVM_DELETEALLITEMS, 0, 0);
-        for (index, rule) in rules.iter().enumerate() {
-            let mut path = wide_os(rule.path.as_os_str());
-            let item = LVITEMW {
-                mask: LVIF_TEXT,
-                iItem: index as i32,
-                pszText: path.as_mut_ptr(),
-                ..Default::default()
-            };
-            if send(
-                window,
-                PROGRAMS,
-                LVM_INSERTITEMW,
-                0,
-                ptr::from_ref(&item) as LPARAM,
-            ) == -1
-            {
-                return Err("無法加入指定程式清單".into());
-            }
-            self.set_delay_cell(window, index, rule.delay_ms);
-        }
-        if let Some(index) = select.filter(|index| *index < rules.len()) {
-            let item = LVITEMW {
-                stateMask: LVIS_SELECTED | LVIS_FOCUSED,
-                state: LVIS_SELECTED | LVIS_FOCUSED,
-                ..Default::default()
-            };
-            send(
-                window,
-                PROGRAMS,
-                LVM_SETITEMSTATE,
-                index,
-                ptr::from_ref(&item) as LPARAM,
-            );
-            send(window, PROGRAMS, LVM_ENSUREVISIBLE, index, 0);
-        }
-        Ok(())
-    }
-
-    fn selection_changed(&self, window: HWND) {
-        let index = send(
-            window,
-            PROGRAMS,
-            LVM_GETNEXTITEM,
-            usize::MAX,
-            LVNI_SELECTED as LPARAM,
-        );
-        let selection = usize::try_from(index).ok();
-        for control in [DELAY, SPIN, REMOVE] {
-            // SAFETY: 控制項由目前對話框持有，傳入布林狀態。
-            unsafe { EnableWindow(GetDlgItem(window, control), i32::from(selection.is_some())) };
-        }
-        if self.selection.replace(selection) == selection && selection.is_some() {
-            return;
-        }
-        let value = selection
-            .and_then(|index| {
-                self.rules
-                    .borrow()
-                    .get(index)
-                    .map(|rule| format_delay(rule.delay_ms))
-            })
-            .unwrap_or_default();
-        self.filling.set(true);
-        set_text(window, DELAY, &value);
-        self.filling.set(false);
-    }
-
-    fn set_delay_cell(&self, window: HWND, index: usize, delay: u64) {
-        let mut text = wide(&format_delay(delay));
-        let item = LVITEMW {
-            iSubItem: 1,
-            pszText: text.as_mut_ptr(),
-            ..Default::default()
-        };
-        send(
-            window,
-            PROGRAMS,
-            LVM_SETITEMTEXTW,
-            index,
-            ptr::from_ref(&item) as LPARAM,
-        );
-    }
-
-    fn store_edit(&self, window: HWND) -> Result<(), String> {
-        let Some(index) = self.selection.get() else {
-            return Ok(());
-        };
-        let delay =
-            parse_delay(&edit_text(window, DELAY)).ok_or("請輸入 0 至 600 秒，最多三位小數。")?;
-        let existing = {
-            let mut rules = self.rules.borrow_mut();
-            let rule = rules.get_mut(index).ok_or("找不到選取的程式")?;
-            std::mem::replace(&mut rule.delay_ms, delay)
-        };
-        if existing != delay {
-            self.set_delay_cell(window, index, delay);
-        }
-        Ok(())
-    }
-
-    fn add(&self, window: HWND) -> Result<(), String> {
-        let Some(path) = picker::executable(window)? else {
-            return Ok(());
-        };
-        let key = programs::path_key(&path).ok_or("請選擇 Windows 執行檔（.exe）。")?;
-        let mut rules = self.rules.borrow_mut();
-        let selected = rules
-            .iter()
-            .position(|rule| programs::path_key(&rule.path).as_deref() == Some(&key));
-        let index = if let Some(index) = selected {
-            index
-        } else {
-            if rules.len() >= MAX_RULES {
-                return Err(format!("最多可設定 {MAX_RULES} 個程式。"));
-            }
-            let index = rules.len();
-            rules.push(Rule {
-                path,
-                delay_ms: DEFAULT_DELAY_MS,
-            });
-            index
-        };
-        drop(rules);
-        self.fill(window, Some(index))
-    }
-}
-
-pub(super) fn restart(setting: &Path) -> Result<bool, String> {
-    let Some(_lock) = windows::Lock::acquire("RestartSettings")? else {
-        return Ok(false);
-    };
-    let classes = INITCOMMONCONTROLSEX {
-        dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-        dwICC: ICC_LISTVIEW_CLASSES | ICC_UPDOWN_CLASS,
-    };
-    // SAFETY: 傳入已設定大小及類別旗標嘅初始化結構。
-    if unsafe { InitCommonControlsEx(&classes) } == 0 {
-        return Err(format!(
-            "無法初始化 Windows 視窗元件（{}）",
-            io::Error::last_os_error()
-        ));
-    }
-    let editor = RestartEditor {
-        setting,
-        rules: RefCell::new(
-            programs::load_rules(setting)
-                .map_err(|error| format!("無法讀取指定程式設定（{error}）"))?,
-        ),
-        selection: Cell::new(None),
-        filling: Cell::new(false),
-    };
-    show(RESTART, |window, message, wparam, lparam| {
-        editor.handle(window, message, wparam, lparam)
     })
-}
-
-fn parse_delay(text: &str) -> Option<u64> {
-    let text = text.trim();
-    let (seconds, fraction) = text.split_once(['.', ',']).unwrap_or((text, ""));
-    if (seconds.is_empty() && fraction.is_empty())
-        || !seconds.bytes().all(|byte| byte.is_ascii_digit())
-        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > 3
-    {
-        return None;
-    }
-    let seconds = if seconds.is_empty() {
-        0
-    } else {
-        seconds.parse::<u64>().ok()?
-    };
-    let millis = if fraction.is_empty() {
-        0
-    } else {
-        fraction.parse::<u64>().ok()? * 10u64.pow(3 - fraction.len() as u32)
-    };
-    let delay = seconds.checked_mul(1_000)?.checked_add(millis)?;
-    (delay <= MAX_DELAY_MS).then_some(delay)
-}
-
-fn format_delay(millis: u64) -> String {
-    let remainder = millis % 1_000;
-    let seconds = millis / 1_000;
-    if remainder == 0 {
-        seconds.to_string()
-    } else {
-        format!("{seconds}.{remainder:03}")
-            .trim_end_matches('0')
-            .to_owned()
-    }
 }
 
 fn command(wparam: WPARAM) -> i32 {
@@ -471,21 +123,6 @@ fn send(window: HWND, control: i32, message: u32, wparam: WPARAM, lparam: LPARAM
     unsafe { SendDlgItemMessageW(window, control, message, wparam, lparam) }
 }
 
-fn set_text(window: HWND, control: i32, text: &str) {
-    // SAFETY: wide 產生嘅 NUL 結尾文字有效至同步設定完成。
-    unsafe { SetDlgItemTextW(window, control, wide(text).as_ptr()) };
-}
-
-fn edit_text(window: HWND, control: i32) -> String {
-    // SAFETY: 讀取對話框子視窗文字長度，唔借用文字內容。
-    let length = unsafe { GetWindowTextLengthW(GetDlgItem(window, control)) } as usize;
-    let mut value = vec![0u16; length + 1];
-    let length =
-        // SAFETY: 傳入 UTF-16 緩衝區嘅實際容量，包含終止符空間。
-        unsafe { GetDlgItemTextW(window, control, value.as_mut_ptr(), value.len() as i32) };
-    String::from_utf16_lossy(&value[..length as usize])
-}
-
 fn accept(window: HWND) -> Result<isize, String> {
     // SAFETY: 只結束本次模態對話框，結果係數值。
     unsafe { EndDialog(window, IDOK as isize) };
@@ -494,14 +131,7 @@ fn accept(window: HWND) -> Result<isize, String> {
 
 type Reply = Result<isize, String>;
 
-fn show<F>(id: u16, handle: F) -> Result<bool, String>
-where
-    F: Fn(HWND, u32, WPARAM, LPARAM) -> Reply,
-{
-    show_for(ptr::null_mut(), id, handle)
-}
-
-fn show_for<F>(owner: HWND, id: u16, handle: F) -> Result<bool, String>
+fn show_for<F>(owner: HWND, handle: F) -> Result<(), String>
 where
     F: Fn(HWND, u32, WPARAM, LPARAM) -> Reply,
 {
@@ -555,7 +185,7 @@ where
     let result = unsafe {
         DialogBoxParamW(
             GetModuleHandleW(ptr::null()),
-            id as usize as *const u16,
+            UPDATES as usize as *const u16,
             owner,
             Some(callback::<F>),
             ptr::from_ref(&state) as LPARAM,
@@ -570,38 +200,12 @@ where
     if let Some(error) = state.init_error.into_inner() {
         return Err(error);
     }
-    Ok(result == IDOK as isize)
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn delay_parses_in_seconds_without_dropping_zero_or_milliseconds() {
-        for (text, delay) in [
-            ("0", 0),
-            ("1.5", 1500),
-            ("1,25", 1250),
-            (".003", 3),
-            ("600", 600_000),
-        ] {
-            assert_eq!(parse_delay(text), Some(delay));
-            assert_eq!(parse_delay(&format_delay(delay)), Some(delay));
-        }
-        for invalid in [
-            "",
-            ".",
-            "1e2",
-            "-1",
-            "600.001",
-            "0.0001",
-            "1.2.3",
-            "18446744073709551615",
-        ] {
-            assert_eq!(parse_delay(invalid), None, "{invalid}");
-        }
-    }
 
     #[test]
     fn without_a_saved_policy_the_dialog_disables_ranking_updates() {

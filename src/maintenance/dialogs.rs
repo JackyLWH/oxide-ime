@@ -15,7 +15,7 @@ use windows_sys::Win32::UI::Controls::{
     TDN_HYPERLINK_CLICKED,
 };
 
-use super::{data, events, require_normal_user, spawn_self, windows, RELEASE};
+use super::{data, events, require_normal_user, windows, RELEASE};
 use crate::win32::local_time;
 use crate::{broker, project_files, update};
 
@@ -93,16 +93,6 @@ pub(super) fn run(root: &Path, action: &str) -> Result<(), String> {
         "UpdateSettings" => {
             require_normal_user()?;
             settings::updates(&setting, installed)
-        }
-        "RestartSettings" => {
-            require_normal_user()?;
-            if !installed {
-                return Err("指定程式重啟功能由正式版的登入維護程序提供。".into());
-            }
-            if settings::restart(&setting)? {
-                spawn_self(&["--session"])?;
-            }
-            Ok(())
         }
         "UpdateDictionaries" => {
             require_normal_user()?;

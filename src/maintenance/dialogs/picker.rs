@@ -1,4 +1,4 @@
-//! Windows 檔案與資料夾對話框。回傳原生路徑，毋須經文字命令傳遞。
+//! Windows 日誌匯出對話框。回傳原生路徑，毋須經文字命令傳遞。
 use std::io;
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -6,8 +6,8 @@ use std::ptr;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::{
     Shell::{
-        SHCreateItemFromParsingName, FOS_DONTADDTORECENT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
-        FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH,
+        SHCreateItemFromParsingName, FOS_DONTADDTORECENT, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT,
+        FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH,
     },
     WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, ShowWindow, SW_SHOWNORMAL, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
@@ -18,12 +18,6 @@ use windows_sys::Win32::UI::{
 use crate::tsf::ffi::{self, ComPtr, Guid, HResult, Raw, UnknownVtbl};
 use crate::win32::{wide, wide_os};
 
-const OPEN_DIALOG: Guid = Guid::new(
-    0xdc1c5a9c,
-    0xe88a,
-    0x4dde,
-    [0xa5, 0xa1, 0x60, 0xf8, 0x2a, 0x20, 0xae, 0xf7],
-);
 const SAVE_DIALOG: Guid = Guid::new(
     0xc0b4e2f3,
     0xba21,
@@ -152,46 +146,13 @@ fn check(hr: HResult) -> Result<(), String> {
     }
 }
 
-enum Selection<'a> {
-    Executable,
-    Log {
-        folder: Option<&'a Path>,
-        filename: &'a str,
-    },
-}
-
-pub(super) fn executable(owner: HWND) -> Result<Option<PathBuf>, String> {
-    choose(owner, Selection::Executable)
-}
-
 pub(super) fn save_log(folder: Option<&Path>, filename: &str) -> Result<Option<PathBuf>, String> {
-    choose(ptr::null_mut(), Selection::Log { folder, filename })
-}
-
-fn choose(owner: HWND, selection: Selection<'_>) -> Result<Option<PathBuf>, String> {
     let _apartment = Apartment::enter()?;
-    let generated_owner = owner.is_null().then(Owner::create).transpose()?;
-    let owner = generated_owner.as_ref().map_or(owner, |window| window.0);
-
-    let (class, flags, title, folder, filter) = match &selection {
-        Selection::Executable => (
-            &OPEN_DIALOG,
-            FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST,
-            "選擇開啟後要重啟 Oxide IME 的程式",
-            None,
-            Some(("Windows 執行檔 (*.exe)", "*.exe")),
-        ),
-        Selection::Log { folder, .. } => (
-            &SAVE_DIALOG,
-            FOS_PATHMUSTEXIST | FOS_OVERWRITEPROMPT,
-            "匯出 Oxide IME 日誌",
-            *folder,
-            Some(("JSON Lines 日誌 (*.jsonl)", "*.jsonl")),
-        ),
-    };
+    let owner = Owner::create()?;
+    let flags = FOS_PATHMUSTEXIST | FOS_OVERWRITEPROMPT;
     // SAFETY: COM 已初始化，IID 同檔案對話框及 ShellItem 介面一致，系統字串複製後用 CoTaskMemFree 釋放。
     unsafe {
-        let dialog = ffi::create_instance(class, &FILE_DIALOG).map_err(error)?;
+        let dialog = ffi::create_instance(&SAVE_DIALOG, &FILE_DIALOG).map_err(error)?;
         let this = dialog.as_raw();
         let api = ffi::vtable::<FileDialogVtbl>(this);
         let mut options = 0;
@@ -200,7 +161,7 @@ fn choose(owner: HWND, selection: Selection<'_>) -> Result<Option<PathBuf>, Stri
             this,
             options | flags | FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT,
         ))?;
-        check((api.set_title)(this, wide(title).as_ptr()))?;
+        check((api.set_title)(this, wide("匯出 Oxide IME 日誌").as_ptr()))?;
         if let Some(path) = folder.filter(|path| path.is_dir()) {
             let mut item = ptr::null_mut();
             let path = wide_os(path.as_os_str());
@@ -213,20 +174,16 @@ fn choose(owner: HWND, selection: Selection<'_>) -> Result<Option<PathBuf>, Stri
             let item = ComPtr::from_out(hr, item).map_err(error)?;
             check((api.set_folder)(this, item.as_raw()))?;
         }
-        if let Some((name, pattern)) = filter {
-            let name = wide(name);
-            let pattern = wide(pattern);
-            let filter = Filter {
-                name: name.as_ptr(),
-                pattern: pattern.as_ptr(),
-            };
-            check((api.set_file_types)(this, 1, &filter))?;
-        }
-        if let Selection::Log { filename, .. } = selection {
-            check((api.set_default_extension)(this, wide("jsonl").as_ptr()))?;
-            check((api.set_file_name)(this, wide(filename).as_ptr()))?;
-        }
-        let status = (api.show)(this, owner);
+        let name = wide("JSON Lines 日誌 (*.jsonl)");
+        let pattern = wide("*.jsonl");
+        let filter = Filter {
+            name: name.as_ptr(),
+            pattern: pattern.as_ptr(),
+        };
+        check((api.set_file_types)(this, 1, &filter))?;
+        check((api.set_default_extension)(this, wide("jsonl").as_ptr()))?;
+        check((api.set_file_name)(this, wide(filename).as_ptr()))?;
+        let status = (api.show)(this, owner.0);
         if status as u32 == 0x8007_04c7 {
             // HRESULT_FROM_WIN32(ERROR_CANCELLED)
             return Ok(None);

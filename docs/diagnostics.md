@@ -90,7 +90,7 @@ Notepad++ 條件相符的 Scintilla 編輯區可批量寫入至少 1,024 個 UTF
 
 ## LoL 同場對照
 
-先在記事本確認 Oxide 可以組字和選字。在對戰程序尚未啟動的實體機，從專案根目錄用 **64 位元系統管理員 PowerShell 主控台** 啟動唯讀追蹤。記下 LoL 版本及有無 Vanguard 提示。若為 LoL 設了 **指定程式重啟設定…**，記下等待時間及測試期間有否重啟。 [LoL 唯讀追蹤腳本](../scripts/diagnostics/OxideIme-LoL-ReadOnly.ps1)
+先在記事本確認 Oxide 可以組字和選字。在對戰程序尚未啟動的實體機，從專案根目錄用 **64 位元系統管理員 PowerShell 主控台** 啟動唯讀追蹤。記下 LoL 版本及有無 Vanguard 提示。如測試期間手動重啟輸入法，請記低時間。 [LoL 唯讀追蹤腳本](../scripts/diagnostics/OxideIme-LoL-ReadOnly.ps1)
 
 ```powershell
 .\scripts\diagnostics\OxideIme-LoL-ReadOnly.ps1 -CompareNative -Seconds 360 -OutputDirectory .\work\diagnostics

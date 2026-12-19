@@ -109,7 +109,7 @@ def verify_mode_menu(button):
     labels = [label for _, _, label in entries]
     expected = [
         "開啟資料目錄", "開啟程式目錄", "", "更新詞庫", "定期更新設定…", "完整重置字庫…", "",
-        "重新啟動輸入法", "指定程式重啟設定…", "", "匯出日誌…", "清空 Oxide IME 日誌…", "",
+        "重新啟動輸入法", "", "匯出日誌…", "清空 Oxide IME 日誌…", "",
         "使用說明", "檢查更新", "關於 Oxide IME",
     ]
     assert labels == expected

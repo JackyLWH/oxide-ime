@@ -1,6 +1,5 @@
-//! 在登入工作階段啟動字庫服務、定期檢查資料和處理指定程式的前景重啟。
+//! 登入後維持字庫服務、監察剪貼簿快捷鍵及定期更新詞庫。
 pub(super) mod clipboard;
-pub(super) mod programs;
 
 use std::fs;
 use std::path::Path;
@@ -14,9 +13,8 @@ use super::{
 };
 use crate::update::{self, settings};
 
-const SETTINGS_POLL: Duration = Duration::from_secs(2);
+const SESSION_POLL: Duration = Duration::from_secs(2);
 const UPDATE_POLL: Duration = Duration::from_secs(60);
-const FOREGROUND_POLL: Duration = Duration::from_millis(150);
 const BROKER_STABLE: Duration = Duration::from_secs(10);
 const BROKER_MAX_DELAY: Duration = Duration::from_secs(60);
 
@@ -31,7 +29,7 @@ impl BrokerWatch {
         Self {
             child: None,
             retry_at: now,
-            delay: SETTINGS_POLL,
+            delay: SESSION_POLL,
         }
     }
 
@@ -41,7 +39,7 @@ impl BrokerWatch {
                 Ok(None) => {
                     if now.duration_since(*started) >= BROKER_STABLE {
                         self.retry_at = now;
-                        self.delay = SETTINGS_POLL;
+                        self.delay = SESSION_POLL;
                     }
                     return;
                 }
@@ -59,7 +57,7 @@ impl BrokerWatch {
         if broker::check(None).is_ok() {
             // 手動重啟可能已交由另一個 Broker 接手。
             self.retry_at = now;
-            self.delay = SETTINGS_POLL;
+            self.delay = SESSION_POLL;
             return;
         }
         if now < self.retry_at {
@@ -106,43 +104,21 @@ pub(super) fn run(root: &Path) -> Result<(), String> {
     let directory = user_data.join("setting");
     let mut broker_watch = BrokerWatch::new(Instant::now());
     log_session("session_started", true);
-    let mut programs = programs::Watch::new();
-    let mut next_settings = Instant::now();
     let mut next_update = Instant::now();
     let mut next_update_attempt = next_update;
     let mut updater: Option<Child> = None;
     loop {
         let now = Instant::now();
         if project_files::installation_in_progress()? {
-            thread::sleep(SETTINGS_POLL);
+            thread::sleep(SESSION_POLL);
             continue;
         }
-        if now >= next_settings {
-            if retry_sources && now >= next_initialise {
-                retry_sources = initialise_sources().is_err();
-                log_session("setup_sources_retried", !retry_sources);
-                next_initialise = now + UPDATE_POLL;
-            }
-            broker_watch.poll(root, now);
-            programs.reload(&directory);
-            next_settings = now + SETTINGS_POLL;
+        if retry_sources && now >= next_initialise {
+            retry_sources = initialise_sources().is_err();
+            log_session("setup_sources_retried", !retry_sources);
+            next_initialise = now + UPDATE_POLL;
         }
-        if let Some(foreground) = programs.ready(now) {
-            if registration::profile_is_active() && foreground.is_current() {
-                let key = foreground.key;
-                let done = restart(root, || {
-                    foreground.is_current() && registration::profile_is_active()
-                });
-                match done {
-                    Ok(true) => programs.handled(key),
-                    Ok(false) => (),
-                    Err(_) => {
-                        log_session("auto_restart_failed", false);
-                        programs.handled(key);
-                    }
-                }
-            }
-        }
+        broker_watch.poll(root, now);
         if now >= next_update {
             next_update = now + UPDATE_POLL;
             if updater
@@ -166,11 +142,7 @@ pub(super) fn run(root: &Path) -> Result<(), String> {
                 }
             }
         }
-        thread::sleep(if programs.is_empty() {
-            SETTINGS_POLL
-        } else {
-            FOREGROUND_POLL
-        });
+        thread::sleep(SESSION_POLL);
     }
 }
 
@@ -203,24 +175,18 @@ fn update_due(directory: &Path, now: SystemTime) -> bool {
         .is_some_and(|elapsed| elapsed >= Duration::from_secs(days * 86_400))
 }
 
-pub(super) fn restart(root: &Path, still_requested: impl Fn() -> bool) -> Result<bool, String> {
+pub(super) fn restart(root: &Path) -> Result<(), String> {
     require_normal_user()?;
     if project_files::installed(root) && project_files::installation_in_progress()? {
-        return Ok(false);
+        return Ok(());
     }
     let Some(_lock) = windows::Lock::acquire("Restart")? else {
-        return Ok(false);
+        return Ok(());
     };
-    if !still_requested() {
-        return Ok(false);
-    }
     let language = registration::active_language()
         .map_or_else(registration::installed_language, Ok)
         .map_err(|hr| format!("無法查詢輸入法語言（0x{:08X}）。", hr as u32))?;
     restart_broker(root)?;
-    if !still_requested() {
-        return Ok(false);
-    }
     let run_profile = |operation| {
         spawn_self(&[operation, language.code()])?
             .wait()
@@ -236,7 +202,7 @@ pub(super) fn restart(root: &Path, still_requested: impl Fn() -> bool) -> Result
     if !released? {
         return Err("Oxide IME 已啟用。Windows 未能釋放先前的輸入服務。".into());
     }
-    Ok(true)
+    Ok(())
 }
 
 pub(super) fn reload_broker(root: &Path) -> Result<(), String> {

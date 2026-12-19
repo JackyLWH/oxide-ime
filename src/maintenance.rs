@@ -115,7 +115,7 @@ pub(super) fn run() -> Result<(), String> {
         }
         [command, action] if command == "--action" => {
             let result = match action.to_str() {
-                Some("Restart") => session::restart(&root, || true).map(|_| ()),
+                Some("Restart") => session::restart(&root),
                 Some(action) => dialogs::run(&root, action),
                 None => Err("無效的維護選項".into()),
             };

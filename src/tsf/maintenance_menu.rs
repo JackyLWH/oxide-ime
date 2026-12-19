@@ -26,7 +26,6 @@ const ITEMS: &[Option<Item>] = &[
     item("完整重置字庫…", "ResetDictionaries"),
     None,
     item("重新啟動輸入法", "Restart"),
-    item("指定程式重啟設定…", "RestartSettings"),
     None,
     item("匯出日誌…", "ExportLogs"),
     item("清空 Oxide IME 日誌…", "ClearLogs"),

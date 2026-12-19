@@ -155,10 +155,6 @@ pub(crate) fn active_language() -> Option<InputLanguage> {
     }
 }
 
-pub(crate) fn profile_is_active() -> bool {
-    active_language().is_some()
-}
-
 pub(crate) fn installed_language() -> Result<InputLanguage, HResult> {
     let key = Key::open(HKLM, CLASS_KEY, 0x0101).map_err(win32_error)?;
     match key.string(Some(LANGUAGE_VALUE)).map_err(win32_error)? {
