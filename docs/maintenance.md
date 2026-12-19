@@ -137,9 +137,9 @@ XAML 測試可加 `-LongText .\work\sample.txt`，使用指定的 UTF-8 合成�
 
 ### 全域剪貼簿快捷鍵
 
-Maintenance 登入程序會監察實際資料目錄內嘅 `dictionaries/custom.dict.yaml`。設定名為 `__oxide_send_input_clipboard_raw__`，[設定範例](../README.md#全域輸入剪貼簿原文)列出接受嘅組合。設定行唔會進入候選字索引。程式先向 Windows 註冊新鍵，成功後先釋放舊鍵。舊鍵只保留喺本次登入程序嘅記憶體。
+Maintenance 登入程序會監察實際資料目錄內嘅 `dictionaries/custom.dict.yaml`。設定名為 `__oxide_send_input_clipboard_raw__`，[設定範例](../README.md#全域輸入剪貼簿原文)列出接受嘅組合。設定行唔會進入候選字索引。每隔約 125 ms 檢查詞庫有冇改動。啟用後，每隔約 10 ms 用 `GetAsyncKeyState` 查詢已設定嘅主鍵，只喺主鍵由鬆開變成撳低時核對修飾鍵。換鍵時如果新主鍵已經撳住，要鬆開再撳先會觸發。輪詢唔會佔用快捷鍵，亦無法偵測按鍵衝突。兩次取樣之間嘅極短按放可能會錯過。格式錯誤時保留本次登入期間上一個有效設定。
 
-喺互動桌面執行 `python -X utf8 -B tests/clipboard_hotkey_test.py`。測試會建置 `integration-fixtures` 版本，喺隔離目錄啟動 Maintenance 同原生 EDIT 測試框。測試期間請勿切換視窗，並預留 **Alt+V**、**Ctrl+9** 同 **Ctrl+Alt+8**。佢會檢查換鍵、衝突、停用、原文同重複輸入，唔會讀寫實際剪貼簿。
+喺互動桌面執行 `python -X utf8 -B tests/clipboard_hotkey_test.py`。測試會建置 `integration-fixtures` 版本，喺隔離目錄啟動 Maintenance 同原生 EDIT 測試框。測試期間請勿切換視窗，並預留 **Alt+V**、**Ctrl+9** 同 **Ctrl+Alt+8**。佢會檢查換鍵、錯誤設定、停用、原文、長按同鬆開再撳，唔會讀寫實際剪貼簿。
 
 ### TSF DLL 的 panic 隔離
 

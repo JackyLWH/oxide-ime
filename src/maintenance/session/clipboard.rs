@@ -1,18 +1,16 @@
 //! Maintenance 登入程序專用的全域剪貼簿快捷鍵。
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::{ptr, thread};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{HWND, WAIT_FAILED};
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, RegisterHotKey, SendInput, UnregisterHotKey, INPUT, INPUT_0, INPUT_KEYBOARD,
-    KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOD_ALT, MOD_CONTROL, VK_CONTROL, VK_LCONTROL,
-    VK_MENU,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+    KEYEVENTF_UNICODE, MOD_ALT, MOD_CONTROL, VK_CONTROL, VK_LCONTROL, VK_LWIN, VK_MENU, VK_RWIN,
+    VK_SHIFT,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetGUIThreadInfo, MsgWaitForMultipleObjectsEx, PeekMessageW, GUITHREADINFO, MSG,
-    MWMO_INPUTAVAILABLE, PM_REMOVE, QS_HOTKEY, WM_HOTKEY,
-};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, GUITHREADINFO};
 
 use super::{log_session, windows};
 use crate::commands::{is_clipboard_setting, read_clipboard, CLIPBOARD_HOTKEY};
@@ -61,42 +59,26 @@ fn parse(source: &str) -> Result<Option<Hotkey>, &'static str> {
     }))
 }
 
-impl Hotkey {
-    // 每種組合有獨立 ID，換鍵後可直接丟棄仍在佇列內的舊訊息。
-    fn id(self) -> i32 {
-        ((self.modifiers << 8) | self.vk) as i32
-    }
+const RELOAD_INTERVAL: Duration = Duration::from_millis(125);
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
-    fn unregister(self) -> bool {
-        // SAFETY: 由註冊快捷鍵嘅執行緒解除相同 ID。
-        unsafe { UnregisterHotKey(ptr::null_mut(), self.id()) != 0 }
-    }
+fn down(vk: u16) -> bool {
+    // SAFETY: 只查詢指定虛擬鍵嘅目前狀態，唔涉及記憶體輸出。
+    unsafe { GetAsyncKeyState(vk.into()) < 0 }
 }
 
-fn replace(current: &mut Option<Hotkey>, next: Option<Hotkey>) -> Result<(), &'static str> {
-    if *current == next {
-        return Ok(());
+impl Hotkey {
+    fn modifiers_match(self) -> bool {
+        down(VK_MENU) == (self.modifiers & MOD_ALT != 0)
+            && down(VK_CONTROL) == (self.modifiers & MOD_CONTROL != 0)
+            && !down(VK_SHIFT)
+            && !down(VK_LWIN)
+            && !down(VK_RWIN)
     }
-    if let Some(new) = next {
-        // SAFETY: 空 HWND 將快捷鍵綁定目前訊息執行緒，按鍵及修飾鍵以數值傳入。
-        if unsafe { RegisterHotKey(ptr::null_mut(), new.id(), new.modifiers, new.vk) } == 0 {
-            return Err(
-                "剪貼簿快捷鍵已被佔用或 Windows 無法註冊。請在 custom.dict.yaml 選用其他組合。",
-            );
-        }
-    }
-    if current.is_some_and(|old| !old.unregister()) {
-        if let Some(new) = next {
-            new.unregister();
-        }
-        return Err("無法解除原有的剪貼簿快捷鍵。");
-    }
-    *current = next;
-    Ok(())
 }
 
 pub(super) fn start(root: PathBuf) {
-    // 登入工作有機會等候 Broker 重啟，快捷鍵另用自己的 Windows 訊息佇列。
+    // 登入工作有機會等候 Broker 重啟，快捷鍵由獨立執行緒輪詢。
     if thread::Builder::new()
         .name("clipboard-hotkey".into())
         .spawn(move || listen(&root))
@@ -109,51 +91,27 @@ pub(super) fn start(root: PathBuf) {
 pub(in crate::maintenance) fn listen(root: &Path) {
     let path = root.join("dictionaries").join(CUSTOM);
     let mut state = Shortcut::default();
-    let mut next_read = std::time::Instant::now();
-    let mut burst_target = None;
+    let mut next_read = Instant::now();
+    let mut edge = PollingEdge::default();
     loop {
-        let now = std::time::Instant::now();
+        let now = Instant::now();
         if now >= next_read {
             state.reload(&path);
-            next_read = now + std::time::Duration::from_millis(125);
+            next_read = now + RELOAD_INTERVAL;
         }
-        // 每個 Windows WM_HOTKEY 對應一次輸入，連發節奏由系統決定。
-        let mut message = MSG::default();
-        // SAFETY: MSG 由本執行緒獨佔，取得訊息後先讀取。
-        if unsafe {
-            PeekMessageW(
-                &mut message,
-                ptr::null_mut(),
-                WM_HOTKEY,
-                WM_HOTKEY,
-                PM_REMOVE,
-            )
-        } != 0
-        {
-            if state
-                .current
-                .is_some_and(|key| key.id() as usize == message.wParam)
-            {
-                // 剪貼簿延遲回應期間可能已轉換視窗，不把排隊中的舊連發送去新焦點。
-                if let Some(target) = *burst_target.get_or_insert_with(focus) {
-                    if focus() == Some(target) {
-                        send_clipboard(target);
-                    }
-                }
-            }
+        let Some(binding) = state.current else {
+            edge = PollingEdge::default();
+            thread::sleep(RELOAD_INTERVAL);
             continue;
+        };
+        // 只追蹤主鍵。按住主鍵期間改動修飾鍵，唔算再次按下。
+        if edge.sample(binding, down(binding.vk as u16)) && binding.modifiers_match() {
+            if let Some(target) = focus() {
+                send_clipboard(target);
+            }
         }
-        burst_target = None;
-        // SAFETY: 等候訊息期間控制代碼數目同傳入陣列相符。
-        if unsafe {
-            MsgWaitForMultipleObjectsEx(0, ptr::null(), 125, QS_HOTKEY, MWMO_INPUTAVAILABLE)
-        } == WAIT_FAILED
-        {
-            log_session("clipboard_hotkey_wait_failed", false);
-            break;
-        }
+        thread::sleep(POLL_INTERVAL);
     }
-    let _ = replace(&mut state.current, None);
 }
 
 #[derive(Default)]
@@ -193,23 +151,28 @@ impl Shortcut {
             }
             Err(_) => return,
         };
-        if let Err(error) = result.and_then(|key| replace(&mut self.current, key)) {
-            if self
-                .warning
-                .as_ref()
-                .is_some_and(|task| !task.is_finished())
-            {
+        let error = match result {
+            Ok(next) => {
+                self.current = next;
                 return;
             }
-            let status = if self.current.is_some() {
-                "原有快捷鍵仍然有效。"
-            } else {
-                "尚未啟用快捷鍵。"
-            };
-            self.warning = thread::Builder::new()
-                .spawn(move || windows::warning_dialog(&format!("{error}\n{status}")))
-                .ok();
+            Err(error) => error,
+        };
+        if self
+            .warning
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
+        {
+            return;
         }
+        let status = if self.current.is_some() {
+            "原有快捷鍵仍然有效。"
+        } else {
+            "尚未啟用快捷鍵。"
+        };
+        self.warning = thread::Builder::new()
+            .spawn(move || windows::warning_dialog(&format!("{error}\n{status}")))
+            .ok();
     }
 }
 
@@ -274,9 +237,45 @@ fn send_clipboard(target: HWND) {
     }
 }
 
+#[derive(Default)]
+struct PollingEdge {
+    binding: Option<Hotkey>,
+    pressed: bool,
+}
+
+impl PollingEdge {
+    fn sample(&mut self, binding: Hotkey, pressed: bool) -> bool {
+        // 更換設定時若組合鍵已按住，等放開再按才觸發。
+        let trigger = Some(binding) == self.binding && pressed && !self.pressed;
+        self.binding = Some(binding);
+        self.pressed = pressed;
+        trigger
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polling_triggers_once_per_press_and_not_on_binding_change() {
+        let mut edge = PollingEdge::default();
+        let alt_v = parse("__oxide_send_input_clipboard_raw__\tAlt+V")
+            .unwrap()
+            .unwrap();
+        let ctrl_8 = parse("__oxide_send_input_clipboard_raw__\tCtrl+8")
+            .unwrap()
+            .unwrap();
+        assert!(!edge.sample(alt_v, false));
+        assert!(edge.sample(alt_v, true));
+        assert!(!edge.sample(alt_v, true));
+        assert!(!edge.sample(alt_v, false));
+        assert!(edge.sample(alt_v, true));
+        assert!(!edge.sample(ctrl_8, true));
+        assert!(!edge.sample(ctrl_8, false));
+        assert!(edge.sample(ctrl_8, true));
+        assert!(!PollingEdge::default().sample(alt_v, true));
+    }
 
     #[test]
     fn template_hotkey_only_activates_after_removing_the_comment() {

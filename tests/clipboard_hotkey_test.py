@@ -1,4 +1,4 @@
-"""用真正 Windows 全域快捷鍵及原生 EDIT 測試 Maintenance，不讀寫系統剪貼簿。"""
+"""用 Windows 按鍵狀態及原生 EDIT 測試 Maintenance，不讀寫系統剪貼簿。"""
 import ctypes as c
 from ctypes import wintypes as w
 import json
@@ -95,13 +95,13 @@ def scenario(window, host, custom):
         assert units == expected.encode("utf-16-le"), f"WM_CHAR 應有 {len(expected.encode('utf-16-le'))//2} 個碼元，收到 {len(chars)} 個"
         assert content.value.replace("\r\n", "\n") == expected, "EDIT 內容不符"
 
-    def once(*keys):
+    def once(*keys, count=1):
         for vk in keys:
             key(vk)
         pump()
         for vk in reversed(keys):
             key(vk, True)
-        check()
+        check(count)
 
     def save(row):
         stage = custom.with_suffix(".new")
@@ -133,56 +133,52 @@ def scenario(window, host, custom):
     try:
         focus()
         save(MARKER + "\tAlt+V")
-        assert occupied(ALT, "V"), "儲存後仍未註冊 Alt+V"
+        assert not occupied(ALT, "V"), "輪詢唔應佔用全域快捷鍵"
         key(VK_ALT)
         key(ord("V"))
         check()
-        key(ord("V"), True)
-        pump(0.05)
-        key(ord("V"))
-        check()
-        # 合成按鍵唔會自行連發。用相同主鍵連續送 key-down，重現 Windows 鍵盤重複。
         for _ in range(4):
             key(ord("V"))
             pump(0.04)
-        check(4)
-        key(ord("V"), True)
         check(0)
+        key(ord("V"), True)
+        pump(0.08)
         key(ord("V"))
-        key(ord("V"), True)
         check()
+        key(ord("V"), True)
         key(VK_ALT, True)
-        check(0)
-        print("PASS 按住 Alt 可短撳、連發、鬆開停止、再撳，原文冇多餘 Enter", flush=True)
+        print("PASS Alt+V 每次分開撳只輸入一次，原文沒有多餘 Enter", flush=True)
         save(MARKER + "\tCtrl+9")
-        assert not occupied(ALT, "V") and occupied(CTRL, "9")
+        once(VK_ALT, ord("V"), count=0)
+        key(VK_CTRL)
+        key(ord("9"))
+        check()
+        key(VK_CTRL, True)
+        pump()
+        key(VK_CTRL)
+        check(0)
+        key(ord("9"), True)
+        key(VK_CTRL, True)
+        pump()
         once(VK_CTRL, ord("9"))
-        print("PASS 同一程序儲存後換鍵，已放開舊鍵", flush=True)
         save(MARKER + "  Ctrl+8")
         close_warning()
         once(VK_CTRL, ord("9"))
-        save(MARKER + "Ctrl+8")
-        close_warning()
-        once(VK_CTRL, ord("9"))
-        assert user.RegisterHotKey(None, 79, CTRL | ALT, ord("8"))
-        try:
-            save(MARKER + "\tCtrl+Alt+8")
-            close_warning()
-            once(VK_CTRL, ord("9"))
-        finally:
-            user.UnregisterHotKey(None, 79)
-        print("PASS 格式錯誤及撞鍵各顯示一次警告，舊鍵仍可輸入", flush=True)
         save(MARKER + "\tCtrl+Alt+8")
-        assert not occupied(CTRL, "9") and occupied(CTRL | ALT, "8")
         once(VK_CTRL, VK_ALT, ord("8"))
         save("# " + MARKER + "\tCtrl+Alt+8")
-        assert not occupied(CTRL | ALT, "8")
-        save(MARKER + "\tAlt+V")
-        assert occupied(ALT, "V")
-        save("")
-        assert not occupied(ALT, "V")
+        key(VK_CTRL)
+        key(VK_ALT)
+        key(ord("8"))
         check(0)
-        print("PASS 解決衝突後可重新儲存，註釋、刪行均解除註冊", flush=True)
+        key(ord("8"), True)
+        key(VK_ALT, True)
+        key(VK_CTRL, True)
+        save(MARKER + "\tCtrl+9")
+        once(VK_CTRL, ord("9"))
+        save("")
+        once(VK_CTRL, ord("9"), count=0)
+        print("PASS 換鍵、修飾鍵重撳、格式錯誤保留舊鍵、註釋及刪行停用", flush=True)
     finally:
         for vk in held:
             user.keybd_event(vk, 0, 2, 0)
