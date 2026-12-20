@@ -432,6 +432,36 @@ impl Dictionary {
         self.render_matches(ordered.into_iter().map(|(_, _, _, index)| index), converter)
     }
 
+    fn quick_index(&self) -> Vec<usize> {
+        // 首碼 26 種，尾碼 26 種加單碼。計數排序避免第一次查速成時反覆比較整張碼表。
+        let mut offsets = [0usize; 26 * 27];
+        let keys = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| !entry.custom && entry.command.is_none())
+            .map(|(index, entry)| {
+                let [head, tail] = entry.quick();
+                let column = if tail == 0 { 0 } else { tail - b'a' + 1 };
+                (index, usize::from(head - b'a') * 27 + usize::from(column))
+            });
+        for (_, key) in keys.clone() {
+            offsets[key] += 1;
+        }
+        let mut size = 0;
+        for count in &mut offsets {
+            let start = size;
+            size += *count;
+            *count = start;
+        }
+        let mut ordered = vec![0; size];
+        for (index, key) in keys {
+            ordered[offsets[key]] = index;
+            offsets[key] += 1;
+        }
+        ordered
+    }
+
     fn append_ordered(
         &self,
         ordered: &mut Vec<(bool, CandidatePriority, usize, usize)>,
@@ -444,16 +474,7 @@ impl Dictionary {
         let indices = if by_table {
             &[][..]
         } else if kind == LookupKind::Quick {
-            let quick = self.by_quick.get_or_init(|| {
-                let mut quick: Vec<_> = (0..self.entries.len())
-                    .filter(|&index| {
-                        let entry = &self.entries[index];
-                        !entry.custom && entry.command.is_none()
-                    })
-                    .collect();
-                quick.sort_unstable_by_key(|&index| self.entries[index].quick());
-                quick
-            });
+            let quick = self.by_quick.get_or_init(|| self.quick_index());
             prefix_indices(quick, prefix.as_bytes(), |index| {
                 self.entries[index].quick()
             })
@@ -705,6 +726,22 @@ mod tests {
             Edit::Commit(text) | Edit::CommitCandidate(text) => text,
             edit => panic!("私人詞條未上屏：{edit:?}"),
         }
+    }
+
+    #[test]
+    fn quick_index_matches_sorted_codes_including_single_letters_and_ties() {
+        let mut table = String::from("...\n");
+        for first in 'a'..='z' {
+            for last in ('a'..='z').rev() {
+                table.push_str(&format!("甲\t{first}b{last}\n乙\t{first}{last}\n"));
+            }
+            table.push_str(&format!("丙\t{first}\n"));
+        }
+        let dictionary =
+            Dictionary::parse([("base", table.as_str()), ("custom", "...\n丁\tab\n")]).unwrap();
+        let mut expected: Vec<_> = (0..dictionary.entries.len() - 1).collect();
+        expected.sort_by_key(|&i| dictionary.entries[i].quick());
+        assert_eq!(dictionary.quick_index(), expected);
     }
 
     #[test]
