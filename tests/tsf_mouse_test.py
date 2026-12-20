@@ -684,6 +684,32 @@ def worker(dll_path, ui_less=False, regression=None):
         store.layout_origin = (155, 125)
         assert wait_visible().left == 155
         press(0x1B)
+    elif regression == "zero-size-focus":
+        # XAML InputSite 可接收焦點，但自身並不佔用畫面空間。
+        child = u.CreateWindowExW(0, "STATIC", "", 0x50000000,
+                                  16, 16, 0, 0, hwnd, None, None, None)
+        assert child
+        u.SetFocus(child)
+        assert u.GetFocus() == child
+        bounds = Rect()
+        assert u.GetWindowRect(child, c.byref(bounds))
+        assert (bounds.left, bounds.top) == (bounds.right, bounds.bottom)
+
+        store.layout_origin = (165, 130)  # 合法座標在宿主視窗內，但不與 0×0 子視窗相交。
+        press(ord("A"))
+        candidate = candidate_window(allow_hidden=True)
+        assert candidate, "0×0 焦點子視窗唔應拒絕同一宿主視窗內嘅座標"
+        actual = Rect()
+        assert u.GetWindowRect(candidate, c.byref(actual))
+        assert actual.left == 165 and actual.top >= 150
+        press(0x1B)
+
+        store.layout_origin = (165, 350)  # 宿主視窗外的舊座標仍須拒絕。
+        press(ord("A"))
+        assert not candidate_window(allow_hidden=True), "唔應採用宿主視窗外嘅座標"
+        press(0x1B)
+        u.SetFocus(hwnd)
+        u.DestroyWindow(child)
     elif regression == "anchor":
         hr, layout_owner = t.query(context, t.guid("b23eb630-3e1c-11d3-a745-0050040ab407"))
         t.checked("Query context owner services", hr)

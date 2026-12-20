@@ -8,7 +8,10 @@ use crate::diagnostics::{self, Level};
 use crate::tsf::ffi::{self, ComPtr, Guid, HResult, Raw, Rect, TextLayoutSinkVtbl, UnknownVtbl};
 use crate::tsf::ui_element::CandidateUi;
 use crate::win32::GetFocus;
-use windows_sys::Win32::{Foundation::RECT, UI::WindowsAndMessaging::GetWindowRect};
+use windows_sys::Win32::{
+    Foundation::RECT,
+    UI::WindowsAndMessaging::{GetAncestor, GetWindowRect, GA_ROOT},
+};
 
 pub(super) const REFRESH_LAYOUT: usize = 4;
 pub(super) const INITIAL_LAYOUT_TIMEOUT: usize = 6;
@@ -71,6 +74,25 @@ fn focused_bounds(class: Option<&str>) -> Option<RECT> {
     // SAFETY: 焦點 HWND 只供即時查詢，唔會跨回呼保存。
     let window = unsafe { GetFocus() };
     if class.is_some_and(|name| !has_class(window, name)) {
+        return None;
+    }
+    let bounds = window_bounds(window)?;
+    if class.is_none() && (bounds.right <= bounds.left || bounds.bottom <= bounds.top) {
+        // XAML 的焦點代理 HWND 可以是 0×0；它不代表搜尋欄的可視範圍。
+        // 只以同一視窗樹的根視窗驗證 TSF 座標，保留 Excel 等有效子視窗的邊界。
+        // SAFETY: 只即時查詢焦點 HWND 的父系，不保存或銷毀傳回的 HWND。
+        let root = unsafe { GetAncestor(window, GA_ROOT) };
+        if let Some(root_bounds) =
+            window_bounds(root).filter(|rect| rect.right > rect.left && rect.bottom > rect.top)
+        {
+            return Some(root_bounds);
+        }
+    }
+    Some(bounds)
+}
+
+fn window_bounds(window: Raw) -> Option<RECT> {
+    if window.is_null() {
         return None;
     }
     let mut rect = RECT::default();
