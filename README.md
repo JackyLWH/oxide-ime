@@ -1,18 +1,18 @@
-# Oxide IME v3.1
+# Oxide IME v3.2
 
 Oxide IME 係一款用 Rust 同 Windows 原生 Text Services Framework（TSF）開發嘅中文輸入法，支援倉頡三代、速成、筆劃及粵拼。候選查詢、智能組句、同音搜尋及文字轉換都喺本機處理。
 
-[v3.1 更新及升級說明](docs/release-v3.1.md) · [輸入方案](#輸入方案) · [全域剪貼簿快捷鍵](#全域輸入剪貼簿原文) · [問題排查](docs/diagnostics.md) · [開發文件](docs/README.md)
+[v3.2 更新及升級說明](docs/release-v3.2.md) · [輸入方案](#輸入方案) · [全域剪貼簿快捷鍵](#全域輸入剪貼簿原文) · [問題排查](docs/diagnostics.md) · [開發文件](docs/README.md)
 
 ## 安裝及開始輸入
 
 適用於 x64 Windows 10（組建 19041 或更新版本）及 Windows 11，支援喺 64 位元同 32 位元應用程式輸入。
 
-**v3.0 可直接覆蓋安裝 v3.1，保留現有字庫同設定。**
+**v3.0、v3.1 可直接覆蓋安裝 v3.2，保留現有字庫同設定。**
 
 **低於 v3.0 請先備份。** 如已安裝低於 3.0 嘅版本，安裝程式會先要求確認完整卸載。撳「是」會永久刪除舊版嘅自訂字典、設定、字庫生成材料、圖像同日誌，並清理有紀錄而未被替換嘅代裝字體。撳「否」、取消或清理失敗都會停止安裝。全新安裝同 3.0 或以上版本唔會觸發呢個步驟。
 
-1. 喺 [GitHub Releases](https://github.com/JackyLWH/oxide-ime/releases) 下載[OxideIme-Setup-v3.1.exe](https://github.com/JackyLWH/oxide-ime/releases/download/v3.1/OxideIme-Setup-v3.1.exe)。
+1. 喺 [GitHub Releases](https://github.com/JackyLWH/oxide-ime/releases) 下載[OxideIme-Setup-v3.2.exe](https://github.com/JackyLWH/oxide-ime/releases/download/v3.2/OxideIme-Setup-v3.2.exe)。
 2. 選擇香港或台灣繁體中文。安裝時可以自訂資料目錄及詞庫更新項目，亦可以選擇安裝電腦未有嘅 TeX Gyre Termes、TW-Kai 或 Noto Color Emoji。
 3. 喺輸入框撳 **Win+Space** 選擇 Oxide IME。工作列顯示「英」時，單獨撳 **Shift** 切換到中文。撳 **F4**，揀第 **7** 項循環切換輸入方案。
 

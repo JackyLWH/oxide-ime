@@ -142,12 +142,7 @@ mod tests {
     #[test]
     fn keeps_all_unoverridden_options_and_applies_hk_rules_to_the_first() {
         let source = "目標甲\t乾甲 乙甲 丙甲 丁甲\n目標乙\t乾乙 乙乙 丙乙\n";
-        let rules = Rules::parse([
-            r#"{"目標乙":"乙乙"}"#,
-            r#"[["乾","幹"]]"#,
-            "[]",
-        ])
-        .unwrap();
+        let rules = Rules::parse([r#"{"目標乙":"乙乙"}"#, r#"[["乾","幹"]]"#, "[]"]).unwrap();
         let result = rules.apply(source).unwrap();
         assert_eq!(result.phrases["目標甲"], "幹甲");
         assert_eq!(

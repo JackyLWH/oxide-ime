@@ -276,7 +276,7 @@ class UpgradeTests(unittest.TestCase):
                 self.check_install(case, "v2.1x" if case == "invalid" else "v2.1", [], False)
 
     def test_new_and_current_versions(self):
-        for case, version in [("new", ""), ("upgrade", "v3.0"), ("same", RELEASE), ("later", "v10.0")]:
+        for case, version in [("new", ""), ("upgrade", "v3.0"), ("upgrade31", "v3.1"), ("same", RELEASE), ("later", "v10.0")]:
             with self.subTest(case=case):
                 self.check_install(case, version, [], True)
 
