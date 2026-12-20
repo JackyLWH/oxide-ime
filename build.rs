@@ -48,7 +48,7 @@ fn compile_resource(rc: &Path, source: &Path, output: &Path, directory: &Path) {
     assert!(status.success(), "編譯資源 {} 失敗", source.display());
 }
 
-fn version_resource(rc: &Path, out: &Path) -> PathBuf {
+fn version_resource(rc: &Path, out: &Path, description: &str) -> PathBuf {
     let release = std::env::var("RUST_IME_RELEASE")
         .unwrap_or_else(|_| include_str!("release-version.txt").trim().to_owned());
     let mut parts = release
@@ -67,7 +67,7 @@ fn version_resource(rc: &Path, out: &Path) -> PathBuf {
     }
     assert!(parts.next().is_none() && version[0] > 0, "無效的發行版本");
     let [major, minor, patch] = version;
-    let source = out.join("oxide-ime-version.rc");
+    let source = out.join(format!("{description}-version.rc"));
     std::fs::write(
         &source,
         format!(
@@ -82,7 +82,7 @@ BEGIN
  BEGIN
   BLOCK "040904b0"
   BEGIN
-   VALUE "FileDescription", "Oxide IME"
+   VALUE "FileDescription", "{description}"
    VALUE "ProductName", "Oxide IME"
    VALUE "FileVersion", "{major}.{minor}.{patch}.0"
    VALUE "ProductVersion", "{release}"
@@ -97,7 +97,7 @@ END
         ),
     )
     .expect("無法寫入版本資源");
-    let output = out.join("oxide-ime-version.res");
+    let output = out.join(format!("{description}-version.res"));
     compile_resource(rc, &source, &output, out);
     output
 }
@@ -128,9 +128,13 @@ fn main() {
         "cargo:rustc-link-arg-bin=oxide-ime-broker={}",
         output.display()
     );
-    let version = version_resource(&rc, &out);
+    let version = version_resource(&rc, &out, "Oxide IME");
     println!("cargo:rustc-link-arg-cdylib={}", version.display());
-    for app in ["oxide-ime-broker", "oxide-ime-maintenance"] {
+    for (app, description) in [
+        ("oxide-ime-broker", "Oxide IME Broker"),
+        ("oxide-ime-maintenance", "Oxide IME Maintenance"),
+    ] {
+        let version = version_resource(&rc, &out, description);
         println!("cargo:rustc-link-arg-bin={app}={}", version.display());
     }
 
