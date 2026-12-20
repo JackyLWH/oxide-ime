@@ -1,10 +1,10 @@
 # 字庫生成與電郵通知
 
-[Oxide IME 字庫工作流程](../.github/workflows/dictionaries.yml) 在每週日 UTC 21:17（香港及台北時間週一 05:17）排程檢查，使用 GitHub 託管的標準 Windows runner。也可在 GitHub Actions 選擇「Oxide IME 字庫」及「Run workflow」，指定 `main` 後手動執行。兩種方式都會先核對來源及範本。冇變動就略過編譯、生成同發佈，有待寄通知仍會重試。
+[Oxide IME 字庫工作流程](../../.github/workflows/dictionaries.yml) 在每週日 UTC 21:17（香港及台北時間週一 05:17）排程檢查，使用 GitHub 託管的標準 Windows runner。也可在 GitHub Actions 選擇「Oxide IME 字庫」及「Run workflow」，指定 `main` 後手動執行。兩種方式都會先核對來源及範本。冇變動就略過編譯、生成同發佈，有待寄通知仍會重試。
 
 ## 來源和發佈
 
-[檢查腳本](../scripts/dictionaries/dictionaries.py) 按 GitHub 專案固定修訂再下載所需檔案，統一換行後比對 SHA-256。倉頡碼表首行的修訂只跟隨 `cj3.txt` 的最後一次更改。建置資料位於 [assets/dictionary-build](../assets/dictionary-build/)，包括倉頡候選修正、固定的國教院字頻 CSV 及三份簡轉繁規則。這些檔案也參與比對。
+[檢查腳本](../../scripts/dictionaries/dictionaries.py) 按 GitHub 專案固定修訂再下載所需檔案，統一換行後比對 SHA-256。倉頡碼表首行的修訂只跟隨 `cj3.txt` 的最後一次更改。建置資料位於 [assets/dictionary-build](../../assets/dictionary-build/)，包括倉頡候選修正、固定的國教院字頻 CSV 及三份簡轉繁規則。這些檔案也參與比對。
 
 | 組別 | 來源 | 更新的範本 |
 | --- | --- | --- |
@@ -15,11 +15,11 @@
 | 簡轉繁 | OpenCC 的 `STPhrases.txt`、同文堂規則 | `s2t/s2t-phrase.min.json` |
 | 常用字及字頻 | [粵典字頻](https://words.hk/faiman/analysis/charcount.json) 65%、國教院 112 年語料 35% | `common-rank.txt` |
 
-有變動時，工作流程以 `dictionary-build` 功能編譯 Maintenance，在暫存目錄重建及驗證所有組別。只有表內八個檔案可由生成器更新。[成品清單](../assets/dictionary-build/manifest.json) 記錄 `assets/templates` 內十二份範本各自的 SHA-256。來源、工具或驗證失敗會中止發佈。
+有變動時，工作流程以 `dictionary-build` 功能編譯 Maintenance，在暫存目錄重建及驗證所有組別。只有表內八個檔案可由生成器更新。[成品清單](../../assets/dictionary-build/manifest.json) 記錄 `assets/templates` 內十二份範本各自的 SHA-256。來源、工具或驗證失敗會中止發佈。
 
 工作流程使用 `GITHUB_TOKEN` 的 `contents: write` 權限直接提交到 `main`。分支規則須允許此提交。沒有另設發佈分支、標籤或 Release。Maintenance 按同一修訂讀取成品清單及所選組別的成品。
 
-倉頡生成後會套用[本地候選規則](../assets/dictionary-build/cangjie3-overrides.json)，只刪除指定字碼組合，並將指定候選插在現有候選之前。規則納入輸入雜湊；如上游變更導致插入位置無法唯一識別，流程會中止發佈。
+倉頡生成後會套用[本地候選規則](../../assets/dictionary-build/cangjie3-overrides.json)，只刪除指定字碼組合，並將指定候選插在現有候選之前。規則納入輸入雜湊；如上游變更導致插入位置無法唯一識別，流程會中止發佈。
 
 ## 通知設定
 
@@ -38,7 +38,7 @@
 
 簡轉繁規則已指定的詞組優先採用指定用字，不會觸發郵件。其餘有兩個或以上候選的詞組會採用上游第一個候選，再套用香港用字規則。通知會按上游次序列出所有候選及實際採用的結果。若要改用指定用字，可在 `STPhrasesMultiOverrideHK.json` 設定。
 
-[choices.json](../scripts/dictionaries/choices.json) 保存當前自動選詞，[state.json](../scripts/dictionaries/state.json) 保存輸入雜湊和已通知紀錄。每個原文、候選順序與選詞結果的組合只計一次。每批新組合合併成一封摘要。沒有新組合及待重試郵件就不寄信，也不開 Issue。
+[choices.json](../../scripts/dictionaries/choices.json) 保存當前自動選詞，[state.json](../../scripts/dictionaries/state.json) 保存輸入雜湊和已通知紀錄。每個原文、候選順序與選詞結果的組合只計一次。每批新組合合併成一封摘要。沒有新組合及待重試郵件就不寄信，也不開 Issue。
 
 成品提交成功後才寄信。SMTP 失敗會令作業失敗並保留待寄紀錄，下次執行 即使毋須重建也會重試。SMTP 接收郵件後，工作流程會另行提交已通知紀錄。若郵件已獲接收而紀錄提交失敗，重試可能重複寄信，請先核對收件匣及該次作業日誌。
 

@@ -1,4 +1,4 @@
-"""香港粵語離線實驗，資料卡及授權見 docs/hk-corpus.md。"""
+"""香港粵語離線實驗，資料卡及授權見 docs/research/hk-corpus.md。"""
 from pathlib import Path
 import csv
 import json

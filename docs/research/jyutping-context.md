@@ -70,4 +70,4 @@ cargo test --release --locked --offline --lib benchmark_jyutping_history -- --ig
 python -B scripts/smart/short_context.py work/predict/replay.json --log work/predict/replay.log
 ~~~
 
-原始實驗路徑係 `work/predict/`。重播前須先從[本機存檔](README.md#模型同評測)還原相應嘅案例同紀錄。研究模型唔會隨安裝包發佈。
+原始實驗路徑係 `work/predict/`。重播前須先從[本機存檔](../README.md#模型同評測)還原相應嘅案例同紀錄。研究模型唔會隨安裝包發佈。

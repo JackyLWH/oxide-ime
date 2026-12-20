@@ -1,5 +1,9 @@
 # Oxide IME 診斷手冊
 
+[匯出日誌](#匯出日誌並記錄重現步驟) · [應用程式相容性](#常見相容性) · [剪貼簿快捷鍵](#全域剪貼簿快捷鍵) · [開發診斷](#開發環境的診斷指令) · [LoL](#lol-同場對照)
+
+如果打唔到中文，先喺記事本試一次。撳 **Win+Space** 揀 Oxide IME，確認工作列顯示「中」。如顯示「英」，單獨撳一下 **Shift**。如果只喺某個程式出問題，請記低程式名稱同輸入欄位置，先匯出日誌，再試「重新啟動輸入法」。
+
 ## 匯出日誌並記錄重現步驟
 
 1. 在發生問題的應用程式按 **Win+Space** 確認選用 Oxide IME，記下工作列顯示「中」或「英」、輸入方案，以及會影響重現的 F4 選項。
@@ -7,29 +11,6 @@
 3. 在工作列右鍵點 **中／英 → 匯出日誌…**。預設開啟目前帳戶的「下載」資料夾，可自選位置。將產生的 `OxideIme-*.jsonl` 與重現步驟一併提供。介面會匯出最近七天的可讀事件，最多一萬筆。先匯出再重啟輸入法或清空日誌，並註明這些操作是否改變結果。
 
 JSONL 每行一筆，較新的事件在前。一般匯出包含 UTC 時間、Oxide 版本、宿主程式檔名、程序和執行緒識別碼，以及事件名稱和數值。文字相關欄位只保留長度、換行數及範圍讀回是否相符等數值。
-
-## 開發環境的診斷指令
-
-從專案根目錄開啟 PowerShell。`diagnostics.ps1` 先找同版本的開發維護程式，再查正式安裝位置。`-Hours` 預設 24，可填 1 至 720。`-Limit` 預設 250，可填 1 至 10000。 [診斷腳本](../scripts/diagnostics.ps1)
-
-```powershell
-.\scripts\diagnostics.ps1 -Hours 2 -Limit 300
-.\scripts\diagnostics.ps1 -Hours 1 -Limit 1000 |
-    ConvertFrom-Json | Where-Object { $_.component -eq 'edit' } | Format-List
-```
-
-正式安裝及開發註冊均會登錄下列通道。在 Windows 事件檢視器的「應用程式及服務記錄」可查看。兩個通道預設開啟，各循環保留最多 4 MiB。 [事件清單](../assets/oxide-ime-events.man)
-
-| 通道 | 內容 |
-| --- | --- |
-| `OxideIme/Operational` | COM 登錄、TSF 啟用、模式變更、字庫服務、資料更新及主要錯誤。 |
-| `OxideIme/Diagnostic` | 焦點、編輯工作階段、寫入和讀回、候選介面、字庫請求及其他細節。 |
-
-- 對照同一 `pid`、`tid` 和 `details.edit_id` 的 `set_text`、`insert_at_selection`、`readback` 與編輯工作階段。`request_hr` 是 TSF 請求結果，`session_hr` 是工作階段結果，兩欄以無號數值表示。`exact=1` 表示當時讀回的 TSF 範圍與送入的 UTF-16 相同。宿主其後仍可能更新自己的文件模型。 [Microsoft TSF 編輯工作階段](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcontext-requesteditsession)
-- 字庫或更新問題可將事件時間與資料目錄的 `setting/last-update.txt` 比對。AppContainer 若缺少宿主事件，可查看字庫服務 `broker/request` 的 `client_pid`。以往較受限的 LPAC 測試曾在登錄事件供應者時收到 Windows 錯誤 5。
-- 工作列「中／英」與實際模式不一致時，可查 `tsf/mode_change`、`language_bar/mode_notify` 和 `language_bar/mode_refresh`。 [Microsoft TSF Compartments](https://learn.microsoft.com/en-us/windows/win32/tsf/compartments)
-
-如要清空兩個通道，先匯出需要保留的記錄，再用 **中／英 → 清空 Oxide IME 日誌…**，或在系統管理員 PowerShell 執行 `.\scripts\diagnostics.ps1 -Action Clear`。
 
 ## 常見相容性
 
@@ -67,7 +48,7 @@ Oxide 將明確標記為密碼或 PIN 的欄位交給應用程式處理，並略
 
 先確認使用緊嘅版本，再喺記事本用合成文字測試。候選指令 `zv`／`zc` 由輸入框所屬程式讀取剪貼簿，全域快捷鍵由 Maintenance 讀取。兩者可以分開排查。
 
-1. 跟[設定步驟](../README.md#全域輸入剪貼簿原文)確認實際資料目錄、行首註解及 Tab 分隔。格式錯誤會保留上一次有效嘅組合。
+1. 跟[設定步驟](guide.md#全域輸入剪貼簿原文)確認實際資料目錄、行首註解及 Tab 分隔。格式錯誤會保留上一次有效嘅組合。
 2. v3.1 起請先撳住修飾鍵，再撳主鍵。換鍵時已撳住嘅主鍵要先鬆開。撳放太快可能會喺兩次取樣之間錯過。
 3. 如果應用程式亦有反應，請換另一組快捷鍵。輪詢唔會阻止應用程式收到原有按鍵。只有單一程式收唔到文字時，請記低有冇以系統管理員身分執行，以及焦點有冇改變。
 
@@ -87,6 +68,8 @@ Notepad++ 條件相符的 Scintilla 編輯區可批量寫入至少 1,024 個 UTF
 
 ### 首個候選窗位置同 Excel 工作表
 
+如工作管理員搜尋欄嘅候選框錯位，請先確認已使用 v3.2 或更新版本。部分 XAML 焦點視窗嘅寬度或高度係零。遇到呢種情況，Oxide 會用同一視窗樹嘅根視窗核對座標。可用 `--regression zero-size-focus` [重跑定位測試](development/maintenance.md#驗證)。
+
 先記低第一個字碼嘅位置、候選框第一次出現喺邊度，以及連續輸入時有冇移動。文字範圍可靠時會即時顯示，毋須等待。位置未確定時，查看 `layout/initial_wait`，再用 `layout/initial_position` 嘅 `timed_out` 同 `elapsed_ms` 分辨係收到版面通知，定係等到計時器到期。隔離測試用 `--regression initial-layout`。
 
 初次組字時，Excel 可能先回傳公式列的座標。若初次候選的座標仍在工作表上方，Oxide 會短暫等候儲存格佈局通知，逾時則沿用可用的定位資訊。重現時請區分直接在儲存格輸入與在公式列編輯，並記錄候選首次出現的位置。`initial_wait` 事件嘅 `worksheet=1` 表示有工作表上緣座標。隔離宿主的 `--regression worksheet-anchor` 案例覆蓋儲存格通知、取消及逾時回退。 [工作表定位測試](../tests/tsf_mouse_test.py)
@@ -95,6 +78,29 @@ Notepad++ 條件相符的 Scintilla 編輯區可批量寫入至少 1,024 個 UTF
 
 - 以往在同步組字請求未取得文字編輯權限時曾錄得 `E_UNEXPECTED`（`0x8000FFFF`）。對符合條件的未執行編輯，Oxide 會排程非同步重試。用同一 `edit_id` 比對 `edit/preedit` 的 `callback_ran`、`async` 及 `edit/edit_retry_complete`。若原要求延遲回呼，或使用者已離開原輸入欄，過時的編輯會被捨棄。 [Microsoft TSF 編輯工作階段](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcontext-requesteditsession)
 - **中／英 → 重新啟動輸入法** 會先重啟字庫服務，確認新程序回應後再停用、釋放與重新啟用 TSF。以時間核對 `broker/stop_requested`、`broker_pipe/win32_error`、`maintenance/broker_restarted` 及 `profile/restart_deactivate`、`restart_release`、`restart_activate`。 [Microsoft Windows 命名管道](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-createnamedpipew)
+
+## 開發環境的診斷指令
+
+從專案根目錄開啟 PowerShell。`diagnostics.ps1` 先找同版本的開發維護程式，再查正式安裝位置。`-Hours` 預設 24，可填 1 至 720。`-Limit` 預設 250，可填 1 至 10000。 [診斷腳本](../scripts/diagnostics.ps1)
+
+```powershell
+.\scripts\diagnostics.ps1 -Hours 2 -Limit 300
+.\scripts\diagnostics.ps1 -Hours 1 -Limit 1000 |
+    ConvertFrom-Json | Where-Object { $_.component -eq 'edit' } | Format-List
+```
+
+正式安裝及開發註冊均會登錄下列通道。在 Windows 事件檢視器的「應用程式及服務記錄」可查看。兩個通道預設開啟，各循環保留最多 4 MiB。 [事件清單](../assets/oxide-ime-events.man)
+
+| 通道 | 內容 |
+| --- | --- |
+| `OxideIme/Operational` | COM 登錄、TSF 啟用、模式變更、字庫服務、資料更新及主要錯誤。 |
+| `OxideIme/Diagnostic` | 焦點、編輯工作階段、寫入和讀回、候選介面、字庫請求及其他細節。 |
+
+- 對照同一 `pid`、`tid` 和 `details.edit_id` 的 `set_text`、`insert_at_selection`、`readback` 與編輯工作階段。`request_hr` 是 TSF 請求結果，`session_hr` 是工作階段結果，兩欄以無號數值表示。`exact=1` 表示當時讀回的 TSF 範圍與送入的 UTF-16 相同。宿主其後仍可能更新自己的文件模型。 [Microsoft TSF 編輯工作階段](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcontext-requesteditsession)
+- 字庫或更新問題可將事件時間與資料目錄的 `setting/last-update.txt` 比對。AppContainer 若缺少宿主事件，可查看字庫服務 `broker/request` 的 `client_pid`。以往較受限的 LPAC 測試曾在登錄事件供應者時收到 Windows 錯誤 5。
+- 工作列「中／英」與實際模式不一致時，可查 `tsf/mode_change`、`language_bar/mode_notify` 和 `language_bar/mode_refresh`。 [Microsoft TSF Compartments](https://learn.microsoft.com/en-us/windows/win32/tsf/compartments)
+
+如要清空兩個通道，先匯出需要保留的記錄，再用 **中／英 → 清空 Oxide IME 日誌…**，或在系統管理員 PowerShell 執行 `.\scripts\diagnostics.ps1 -Action Clear`。
 
 ## LoL 同場對照
 

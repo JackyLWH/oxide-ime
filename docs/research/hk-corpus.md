@@ -14,7 +14,7 @@
 
 ## 實際可用資料
 
-保留[原有七個來源](../licenses/智能組句資料來源.md)嘅清洗結果。原有粵語包括 HKCanCor 117,981 字、Tatoeba 粵語 145,003 字、冚唪唥 25,574 字。書面語包括立法會逐字稿 1,223,494 字、維基新聞 2,577,651 字、MozTW 37,401 字、Tatoeba 中文轉繁 856,063 字。新增來源按下表次序去重。原始連結指向固定修訂。
+保留[原有七個來源](../../licenses/智能組句資料來源.md)嘅清洗結果。原有粵語包括 HKCanCor 117,981 字、Tatoeba 粵語 145,003 字、冚唪唥 25,574 字。書面語包括立法會逐字稿 1,223,494 字、維基新聞 2,577,651 字、MozTW 37,401 字、Tatoeba 中文轉繁 856,063 字。新增來源按下表次序去重。原始連結指向固定修訂。
 
 |來源|性質及授權|保留段數|漢字數|入選|
 |---|---|---:|---:|---|
@@ -93,7 +93,7 @@ B 用 P 配原有語言模型／詞頻權重 0.8／0.4。C 只改粵拼解碼排
 
 ## 重建同驗證
 
-正式模型只需原有七個來源同 CCPC Base 嘅 train.json。跟[重建說明](../licenses/智能組句資料來源.md)操作即可。安裝包唔會附上實驗原文。完整實驗另需下列原始快照，放喺 `work/yue30`。Parquet 讀取使用 DuckDB 2.0.1，正式模型重建唔需要 DuckDB。
+正式模型只需原有七個來源同 CCPC Base 嘅 train.json。跟[重建說明](../../licenses/智能組句資料來源.md)操作即可。安裝包唔會附上實驗原文。完整實驗另需下列原始快照，放喺 `work/yue30`。Parquet 讀取使用 DuckDB 2.0.1，正式模型重建唔需要 DuckDB。
 
 |本機檔名|上游路徑|SHA-256|
 |---|---|---|
@@ -105,7 +105,7 @@ B 用 P 配原有語言模型／詞頻權重 0.8／0.4。C 只改粵拼解碼排
 |27-train.parquet|粵日 train.parquet|c7e512f70a9d1afe71dab96ab4d65a53dad3c3ff36c8200cb9b211b637bd2f25|
 |55-train.jsonl|data/train.jsonl|35b7bbedff3adddf079823f4255e87f5dadd77bfa4f154506f8bdd8651c0cf04d|
 
-重跑完整實驗前，先從[本機存檔](README.md#模型同評測)還原上輪嘅 `work/corpus30/{train.jsonl,dev.json,final.json}` 同 `work/candidate-model/expanded/final/corpus.jsonl`。基準 `base.bin` 為提交 `112a88a` 嘅 `assets/models/hk-candidate.bin`。實驗唔會改動正式模型。先用 validation-all.json 評測配方，揀定後先用 final.json。原有驗證案例分首 120 段同餘下 240 段兩批量度，重新執行可合併。最終案例 SHA-256 為 `6b169bdac103f2e645f44759084a12d1b87a7f6c7ccb46d67e1cb84e360d079a`。
+重跑完整實驗前，先從[本機存檔](../README.md#模型同評測)還原上輪嘅 `work/corpus30/{train.jsonl,dev.json,final.json}` 同 `work/candidate-model/expanded/final/corpus.jsonl`。基準 `base.bin` 為提交 `112a88a` 嘅 `assets/models/hk-candidate.bin`。實驗唔會改動正式模型。先用 validation-all.json 評測配方，揀定後先用 final.json。原有驗證案例分首 120 段同餘下 240 段兩批量度，重新執行可合併。最終案例 SHA-256 為 `6b169bdac103f2e645f44759084a12d1b87a7f6c7ccb46d67e1cb84e360d079a`。
 
 ~~~powershell
 $w = 'work/yue30'

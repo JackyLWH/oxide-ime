@@ -1,5 +1,7 @@
 # 開發及維護 Oxide IME
 
+[建置](#建置) · [安裝與升級](#安裝版本判斷) · [操作圖](#重建圖標及操作圖) · [驗證](#驗證) · [程式碼位置](#程式碼及開發資源)
+
 ## 建置
 
 在專案根目錄操作。需要 Rust MSVC 的 `x86_64-pc-windows-msvc` 及 `i686-pc-windows-msvc` 目標、MSVC C++ 建置工具、包含 `rc.exe` 和 `mc.exe` 的 Windows SDK，以及 PowerShell 7。建置安裝包另需 Inno Setup 7.1 或以上，使 `ISCC.exe` 可從命令列呼叫。
@@ -9,9 +11,9 @@ pwsh -NoProfile -File .\scripts\build-release.ps1 -Offline
 pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline
 ~~~
 
-第一條建置 x64／x86 DLL、字庫 Broker 和維護程式。第二條已包含相同建置，再產生 `outputs/OxideIme-Setup-vX.Y.exe`。發行版本及檔名由 [release-version.txt](../release-version.txt) 決定。Cargo 相依套件尚未下載時，省略 `-Offline`。`work/build/` 的編譯及封裝快取可重新產生。
+第一條建置 x64／x86 DLL、字庫 Broker 和維護程式。第二條已包含相同建置，再產生 `outputs/OxideIme-Setup-vX.Y.exe`。發行版本及檔名由 [release-version.txt](../../release-version.txt) 決定。Cargo 相依套件尚未下載時，省略 `-Offline`。`work/build/` 的編譯及封裝快取可重新產生。
 
-公開發佈時從相應的 Git 標籤建置，將同版本的公開安裝包上傳至 Releases。發佈前核對[版本說明](release-v3.0.md)，並用正式組建驗證安裝包。測試用嘅 `integration-fixtures` 包含合成剪貼簿同故障注入介面，唔可以用作發行。
+公開發佈時從相應的 Git 標籤建置，將同版本的公開安裝包上傳至 Releases。發佈前核對[版本說明](../README.md#版本紀錄)，並用正式組建驗證安裝包。測試用嘅 `integration-fixtures` 包含合成剪貼簿同故障注入介面，唔可以用作發行。
 
 開發版嘅 `outputs/` 對應正式安裝嘅 `bin/`，開發版嘅 `data/` 對應實際使用者資料根目錄。兩者嘅字庫都可以獨立修改。打包只會讀取 `assets/templates/` 嘅公開範本，唔好將開發資料夾嘅私人詞條複製入範本或提交到 Git。
 
@@ -44,15 +46,15 @@ __oxide_date__	zdate
 
 安裝程式結束碼 `10` 表示未完成檔案核對或登錄，`11` 表示使用者資料初始化延後至登入時重試，`12` 表示未能啟用所選 Windows 鍵盤項目。
 
-選裝 Noto Color Emoji 時，Maintenance 會核對候選框所用的 Direct2D 能力。支援 COLRv1 會選向量版，其餘使用 Windows 相容點陣版。候選框也可使用 Windows 的 Segoe UI Emoji。選用字型會先核對 SHA-256，有同名字型時略過，靜默安裝略過字型下載。[字型授權與來源](../licenses/公用資料及字型授權.md)
+選裝 Noto Color Emoji 時，Maintenance 會核對候選框所用的 Direct2D 能力。支援 COLRv1 會選向量版，其餘使用 Windows 相容點陣版。候選框也可使用 Windows 的 Segoe UI Emoji。選用字型會先核對 SHA-256，有同名字型時略過，靜默安裝略過字型下載。[字型授權與來源](../../licenses/公用資料及字型授權.md)
 
-卸載會停止背景程序，清理專用 COM、TSF、登入啟動、鍵盤及事件登錄。可選擇清理實際資料目錄內的 Oxide IME 管理項目。字型卸載依安裝紀錄核對原檔及登錄，保留來源不明、曾被替換或由其他登錄共用的字型。需要採證時可先從中／英右鍵選單的「匯出日誌…」儲存事件。[日誌及問題排查](diagnostics.md)
+卸載會停止背景程序，清理專用 COM、TSF、登入啟動、鍵盤及事件登錄。可選擇清理實際資料目錄內的 Oxide IME 管理項目。字型卸載依安裝紀錄核對原檔及登錄，保留來源不明、曾被替換或由其他登錄共用的字型。需要採證時可先從中／英右鍵選單的「匯出日誌…」儲存事件。[日誌及問題排查](../diagnostics.md)
 
 ## 重建圖標及操作圖
 
-原圖位於 [assets/oxide-ime.png](../assets/oxide-ime.png)。更換原圖後先執行 `pwsh -NoProfile -File scripts/build-icon.ps1` 重建 Windows 圖標，再重建使用說明。只修改操作文字時，直接修改繪圖程式同重建操作圖即可。
+原圖位於 [assets/oxide-ime.png](../../assets/oxide-ime.png)。更換原圖後先執行 `pwsh -NoProfile -File scripts/build-icon.ps1` 重建 Windows 圖標，再重建使用說明。只修改操作文字時，直接修改繪圖程式同重建操作圖即可。
 
-四張圖使用同一組鍵盤和版面，由 `scripts/generate-help.py` 生成。需要 Python 3.9 或以上、Pillow 10 或以上和 Noto Sans CJK HK Bold。以 `--font` 指定獨立 OTF。使用標準 Noto Sans CJK Bold TTC 時預設取香港字形的索引 4，可用 `--font-index` 指定其他索引。[繪圖程式](../scripts/generate-help.py) · [Noto Sans CJK 官方下載說明](https://github.com/notofonts/noto-cjk/blob/main/Sans/README.md)
+四張圖使用同一組鍵盤和版面，由 `scripts/generate-help.py` 生成。需要 Python 3.9 或以上、Pillow 10 或以上和 Noto Sans CJK HK Bold。以 `--font` 指定獨立 OTF。使用標準 Noto Sans CJK Bold TTC 時預設取香港字形的索引 4，可用 `--font-index` 指定其他索引。[繪圖程式](../../scripts/generate-help.py) · [Noto Sans CJK 官方下載說明](https://github.com/notofonts/noto-cjk/blob/main/Sans/README.md)
 
 ~~~powershell
 python -B scripts/generate-help.py --font 'C:\Fonts\NotoSansCJKhk-Bold.otf' --output work/help-preview
@@ -62,10 +64,10 @@ python -B scripts/generate-help.py --font 'C:\Fonts\NotoSansCJKhk-Bold.otf' --ou
 
 | 頁面 | 圖片 |
 | --- | --- |
-| 通用操作 | [通用操作.png](../assets/help/通用操作.png) |
-| 倉頡／速成 | [倉頡／速成操作.png](../assets/help/倉頡／速成操作.png) |
-| 筆劃 | [筆劃操作.png](../assets/help/筆劃操作.png) |
-| 粵拼 | [粵拼操作.png](../assets/help/粵拼操作.png) |
+| 通用操作 | [通用操作.png](../../assets/help/通用操作.png) |
+| 倉頡／速成 | [倉頡／速成操作.png](../../assets/help/倉頡／速成操作.png) |
+| 筆劃 | [筆劃操作.png](../../assets/help/筆劃操作.png) |
+| 粵拼 | [粵拼操作.png](../../assets/help/粵拼操作.png) |
 
 ## 字庫成品及更新
 
@@ -73,7 +75,7 @@ python -B scripts/generate-help.py --font 'C:\Fonts\NotoSansCJKhk-Bold.otf' --ou
 
 用戶端預設每 30 日檢查，亦可從右鍵選單手動更新。Maintenance 先按 `.initialized` 核對用戶檔案。如有任何成員經用戶更改或刪除，會保留成組原檔。更新器會鎖定 `main` 嘅一個提交，從同一提交下載清單同需要更新嘅成品。雜湊完全相同嘅組別會略過下載。其餘組別須整組通過大小、SHA-256 同格式驗證，寫入前再核對基準。系統會喺提交基準前重新核對整組內容，寫入中斷可由交易紀錄復原。自訂字典、模糊音規則、簡轉繁私人規則同單字表均不屬於下載項目。
 
-常用字排名沿用粵典 65% 同國教院 112 年語料 35%。兩份來源各自以 Unicode 17.0 NFC 歸一化，排除低於 0.0003% 嘅字，再各自重新正規化及加權，同分按 Unicode 碼位排序。[排名來源與雜湊](../licenses/common-ranking-manifest.json)
+常用字排名沿用粵典 65% 同國教院 112 年語料 35%。兩份來源各自以 Unicode 17.0 NFC 歸一化，排除低於 0.0003% 嘅字，再各自重新正規化及加權，同分按 Unicode 碼位排序。[排名來源與雜湊](../../licenses/common-ranking-manifest.json)
 
 如需重新擷取固定語料，先核對[國教院附錄 1](https://teric.naer.edu.tw/wSite/DoDownload?xmlId=2068770&fileName=1761555949158&format=xlsx)嘅 SHA-256，再用 `python scripts/extract-naer-112-charcount.py work/naer-112.xlsx work/naer-112-charcount.csv` 讀取「112年語料字頻表」。核對後只更新 `assets/dictionary-build/naer-112-charcount.csv`，由工作流程重建排名。
 
@@ -93,7 +95,7 @@ v3.2 沿用 v3.0 嘅相容性分界。安裝測試從 `release-version.txt` 讀�
 
 客戶端整句請求時限為 50 ms。Broker 最多處理 45 ms，預留最後 4 ms 整理及回傳。組句搜尋逾時會顯示「已達上限」。關閉智能組句時，倉頡超過六碼或速成超過三碼，且無完整或預測候選，組字區會顯示原碼並隱藏候選框。
 
-速成、粵拼嘅 F4 第 9 項同筆劃嘅第 8 項各有獨立嘅「候選預測」，三項都預設開啟。已有嘅設定會保留。啟用時，在普通字庫原有匹配組別內，以最近由 Oxide 上屏的最多兩個連續漢字協助排序。粵拼智能組句亦使用此記憶，分段確認時會先接上已確認文字，再取最後兩個連續漢字。應用程式原生空格、標點、移動、刪除、點擊輸入區或焦點切換會清空前文。有配對讀音的粵拼候選會依實際配對的音節顯示逐字注音。[模型來源、授權及重建](../licenses/智能組句資料來源.md)
+速成、粵拼嘅 F4 第 9 項同筆劃嘅第 8 項各有獨立嘅「候選預測」，三項都預設開啟。已有嘅設定會保留。啟用時，在普通字庫原有匹配組別內，以最近由 Oxide 上屏的最多兩個連續漢字協助排序。粵拼智能組句亦使用此記憶，分段確認時會先接上已確認文字，再取最後兩個連續漢字。應用程式原生空格、標點、移動、刪除、點擊輸入區或焦點切換會清空前文。有配對讀音的粵拼候選會依實際配對的音節顯示逐字注音。[模型來源、授權及重建](../../licenses/智能組句資料來源.md)
 
 ## 驗證
 
@@ -140,7 +142,7 @@ XAML 測試可加 `-LongText .\work\sample.txt`，使用指定的 UTF-8 合成�
 
 ### 全域剪貼簿快捷鍵
 
-Maintenance 登入程序會監察實際資料目錄內嘅 `dictionaries/custom.dict.yaml`。設定名為 `__oxide_send_input_clipboard_raw__`，[設定範例](../README.md#全域輸入剪貼簿原文)列出接受嘅組合。設定行唔會進入候選字索引。每隔約 125 ms 檢查詞庫有冇改動。啟用後，每隔約 10 ms 用 `GetAsyncKeyState` 查詢已設定嘅主鍵，只喺主鍵由鬆開變成撳低時核對修飾鍵。換鍵時如果新主鍵已經撳住，要鬆開再撳先會觸發。輪詢唔會佔用快捷鍵，亦無法偵測按鍵衝突。兩次取樣之間嘅極短按放可能會錯過。格式錯誤時保留本次登入期間上一個有效設定。
+Maintenance 登入程序會監察實際資料目錄內嘅 `dictionaries/custom.dict.yaml`。設定名為 `__oxide_send_input_clipboard_raw__`，[設定範例](../guide.md#全域輸入剪貼簿原文)列出接受嘅組合。設定行唔會進入候選字索引。每隔約 125 ms 檢查詞庫有冇改動。啟用後，每隔約 10 ms 用 `GetAsyncKeyState` 查詢已設定嘅主鍵，只喺主鍵由鬆開變成撳低時核對修飾鍵。換鍵時如果新主鍵已經撳住，要鬆開再撳先會觸發。輪詢唔會佔用快捷鍵，亦無法偵測按鍵衝突。兩次取樣之間嘅極短按放可能會錯過。格式錯誤時保留本次登入期間上一個有效設定。
 
 喺互動桌面執行 `python -X utf8 -B tests/clipboard_hotkey_test.py`。測試會建置 `integration-fixtures` 版本，喺隔離目錄啟動 Maintenance 同原生 EDIT 測試框。測試期間請勿切換視窗，並預留 **Alt+V**、**Ctrl+9** 同 **Ctrl+Alt+8**。佢會檢查換鍵、錯誤設定、停用、原文、長按同鬆開再撳，唔會讀寫實際剪貼簿。
 
@@ -172,7 +174,7 @@ python -B tests/tsf_smart_test.py "$build/oxide_ime.dll" "$build/oxide-ime-broke
 python -B tests/tsf_smart_test.py "$build/oxide_ime.dll" "$build/oxide-ime-broker.exe" --appcontainer --samples 0
 ~~~
 
-`tsf_smart_test.py` 支援 `--asset-mode no-model`、`bad-model` 及 `no-words`，用來核對資源缺失或損壞時的退回行為。跑逾時相關測試時盡量讓系統維持正常負載。完整資源測試會分別核對指定第一聲 `jyuv` 同無調 `jyu` 嘅長句首選。現行模型有[已知嘅無調排名問題](hk-corpus.md)，測試會繼續驗證其他宿主操作，最後仍會回報失敗。
+`tsf_smart_test.py` 支援 `--asset-mode no-model`、`bad-model` 及 `no-words`，用來核對資源缺失或損壞時的退回行為。跑逾時相關測試時盡量讓系統維持正常負載。完整資源測試會分別核對指定第一聲 `jyuv` 同無調 `jyu` 嘅長句首選。現行模型有[已知嘅無調排名問題](../research/hk-corpus.md)，測試會繼續驗證其他宿主操作，最後仍會回報失敗。
 
 評測用獨立資料核對倉頡、速成、粵拼的首選、前九項、字錯率及解碼延遲。模型選擇用 `--split dev`，最後驗收用 `--split test`。`--unseen-only` 排除目標全文曾出現在訓練片段的案例。比較模型時可加 `--extra-training` 排除基準模型的訓練片段，並用 `--exclude-cases` 排除已用於驗證的目標全文。
 
@@ -187,16 +189,16 @@ cargo test --locked --offline --release --lib benchmark_held_out_sentences -- --
 
 | 位置 | 職責 |
 | --- | --- |
-| [src/engine/](../src/engine/) 及 `src/engine.rs` | 組字狀態、F4、候選及 Z／X 操作。 |
-| [src/dictionary/](../src/dictionary/) 及 `src/homophone.rs` | 碼表、鍵位、字根、粵拼查詢及同音索引。 |
-| [src/smart/](../src/smart/) | 智能組句、切分、詞表索引及模型。 |
-| [src/tsf/](../src/tsf/) | COM 匯出、按鍵與編輯工作階段、候選及狀態介面。 |
-| [src/broker/](../src/broker/) | 命名管道、查詢協議、字庫及跨宿主狀態。 |
-| [src/maintenance/](../src/maintenance/) 及 [src/update/](../src/update/) | 安裝登錄、登入程序、維護視窗、公開字庫及程式更新。 |
+| [src/engine/](../../src/engine/) 及 `src/engine.rs` | 組字狀態、F4、候選及 Z／X 操作。 |
+| [src/dictionary/](../../src/dictionary/) 及 `src/homophone.rs` | 碼表、鍵位、字根、粵拼查詢及同音索引。 |
+| [src/smart/](../../src/smart/) | 智能組句、切分、詞表索引及模型。 |
+| [src/tsf/](../../src/tsf/) | COM 匯出、按鍵與編輯工作階段、候選及狀態介面。 |
+| [src/broker/](../../src/broker/) | 命名管道、查詢協議、字庫及跨宿主狀態。 |
+| [src/maintenance/](../../src/maintenance/) 及 [src/update/](../../src/update/) | 安裝登錄、登入程序、維護視窗、公開字庫及程式更新。 |
 | `src/project_files.rs`、`src/public_data.rs`、`src/win32.rs` | 路徑、共用資料格式與快取，以及 Windows API 輔助。 |
-| [scripts/](../scripts/) 及 [tests/](../tests/) | 建置、診斷及隔離宿主。開發版安裝或覆蓋安裝用 `register.ps1`，解除登錄用 `unregister.ps1`。 |
-| [scripts/smart/](../scripts/smart/) | 組句詞庫重建、模型訓練及評測。 |
-| [assets/](../assets/) 及 [data/](../data/) | 安裝範本、模型、操作圖及開發資料。 |
+| [scripts/](../../scripts/) 及 [tests/](../../tests/) | 建置、診斷及隔離宿主。開發版安裝或覆蓋安裝用 `register.ps1`，解除登錄用 `unregister.ps1`。 |
+| [scripts/smart/](../../scripts/smart/) | 組句詞庫重建、模型訓練及評測。 |
+| [assets/](../../assets/) 及 [data/](../../data/) | 安裝範本、模型、操作圖及開發資料。 |
 | `outputs/`、`work/`、`backups/` | 發行產物、建置快取與過程紀錄、必要備份。重建來源見下方清單。 |
 
 ## 清理工作目錄
@@ -210,4 +212,4 @@ cargo test --locked --offline --release --lib benchmark_held_out_sentences -- --
 | `work/yue30/21-train.json` | CCPC Base 粵語訓練集 |
 | `work/smart-data/sources/` | 組句詞表嘅字典同詞頻快照 |
 
-[完整來源、雜湊同重建指令](../licenses/智能組句資料來源.md)。如需重播歷史實驗，先將本機 `work/retention-check/evidence.zip` 所需嘅項目按相對路徑解壓到獨立測試目錄，避免覆蓋現有資料。存檔可能包含本機診斷資料，唔應加入 Git 或安裝包。
+[完整來源、雜湊同重建指令](../../licenses/智能組句資料來源.md)。如需重播歷史實驗，先將本機 `work/retention-check/evidence.zip` 所需嘅項目按相對路徑解壓到獨立測試目錄，避免覆蓋現有資料。存檔可能包含本機診斷資料，唔應加入 Git 或安裝包。
