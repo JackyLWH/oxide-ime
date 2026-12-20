@@ -180,11 +180,11 @@ class UpdateTests(unittest.TestCase):
             self.assertNotIn("升平", messages[0])
             for word in ("扎着", "新词", "紮着"):
                 self.assertIn(word, messages[0])
-            self.choices = {"扎着": {**NEW, "candidates": ["紮着", "紮著"]}}
+            self.choices = {"扎着": {**NEW, "candidates": ["紮着", "紮著", "扎著"]}}
             self.build()
             ci.notify(self.repo)
             self.assertEqual(len(messages), 2)
-            self.assertIn("紮著", messages[1])
+            self.assertIn("扎着（紮着、紮著、扎著）→ 紮着", messages[1])
 
 
 class MailTests(unittest.TestCase):

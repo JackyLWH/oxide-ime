@@ -36,7 +36,7 @@
 | `SMTP_USERNAME`、`SMTP_PASSWORD` | SMTP 登入帳號及密碼 |
 | `SMTP_FROM`、`SMTP_TO` | 寄件及收件電郵地址 |
 
-簡轉繁規則已指定的詞組不會觸發郵件。其餘有兩個候選的詞組會採用首選並套用香港用字規則。遇到三個或以上未指定的候選，生成會失敗，須先在 `STPhrasesMultiOverrideHK.json` 指定用字。
+簡轉繁規則已指定的詞組優先採用指定用字，不會觸發郵件。其餘有兩個或以上候選的詞組會採用上游第一個候選，再套用香港用字規則。通知會按上游次序列出所有候選及實際採用的結果。若要改用指定用字，可在 `STPhrasesMultiOverrideHK.json` 設定。
 
 [choices.json](../scripts/dictionaries/choices.json) 保存當前自動選詞，[state.json](../scripts/dictionaries/state.json) 保存輸入雜湊和已通知紀錄。每個原文、候選順序與選詞結果的組合只計一次。每批新組合合併成一封摘要。沒有新組合及待重試郵件就不寄信，也不開 Issue。
 

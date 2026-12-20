@@ -13,7 +13,7 @@ const TAI_EXCEPTIONS: [&str; 6] = ["臺灣", "臺北", "臺中", "臺南", "臺�
 
 #[derive(Deserialize, PartialEq, Eq, Serialize)]
 pub(super) struct Choice {
-    candidates: [String; 2],
+    candidates: Vec<String>,
     pub(super) output: String,
 }
 
@@ -71,14 +71,8 @@ impl Rules {
             if self.exclusions.contains(key) {
                 continue;
             }
-            let (mut value, alternative) = match (self.overrides.get(key), values.next()) {
-                (Some(value), _) => (value.clone(), None),
-                (None, None) => (first.to_owned(), None),
-                (None, Some(second)) if values.next().is_none() => (first.to_owned(), Some(second)),
-                (None, Some(_)) => {
-                    return Err(format!("同文堂規則需要為 OpenCC 詞組「{key}」指定單一候選"));
-                }
-            };
+            let override_value = self.overrides.get(key);
+            let mut value = override_value.cloned().unwrap_or_else(|| first.to_owned());
             for (old, new) in &self.replacements {
                 value = value.replace(old, new);
             }
@@ -88,14 +82,21 @@ impl Rules {
             if value.is_empty() || value.contains('\0') {
                 return Err(format!("OpenCC 簡轉繁有無效轉換值（{key}）"));
             }
-            if let Some(second) = alternative {
-                choices.insert(
-                    key.to_owned(),
-                    Choice {
-                        candidates: [first.to_owned(), second.to_owned()],
-                        output: value.clone(),
-                    },
-                );
+            if override_value.is_none() {
+                if let Some(second) = values.next() {
+                    let candidates = [first, second]
+                        .into_iter()
+                        .chain(values)
+                        .map(str::to_owned)
+                        .collect();
+                    choices.insert(
+                        key.to_owned(),
+                        Choice {
+                            candidates,
+                            output: value.clone(),
+                        },
+                    );
+                }
             }
             // 相同的原文及結果仍可保護完整詞組，避免匹配較短的詞。
             phrases.insert(key.to_owned(), value);
@@ -139,6 +140,26 @@ mod tests {
     }
 
     #[test]
+    fn keeps_all_unoverridden_options_and_applies_hk_rules_to_the_first() {
+        let source = "目標甲\t乾甲 乙甲 丙甲 丁甲\n目標乙\t乾乙 乙乙 丙乙\n";
+        let rules = Rules::parse([
+            r#"{"目標乙":"乙乙"}"#,
+            r#"[["乾","幹"]]"#,
+            "[]",
+        ])
+        .unwrap();
+        let result = rules.apply(source).unwrap();
+        assert_eq!(result.phrases["目標甲"], "幹甲");
+        assert_eq!(
+            result.choices["目標甲"].candidates.as_slice(),
+            ["乾甲", "乙甲", "丙甲", "丁甲"]
+        );
+        assert_eq!(result.choices["目標甲"].output, "幹甲");
+        assert_eq!(result.phrases["目標乙"], "乙乙");
+        assert!(!result.choices.contains_key("目標乙"));
+    }
+
+    #[test]
     fn rejects_rules_that_leave_an_invalid_phrase_value() {
         for replacements in [r#"[["文",""]]"#, r#"[["文","\u0000"]]"#] {
             let rules = Rules::parse(["{}", replacements, "[]"]).unwrap();
@@ -168,7 +189,6 @@ mod tests {
         assert_eq!(choices.len(), 1);
         assert_eq!(choices["干燥"].candidates, ["乾燥", "干燥"]);
         assert_eq!(choices["干燥"].output, "幹燥");
-        assert!(rules.apply(&format!("{source}新增\t甲 乙 丙\n")).is_err());
         assert!(rules.apply(&format!("{source}出外\t出外\n")).is_err());
         assert!(rules.apply("出外\t出外\n").is_err());
     }
