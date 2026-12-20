@@ -87,18 +87,17 @@ struct Word {
 }
 
 impl Word {
-    fn parts(self, code: &str, term: &Term, readings: &[&str]) -> Vec<Segment> {
+    fn parts(self, code: &str, text: &str, readings: &[&str]) -> Vec<Segment> {
         if self.path.length == 1 {
             return vec![Segment {
                 start: self.start,
                 end: self.path.end(),
-                original: term.text.to_string(),
+                original: text.to_owned(),
                 reading: readings.first().map(|value| (*value).to_owned()),
             }];
         }
         let mut start = self.start;
-        term.text
-            .chars()
+        text.chars()
             .zip(&self.path.ends[..usize::from(self.path.length)])
             .enumerate()
             .map(|(index, (character, &end))| {
@@ -232,7 +231,7 @@ impl Search<'_> {
             let original: String = item
                 .words
                 .iter()
-                .map(|&word| &*self.term(word).text)
+                .map(|&word| self.term(word).text(&self.decoder.text))
                 .collect();
             let text = match converter {
                 Some(converter) => converter.convert(&original).into_owned(),
@@ -305,7 +304,7 @@ impl Search<'_> {
         let code = &self.request.code;
         let term = self.term(word);
         if !self.annotate {
-            return word.parts(code, term, &[]);
+            return word.parts(code, term.text(&self.decoder.text), &[]);
         }
         let mut readings = [""; MAX_WORD];
         let readings = &mut readings[..usize::from(word.path.length)];
@@ -314,7 +313,7 @@ impl Search<'_> {
             *reading = &self.decoder.jyutping_readings[entry.symbol as usize];
             node = entry.parent as usize;
         }
-        word.parts(code, term, readings)
+        word.parts(code, term.text(&self.decoder.text), readings)
     }
 
     fn word_score(&self, word: Word) -> f32 {
@@ -562,7 +561,11 @@ impl Search<'_> {
                         && !prediction;
                     let term = self.term(word);
                     let (history, language) = match &model {
-                        Some(scorer) => scorer.word(prefix.history, &term.symbols, term.prior),
+                        Some(scorer) => scorer.word(
+                            prefix.history,
+                            term.symbols(&self.decoder.symbols),
+                            term.prior,
+                        ),
                         None => (0, term.prior),
                     };
                     let score = prefix.score + language - word.path.penalty;
@@ -624,10 +627,9 @@ impl Search<'_> {
             .chain(predictions)
             .filter(|sentence| {
                 sentence.words.len() > 1
-                    || sentence
-                        .words
-                        .first()
-                        .is_some_and(|&word| self.term(word).text.chars().count() > 1)
+                    || sentence.words.first().is_some_and(|&word| {
+                        self.term(word).text(&self.decoder.text).chars().count() > 1
+                    })
             })
             .collect();
         Ok((full, false))
@@ -638,8 +640,7 @@ impl Search<'_> {
         let index = ids
             .binary_search_by(|&id| {
                 self.decoder.terms[id as usize]
-                    .text
-                    .as_ref()
+                    .text(&self.decoder.text)
                     .cmp(&part.original)
             })
             .ok()?;

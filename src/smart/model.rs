@@ -1,9 +1,8 @@
 //! 從香港口語及繁體書面語訓練的定點字級模型。
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use super::lexicon::MAX_WORD;
 use super::CandidateContext;
 use crate::{project_files, public_data};
 
@@ -46,7 +45,7 @@ impl ContextScores {
         if text.is_empty() {
             return None;
         }
-        static MODEL: OnceLock<Option<CharModel>> = OnceLock::new();
+        static MODEL: OnceLock<Option<Arc<CharModel>>> = OnceLock::new();
         let model = MODEL
             .get_or_init(|| {
                 #[cfg(test)]
@@ -99,7 +98,7 @@ impl Scoring<'_> {
         })
     }
 
-    pub fn word(&self, history: u64, symbols: &[u16; MAX_WORD], prior: f32) -> (u64, f32) {
+    pub fn word(&self, history: u64, symbols: &[u16], prior: f32) -> (u64, f32) {
         let (history, probability) = self.data.score_word(history, symbols);
         (
             history,
@@ -108,16 +107,46 @@ impl Scoring<'_> {
     }
 }
 
+// 組句器同前文預測用同一份唯讀模型。弱參照唔會令已棄用嘅模型常駐。
+struct CachedModel {
+    path: std::path::PathBuf,
+    stamp: project_files::FileStamp,
+    model: Weak<CharModel>,
+}
+
 impl CharModel {
-    pub(super) fn load(root: &Path) -> Option<Self> {
+    pub(super) fn load(root: &Path) -> Option<Arc<Self>> {
+        static SHARED: Mutex<Option<CachedModel>> = Mutex::new(None);
         let directory = root.join(if project_files::installed(root) {
             "bin"
         } else {
             "assets/models"
         });
-        let bytes =
-            project_files::read_bounded(&directory.join(FILE_NAME), public_data::MAX_BYTES).ok()?;
-        Self::parse(bytes).ok()
+        let path = directory.join(FILE_NAME);
+        let mut slot = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        Self::load_shared(&path, &mut slot)
+    }
+
+    fn load_shared(path: &Path, slot: &mut Option<CachedModel>) -> Option<Arc<Self>> {
+        let stamp = project_files::FileStamp::read(path).ok()?;
+        if let Some(entry) = slot {
+            if entry.path == path && entry.stamp == stamp {
+                if let Some(model) = entry.model.upgrade() {
+                    return Some(model);
+                }
+            }
+        }
+        let bytes = project_files::read_bounded(path, public_data::MAX_BYTES).ok()?;
+        let model = Arc::new(Self::parse(bytes).ok()?);
+        if project_files::FileStamp::read(path).ok()? != stamp {
+            return None;
+        }
+        *slot = Some(CachedModel {
+            path: path.to_owned(),
+            stamp,
+            model: Arc::downgrade(&model),
+        });
+        Some(model)
     }
 
     pub(super) fn parse(bytes: Vec<u8>) -> Result<Self, &'static str> {
@@ -214,12 +243,13 @@ impl CharModel {
         })
     }
 
-    pub(super) fn encode(&self, text: &str) -> [u16; MAX_WORD] {
-        let mut symbols = [0; MAX_WORD];
-        for (symbol, character) in symbols.iter_mut().zip(text.chars()) {
-            *symbol = self.symbol(character).unwrap_or(UNKNOWN);
-        }
-        symbols
+    pub(super) fn symbols<'a>(&'a self, text: &'a str) -> impl Iterator<Item = u16> + 'a {
+        text.chars().map(|ch| self.symbol(ch).unwrap_or(UNKNOWN))
+    }
+
+    #[cfg(test)]
+    pub(super) fn encode(&self, text: &str) -> Vec<u16> {
+        self.symbols(text).collect()
     }
 
     fn symbol(&self, character: char) -> Option<u16> {
@@ -229,9 +259,9 @@ impl CharModel {
             .map(|i| i as u16 + 3)
     }
 
-    fn score_word(&self, mut history: u64, symbols: &[u16; MAX_WORD]) -> (u64, f32) {
+    fn score_word(&self, mut history: u64, symbols: &[u16]) -> (u64, f32) {
         let mut score = 0.0;
-        for &symbol in symbols.iter().take_while(|&&symbol| symbol != 0) {
+        for &symbol in symbols {
             score += self.score(history, symbol);
             history = (history << 16 | u64::from(symbol)) & self.history_mask;
         }
@@ -322,6 +352,22 @@ mod character_tests {
             data.extend(score.to_le_bytes());
         }
         data
+    }
+
+    #[test]
+    fn shares_only_the_same_live_model_and_revalidates_replacements() {
+        let root = crate::tests::fixture_dir("shared-model");
+        let path = root.join(FILE_NAME);
+        let mut slot = None;
+        std::fs::write(&path, fixture()).unwrap();
+        let first = CharModel::load_shared(&path, &mut slot).unwrap();
+        let second = CharModel::load_shared(&path, &mut slot).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        std::fs::write(&path, b"bad").unwrap();
+        assert!(CharModel::load_shared(&path, &mut slot).is_none());
+        drop((first, second));
+        assert!(slot.unwrap().model.upgrade().is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

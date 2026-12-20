@@ -246,8 +246,10 @@ pub(crate) struct Decoder {
     jyutping_codes: Spellings,
     jyutping_readings: Vec<String>,
     terms: Vec<Term>,
+    text: String,
+    symbols: Vec<u16>,
     by_text: Vec<u32>,
-    model: Option<CharModel>,
+    model: Option<std::sync::Arc<CharModel>>,
 }
 
 impl Decoder {

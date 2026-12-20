@@ -6,7 +6,7 @@ use crate::homophone::Fuzzy;
 use crate::public_data::Ordered;
 
 use super::model::CharModel;
-use super::spelling::{JyutpingCodes, Spellings};
+use super::spelling::{JyutpingCodes, SpellingBuilder, Spellings};
 use super::Decoder;
 
 pub(super) const MAX_WORD: usize = 12;
@@ -19,9 +19,11 @@ pub(crate) fn word_length(text: &str) -> Option<usize> {
 
 #[derive(Debug)]
 pub(super) struct Term {
-    pub text: Box<str>,
+    text_start: u32,
+    symbol_start: u32,
+    bytes: u8,
+    length: u8,
     pub prior: f32,
-    pub symbols: [u16; MAX_WORD],
     pub allowed: bool,
 }
 
@@ -36,8 +38,8 @@ pub(super) struct Lexicon {
 
 #[derive(Default)]
 pub(super) struct Node {
-    edges: std::ops::Range<u32>,
-    terms: std::ops::Range<u32>,
+    edge_start: u32,
+    term_start: u32,
     pub best: f32,
     pub parent: u32,
     pub symbol: u32,
@@ -45,13 +47,15 @@ pub(super) struct Node {
 
 impl Lexicon {
     pub fn children(&self, node: usize) -> &[(u32, u32)] {
-        let range = &self.nodes[node].edges;
-        &self.edges[range.start as usize..range.end as usize]
+        let here = &self.nodes[node];
+        let next = &self.nodes[node + 1];
+        &self.edges[here.edge_start as usize..next.edge_start as usize]
     }
 
     pub fn terms(&self, node: usize) -> impl Iterator<Item = usize> + '_ {
-        let range = &self.nodes[node].terms;
-        self.terms[range.start as usize..range.end as usize]
+        let here = &self.nodes[node];
+        let next = &self.nodes[node + 1];
+        self.terms[here.term_start as usize..next.term_start as usize]
             .iter()
             .map(|&id| id as usize)
     }
@@ -77,6 +81,7 @@ impl Builder {
         for symbol in symbols {
             let child = *self.links.entry((parent, symbol)).or_insert_with(|| {
                 let child = self.nodes.len() as u32;
+                self.nodes[parent as usize].edge_start += 1;
                 self.nodes.push(Node {
                     parent,
                     symbol,
@@ -89,6 +94,7 @@ impl Builder {
             *best = best.max(prior);
             parent = child;
         }
+        self.nodes[parent as usize].term_start += 1;
         self.endings.push((parent, id as u32));
     }
 
@@ -96,36 +102,56 @@ impl Builder {
         let Self {
             mut nodes,
             links,
-            mut endings,
+            endings,
         } = self;
-        // 排序後按父節點分段，保留原本同分時嘅詞號次序。
-        let mut links: Vec<_> = links
-            .into_iter()
-            .map(|((parent, symbol), child)| (parent, symbol, child))
-            .collect();
-        links.sort_unstable();
-        endings.sort_unstable_by(|&(a, left), &(b, right)| {
-            a.cmp(&b)
-                .then_with(|| {
-                    terms[right as usize]
-                        .prior
-                        .total_cmp(&terms[left as usize].prior)
-                })
-                .then(left.cmp(&right))
-        });
-        endings.dedup();
-        let mut edges = Vec::with_capacity(links.len());
-        for group in links.chunk_by(|a, b| a.0 == b.0) {
-            let start = edges.len() as u32;
-            edges.extend(group.iter().map(|&(_, symbol, child)| (symbol, child)));
-            nodes[group[0].0 as usize].edges = start..edges.len() as u32;
+        // 建表時已記低父節點同符號，唔需要再遍歷雜湊表。
+        drop(links);
+        let mut edges = vec![(0, 0); nodes.len() - 1];
+        let mut ids = vec![0; endings.len()];
+        // 每個節點只存起點，下一個節點嘅起點就係終點。末項只作界線。
+        nodes.push(Node::default());
+        // 將分支數、詞數累加到各段終點，倒序填入後就係起點。
+        let (mut edge_end, mut term_end) = (0, 0);
+        for node in &mut nodes {
+            edge_end += node.edge_start;
+            term_end += node.term_start;
+            node.edge_start = edge_end;
+            node.term_start = term_end;
         }
-        let mut ids = Vec::with_capacity(endings.len());
-        for group in endings.chunk_by(|a, b| a.0 == b.0) {
-            let start = ids.len() as u32;
-            ids.extend(group.iter().map(|&(_, id)| id));
-            nodes[group[0].0 as usize].terms = start..ids.len() as u32;
+        for child in 1..nodes.len() - 1 {
+            let parent = nodes[child].parent as usize;
+            nodes[parent].edge_start -= 1;
+            edges[nodes[parent].edge_start as usize] = (nodes[child].symbol, child as u32);
         }
+        for (node, id) in endings {
+            let offset = &mut nodes[node as usize].term_start;
+            *offset -= 1;
+            ids[*offset as usize] = id;
+        }
+        // 只喺同一節點內排序，避免整張詞表逐對比較。
+        let mut used = 0;
+        for i in 0..nodes.len() - 1 {
+            let start = nodes[i].edge_start as usize;
+            let end = nodes[i + 1].edge_start as usize;
+            edges[start..end].sort_unstable();
+            let start = nodes[i].term_start as usize;
+            let end = nodes[i + 1].term_start as usize;
+            nodes[i].term_start = used as u32;
+            ids[start..end].sort_unstable_by(|&left, &right| {
+                terms[right as usize]
+                    .prior
+                    .total_cmp(&terms[left as usize].prior)
+                    .then(left.cmp(&right))
+            });
+            for j in start..end {
+                if j == start || ids[j] != ids[used - 1] {
+                    ids[used] = ids[j];
+                    used += 1;
+                }
+            }
+        }
+        nodes.last_mut().unwrap().term_start = used as u32;
+        ids.truncate(used);
         nodes.shrink_to_fit();
         Lexicon {
             nodes,
@@ -138,7 +164,7 @@ impl Builder {
 impl Decoder {
     pub(super) fn build(
         words: &str,
-        model: Option<CharModel>,
+        model: Option<std::sync::Arc<CharModel>>,
         dictionary: &Dictionary,
         fuzzy: &Fuzzy,
         ranking: &Ranking,
@@ -153,9 +179,13 @@ impl Decoder {
             jyutping_codes: Spellings::default(),
             jyutping_readings: Vec::new(),
             terms: Vec::new(),
+            text: String::new(),
+            symbols: Vec::new(),
             by_text: Vec::new(),
             model,
         };
+        let mut cangjie = SpellingBuilder::default();
+        let mut quick = SpellingBuilder::default();
         let mut shape_characters = HashSet::new();
         let mut characters = HashMap::new();
         for (character, full_code, bytes) in dictionary.shape_characters() {
@@ -163,8 +193,8 @@ impl Decoder {
             let Ok(code) = std::str::from_utf8(&bytes[..length]) else {
                 continue;
             };
-            result.cangjie_codes.insert_shape(full_code, character);
-            result.quick_codes.insert_shape(code, character);
+            cangjie.insert_shape(full_code, character);
+            quick.insert_shape(code, character);
             if shape_characters.insert(character) {
                 let id = *characters
                     .entry(character)
@@ -172,6 +202,8 @@ impl Decoder {
                 shapes.insert([character as u32], id, result.terms[id].prior);
             }
         }
+        result.cangjie_codes = cangjie.finish();
+        result.quick_codes = quick.finish();
         let mut codes = JyutpingCodes::default();
         for (character, reading) in fuzzy.canonical_characters() {
             if let Some(symbol) = codes.add(reading, fuzzy) {
@@ -189,7 +221,14 @@ impl Decoder {
             return Err("組句詞表沒有可用詞條".into());
         }
         // Ordered 已拒絕重複詞條，詞長至少為二，唔會同單字重複。
+        for builder in [&mut shapes, &mut jyutping] {
+            builder.links.reserve(words.len());
+            builder.endings.reserve(words.len());
+        }
         result.terms.reserve_exact(words.len());
+        result
+            .text
+            .reserve_exact(words.iter().map(|(word, _)| word.len()).sum());
         for (index, (word, Ordered(readings))) in words.into_iter().enumerate() {
             let length = word_length(&word)
                 .filter(|_| !readings.is_empty())
@@ -211,19 +250,16 @@ impl Decoder {
             {
                 shapes.insert(word.chars().map(u32::from), id, prior);
             }
-            result.register(word.into_boxed_str(), prior);
+            result.register(&word, prior);
         }
         drop(shape_characters);
-        result.jyutping_codes = codes.spellings;
+        result.jyutping_codes = codes.spellings.finish();
         result.jyutping_readings = codes.readings;
-        result.cangjie_codes.finish();
-        result.quick_codes.finish();
-        result.jyutping_codes.finish();
         // 只喺還原已選片段時反查，按文字排序詞號，唔改原有同分次序。
         result.by_text = (0..result.terms.len() as u32).collect();
         result
             .by_text
-            .sort_unstable_by_key(|&id| result.terms[id as usize].text.as_ref());
+            .sort_unstable_by_key(|&id| result.terms[id as usize].text(&result.text));
         result.shapes = shapes.finish(&result.terms);
         result.jyutping = jyutping.finish(&result.terms);
         Ok(result)
@@ -233,21 +269,68 @@ impl Decoder {
         let mut utf8 = [0; 4];
         let text = character.encode_utf8(&mut utf8);
         let rank = ranking.rank(text).min(12_000);
-        self.register(Box::from(&*text), -1.15 - (rank as f32 + 4.0).log10())
+        self.register(text, -1.15 - (rank as f32 + 4.0).log10())
     }
 
-    fn register(&mut self, text: Box<str>, prior: f32) -> usize {
+    fn register(&mut self, text: &str, prior: f32) -> usize {
+        // 單字或已驗證最多 MAX_WORD 個漢字，UTF-8 長度最多 48。
         let id = self.terms.len();
+        let symbol_start = self.symbols.len();
+        if let Some(model) = &self.model {
+            self.symbols.extend(model.symbols(text));
+        }
         self.terms.push(Term {
-            symbols: self
-                .model
-                .as_ref()
-                .map_or([0; MAX_WORD], |model| model.encode(&text)),
-            allowed: allowed_text(&text),
+            text_start: self.text.len() as u32,
+            bytes: text.len() as u8,
+            symbol_start: symbol_start as u32,
+            length: (self.symbols.len() - symbol_start) as u8,
+            allowed: allowed_text(text),
             prior,
-            text,
         });
-
+        self.text.push_str(text);
         id
+    }
+}
+
+impl Term {
+    pub fn text<'a>(&self, pool: &'a str) -> &'a str {
+        let start = self.text_start as usize;
+        &pool[start..start + self.bytes as usize]
+    }
+
+    pub fn symbols<'a>(&self, pool: &'a [u16]) -> &'a [u16] {
+        let start = self.symbol_start as usize;
+        &pool[start..start + self.length as usize]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_ranges_keep_empty_nodes_ties_and_duplicate_endings_local() {
+        let terms = [1.0, 3.0, 3.0].map(|prior| Term {
+            text_start: 0,
+            symbol_start: 0,
+            bytes: 0,
+            length: 0,
+            allowed: true,
+            prior,
+        });
+        let mut tree = Builder::new();
+        for id in [2, 0, 1, 2] {
+            tree.insert([9, 7], id, terms[id].prior);
+        }
+        tree.insert([1], 2, 3.0);
+        tree.insert([9, 4], 0, 1.0);
+        let lexicon = tree.finish(&terms);
+        assert_eq!(lexicon.children(0), &[(1, 3), (9, 1)]);
+        assert_eq!(lexicon.children(1), &[(4, 4), (7, 2)]);
+        assert_eq!(lexicon.terms(1).count(), 0);
+        assert_eq!(lexicon.terms(2).collect::<Vec<_>>(), [1, 2, 0]);
+        assert_eq!(lexicon.terms(3).collect::<Vec<_>>(), [2]);
+        assert_eq!(lexicon.terms(4).collect::<Vec<_>>(), [0]);
+        assert!(lexicon.children(4).is_empty());
     }
 }

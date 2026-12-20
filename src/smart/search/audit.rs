@@ -26,7 +26,7 @@ pub(super) fn incoming(search: &Search<'_>, pos: usize, groups: &[Vec<Sentence>;
         for path in groups.iter().flatten() {
             let mut offset = 0;
             if path.words.iter().all(|&word| {
-                let text = &*search.term(word).text;
+                let text = search.term(word).text(&search.decoder.text);
                 if !t.target[offset..].starts_with(text) {
                     return false;
                 }
@@ -49,7 +49,7 @@ pub(super) fn edges(search: &Search<'_>, pos: usize, words: &[Word], ranked: boo
                 continue;
             }
             for &word in words {
-                let text = &*search.term(word).text;
+                let text = search.term(word).text(&search.decoder.text);
                 if t.target[offset..].starts_with(text) {
                     let end = offset + text.len();
                     if ranked {

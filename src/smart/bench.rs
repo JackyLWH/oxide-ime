@@ -44,7 +44,7 @@ fn benchmark_held_out_sentences() {
         let model = CharModel::parse(std::fs::read(path).unwrap()).unwrap();
         Decoder::build(
             &words,
-            Some(model),
+            Some(model.into()),
             &dictionary,
             &Fuzzy::standard(),
             &ranking,
@@ -272,8 +272,10 @@ fn benchmark_resident_tables() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     memory("empty");
     let mut store = DictionaryStore::new(root.join("assets/templates"));
+    let started = Instant::now();
     let tables = store.dictionaries(Stroke).unwrap();
     let fuzzy = store.fuzzy();
+    println!("load dictionary {}", started.elapsed().as_micros());
     let lookup = |mode, code: &str| {
         if mode == Jyutping {
             tables
@@ -302,11 +304,17 @@ fn benchmark_resident_tables() {
         (Jyutping, "si"),
     ];
     for (mode, code) in simple {
+        let started = Instant::now();
         let values = lookup(mode, code);
+        println!(
+            "first lookup-{mode:?}-{code} {}",
+            started.elapsed().as_nanos()
+        );
         assert!(!values.is_empty());
         println!("answer {mode:?} {code} {values:?}");
     }
     memory("dictionary");
+    let started = Instant::now();
     let decoder = Decoder::build(
         &public_data::test_template(public_data::JYUTPING_WORDS),
         CharModel::load(root),
@@ -315,6 +323,7 @@ fn benchmark_resident_tables() {
         &tables.ranking,
     )
     .unwrap();
+    println!("load decoder {}", started.elapsed().as_micros());
     assert!(decoder.model.is_some());
     memory("decoder");
     for mode in [Cangjie, Quick, Stroke, Jyutping] {
@@ -356,6 +365,7 @@ fn benchmark_resident_tables() {
                 let ns = t.elapsed().as_nanos();
                 assert!(matches!(result, Decoded::Complete(_)));
                 if i == 0 {
+                    println!("first {mode:?}-{code} {ns}");
                     println!(
                         "answer {mode:?} {code} {}",
                         serde_json::to_string(result.candidates()).unwrap()
@@ -368,5 +378,19 @@ fn benchmark_resident_tables() {
         timed(&format!("{mode:?}"), times);
     }
     memory("warm");
+    let started = Instant::now();
+    let predicted = tables.jyutping(
+        &fuzzy,
+        "ji",
+        true,
+        false,
+        None,
+        CandidateContext::parse("你可").unwrap(),
+    );
+    println!("first context {}", started.elapsed().as_nanos());
+    let values: Vec<_> = predicted.ordinary.iter().map(|item| &item.text).collect();
+    assert!(!values.is_empty());
+    println!("answer context {values:?}");
+    memory("prediction");
     black_box((&decoder, &store));
 }

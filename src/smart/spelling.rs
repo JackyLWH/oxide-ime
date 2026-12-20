@@ -14,6 +14,7 @@ struct Entry {
     symbol: u32,
     fuzzy: bool,
     abbreviated: bool,
+    prediction: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -26,12 +27,18 @@ pub(super) struct Hit {
 
 #[derive(Default)]
 pub(super) struct Spellings {
-    exact: HashMap<String, Vec<Entry>>,
-    prefixes: HashMap<String, Vec<Entry>>,
+    ranges: HashMap<Box<str>, [u32; 3]>,
+    entries: Vec<Entry>,
     longest: usize,
 }
 
-impl Spellings {
+#[derive(Default)]
+pub(super) struct SpellingBuilder {
+    options: HashMap<Box<str>, Vec<Entry>>,
+    longest: usize,
+}
+
+impl SpellingBuilder {
     pub(super) fn insert_shape(&mut self, code: &str, character: char) {
         self.insert(code, character as u32, false, false, Some(1));
     }
@@ -48,33 +55,65 @@ impl Spellings {
             symbol,
             fuzzy,
             abbreviated,
+            prediction: false,
         };
         self.longest = self.longest.max(code.len());
-        self.exact.entry(code.into()).or_default().push(entry);
+        self.push(code, entry);
         if let Some(start) = prefix_start {
             for end in start..code.len() {
-                self.prefixes
-                    .entry(code[..end].into())
-                    .or_default()
-                    .push(entry);
+                self.push(
+                    &code[..end],
+                    Entry {
+                        prediction: true,
+                        ..entry
+                    },
+                );
             }
         }
     }
 
-    pub(super) fn finish(&mut self) {
-        for options in self.exact.values_mut().chain(self.prefixes.values_mut()) {
-            options.sort_unstable_by_key(|item| (item.symbol, item.fuzzy, item.abbreviated));
-            // 模糊與精確可同時命中同一音節。各自保留最佳品質，供 F4 切換。
-            options.dedup_by_key(|item| (item.symbol, item.fuzzy));
+    fn push(&mut self, code: &str, entry: Entry) {
+        if let Some(options) = self.options.get_mut(code) {
+            options.push(entry);
+        } else {
+            self.options.insert(code.into(), vec![entry]);
         }
     }
 
+    pub(super) fn finish(self) -> Spellings {
+        let mut ranges = HashMap::with_capacity(self.options.len());
+        let mut entries = Vec::with_capacity(self.options.values().map(Vec::len).sum());
+        // 完整碼及前綴共用鍵，按原有次序分段。模糊同精確只喺各自段內去重。
+        for (code, mut options) in self.options {
+            options.sort_unstable_by_key(|e| (e.prediction, e.symbol, e.fuzzy, e.abbreviated));
+            options.dedup_by_key(|e| (e.prediction, e.symbol, e.fuzzy));
+            let start = entries.len();
+            let split = start + options.partition_point(|e| !e.prediction);
+            entries.extend(options);
+            ranges.insert(code, [start as u32, split as u32, entries.len() as u32]);
+        }
+        entries.shrink_to_fit();
+        Spellings {
+            ranges,
+            entries,
+            longest: self.longest,
+        }
+    }
+}
+
+impl Spellings {
+    fn options(&self, code: &str, predict: bool) -> &[Entry] {
+        let Some(&[start, split, end]) = self.ranges.get(code) else {
+            return &[];
+        };
+        let stop = if predict { end } else { split };
+        &self.entries[start as usize..stop as usize]
+    }
+
     pub(super) fn is_full(&self, code: &str, use_fuzzy: bool) -> bool {
-        self.exact.get(code).is_some_and(|options| {
-            options
-                .iter()
-                .any(|entry| !entry.abbreviated && (use_fuzzy || !entry.fuzzy))
-        })
+        self.options(code, false)
+            .iter()
+            .any(|entry| !entry.abbreviated && (use_fuzzy || !entry.fuzzy))
     }
 
     pub(super) fn hits(
@@ -90,28 +129,21 @@ impl Spellings {
                 break;
             }
             let query = &code[start..end];
-            let exact = self.exact.get(query).map_or(&[][..], Vec::as_slice);
-            let predicted = if end == code.len() {
-                self.prefixes.get(query).map_or(&[][..], Vec::as_slice)
-            } else {
-                &[]
-            };
-            for (items, prediction) in [(exact, false), (predicted, true)] {
-                budget.check_time()?;
-                hits.extend(
-                    items
-                        .iter()
-                        .filter(|item| use_fuzzy || !item.fuzzy)
-                        .map(|item| Hit {
-                            symbol: item.symbol,
-                            end: end as u32,
-                            penalty: if item.abbreviated { 0.9 } else { 0.0 }
-                                + if item.fuzzy { 0.55 } else { 0.0 }
-                                + if prediction { 1.25 } else { 0.0 },
-                            prediction,
-                        }),
-                );
-            }
+            let items = self.options(query, end == code.len());
+            budget.check_time()?;
+            hits.extend(
+                items
+                    .iter()
+                    .filter(|e| use_fuzzy || !e.fuzzy)
+                    .map(|item| Hit {
+                        symbol: item.symbol,
+                        end: end as u32,
+                        penalty: if item.abbreviated { 0.9 } else { 0.0 }
+                            + if item.fuzzy { 0.55 } else { 0.0 }
+                            + if item.prediction { 1.25 } else { 0.0 },
+                        prediction: item.prediction,
+                    }),
+            );
         }
         hits.sort_unstable_by(|left, right| {
             left.symbol
@@ -129,7 +161,7 @@ impl Spellings {
 #[derive(Default)]
 pub(super) struct JyutpingCodes {
     symbols: HashMap<String, u32>,
-    pub spellings: Spellings,
+    pub spellings: SpellingBuilder,
     pub readings: Vec<String>,
 }
 
