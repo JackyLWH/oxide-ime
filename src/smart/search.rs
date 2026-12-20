@@ -1,6 +1,6 @@
 //! 有界詞格搜尋。原碼位置、詞頻和模型分數分開保存。
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use crate::dictionary::InputMode;
@@ -17,13 +17,17 @@ const BEAM: usize = 24;
 const WORD_BEAM: usize = 64;
 const EXACT_WORD_BUDGET: Duration = Duration::from_millis(3);
 
-fn matching_hits<'a>(
-    hits: &'a [Hit],
-    children: &HashMap<u32, usize>,
-) -> impl Iterator<Item = Hit> + 'a {
+fn child_for(children: &[(u32, u32)], symbol: u32) -> Option<usize> {
+    children
+        .binary_search_by_key(&symbol, |edge| edge.0)
+        .ok()
+        .map(|i| children[i].1 as usize)
+}
+
+fn matching_hits<'a>(hits: &'a [Hit], children: &[(u32, u32)]) -> impl Iterator<Item = Hit> + 'a {
     let mut ranges = std::array::from_fn::<_, 4, _>(|_| 0..0);
     let count = if children.len() <= ranges.len() && hits.len() > children.len() * 4 {
-        for (range, &symbol) in ranges.iter_mut().zip(children.keys()) {
+        for (range, &(symbol, _)) in ranges.iter_mut().zip(children) {
             *range = hits.partition_point(|hit| hit.symbol < symbol)
                 ..hits.partition_point(|hit| hit.symbol <= symbol);
         }
@@ -330,10 +334,8 @@ impl Search<'_> {
     }
 
     fn words_at(&self, start: usize, path: WordPath) -> impl Iterator<Item = Word> + '_ {
-        self.lexicon.nodes[path.node]
-            .terms
-            .iter()
-            .copied()
+        self.lexicon
+            .terms(path.node)
             .filter(|&term| !self.limit || self.decoder.terms[term].allowed)
             .take(32)
             .map(move |term| Word { start, term, path })
@@ -346,7 +348,7 @@ impl Search<'_> {
         for _ in 0..MAX_WORD {
             next.clear();
             for (position, path) in paths.drain(..) {
-                let children = &self.lexicon.nodes[path.node].children;
+                let children = self.lexicon.children(path.node);
                 for (step, hit) in matching_hits(&self.hits[position], children).enumerate() {
                     if step % 128 == 0 {
                         self.budget.check_time()?;
@@ -354,14 +356,14 @@ impl Search<'_> {
                     if hit.end as usize > stop {
                         continue;
                     }
-                    let Some(&child) = children.get(&hit.symbol) else {
+                    let Some(child) = child_for(children, hit.symbol) else {
                         continue;
                     };
                     let extended = path.extend(child, hit);
-                    let node = &self.lexicon.nodes[child];
+
                     words.extend(self.words_at(start, extended));
                     let after = self.next(extended.end());
-                    if after < stop && !node.children.is_empty() {
+                    if after < stop && !self.lexicon.children(child).is_empty() {
                         next.push((after, extended));
                     }
                 }
@@ -370,9 +372,7 @@ impl Search<'_> {
                 break;
             }
             if next.len() > WORD_BEAM {
-                let key = |path: WordPath| {
-                    self.lexicon.nodes[path.node].best.unwrap_or(-10.0) - path.penalty
-                };
+                let key = |path: WordPath| self.lexicon.nodes[path.node].best - path.penalty;
                 next.select_nth_unstable_by(WORD_BEAM, |left, right| {
                     right
                         .0
@@ -477,7 +477,7 @@ impl Search<'_> {
         let mut words = Vec::new();
         let mut stack = vec![(0, WordPath::default())];
         'paths: while let Some((position, path)) = stack.pop() {
-            let children = &self.lexicon.nodes[path.node].children;
+            let children = self.lexicon.children(path.node);
             for (step, hit) in matching_hits(&self.hits[position], children).enumerate() {
                 if step % 128 == 0 && Instant::now() >= deadline {
                     break 'paths;
@@ -485,17 +485,17 @@ impl Search<'_> {
                 if hit.prediction {
                     continue;
                 }
-                let Some(&child) = children.get(&hit.symbol) else {
+                let Some(child) = child_for(children, hit.symbol) else {
                     continue;
                 };
                 let extended = path.extend(child, hit);
                 let after = self.next(extended.end());
-                let node = &self.lexicon.nodes[child];
+
                 if after == length && extended.length > 1 {
                     words.extend(self.words_at(0, extended));
                 } else if after < length
                     && usize::from(extended.length) + suffix[after] <= MAX_WORD
-                    && !node.children.is_empty()
+                    && !self.lexicon.children(child).is_empty()
                 {
                     stack.push((after, extended));
                 }
@@ -634,7 +634,16 @@ impl Search<'_> {
     }
 
     fn locked_word(&self, part: &Segment) -> Option<Word> {
-        let &term = self.decoder.ids.get(part.original.as_str())?;
+        let ids = &self.decoder.by_text;
+        let index = ids
+            .binary_search_by(|&id| {
+                self.decoder.terms[id as usize]
+                    .text
+                    .as_ref()
+                    .cmp(&part.original)
+            })
+            .ok()?;
+        let term = ids[index] as usize;
         if self.limit && !self.decoder.terms[term].allowed {
             return None;
         }
@@ -676,13 +685,13 @@ impl Search<'_> {
                 let Some((suffix, prediction, _)) = choice[self.next(hit.end as usize)] else {
                     continue;
                 };
-                let Some(&node) = self.lexicon.nodes[0].children.get(&hit.symbol) else {
+                let Some(node) = child_for(self.lexicon.children(0), hit.symbol) else {
                     continue;
                 };
-                let Some(&term) = self.lexicon.nodes[node]
-                    .terms
-                    .iter()
-                    .find(|&&term| !self.limit || self.decoder.terms[term].allowed)
+                let Some(term) = self
+                    .lexicon
+                    .terms(node)
+                    .find(|&term| !self.limit || self.decoder.terms[term].allowed)
                 else {
                     continue;
                 };

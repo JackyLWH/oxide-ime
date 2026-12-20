@@ -18,8 +18,8 @@ const FILE_NAME: &str = "hk-candidate.bin";
 
 #[derive(Clone, Copy)]
 struct Context {
-    start: usize,
-    end: usize,
+    start: u32,
+    end: u32,
     backoff: f32,
 }
 
@@ -195,8 +195,8 @@ impl CharModel {
             contexts.insert(
                 key,
                 Context {
-                    start,
-                    end,
+                    start: start as u32,
+                    end: end as u32,
                     backoff,
                 },
             );
@@ -242,7 +242,7 @@ impl CharModel {
         let mut backoff = 0.0;
         while history != 0 {
             if let Some(row) = self.contexts.get(&history) {
-                let edges = &self.edges[row.start..row.end];
+                let edges = &self.edges[row.start as usize..row.end as usize];
                 if let Ok(index) = edges.binary_search_by_key(&symbol, |edge| edge.symbol) {
                     return backoff + f32::from(edges[index].score) * 0.001;
                 }

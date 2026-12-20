@@ -20,7 +20,7 @@ pub(crate) const MAX_CODE_LEN: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Entry {
-    code: String,
+    code: Box<str>,
     text: Arc<str>,
     command: Option<Command>,
     allowed_in_hong_kong: bool,
@@ -57,7 +57,7 @@ impl Entry {
 
     fn jyutping_shortcut(&self) -> &str {
         // 粵拼以 v 輸入聲調。共用字庫的剪貼簿標記只在粵拼換碼，私人詞條照用原碼。
-        if self.code == Command::ClipboardRaw.code(InputMode::Cangjie)
+        if self.code.as_ref() == Command::ClipboardRaw.code(InputMode::Cangjie)
             && matches!(
                 self.command,
                 Some(Command::ClipboardRaw | Command::ClipboardConverted)
@@ -128,7 +128,7 @@ pub(crate) struct LoadError {
 
 #[derive(Debug)]
 pub(crate) struct Dictionary {
-    entries: Vec<Entry>,
+    entries: Box<[Entry]>,
     by_code: Vec<usize>,
     by_shortcut: Vec<usize>,
     by_jyutping_shortcut: OnceLock<Vec<usize>>,
@@ -184,7 +184,7 @@ impl Dictionary {
             let character = text.next()?;
             text.next()
                 .is_none()
-                .then(|| (character, entry.code.as_str(), entry.quick()))
+                .then(|| (character, entry.code.as_ref(), entry.quick()))
         })
     }
 
@@ -206,7 +206,7 @@ impl Dictionary {
                 let keys = entry.quick();
                 code.as_bytes() == &keys[..if keys[1] == 0 { 1 } else { 2 }]
             }
-            _ => entry.code == code,
+            _ => entry.code.as_ref() == code,
         }
     }
 
@@ -279,7 +279,7 @@ impl Dictionary {
                     continue;
                 }
                 entries.push(Entry {
-                    code: code.to_owned(),
+                    code: code.into(),
                     text: Arc::from(text),
                     command: Command::from_marker(text),
                     allowed_in_hong_kong: allowed_text(text),
@@ -312,7 +312,7 @@ impl Dictionary {
             .max()
             .unwrap_or(0);
         Self {
-            entries,
+            entries: entries.into_boxed_slice(),
             by_code,
             by_shortcut,
             by_jyutping_shortcut: OnceLock::new(),
@@ -609,7 +609,7 @@ impl Dictionary {
                         .collect(),
                 )
             } else {
-                Cow::Borrowed(entry.code.as_str())
+                Cow::Borrowed(entry.code.as_ref())
             };
             if seen.insert(code.clone()) {
                 if !result.is_empty() {
