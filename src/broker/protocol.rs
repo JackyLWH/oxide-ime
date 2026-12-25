@@ -61,6 +61,7 @@ pub(super) enum Operation {
     StrokePage = 12,
     JyutpingLookup = 14,
     SmartLookup = 15,
+    WordMatches = 16,
 }
 
 impl TryFrom<u8> for Operation {
@@ -79,6 +80,7 @@ impl TryFrom<u8> for Operation {
             12 => Self::StrokePage,
             14 => Self::JyutpingLookup,
             15 => Self::SmartLookup,
+            16 => Self::WordMatches,
             _ => return Err("查字要求無效".into()),
         };
         Ok(operation)
@@ -208,7 +210,7 @@ mod tests {
 
     #[test]
     fn unassigned_operations_are_rejected() {
-        for operation in [0, 2, 7, 8, 13, 16, u8::MAX] {
+        for operation in [0, 2, 7, 8, 13, 17, u8::MAX] {
             assert!(Operation::try_from(operation).is_err());
         }
     }

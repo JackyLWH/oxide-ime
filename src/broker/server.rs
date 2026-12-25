@@ -191,6 +191,29 @@ impl BrokerState {
             operation,
             candidate_context,
         } = query;
+        let words = if !candidate_context.is_empty()
+            && mode != InputMode::Cangjie
+            && self
+                .modes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .apply(ModeAction::Read)?
+                .prediction
+                .context_enabled(mode)
+        {
+            self.smart
+                .get()
+                .and_then(|ready| {
+                    ready
+                        .decoder
+                        .as_ref()
+                        .map(|d| d.next_letters(candidate_context))
+                })
+                .unwrap_or_default()
+        } else {
+            Default::default()
+        };
+        let scores = crate::smart::ContextScores::current(candidate_context, words);
         let jyutping = fuzzy.is_some();
         let dictionary = dictionaries.table(mode).ok_or("無法讀取筆劃字庫")?.clone();
         let limit = flags & 1 != 0;
@@ -201,7 +224,7 @@ impl BrokerState {
                 flags & JYUTPING_NO_FUZZY == 0,
                 limit,
                 converter.as_deref(),
-                candidate_context,
+                scores.as_ref(),
             );
             (
                 Some(result.ordinary),
@@ -218,7 +241,7 @@ impl BrokerState {
                     limit,
                     converter.as_deref(),
                     &dictionaries.ranking,
-                    candidate_context,
+                    scores.as_ref(),
                 ),
             )
         };
@@ -460,6 +483,7 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
     let max_length = match operation {
         ConvertClipboard => MAX_BODY,
         SmartLookup => MAX_SMART_REQUEST,
+        WordMatches => CandidateContext::MAX_BYTES,
         Lookup | StrokePageLookup | JyutpingLookup if flags & LOOKUP_CONTEXT != 0 => {
             MAX_CONTEXT_REQUEST
         }
@@ -496,6 +520,18 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
     );
     let mut body = Vec::new();
     let count = match operation {
+        WordMatches if flags == 0 => {
+            let history = std::str::from_utf8(&payload)
+                .ok()
+                .and_then(CandidateContext::parse)
+                .ok_or("前文無效")?;
+            let ready = state.smart.get().ok_or("字庫正在載入")?;
+            let decoder = ready.decoder.as_ref().ok_or("組句字庫未載入")?;
+            for letters in decoder.next_letters(history) {
+                add_text(&mut body, &letters)?;
+            }
+            2
+        }
         Lookup => {
             let raw_stroke_keys = flags & RAW_STROKE_KEYS != 0;
             let (keys, candidate_context) = decode_lookup_context(flags, &payload)?;

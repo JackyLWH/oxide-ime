@@ -161,6 +161,7 @@ pub(crate) struct Session {
     pub fuzzy_enabled: bool,
     pub prediction: Prediction,
     candidate_context: CandidateContext,
+    word_scores: Option<(CandidateContext, Arc<crate::smart::ContextScores>)>,
     fuzzy: Option<Arc<crate::homophone::Fuzzy>>,
     punctuation: Option<PunctuationState>,
     single_quote_close: bool,
@@ -211,6 +212,7 @@ impl Session {
             fuzzy_enabled: true,
             prediction: Prediction::default(),
             candidate_context: CandidateContext::default(),
+            word_scores: None,
             fuzzy: None,
             punctuation: None,
             single_quote_close: false,
@@ -849,6 +851,7 @@ impl Session {
     }
 
     pub(crate) fn reset_preedit(&mut self) {
+        self.word_scores = None;
         self.raw.clear();
         self.punctuation = None;
         self.matches = Arc::default();

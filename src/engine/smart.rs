@@ -183,6 +183,7 @@ impl Session {
     }
 
     fn lookup_local_shape(&mut self, raw: &str) -> (Vec<Match>, usize) {
+        let scores = self.local_scores(self.lookup_context());
         let Some(dictionaries) = &self.dictionaries else {
             return (Vec::new(), 0);
         };
@@ -193,7 +194,7 @@ impl Session {
             self.limit_chars,
             self.converter(),
             &dictionaries.ranking,
-            self.lookup_context(),
+            scores.as_deref(),
         );
         let exact = dictionary.exact_match_count(self.input_mode, &entries, raw);
         let mut entries = entries.into_iter();
@@ -244,6 +245,13 @@ fn request_smart(session: &Session, request: &Request) -> Result<SmartResponse, 
 thread_local! {
     static TEST_DECODER: std::cell::Cell<Option<(&'static smart::Decoder, std::time::Duration)>> = const { std::cell::Cell::new(None) };
     static TEST_QUERIES: std::cell::RefCell<Option<Vec<(String, bool)>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn fixture_words(context: smart::CandidateContext) -> Option<[String; 2]> {
+    TEST_DECODER
+        .get()
+        .map(|(decoder, _)| decoder.next_letters(context))
 }
 
 #[cfg(test)]

@@ -7,6 +7,8 @@ mod protocol;
 mod server;
 mod smart;
 
+#[cfg(not(test))]
+pub(crate) use client::word_matches;
 pub(crate) use client::{
     check, convert_clipboard, homophones, jyutping, lookup, modes, resolve, resolve_original,
     reverse, reverse_match, simplify_clipboard,

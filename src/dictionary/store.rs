@@ -39,7 +39,7 @@ impl Dictionaries {
         use_fuzzy: bool,
         limit_chars: bool,
         converter: Option<&crate::simplify::Converter>,
-        context: crate::smart::CandidateContext,
+        context: Option<&crate::smart::ContextScores>,
     ) -> JyutpingMatches<Vec<DictionaryMatch>> {
         let lookup = |code| {
             crate::homophone::jyutping_candidates(

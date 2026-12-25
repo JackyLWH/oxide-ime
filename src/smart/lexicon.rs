@@ -162,6 +162,35 @@ impl Builder {
 }
 
 impl Decoder {
+    // 只查字庫本身已有嘅二字、三字詞，唔將較長詞嘅前綴當成完整詞。
+    pub(crate) fn next_letters(&self, context: super::CandidateContext) -> [String; 2] {
+        let mut result = [String::new(), String::new()];
+        let mut prefix = String::new();
+        for (i, ch) in context
+            .0
+            .into_iter()
+            .rev()
+            .take_while(|&c| c != '\0')
+            .enumerate()
+        {
+            prefix.insert(0, ch);
+            let text = |id: &u32| self.terms[*id as usize].text(&self.text);
+            let start = self
+                .by_text
+                .partition_point(|id| text(id) < prefix.as_str());
+            for id in &self.by_text[start..] {
+                let Some(rest) = text(id).strip_prefix(&prefix) else {
+                    break;
+                };
+                let mut chars = rest.chars();
+                if let (Some(last), None) = (chars.next(), chars.next()) {
+                    result[i].push(last);
+                }
+            }
+        }
+        result
+    }
+
     pub(super) fn build(
         words: &str,
         model: Option<std::sync::Arc<CharModel>>,
@@ -332,5 +361,20 @@ mod tests {
         assert_eq!(lexicon.terms(3).collect::<Vec<_>>(), [2]);
         assert_eq!(lexicon.terms(4).collect::<Vec<_>>(), [0]);
         assert!(lexicon.children(4).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod prediction_tests {
+    use crate::smart::tests::decoder;
+
+    #[test]
+    fn matches_only_complete_words_using_one_or_two_previous_characters() {
+        let words = decoder().next_letters(super::super::CandidateContext::parse("模擬").unwrap());
+        assert!(words[1].contains('器'));
+        let words = decoder().next_letters(super::super::CandidateContext::parse("模").unwrap());
+        assert!(words[0].contains('擬'));
+        assert!(words[1].is_empty());
+        assert!(!words[0].contains('在'));
     }
 }

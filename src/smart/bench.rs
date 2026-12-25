@@ -279,7 +279,7 @@ fn benchmark_resident_tables() {
     let lookup = |mode, code: &str| {
         if mode == Jyutping {
             tables
-                .jyutping(&fuzzy, code, true, false, None, CandidateContext::default())
+                .jyutping(&fuzzy, code, true, false, None, None)
                 .ordinary
                 .into_iter()
                 .map(|c| c.text)
@@ -379,14 +379,9 @@ fn benchmark_resident_tables() {
     }
     memory("warm");
     let started = Instant::now();
-    let predicted = tables.jyutping(
-        &fuzzy,
-        "ji",
-        true,
-        false,
-        None,
-        CandidateContext::parse("你可").unwrap(),
-    );
+    let history = CandidateContext::parse("你可").unwrap();
+    let scores = ContextScores::current(history, decoder.next_letters(history));
+    let predicted = tables.jyutping(&fuzzy, "ji", true, false, None, scores.as_ref());
     println!("first context {}", started.elapsed().as_nanos());
     let values: Vec<_> = predicted.ordinary.iter().map(|item| &item.text).collect();
     assert!(!values.is_empty());

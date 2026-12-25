@@ -6,7 +6,7 @@ use crate::commands::Command;
 use crate::diagnostics::{self, Level};
 use crate::public_data::{CANGJIE, CUSTOM, MAX_BYTES};
 use crate::simplify::Converter;
-use crate::smart::{CandidateContext, ContextScores};
+use crate::smart::ContextScores;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -329,14 +329,7 @@ impl Dictionary {
         converter: Option<&Converter>,
         ranking: &Ranking,
     ) -> Vec<DictionaryMatch> {
-        self.lookup_with_prediction(
-            mode,
-            prefix,
-            limit_chars,
-            converter,
-            ranking,
-            CandidateContext::default(),
-        )
+        self.lookup_with_prediction(mode, prefix, limit_chars, converter, ranking, None)
     }
 
     pub(crate) fn lookup_with_prediction(
@@ -346,7 +339,7 @@ impl Dictionary {
         limit_chars: bool,
         converter: Option<&Converter>,
         ranking: &Ranking,
-        history: CandidateContext,
+        scores: Option<&ContextScores>,
     ) -> Vec<DictionaryMatch> {
         if !mode.accepts_lookup(prefix.as_bytes()) || prefix.len() > self.max_code_len {
             return Vec::new();
@@ -411,13 +404,7 @@ impl Dictionary {
                 );
             }
         }
-        if let Some(scores) = matches!(
-            mode,
-            InputMode::Cangjie | InputMode::Quick | InputMode::Stroke
-        )
-        .then(|| ContextScores::current(history))
-        .flatten()
-        {
+        if let Some(scores) = scores {
             ordered.sort_by_cached_key(|&(prediction, priority, rank, index)| {
                 let score = if priority == CandidatePriority::Ordinary {
                     scores.weighted_rank(rank, &self.entries[index].text)

@@ -831,6 +831,21 @@ def wait_for_broker(broker, pipe, asset_mode):
     raise TimeoutError("隔離字庫未能提供需要的智能組句候選")
 
 
+def check_word_matches(pipe):
+    for history, group, expected in [("模", 0, "擬"), ("模擬", 1, "器")]:
+        status, count, body = pipe_request(pipe, 0, 16, history.encode())
+        assert status == 0 and count == 2, (status, count)
+        matches = []
+        for _ in range(count):
+            size, = struct.unpack_from("<I", body)
+            matches.append(body[4:4 + size].decode())
+            body = body[4 + size:]
+        assert not body and expected in matches[group], history
+        if history == "模":
+            assert not matches[1] and "在" not in matches[0]
+    print("PASS: Broker 按一至兩字前文查完整詞條。", flush=True)
+
+
 def check_jyutping_readings(pipe, asset_mode):
     def match_entries(body, count):
         private_count, private_size = struct.unpack_from("<II", body)
@@ -1124,6 +1139,8 @@ def main():
         server = subprocess.Popen([str(broker)], creationflags=subprocess.CREATE_NO_WINDOW)
         try:
             wait_for_broker(server, pipe, args.asset_mode)
+            if args.asset_mode == "all-assets":
+                check_word_matches(pipe)
             check_jyutping_readings(pipe, args.asset_mode)
             # 排名錯誤仍須令測試失敗，但唔應阻止其餘宿主及重啟驗證。
             ranking_error = None

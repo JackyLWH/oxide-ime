@@ -91,6 +91,7 @@ impl Session {
             return (Vec::new(), 0);
         }
         let context = self.lookup_context();
+        let scores = self.local_scores(context);
         if let Some(dictionaries) = &self.dictionaries {
             let fuzzy = self
                 .fuzzy
@@ -107,7 +108,7 @@ impl Session {
                 self.fuzzy_enabled,
                 self.limit_chars,
                 self.converter(),
-                context,
+                scores.as_deref(),
             );
             ordered_jyutping(
                 ordinary,
@@ -136,6 +137,7 @@ impl Session {
         }
         let mode = self.input_mode;
         let history = self.lookup_context();
+        let scores = self.local_scores(history);
         if let Some(dictionaries) = &self.dictionaries {
             let Some(dictionary) = dictionaries.table(mode) else {
                 self.lookup_failure = Some(LookupFailure::Unavailable);
@@ -147,7 +149,7 @@ impl Session {
                 self.limit_chars,
                 self.converter(),
                 &dictionaries.ranking,
-                history,
+                scores.as_deref(),
             );
             return self.local_matches(entries, raw);
         }
@@ -172,6 +174,40 @@ impl Session {
             return Vec::new();
         };
         self.remote_matches(entries, raw)
+    }
+
+    pub(super) fn local_scores(
+        &mut self,
+        context: CandidateContext,
+    ) -> Option<Arc<crate::smart::ContextScores>> {
+        if self.dictionaries.is_none() || context.is_empty() {
+            return None;
+        }
+        let enabled = self.prediction.context_enabled(self.input_mode);
+        if enabled {
+            if let Some((saved, scores)) = &self.word_scores {
+                if *saved == context {
+                    return Some(scores.clone());
+                }
+            }
+        }
+        // 每段只向 Broker 查一次原文尾字，唔喺宿主重載詞庫。未就緒時沿用模型。
+        #[cfg(not(test))]
+        let words = enabled
+            .then(|| crate::broker::word_matches(context))
+            .flatten();
+        #[cfg(test)]
+        let words = enabled
+            .then(|| super::smart::fixture_words(context))
+            .flatten();
+        let scores = Arc::new(crate::smart::ContextScores::current(
+            context,
+            words.unwrap_or_default(),
+        )?);
+        if enabled {
+            self.word_scores = Some((context, scores.clone()));
+        }
+        Some(scores)
     }
 
     pub(super) fn lookup_context(&self) -> CandidateContext {

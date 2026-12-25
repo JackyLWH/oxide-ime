@@ -37,11 +37,12 @@ pub(super) struct CharModel {
 
 pub(crate) struct ContextScores {
     model: &'static CharModel,
+    matches: HashMap<char, u8>,
     history: u64,
 }
 
 impl ContextScores {
-    pub(crate) fn current(text: CandidateContext) -> Option<Self> {
+    pub(crate) fn current(text: CandidateContext, words: [String; 2]) -> Option<Self> {
         if text.is_empty() {
             return None;
         }
@@ -60,26 +61,42 @@ impl ContextScores {
                 (history << 16 | u64::from(symbol)) & model.history_mask
             })
         });
-        (model.contexts.contains_key(&history)
+        let mut matches = HashMap::new();
+        for (i, letters) in words.into_iter().enumerate() {
+            matches.extend(letters.chars().map(|ch| (ch, (i + 1) as u8)));
+        }
+        (!matches.is_empty()
+            || model.contexts.contains_key(&history)
             || model
                 .contexts
                 .contains_key(&(history & u64::from(u16::MAX))))
-        .then_some(Self { model, history })
+        .then_some(Self {
+            model,
+            history,
+            matches,
+        })
     }
 
     pub(crate) fn weighted_rank(&self, rank: usize, text: &str) -> i32 {
+        let mut chars = text.chars();
+        let first = chars.next();
+        let bonus = match (first, chars.next()) {
+            (Some(ch), None) => self.matches.get(&ch).copied().unwrap_or(0),
+            _ => 0,
+        };
+        // 未列入常用字表嘅候選只喺同類之間加權。
         if rank == usize::MAX {
-            return i32::MAX;
+            return i32::MAX - i32::from(bonus);
         }
-        // 加入前文使字頻增加或減少的幅度，避免在原有字頻上再疊一次總體字頻。
-        let symbol = text
-            .chars()
-            .next()
+        let symbol = first
             .and_then(|ch| self.model.symbol(ch))
             .unwrap_or(UNKNOWN);
         let gain =
             self.model.score(self.history, symbol) - self.model.unigrams[usize::from(symbol)];
-        let cost = (rank as f32 + 4.0).log10() - 0.55 * gain;
+        // 二字詞約等同字頻排名提升兩倍，三字詞約四倍。唔重複累加。
+        let cost = (rank as f32 + 4.0).log10()
+            - 0.55 * gain
+            - f32::from(bonus) * std::f32::consts::LOG10_2;
         (cost * 1000.0).round() as i32
     }
 }
@@ -329,6 +346,22 @@ fn checked_score(score: i16) -> Result<f32, &'static str> {
 #[cfg(test)]
 mod character_tests {
     use super::*;
+
+    #[test]
+    fn word_matches_only_boost_the_matched_character_once() {
+        let context = CandidateContext::parse("模擬").unwrap();
+        let base = ContextScores::current(context, Default::default()).unwrap();
+        let words = ContextScores::current(context, ["擬器".into(), "器".into()]).unwrap();
+        let gain = |text| base.weighted_rank(100, text) - words.weighted_rank(100, text);
+        assert_eq!(gain("在"), 0);
+        assert_eq!(gain("擬器"), 0);
+        assert!(gain("擬") > 0 && (gain("器") - 2 * gain("擬")).abs() <= 2);
+        assert!(words.weighted_rank(usize::MAX, "器") < words.weighted_rank(usize::MAX, "在"));
+        assert!(
+            ContextScores::current(CandidateContext::default(), ["器".into(), String::new()])
+                .is_none()
+        );
+    }
 
     fn fixture() -> Vec<u8> {
         let mut data = b"OXCHLM01".to_vec();

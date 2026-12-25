@@ -334,6 +334,25 @@ fn decode_stroke_previews(
         .collect())
 }
 
+#[cfg(not(test))]
+pub(crate) fn word_matches(history: CandidateContext) -> Option<[String; 2]> {
+    let text: String = history.chars().collect();
+    let (count, body) = request_with_timeout(
+        client_pipe_name().ok()?,
+        Operation::WordMatches,
+        0,
+        text.as_bytes(),
+        None,
+        Duration::from_millis(10),
+    )
+    .ok()?;
+    if count != 2 {
+        return None;
+    }
+    let words = decode_response(&body, count).ok()?;
+    Some([words[0].to_owned(), words[1].to_owned()])
+}
+
 pub(crate) fn lookup_stroke_pages(
     code: &str,
     limit: bool,
