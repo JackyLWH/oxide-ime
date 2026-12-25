@@ -649,7 +649,7 @@ unsafe fn start(
 // SAFETY: 當前組字相關引用須保持至 EndComposition，同步回呼期間可能結束組字。
 unsafe fn finish(state: *mut CompositionState, object: Raw, cookie: u32) {
     if (*state).object() == object {
-        // 先取走組字狀態，避免 TSF 同步結束回呼再次還原原文。
+        // 先取走組字狀態，避免 TSF 同步結束回呼再次清理。
         if let Some(active) = (*state).active.take() {
             end_composition(active.object.as_raw(), cookie);
         }
@@ -694,14 +694,13 @@ pub(super) unsafe fn cancel_external(
             .iter()
             .any(|active| active.object.as_raw() == object)
     };
-    if let Err(hr) = restore_cancelled(context, object, cookie, &text, owns) {
+    if let Err(hr) = clear_preedit(context, object, cookie, &text, owns) {
         if !panicked || !owns() {
             return Err(hr);
         }
-        // 宿主有機會拒絕第一次清理。重新核對原有範圍及字根，只准再還原
-        // 一次原文。此處沒有失敗的按鍵、候選或待送文字。
-        diagnostics::result("tsf_panic", "restore_declined", hr);
-        restore_cancelled(context, object, cookie, &text, owns)?;
+        // 宿主有機會拒絕第一次清理。重新核對字根後只重試清除，唔補送文字。
+        diagnostics::result("tsf_panic", "clear_declined", hr);
+        clear_preedit(context, object, cookie, &text, owns)?;
     }
     finish_cancelled(state, object, cookie);
     Ok(None)
@@ -725,7 +724,7 @@ unsafe fn clear_cancelled_attribute(active: &ActiveComposition, cookie: u32) {
 }
 
 // SAFETY: 只喺取消目標嘅工作階段內操作，所用原始範圍須保持有效。
-unsafe fn restore_cancelled(
+unsafe fn clear_preedit(
     context: Raw,
     object: Raw,
     cookie: u32,
@@ -743,17 +742,17 @@ unsafe fn restore_cancelled(
     };
     let range = composition_range(object)?;
     let selection = get_selection(context, cookie).ok();
-    // 宿主可以在等待寫鎖時修改原組字的範圍。只有內容仍屬於本次組字才還原。
+    // 宿主可以在等待寫鎖時修改原組字的範圍。只清除仍屬於本次組字嘅文字。
     let Some(current) = read_range_within(range.as_raw(), cookie, limit)? else {
         return Ok(());
     };
-    if current == text.original.as_ref()
+    if (previous.is_none() && current == text.original.as_ref())
         || !(previous == Some(current.as_slice()) || pending == Some(current.as_slice()))
         || !owns()
     {
         return Ok(());
     }
-    let hr = set_range_text(range.as_raw(), cookie, &text.original);
+    let hr = set_range_text(range.as_raw(), cookie, &[]);
     if hr < 0 {
         return Err(hr);
     }
@@ -1133,75 +1132,46 @@ pub(crate) unsafe fn apply(
             )
         }
         Edit::PrepareMultiline => prepare_multiline(state, context, cookie, &is_current),
-        Edit::Discard => {
-            drop((*state).multiline.take());
-            if !(*state).is_active() {
-                return Ok(None);
-            }
-            rewrite_and_finish(state, context, cookie, &[], None, &is_current)
-        }
         Edit::Cancel => {
             drop((*state).multiline.take());
-            let Some(original) = (*state)
-                .active
-                .as_ref()
-                .map(|active| active.text.original.clone())
-            else {
+            if !is_current() {
+                return Err(ffi::E_FAIL);
+            }
+            let Some(target) = (*state).begin_cancel() else {
                 return Ok(None);
             };
-            rewrite_and_finish(state, context, cookie, &original, None, &is_current)
+            cancel_external(state, target.object.as_raw(), cookie)
         }
     }
 }
 
-/// 應用程式終止 composition 時，在其寫入鎖內還原原文並清除本服務的參考。
+/// 宿主終止組字時只清除仍屬於本次預編輯嘅文字，唔再呼叫 EndComposition。
 // SAFETY: TSF 傳入仍在終止通知期間有效嘅組字介面，服務狀態由回呼守衛保持。
 pub(crate) unsafe fn terminated(
     state: *mut CompositionState,
     composition: Raw,
     cookie: u32,
 ) -> bool {
-    if composition.is_null() || (*state).object() != composition {
-        if let Some(active) = (*state).take_cancel(composition) {
-            let result = restore_cancelled(
-                active.context.as_raw(),
-                active.object.as_raw(),
-                cookie,
-                &active.text,
-                || true,
-            );
-            if let Err(hr) = result {
-                diagnostics::result("edit", "host_terminated_cancelled_composition", hr);
-            }
-            clear_cancelled_attribute(&active, cookie);
-        }
+    if composition.is_null() {
         return false;
     }
-    let Some(active) = (*state).active.take() else {
-        return false;
+    let current = (*state).object() == composition;
+    let active = if current {
+        (*state).active.take()
+    } else {
+        (*state).take_cancel(composition)
     };
-    if let Ok(range) = composition_range(active.object.as_raw()) {
-        let hr = if matches!(
-            active.text.writing,
-            Some(CompositionWrite::Finish | CompositionWrite::Committed)
-        ) {
-            ffi::S_OK
-        } else {
-            set_range_text(range.as_raw(), cookie, &active.text.original)
-        };
-        diagnostics::event(
-            if hr < 0 {
-                Level::Warning
-            } else {
-                Level::Detail
-            },
-            "edit",
-            "host_terminated_composition",
-            &[("hresult", diagnostics::hresult(hr))],
-        );
-        if active.display_applied {
-            clear_display_attribute(active.context.as_raw(), cookie, range.as_raw());
-        }
+    let Some(active) = active else { return false };
+    let result = clear_preedit(
+        active.context.as_raw(),
+        composition,
+        cookie,
+        &active.text,
+        || true,
+    );
+    if let Err(hr) = result {
+        diagnostics::result("edit", "host_terminated_composition", hr);
     }
-    true
+    clear_cancelled_attribute(&active, cookie);
+    current
 }

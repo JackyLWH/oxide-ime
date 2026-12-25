@@ -164,7 +164,7 @@ impl Session {
                     InputMode::Stroke => InputMode::Jyutping,
                     InputMode::Jyutping => InputMode::Cangjie,
                 };
-                return self.cancel_composition(Edit::Cancel);
+                return self.cancel_composition();
             }
         }
         if !self.prediction.uses_context() {

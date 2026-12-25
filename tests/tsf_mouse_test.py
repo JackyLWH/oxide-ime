@@ -453,11 +453,11 @@ def worker(dll_path, ui_less=False, regression=None):
             assert other_store.content() == "日"
             assert store.deferred_lock
             store.grant_deferred_write()
-            assert (store.content(), other_store.content()) == ("原末", "日"), (
+            assert (store.content(), other_store.content()) == ("末", "日"), (
                 store.content(), other_store.content())
             press(ord("2"))
             pump_messages()
-            assert (store.content(), other_store.content()) == ("原末", "曰")
+            assert (store.content(), other_store.content()) == ("末", "曰")
             context = old_context
             t.checked("Focus original document", t.call(manager, 8, [t.PTR], document))
             t.checked("Pop second document", t.call(other, 5, [t.DWORD], 1))
@@ -473,7 +473,7 @@ def worker(dll_path, ui_less=False, regression=None):
                 host_selection(2, 2)
             store.grant_deferred_write()
             pump_messages()
-            expected = "新末" if regression == "edit-before-cancel" else original
+            expected = "新末" if regression == "edit-before-cancel" else "末"
             assert checked_hidden and (store.content(), store.start, store.end) == (
                 expected, len(expected), len(expected)), (
                 checked_hidden, store.content(), store.start, store.end)
@@ -499,10 +499,10 @@ def worker(dll_path, ui_less=False, regression=None):
             store.fail_lock_once = True
             click(hwnd, 10, 10)
             assert not store.fail_lock_once
-        # 下一次同一 context 的寫入可獲得有效鎖，這時原組字才可安全還原。
+        # 下一次同一 context 的寫入可獲得有效鎖，這時才可安全清除原組字。
         press(ord("A"))
         press(0x1B)
-        assert store.content() == ("日末" if committed else "原末"), store.content()
+        assert store.content() == ("日末" if committed else "末"), store.content()
     elif regression == "long-anchor-rejected":
         host_edit(0, 0, "原末")
         host_selection(0, 1)

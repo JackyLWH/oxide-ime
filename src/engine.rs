@@ -80,7 +80,6 @@ pub(crate) enum Edit {
     ConfirmMultilineCaret,
     Insert(String),
     Cancel,
-    Discard,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -587,7 +586,7 @@ impl Session {
                 Edit::Commit(text) | Edit::CommitCandidate(text) | Edit::Insert(text) => {
                     self.candidate_context.record(text);
                 }
-                Edit::Cancel | Edit::Discard => self.clear_candidate_context(),
+                Edit::Cancel => self.clear_candidate_context(),
                 _ if !outcome.handled || key == Key::ToggleMode => self.clear_candidate_context(),
                 _ => {}
             }
@@ -615,7 +614,7 @@ impl Session {
             Key::MoveBoundary(left) => self.move_boundary(left),
             Key::MovePage(up) => self.move_candidate_page(up),
             Key::Backspace => self.backspace(),
-            Key::Escape => self.cancel_composition(Edit::Discard),
+            Key::Escape => self.cancel_composition(),
             Key::Enter => {
                 let raw = self.raw_text();
                 self.reset_preedit();
@@ -839,9 +838,9 @@ impl Session {
         text
     }
 
-    fn cancel_composition(&mut self, edit: Edit) -> Outcome {
+    fn cancel_composition(&mut self) -> Outcome {
         let edit = if self.is_composing() {
-            edit
+            Edit::Cancel
         } else {
             Edit::None
         };

@@ -1040,6 +1040,25 @@ def main():
         checked("OnSelectionChange", call(store.sink, 4, []))
         print("非 BMP 字元：字根取代原選取範圍，Esc 僅清除字根。", flush=True)
 
+    for action in ("host", "backspace", "escape"):
+        # 選取同字根相同嘅文字，確認取消時唔會因內容相同而保留原字。
+        store.start = store.end = len(store.text)
+        checked("Move to end", call(store.sink, 4, []))
+        press(0x41)
+        press(0x31)
+        assert store.content().endswith("日")
+        store.start, store.end = len(store.text) - 1, len(store.text)
+        checked("Select last character", call(store.sink, 4, []))
+        expected = store.content()[:-1]
+        press(0x41)
+        if action == "host":
+            hr, owner = query(context, guid("86462810-593b-4916-9764-19c08e9ce110"))
+            checked("Query owner", hr)
+            checked("Terminate selected composition", call(owner, 7, [PTR], None))
+            release(owner)
+        else:
+            press(8 if action == "backspace" else 27)
+        assert store.content() == expected, (action, store.content())
     # 應用程式可終止目前 composition；之後的輸入必須重新開始。
     prefix = store.content()
     press(0x41)

@@ -246,7 +246,7 @@ impl Session {
 
     pub(super) fn backspace(&mut self) -> Outcome {
         if self.raw.is_empty() {
-            return self.cancel_composition(Edit::Cancel);
+            return self.cancel_composition();
         }
         let caret = self.composition.caret(&self.raw);
         if caret == self.composition.start() && self.composition.confirmed.pop().is_none() {
@@ -326,7 +326,7 @@ impl Session {
         if self.lookup_failure.is_some() {
             // 超時及未連線時，只提交已由用戶揀定嘅片段。
             return if self.composition.start() == 0 {
-                self.cancel_composition(Edit::Cancel)
+                self.cancel_composition()
             } else {
                 self.finish_candidate("", false)
             };
@@ -354,7 +354,7 @@ impl Session {
         } else if recovery.is_some() || self.composition.start() != 0 {
             self.finish_candidate(recovery.as_ref().map_or("", |prefix| &prefix.text), false)
         } else {
-            self.cancel_composition(Edit::Cancel)
+            self.cancel_composition()
         }
     }
 

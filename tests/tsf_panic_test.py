@@ -91,7 +91,7 @@ def exercise(dll, case):
             if case == "cleanup-refused-once":
                 host.store.after_set_text = lambda: setattr(host.store, "fail_write_once", True)
             host.type_keys("b")
-            expected = before
+            expected = ""
         elif case == "normal":
             host.type_keys("b")
             assert host.previews()[0] == "月"

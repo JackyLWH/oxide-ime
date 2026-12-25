@@ -696,7 +696,7 @@ fn cursor_and_backspace_can_reopen_a_confirmed_part_without_losing_other_codes()
             .candidates()
             .iter()
             .any(|candidate| candidate.text == "你可"));
-        assert_eq!(session.handle(Key::Escape).edit, Edit::Discard);
+        assert_eq!(session.handle(Key::Escape).edit, Edit::Cancel);
         assert!(!session.is_composing());
 
         let mut session = make_partial();
@@ -1412,7 +1412,7 @@ fn backspace_escape_and_ascii_transition_preserve_raw_case() {
     assert!(!session.handle(Key::Letter('x')).handled);
     session.handle(Key::ToggleMode);
     session.handle(Key::Letter('a'));
-    assert_eq!(session.handle(Key::Escape).edit, Edit::Discard);
+    assert_eq!(session.handle(Key::Escape).edit, Edit::Cancel);
     assert!(!session.is_composing());
 }
 
