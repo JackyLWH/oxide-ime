@@ -772,17 +772,17 @@ unsafe fn rewrite_and_finish(
     context: Raw,
     cookie: u32,
     text: &[u16],
-    trace: Option<u32>,
+    trace: u32,
     is_current: &impl Fn() -> bool,
 ) -> Result<Option<Rect>, HResult> {
     let object = (*state).object();
     let range = composition_range(object)?;
-    let before = trace.and_then(|_| read_range(range.as_raw(), cookie, MAX_ORIGINAL_UTF16).ok());
+    let before = read_range(range.as_raw(), cookie, MAX_ORIGINAL_UTF16).ok();
     if !is_current() || (*state).object() != object {
         return Err(ffi::E_FAIL);
     }
     #[cfg(feature = "integration-fixtures")]
-    if trace.is_some() {
+    {
         super::panic_fixture::inject(super::panic_fixture::Point::BeforeCommitWrite);
     }
     let _hold = ComPtr::retain(object);
@@ -791,7 +791,6 @@ unsafe fn rewrite_and_finish(
     }
     let hr = set_range_text(range.as_raw(), cookie, text);
     let uncertain = hr < 0
-        && trace.is_some()
         && before.as_ref().is_none_or(|before| {
             read_range(range.as_raw(), cookie, before.len())
                 .ok()
@@ -801,7 +800,7 @@ unsafe fn rewrite_and_finish(
     if let Some(state) = (*state).writing_state(object) {
         state.writing = (hr >= 0 || uncertain).then_some(CompositionWrite::Committed);
     }
-    let detailed_trace = trace.filter(|_| diagnostics::detailed());
+    let detailed_trace = diagnostics::detailed().then_some(trace);
     if let Some(edit_id) = detailed_trace {
         trace_write("set_text", text, edit_id, hr);
     }
@@ -824,7 +823,7 @@ unsafe fn rewrite_and_finish(
         return Err(hr);
     }
     #[cfg(feature = "integration-fixtures")]
-    if trace.is_some() {
+    {
         super::panic_fixture::inject(super::panic_fixture::Point::AfterCommitWrite);
     }
     // SetText 可同步觸發宿主終止組字。只處理本次寫入所屬的範圍。
@@ -1122,14 +1121,7 @@ pub(crate) unsafe fn apply(
                 return Err(ffi::E_UNEXPECTED);
             }
             let encoded: Vec<u16> = text.encode_utf16().collect();
-            rewrite_and_finish(
-                state,
-                context,
-                cookie,
-                &encoded,
-                Some(trace_id),
-                &is_current,
-            )
+            rewrite_and_finish(state, context, cookie, &encoded, trace_id, &is_current)
         }
         Edit::PrepareMultiline => prepare_multiline(state, context, cookie, &is_current),
         Edit::Cancel => {

@@ -423,6 +423,22 @@ def worker(dll_path, ui_less=False, regression=None):
         store.grant_deferred_write()
         pump_messages()
         assert store.content() == "前a", "Shift 應提交原碼並切換英文"
+    elif regression == "window-cancel":
+        host_edit(0, 0, "頭原文尾")
+        host_selection(1, 3)
+        press(ord("A"))
+        assert store.content() == "頭日尾"
+        window = candidate_window()
+        t.checked("Leave active window", t.call(manager, 8, [t.PTR], None))
+        t.checked("Notify window focus loss", t.call(sink, 3, [t.LONG], 0))
+        pump_messages()
+        assert store.content() == "頭尾" and not u.IsWindowVisible(window), store.content()
+        t.checked("Return to original window", t.call(manager, 8, [t.PTR], document))
+        t.checked("Notify window focus return", t.call(sink, 3, [t.LONG], 1))
+        host_selection(1, 1)
+        press(ord("A"))
+        press(ord("1"))
+        assert store.content() == "頭日尾", store.content()
     elif regression in ("click-cancel-lock", "focus-cancel-lock", "edit-before-cancel"):
         original = "原本末" if regression == "click-cancel-lock" else "原末"
         host_edit(0, 0, original)
