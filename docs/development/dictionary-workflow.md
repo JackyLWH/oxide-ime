@@ -1,6 +1,6 @@
 # 字庫生成與電郵通知
 
-[Oxide IME 字庫工作流程](../../.github/workflows/dictionaries.yml) 在每週日 UTC 21:17（香港及台北時間週一 05:17）排程檢查，使用 GitHub 託管的標準 Windows runner。也可在 GitHub Actions 選擇「Oxide IME 字庫」及「Run workflow」，指定 `main` 後手動執行。兩種方式都會先核對來源及範本。冇變動就略過編譯、生成同發佈，有待寄通知仍會重試。
+[Oxide IME 字庫工作流程](../../.github/workflows/dictionaries.yml) 在每週日 UTC 21:17（香港及台北時間週一 05:17）排程檢查，使用 GitHub 託管的標準 Windows runner。也可在 GitHub Actions 選擇「Oxide IME 字庫」及「Run workflow」，指定 `main` 後手動執行。兩種方式都會先核對來源及範本。冇變動就略過編譯、生成同發佈，有待寄通知仍會重試。調整生成器門檻等邏輯後，可喺手動執行時啟用 `force` 強制重建。
 
 ## 來源和發佈
 
