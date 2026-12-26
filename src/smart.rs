@@ -472,7 +472,7 @@ pub(crate) mod tests {
         ] {
             assert!(lookup(mode, code, false).is_empty(), "{mode:?} {code}");
         }
-        assert!(!lookup(InputMode::Jyutping, "neivhoux", false)
+        assert!(!lookup(InputMode::Jyutping, "neiqhoux", false)
             .iter()
             .any(|candidate| candidate.text == "你好"));
         assert!(lookup(InputMode::Jyutping, "leixxhoux", true)

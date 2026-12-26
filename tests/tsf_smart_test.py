@@ -384,7 +384,7 @@ def check_inputs(host, asset_mode, sample_count, appcontainer):
         check_jyutping_edits(host, asset_mode)
         check_boundary_and_page_keys(host, asset_mode)
         before = host.store.content()
-        host.type_keys("neivhoux")
+        host.type_keys("neiqhoux")
         assert "你好" not in host.previews(), "明示錯調仍出現你好"
         host.press(ESC)
         assert host.store.content() == before
@@ -611,15 +611,23 @@ def assert_preedit(host, before, text, caret):
 
 def check_jyutping_edits(host, asset_mode):
     before = host.store.content()
-    host.type_keys("nei'hou")
+    host.type_keys("nei'houx")
     writes = host.store.write_count
     host.store.reject_selection_once = True
     host.arrow(LEFT, handled=False)
-    assert_preedit(host, before, "nei'hou", len("nei'hou"))
+    assert_preedit(host, before, "nei'houx", len("nei'houx"))
     assert not host.store.reject_selection_once
     host.arrow(LEFT)
-    assert_preedit(host, before, "nei'hou", len("nei'ho"))
+    assert_preedit(host, before, "nei'houx", len("nei'hou"))
     assert host.store.write_count == writes, "只移動游標時重寫咗預編輯"
+    host.press(ESC)
+    assert host.store.content() == before
+
+    # 詞庫更新可以令 ho 嘅首選拆成 h'o，額外分隔符唔屬於原碼。
+    host.type_keys("nei'hou")
+    host.arrow(LEFT)
+    split = "nei'h'ou" if len(host.previews()[0]) == 3 else "nei'hou"
+    assert_preedit(host, before, split, len(split) - 1)
     host.select(host.previews(27).index("你可"))
     host.press(SPACE)
     assert_preedit(host, before, "你可u", len("你可u"))
@@ -629,11 +637,11 @@ def check_jyutping_edits(host, asset_mode):
     assert_preedit(host, before, "你可u", len("你可"))
     assert not host.previews()
     host.arrow(LEFT)
-    assert_preedit(host, before, "nei'hou", len("nei'ho"))
+    assert_preedit(host, before, split, len(split) - 1)
     host.press(BACKSPACE)
     assert_preedit(host, before, "nei'hu", len("nei'h"))
     host.type_keys("o")
-    assert_preedit(host, before, "nei'hou", len("nei'ho"))
+    assert_preedit(host, before, split, len(split) - 1)
     host.choose("你可")
     host.press(BACKSPACE)
     assert_preedit(host, before, "你可", len("你可"))

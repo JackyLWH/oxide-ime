@@ -1701,14 +1701,14 @@ fn homophone_sessions_keep_source_comments_and_check_exact_tones() {
     assert!(common
         .ui_text(0)
         .unwrap()
-        .starts_with("日 \"jat6, jat2, mik6\""));
+        .starts_with("日 \"jat6, mat6, jat2, mik6\""));
     let exact = make_session("azx");
     assert!(exact.ui_text(0).unwrap().starts_with("日 \"jat6\""));
     assert!(!exact
         .matches
         .iter()
         .any(|item| matches!(item, Match::Homophone { text, .. } if &**text == "一")));
-    assert_eq!(make_session("azxxxx").candidates()[0].text, "「輸入錯誤」");
+    assert_eq!(make_session("azxxxxx").candidates()[0].text, "「輸入錯誤」");
 }
 
 #[test]
@@ -1903,12 +1903,14 @@ fn homophone_history_restores_highlights_and_nested_sources() {
     session.handle(Key::Letter('x'));
     assert!(session.ui_text(0).unwrap().starts_with("日 \"jat6\""));
     session.handle(Key::Letter('x'));
+    assert!(session.ui_text(0).unwrap().starts_with("日 \"mat6\""));
+    session.handle(Key::Letter('x'));
     assert!(session.ui_text(0).unwrap().starts_with("日 \"jat2\""));
     session.handle(Key::Letter('x'));
     assert!(session.ui_text(0).unwrap().starts_with("日 \"mik6\""));
     assert_eq!(
         session.handle(Key::Letter('x')).edit,
-        Edit::Preedit("日重難難難難".into())
+        Edit::Preedit("日zxxxxx".into())
     );
     assert_eq!(session.candidates()[0].text, "「輸入錯誤」");
     session.handle(Key::Backspace);

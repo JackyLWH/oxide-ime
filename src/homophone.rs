@@ -453,13 +453,13 @@ mod tests {
         let normal = lookup("日", 0);
         assert_eq!(
             normal[0],
-            ("日".into(), "\"jat6, jat2, mik6\" 嘅同音字".into())
+            ("日".into(), "\"jat6, mat6, jat2, mik6\" 嘅同音字".into())
         );
         assert!(normal.iter().any(|candidate| candidate.0 == "一"));
         let exact = lookup("日", 1);
         assert_eq!(exact[0], ("日".into(), "\"jat6\" 嘅完全同音字".into()));
         assert!(!exact.iter().any(|candidate| candidate.0 == "一"));
-        assert_eq!(lookup("日", 4)[0].0, "「輸入錯誤」");
+        assert_eq!(lookup("日", 5)[0].0, "「輸入錯誤」");
         assert_eq!(lookup("測試無讀音", 0)[0].1, "無拼音數據");
     }
 
