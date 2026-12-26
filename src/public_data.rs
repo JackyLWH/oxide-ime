@@ -51,15 +51,20 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Ordered<T> {
             }
 
             fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
-                let mut rows: Vec<(String, T)> = Vec::new();
+                let mut rows: Vec<(String, T)> = Vec::with_capacity(1);
                 let mut keys = None;
                 while let Some((key, value)) = map.next_entry::<String, T>()? {
-                    // 大部分詞語只有一個讀音，從第二個欄位起才建立查重集合。
-                    if let Some((first, _)) = rows.first() {
-                        let keys = keys.get_or_insert_with(|| HashSet::from([first.clone()]));
-                        if !keys.insert(key.clone()) {
-                            return Err(de::Error::custom("字庫 JSON 有重複欄位"));
-                        }
+                    // 單詞通常只有一個讀音。短列表直接比較，長列表先建立查重索引。
+                    let duplicate = if rows.len() < 4 {
+                        rows.iter().any(|(old, _)| *old == key)
+                    } else {
+                        let keys: &mut HashSet<String> = keys.get_or_insert_with(|| {
+                            rows.iter().map(|(old, _)| old.clone()).collect()
+                        });
+                        !keys.insert(key.clone())
+                    };
+                    if duplicate {
+                        return Err(de::Error::custom("字庫 JSON 有重複欄位"));
                     }
                     rows.push((key, value));
                 }
@@ -235,6 +240,8 @@ mod tests {
         let words: Words = serde_json::from_str(document).unwrap();
         assert_eq!(serde_json::to_string(&words).unwrap(), document);
         for duplicate in [
+            r#"{"甲":{},"乙":{},"丙":{},"丁":{},"乙":{}}"#,
+            r#"{"甲":{},"乙":{},"丙":{},"丁":{},"戊":{},"戊":{}}"#,
             r#"{"乙":{"jyut6":5},"甲":{"gaap3":10},"乙":{"jyut3":5}}"#,
             r#"{"乙":{"jyut6":5,"jyut3":5,"jyut6":5}}"#,
         ] {

@@ -58,7 +58,7 @@ struct Snapshot {
     created: Instant,
     mode: InputMode,
     dictionary: Arc<Dictionary>,
-    matches: Vec<DictionaryMatch>,
+    matches: Box<[DictionaryMatch]>,
     converter: Option<Arc<Converter>>,
 }
 
@@ -266,7 +266,8 @@ impl BrokerState {
             created: Instant::now(),
             mode,
             dictionary,
-            matches,
+            // 快照按去重後嘅項數計算上限，唔保留查詢時嘅多餘容量。
+            matches: matches.into_boxed_slice(),
             converter,
         };
         // 粵拼同時回傳普通候選及自訂詞條快照。只有自訂詞條需要另行取出全文。
@@ -755,7 +756,9 @@ pub(crate) fn serve(replace: bool) -> Result<(), String> {
     static PIPE_FAILURE: WarningLimit = WarningLimit::new();
     static CLIENT_LIMIT: WarningLimit = WarningLimit::new();
     static REQUEST_FAILURE: WarningLimit = WarningLimit::new();
-    let clients = Arc::new(AtomicUsize::new(0));
+    // 只有接收執行緒增加名額，每個工作執行緒持有一份強參照。
+    // 建立失敗、正常結束或 panic unwind 都會自動釋放。
+    let clients = Arc::new(());
     while !stopped(&stop)? {
         let pipe = match create_pipe(&name, &security, false, None) {
             Ok(pipe) => pipe,
@@ -777,7 +780,7 @@ pub(crate) fn serve(replace: bool) -> Result<(), String> {
                 continue;
             }
         }
-        if clients.load(Ordering::Relaxed) >= MAX_CLIENTS {
+        if Arc::strong_count(&clients) > MAX_CLIENTS {
             if CLIENT_LIMIT.ready() {
                 diagnostics::event(
                     Level::Warning,
@@ -788,15 +791,17 @@ pub(crate) fn serve(replace: bool) -> Result<(), String> {
             }
             continue;
         }
-        clients.fetch_add(1, Ordering::Relaxed);
         let state = state.clone();
-        let clients = clients.clone();
-        std::thread::spawn(move || {
+        let slot = clients.clone();
+        let worker = std::thread::Builder::new().spawn(move || {
+            let _slot = slot;
             if handle_client(pipe, state).is_err() && REQUEST_FAILURE.ready() {
                 diagnostics::event(Level::Warning, "broker", "request_failed", &[]);
             }
-            clients.fetch_sub(1, Ordering::Relaxed);
         });
+        if worker.is_err() && REQUEST_FAILURE.ready() {
+            diagnostics::event(Level::Error, "broker", "spawn_failed", &[]);
+        }
     }
     diagnostics::event(Level::Info, "broker", "stop_requested", &[]);
     Ok(())

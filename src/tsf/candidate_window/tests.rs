@@ -592,9 +592,9 @@ fn candidate_window_shows_and_hides_without_activation() {
             let paints_before = window.model.paint_events.get();
             window.update(
                 if index % 2 == 0 {
-                    &changed
+                    changed.as_slice()
                 } else {
-                    &candidates
+                    candidates.as_slice()
                 },
                 0,
                 None,

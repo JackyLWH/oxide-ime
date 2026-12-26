@@ -531,15 +531,10 @@ impl Search<'_> {
             if incoming.iter().all(Vec::is_empty) {
                 continue;
             }
-            if start != 0 && self.request.recover_tail {
-                if let Some(best) = incoming[0].first() {
-                    recoverable = Some(best.clone());
-                }
-            }
             let next = self.request.next_lock(start);
             let mut edges = match next {
                 Some(part) if part.start == start => self.locked_word(part).into_iter().collect(),
-                Some(part) if part.start < start => continue,
+                Some(part) if part.start < start => Vec::new(),
                 _ => self.word_paths(start, next.map_or(length, |part| part.start))?,
             };
             if start == 0 && !exact_words.is_empty() {
@@ -581,10 +576,14 @@ impl Search<'_> {
                     };
                     let index = entries.partition_point(|candidate| order(candidate).is_le());
                     if index < BEAM {
-                        if entries.len() == BEAM {
-                            entries.pop();
-                        }
-                        let mut words = Vec::with_capacity(prefix.words.len() + 1);
+                        let mut words = if entries.len() == BEAM {
+                            let mut recycled = entries.pop().expect("詞束已滿").words;
+                            recycled.clear();
+                            recycled.reserve(prefix.words.len() + 1);
+                            recycled
+                        } else {
+                            Vec::with_capacity(prefix.words.len() + 1)
+                        };
                         words.extend_from_slice(&prefix.words);
                         words.push(word);
                         entries.insert(
@@ -597,6 +596,15 @@ impl Search<'_> {
                             },
                         );
                     }
+                }
+            }
+            if start != 0 && self.request.recover_tail {
+                if let Some(best) = incoming
+                    .into_iter()
+                    .next()
+                    .and_then(|exact| exact.into_iter().next())
+                {
+                    recoverable = Some(best);
                 }
             }
         }

@@ -213,6 +213,28 @@ impl CandidateWindow {
         } else {
             SelectObject(dc, self.model.font)
         };
+        // 包括排版途中 panic 嘅路徑，離開量度階段時還原字型及交還視窗 DC。
+        struct LayoutDc {
+            window: Raw,
+            dc: Raw,
+            old: Raw,
+        }
+        impl Drop for LayoutDc {
+            fn drop(&mut self) {
+                // SAFETY: 此守衛只喺取得 DC 嘅執行緒上存活，原字型由宿主持有。
+                unsafe {
+                    if !self.old.is_null() {
+                        SelectObject(self.dc, self.old);
+                    }
+                    ReleaseDC(self.window, self.dc);
+                }
+            }
+        }
+        let guard = LayoutDc {
+            window: self.window,
+            dc,
+            old,
+        };
         let dpi = GetDeviceCaps(dc, LOGPIXELSY).max(1);
         self.ensure_styled_fonts(dc, dpi);
         let (_, fonts) = self.styled_fonts.as_ref().expect("字型已初始化");
@@ -330,10 +352,7 @@ impl CandidateWindow {
                 x += item_width + gap;
             }
         }
-        if !old.is_null() {
-            SelectObject(dc, old);
-        }
-        ReleaseDC(self.window, dc);
+        drop(guard);
         let width = if vertical {
             scale(220)
         } else {

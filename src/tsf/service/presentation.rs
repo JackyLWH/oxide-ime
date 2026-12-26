@@ -26,7 +26,7 @@ pub(super) unsafe fn render_window(service: *mut TextService, anchor: Option<Rec
     } else {
         (*service)
             .window
-            .update(&session.candidates(), session.page(), anchor);
+            .update(session.candidates(), session.page(), anchor);
     }
     (*service)
         .mode_toast

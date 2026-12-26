@@ -29,7 +29,7 @@
 
 | 報告 | 內容 |
 | --- | --- |
-| [記憶體同速度](research/memory-benchmark.md) | v3.2 兩輪優化前後嘅 Broker 用量、首次查字同組句延遲 |
+| [記憶體同速度](research/memory-benchmark.md) | 各輪優化前後嘅 Broker 用量、首次查字同組句延遲 |
 | [香港粵語優先評測](research/hk-corpus.md) | 現行模型嘅語料來源、權重同取捨 |
 | [粵拼前文預測](research/jyutping-context.md) | 比較有冇前文時，短詞嘅首選、前九命中率同延遲 |
 | [粵拼候選重排實驗](research/jyutping-audit.md) | 追蹤候選喺邊個步驟被淘汰，以及未採用嘅排序方案 |

@@ -405,18 +405,18 @@ impl Dictionary {
             }
         }
         if let Some(scores) = scores {
-            ordered.sort_by_cached_key(|&(prediction, priority, rank, index)| {
-                let score = if priority == CandidatePriority::Ordinary {
-                    scores.weighted_rank(rank, &self.entries[index].text)
-                } else {
-                    0
-                };
-                (prediction, priority, score, rank, index)
-            });
-        } else {
-            ordered.sort_unstable();
+            // 把分數放入原排序項嘅對齊空間，唔另建同樣長度嘅排序鍵向量。
+            for (_, priority, score, rank, index) in &mut ordered {
+                if *priority == CandidatePriority::Ordinary {
+                    *score = scores.weighted_rank(*rank, &self.entries[*index].text);
+                }
+            }
         }
-        self.render_matches(ordered.into_iter().map(|(_, _, _, index)| index), converter)
+        ordered.sort_unstable();
+        self.render_matches(
+            ordered.into_iter().map(|(_, _, _, _, index)| index),
+            converter,
+        )
     }
 
     fn quick_index(&self) -> Vec<usize> {
@@ -451,7 +451,7 @@ impl Dictionary {
 
     fn append_ordered(
         &self,
-        ordered: &mut Vec<(bool, CandidatePriority, usize, usize)>,
+        ordered: &mut Vec<(bool, CandidatePriority, i32, usize, usize)>,
         kind: LookupKind,
         prefix: &str,
         limit_chars: bool,
@@ -485,11 +485,10 @@ impl Dictionary {
                 self.entries[index].code.as_bytes()
             })
         };
-        ordered.reserve(if by_table {
-            self.entries.len()
-        } else {
-            indices.len()
-        });
+        if !by_table {
+            ordered.reserve(indices.len());
+        }
+        let wildcard = kind == LookupKind::Stroke && prefix.contains('*');
         let mut append = |index: usize| {
             let entry = &self.entries[index];
             if limit_chars && !entry.allowed_in_hong_kong {
@@ -503,7 +502,7 @@ impl Dictionary {
                 LookupKind::JyutpingShortcut => entry.jyutping_shortcut().len(),
                 _ => entry.code.len(),
             };
-            if kind == LookupKind::Stroke
+            if wildcard
                 && (code_len < prefix.len()
                     || !prefix
                         .bytes()
@@ -523,7 +522,7 @@ impl Dictionary {
             } else {
                 0
             };
-            ordered.push((prediction, priority, rank, index));
+            ordered.push((prediction, priority, 0, rank, index));
         };
         if by_table {
             (0..self.entries.len()).for_each(append);
@@ -538,17 +537,39 @@ impl Dictionary {
         converter: Option<&Converter>,
     ) -> Vec<DictionaryMatch> {
         // 排序後去重，確保完整匹配優先。
+        let ordered = ordered.into_iter();
+        let count = ordered.size_hint().0;
+        let mut result = Vec::with_capacity(count);
         let mut seen = HashSet::new();
-        let mut result = Vec::new();
+        // 大量單字用位圖去重，短列表及多字詞沿用完整文字比對。
+        let mut bits = if count >= 2048 {
+            vec![0u64; 0x110000 / 64]
+        } else {
+            Vec::new()
+        };
+        let mut insert = |text| {
+            let text = decode_dictionary_text(text);
+            if !bits.is_empty() {
+                let mut chars = text.chars();
+                if let (Some(ch), None) = (chars.next(), chars.next()) {
+                    let slot = &mut bits[ch as usize / 64];
+                    let mask = 1 << (ch as usize % 64);
+                    let fresh = *slot & mask == 0;
+                    *slot |= mask;
+                    return fresh;
+                }
+            }
+            seen.insert(text)
+        };
         for index in ordered {
             let entry = &self.entries[index];
             if let Some(converter) = converter {
                 for (form, text) in converter.candidate_forms(&entry.text).enumerate() {
-                    if seen.insert(decode_dictionary_text(text)) {
+                    if insert(text) {
                         result.push(DictionaryMatch { entry: index, form });
                     }
                 }
-            } else if seen.insert(decode_dictionary_text(Cow::Borrowed(entry.text.as_ref()))) {
+            } else if insert(Cow::Borrowed(entry.text.as_ref())) {
                 result.push(DictionaryMatch {
                     entry: index,
                     form: 0,
@@ -713,6 +734,21 @@ mod tests {
             Edit::Commit(text) | Edit::CommitCandidate(text) => text,
             edit => panic!("私人詞條未上屏：{edit:?}"),
         }
+    }
+
+    #[test]
+    fn wide_candidates_preserve_first_form_and_unicode_after_deduplication() {
+        let mut table = String::from("...\n");
+        for _ in 0..600 {
+            table.push_str("日\ta\n𠮷\ta\n甲\\n乙\ta\n🧑🏽‍💻\ta\n");
+        }
+        let dict = Dictionary::parse([("base", table.as_str())]).unwrap();
+        let items = dict.render_matches(0..dict.entries.len(), None);
+        assert_eq!(
+            items.iter().map(|m| m.entry).collect::<Vec<_>>(),
+            [0, 1, 2, 3]
+        );
+        assert_eq!(dict.original(items[2]), "甲\n乙");
     }
 
     #[test]

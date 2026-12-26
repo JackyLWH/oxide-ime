@@ -378,6 +378,25 @@ fn benchmark_resident_tables() {
         timed(&format!("{mode:?}"), times);
     }
     memory("warm");
+    // 單碼同通配會展開大量候選，另外量度，避免長列表掩蓋正常輸入。
+    for (mode, code) in [
+        (Quick, "q"),
+        (Stroke, "u"),
+        (Stroke, "liu"),
+        (Jyutping, "s"),
+    ] {
+        let reference = lookup(mode, code);
+        assert!(!reference.is_empty());
+        println!("answer {mode:?} {code} {reference:?}");
+        let mut times = Vec::new();
+        for _ in 0..20 {
+            let t = Instant::now();
+            let values = lookup(mode, code);
+            times.push(t.elapsed().as_nanos());
+            assert_eq!(values, reference);
+        }
+        timed(&format!("wide-{mode:?}-{code}"), times);
+    }
     let started = Instant::now();
     let history = CandidateContext::parse("你可").unwrap();
     let scores = ContextScores::current(history, decoder.next_letters(history));

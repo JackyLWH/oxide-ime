@@ -211,14 +211,27 @@ fn candidate_items(candidates: &[CandidateView]) -> Vec<PanelItem<'_>> {
         .collect()
 }
 
+fn panel_label(items: &[PanelItem<'_>], separator: &str) -> String {
+    let size =
+        items.iter().map(|item| item.label.len()).sum::<usize>() + separator.len() * items.len();
+    let mut label = String::with_capacity(size + 20);
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            label.push_str(separator);
+        }
+        label.push_str(&item.label);
+    }
+    label
+}
+
 fn candidate_label(items: &[PanelItem<'_>], page: usize) -> String {
-    let page = format!("第 {} 頁", page + 1);
-    items
-        .iter()
-        .map(|item| item.label.as_str())
-        .chain(std::iter::once(page.as_str()))
-        .collect::<Vec<_>>()
-        .join("   ")
+    use std::fmt::Write;
+    let mut label = panel_label(items, "   ");
+    if !items.is_empty() {
+        label.push_str("   ");
+    }
+    write!(label, "第 {} 頁", page + 1).unwrap();
+    label
 }
 
 // SAFETY: 只喺擁有者執行緒隱藏仍綁定模型嘅 HWND。
@@ -522,17 +535,18 @@ impl CandidateWindow {
         }
     }
 
-    pub(crate) fn update(
+    pub(crate) fn update<'a>(
         &mut self,
-        candidates: &[CandidateView],
+        candidates: impl Into<std::borrow::Cow<'a, [CandidateView]>>,
         page: usize,
         anchor: Option<Rect>,
     ) {
         self.remember_anchor(anchor);
-        if self.reuse_paint(candidates, page) {
+        let candidates = candidates.into();
+        if self.reuse_paint(&candidates, page) {
             return;
         }
-        let items = candidate_items(candidates);
+        let items = candidate_items(&candidates);
         if self.update_items(
             &items,
             WindowContent::Candidates(page),
@@ -541,7 +555,7 @@ impl CandidateWindow {
         ) {
             if let Some(work_area) = self.anchor.and_then(monitor_work_area) {
                 self.painted = Some(PaintedCandidates {
-                    items: candidates.to_vec(),
+                    items: candidates.into_owned(),
                     page,
                     // SAFETY: 只查詢本次繪製視窗嘅擁有者，取值唔轉移擁有權。
                     owner: unsafe { GetWindowLongPtrW(self.window, GWLP_HWNDPARENT) },
@@ -564,11 +578,7 @@ impl CandidateWindow {
                 )
             })
             .collect();
-        let accessible = items
-            .iter()
-            .map(|item| item.label.as_str())
-            .collect::<Vec<_>>()
-            .join("  ");
+        let accessible = panel_label(&items, "  ");
         self.update_items(&items, WindowContent::Switches, &accessible, anchor);
     }
 

@@ -1,5 +1,5 @@
 //! 將公共詞條、倉頡全碼、速成首尾及粵拼詞音連接到共用詞號。
-use std::collections::{HashMap, HashSet};
+use std::collections::{hash_map::Entry, HashMap};
 
 use crate::dictionary::{allowed_text, is_han_ideograph, Dictionary, Ranking};
 use crate::homophone::Fuzzy;
@@ -215,7 +215,6 @@ impl Decoder {
         };
         let mut cangjie = SpellingBuilder::default();
         let mut quick = SpellingBuilder::default();
-        let mut shape_characters = HashSet::new();
         let mut characters = HashMap::new();
         for (character, full_code, bytes) in dictionary.shape_characters() {
             let length = if bytes[1] == 0 { 1 } else { 2 };
@@ -224,13 +223,13 @@ impl Decoder {
             };
             cangjie.insert_shape(full_code, character);
             quick.insert_shape(code, character);
-            if shape_characters.insert(character) {
-                let id = *characters
-                    .entry(character)
-                    .or_insert_with(|| result.register_character(character, ranking));
+            if let Entry::Vacant(slot) = characters.entry(character) {
+                let id = *slot.insert(result.register_character(character, ranking));
                 shapes.insert([character as u32], id, result.terms[id].prior);
             }
         }
+        // 倉頡單字最先登記，詞號可直接判斷有冇形碼，毋須另一張集合。
+        let shape_count = result.terms.len();
         result.cangjie_codes = cangjie.finish();
         result.quick_codes = quick.finish();
         let mut codes = JyutpingCodes::default();
@@ -242,7 +241,6 @@ impl Decoder {
                 jyutping.insert([symbol], id, result.terms[id].prior);
             }
         }
-        drop(characters);
         let Ordered(words): Ordered<Ordered<u32>> =
             serde_json::from_str(words.trim_start_matches('\u{feff}'))
                 .map_err(|error| format!("組句詞表 JSON 無效（{error}）"))?;
@@ -265,23 +263,30 @@ impl Decoder {
             let prior = (readings[0].1 as f32 + 1.0).log10().min(6.0) - 6.2;
             let id = result.terms.len();
             for (reading, _) in readings {
-                let symbols = reading
-                    .split(' ')
-                    .map(|part| codes.add(part, fuzzy))
-                    .collect::<Option<Vec<_>>>()
-                    .filter(|symbols| symbols.len() == length)
-                    .ok_or_else(|| format!("組句詞表第 {} 項讀音無效", index + 1))?;
-                jyutping.insert(symbols, id, prior);
+                let invalid = || format!("組句詞表第 {} 項讀音無效", index + 1);
+                let mut symbols = [0; MAX_WORD];
+                let mut parts = reading.split(' ');
+                for symbol in &mut symbols[..length] {
+                    *symbol = parts
+                        .next()
+                        .and_then(|part| codes.add(part, fuzzy))
+                        .ok_or_else(invalid)?;
+                }
+                if parts.next().is_some() {
+                    return Err(invalid());
+                }
+                jyutping.insert(symbols[..length].iter().copied(), id, prior);
             }
-            if word
-                .chars()
-                .all(|character| shape_characters.contains(&character))
-            {
+            if word.chars().all(|character| {
+                characters
+                    .get(&character)
+                    .is_some_and(|&id| id < shape_count)
+            }) {
                 shapes.insert(word.chars().map(u32::from), id, prior);
             }
             result.register(&word, prior);
         }
-        drop(shape_characters);
+        drop(characters);
         result.jyutping_codes = codes.spellings.finish();
         result.jyutping_readings = codes.readings;
         // 只喺還原已選片段時反查，按文字排序詞號，唔改原有同分次序。
