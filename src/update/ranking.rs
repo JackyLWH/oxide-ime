@@ -3,7 +3,7 @@ use super::message;
 use std::collections::HashMap;
 use unicode_normalization::UnicodeNormalization;
 
-const CUTOFF_PARTS_PER_MILLION: u128 = 3; // 0.0003%
+const CUTOFF_PARTS_PER_MILLION: u128 = 2; // 0.0002%
 const WORDS_HK_WEIGHT: u128 = 65;
 const CORPUS_112_WEIGHT: u128 = 35;
 
@@ -122,12 +122,12 @@ mod tests {
     #[test]
     fn filters_each_source_inclusively_after_normalizing_and_aggregating() {
         let hk = super::words_hk_counts(
-            r#"{"大":999991,"行":1,"行":2,"甲":2,"小":1,"乙":3,"〇":10000000,"甲乙":10000000}"#,
+            r#"{"大":999994,"行":1,"行":1,"甲":1,"小":1,"乙":2,"〇":10000000,"甲乙":10000000}"#,
         )
         .unwrap();
-        let tw = super::corpus_112_counts("字,字頻\n大,999994\n甲,3\n丁,3\n").unwrap();
+        let tw = super::corpus_112_counts("字,字頻\n大,999996\n甲,2\n丁,2\n").unwrap();
         assert_eq!(super::combine(hk, tw).unwrap(), "大\n乙\n行\n丁\n甲\n");
-        let mut fractional = [('大', 999994), ('甲', 3), ('乙', 4)].into();
+        let mut fractional = [('大', 999996), ('甲', 2), ('乙', 3)].into();
         super::keep_frequent(&mut fractional).unwrap();
         assert!(!fractional.contains_key(&'甲'));
         assert!(fractional.contains_key(&'乙'));
@@ -135,13 +135,13 @@ mod tests {
 
     #[test]
     fn uses_retained_totals_and_breaks_exact_weighted_ties_by_code_point() {
-        let tw = [('中', 399987), ('乙', 13)];
-        let hk = [('中', 399993), ('甲', 7)];
+        let tw = [('中', 799974), ('乙', 26)];
+        let hk = [('中', 799986), ('甲', 14)];
         assert_eq!(
             super::combine(hk.into(), tw.into()).unwrap(),
             "中\n乙\n甲\n"
         );
-        let hk = [('中', 399992), ('甲', 7), ('另', 1)];
+        let hk = [('中', 799985), ('甲', 14), ('另', 1)];
         assert_eq!(
             super::combine(hk.into(), tw.into()).unwrap(),
             "中\n甲\n乙\n"

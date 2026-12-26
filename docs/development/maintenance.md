@@ -75,7 +75,7 @@ python -B scripts/generate-help.py --font 'C:\Fonts\NotoSansCJKhk-Bold.otf' --ou
 
 用戶端預設每 30 日檢查，亦可從右鍵選單手動更新。Maintenance 先按 `.initialized` 核對用戶檔案。如有任何成員經用戶更改或刪除，會保留成組原檔。更新器會鎖定 `main` 嘅一個提交，從同一提交下載清單同需要更新嘅成品。雜湊完全相同嘅組別會略過下載。其餘組別須整組通過大小、SHA-256 同格式驗證，寫入前再核對基準。系統會喺提交基準前重新核對整組內容，寫入中斷可由交易紀錄復原。自訂字典、模糊音規則、簡轉繁私人規則同單字表均不屬於下載項目。
 
-常用字排名沿用粵典 65% 同國教院 112 年語料 35%。兩份來源各自以 Unicode 17.0 NFC 歸一化，排除低於 0.0003% 嘅字，再各自重新正規化及加權，同分按 Unicode 碼位排序。[排名來源與雜湊](../../licenses/common-ranking-manifest.json)
+常用字排名沿用粵典 65% 同國教院 112 年語料 35%。兩份來源各自以 Unicode 17.0 NFC 歸一化，排除低於 0.0002% 嘅字，再各自重新正規化及加權，同分按 Unicode 碼位排序。[排名來源與雜湊](../../licenses/common-ranking-manifest.json)
 
 如需重新擷取固定語料，先核對[國教院附錄 1](https://teric.naer.edu.tw/wSite/DoDownload?xmlId=2068770&fileName=1761555949158&format=xlsx)嘅 SHA-256，再用 `python scripts/extract-naer-112-charcount.py work/naer-112.xlsx work/naer-112-charcount.csv` 讀取「112年語料字頻表」。核對後只更新 `assets/dictionary-build/naer-112-charcount.csv`，由工作流程重建排名。
 
