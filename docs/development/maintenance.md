@@ -13,7 +13,7 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline
 
 第一條建置 x64／x86 DLL、字庫 Broker 和維護程式。第二條已包含相同建置，再產生 `outputs/OxideIme-Setup-vX.Y.exe`。發行版本及檔名由 [release-version.txt](../../release-version.txt) 決定。Cargo 相依套件尚未下載時，省略 `-Offline`。`work/build/` 的編譯及封裝快取可重新產生。
 
-公開發佈時從相應的 Git 標籤建置，將同版本的公開安裝包上傳至 Releases。發佈前核對[版本說明](../README.md#版本紀錄)，並用正式組建驗證安裝包。測試用嘅 `integration-fixtures` 包含合成剪貼簿同故障注入介面，唔可以用作發行。
+公開發佈時從相應的 Git 標籤建置，將同版本的公開安裝包上傳至 [GitHub Releases](https://github.com/JackyLWH/oxide-ime/releases)。發佈說明以 GitHub Release 為準，不另建重複文件；發佈前核對說明，並用正式組建驗證安裝包。測試用嘅 `integration-fixtures` 包含合成剪貼簿同故障注入介面，唔可以用作發行。
 
 開發版嘅 `outputs/` 對應正式安裝嘅 `bin/`，開發版嘅 `data/` 對應實際使用者資料根目錄。兩者嘅字庫都可以獨立修改。打包只會讀取 `assets/templates/` 嘅公開範本，唔好將開發資料夾嘅私人詞條複製入範本或提交到 Git。
 

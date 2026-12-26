@@ -15,10 +15,10 @@
 
 ## 版本紀錄
 
-- [v3.3](releases/v3.3.md)　候選預測加入詞庫配對、統一取消組字行為、加快大量候選查詢。
-- [v3.2](releases/v3.2.md)　減少記憶體用量、加快首次速成查字、修正候選框定位。
-- [v3.1](releases/v3.1.md)　調整全域剪貼簿快捷鍵、移除指定程式重啟設定。
-- [v3.0](releases/v3.0.md)　智能組句、前文預測、字庫更新及舊版卸載安排。
+- [v3.3](https://github.com/JackyLWH/oxide-ime/releases/tag/v3.3)　候選預測加入詞庫配對、統一取消組字行為、加快大量候選查詢。
+- [v3.2](https://github.com/JackyLWH/oxide-ime/releases/tag/v3.2)　減少記憶體用量、加快首次速成查字、修正候選框定位。
+- [v3.1](https://github.com/JackyLWH/oxide-ime/releases/tag/v3.1)　調整全域剪貼簿快捷鍵、移除指定程式重啟設定。
+- [v3.0](https://github.com/JackyLWH/oxide-ime/releases/tag/v3.0)　智能組句、前文預測、字庫更新及舊版卸載安排。
 
 ## 開發及維護
 
