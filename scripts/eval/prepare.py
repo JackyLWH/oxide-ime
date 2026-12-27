@@ -15,7 +15,7 @@ from pypinyin import lazy_pinyin
 from smart_corpora import load_corpus
 from training_pool import production_docs
 
-root = Path(sys.argv[1])
+root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("tests/corpus")
 w.mkdir(parents=True, exist_ok=True)
 chars = json.loads(
     Path("assets/templates/jyut6ping3.chars.dict.csv.json").read_text(encoding="utf8")
@@ -38,14 +38,14 @@ def forms(units):
     ]
 
 
-for group in ("test6", "test7"):
+for group in ("cantonese", "chinese"):
     raw = (root / (group + ".txt")).read_bytes()
     meta = json.loads((root / (group + "-input-metadata.json")).read_text())
     assert hashlib.sha256(raw).hexdigest() == meta["sha256"]
     rows = json.loads((root / (group + "-inputs.json")).read_text(encoding="utf8"))
     boundaries = original_boundaries(raw.decode("utf-8-sig"), rows)
     offset = 0
-    assert len(rows) == meta["segments"]
+    assert len(rows) == meta["segments"] and all(r["split"] == group for r in rows)
     missing = collections.Counter()
     seen = set()
     for i, r in enumerate(rows):

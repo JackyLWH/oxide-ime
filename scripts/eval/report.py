@@ -17,7 +17,7 @@ names = {
     "jyut6ping3": "Rime 粵拼＋八股文",
     "luna_pinyin": "朙月拼音＋八股文",
 }
-groups = {"test6": "粵語", "test7": "書面語"}
+groups = {"cantonese": "粵語測試語料", "chinese": "書面語測試語料"}
 modes = ["全拼", "混拼", "簡拼"]
 rows = defaultdict(list)
 out = []
@@ -159,7 +159,7 @@ out.append(
     "逾時同其他失敗（空候選或請求失敗）分開計，兩者都計入命中率分母。有候選但答案不符只計未命中。末欄係兩輪引擎時間嘅中位數 / P95（ms）。"
 )
 for g, label in groups.items():
-    out.append("\n### " + label + " " + g)
+    out.append("\n### " + label + "整段")
     table("拼寫|方案|Top-1|Top-9|逾時|其他失敗|引擎 ms")
     for j, mode in enumerate(modes):
         for s, name in names.items():
@@ -167,7 +167,7 @@ for g, label in groups.items():
 title("二至四字片段命中率")
 out.append("每份語料獨立去重，保留片段第一次出現時嘅讀音。逐個片段單獨輸入，唔提供前文。")
 for g, label in groups.items():
-    out.append("\n### " + label + "片段 " + g)
+    out.append("\n### " + label + "片段")
     table("字數|拼寫|方案|Top-1|Top-9|逾時|其他失敗|引擎 ms")
     for k in ("2", "3", "4"):
         for j, mode in enumerate(modes):
@@ -232,9 +232,11 @@ out.append(
 )
 path = Path("docs/benchmark.md")
 marker = "<!-- results -->"
-intro = path.read_text(encoding="utf8").split(marker)[0].rstrip()
+end_marker = "<!-- /results -->"
+intro, generated = path.read_text(encoding="utf8").split(marker, 1)
+_, reproduce = generated.split(end_marker, 1)
 path.write_text(
-    intro + "\n\n" + marker + "\n" + "\n".join(out) + "\n",
+    intro + marker + "\n" + "\n".join(out) + "\n\n" + end_marker + reproduce,
     encoding="utf8",
     newline="\n",
 )

@@ -74,7 +74,7 @@ metrics = {
     },
     "sources": {
         file.as_posix(): fingerprint(file)
-        for folder in (Path("work/sources"), Path("work/eval-input"), Path("assets/templates"), Path("assets/models"))
+        for folder in (Path("work/sources"), Path("tests/corpus"), Path("assets/templates"), Path("assets/models"))
         for file in sorted(folder.rglob("*")) if file.is_file()
     },
     "rime_data": {

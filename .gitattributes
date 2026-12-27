@@ -5,3 +5,5 @@ licenses/** -whitespace
 *.png binary
 *.ico binary
 assets/models/*.bin binary
+# 語料同中繼資料須保留原檔換行，確保 SHA-256 一致。
+tests/corpus/* -text -whitespace

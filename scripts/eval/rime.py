@@ -8,6 +8,7 @@ import pathlib as P
 import shutil
 import sys
 import time
+from urllib.request import urlopen
 
 if not __debug__ or c.sizeof(c.c_void_p) != 8:
     raise RuntimeError("需要 64 位元 Python，唔可用 -O")
@@ -23,6 +24,44 @@ pins = {
     model: "6dedb7c7a3d223a397a100ddecacebe073ba8ba655145b747b63a18d1e215cc9",
     "grammar.yaml": "a58ce9ef1dc8106634ed305565a832c06ddec9c01796501b1a4adaeb77264129",
 }
+
+# 只取原裝方案所需嘅檔案。保留評測用嘅換行格式，唔讀個人補丁或用戶詞庫。
+CANTONESE = "rime/rime-cantonese/259f0e48bba840c3a2e0d117539e96937f3d89bc"
+LOENGFAN = "CanCLID/rime-loengfan/987ac95b02f957e8764a2f45222a4006c188ed50"
+SCHEMA_FILES = {
+    "essay-cantonese.txt": "a73fe3ea1004531d4872165cbcc753cea172d865277ad9996a4fe6415582f9cb",
+    "jyut6ping3.chars.dict.yaml": "9b053a594c80eae76545bcdd83239884a49b1ba48b89ca0ab9e8daac79f33013",
+    "jyut6ping3.dict.yaml": "4301001fb7bb52d5d1a9c032c519ac18ba50677e926e01006e34a48788385efa",
+    "jyut6ping3.lettered.dict.yaml": "9f02d0bffadc5b25d52417095bbc045daa97997c95abd725b3a8d4489077004a",
+    "jyut6ping3.maps.dict.yaml": "c4fb7606917a2ba0bc94b2451c35c799b5ff1f90c2f89dfed70c98ef1ec53d7f",
+    "jyut6ping3.phrase.dict.yaml": "a36980c91075b64f207b8e3d868525be0da7f27b254976b48fe0e72383097102",
+    "jyut6ping3.schema.yaml": "18f4dcf2ffec2786f49f407688396242e5e9bdb14395619cee9309ea1b8a5f5e",
+    "jyut6ping3.words.dict.yaml": "d8f97fa7579e023b6f22994c29b5068a3a19bbe7fab5d10514151fb6f4b279c1",
+    "loengfan.dict.yaml": "bd922144a3f5ebd8c9850df3a3894b1a896d8639777b5374e4eb4624c7cf386c",
+    "loengfan.schema.yaml": "9f5b82cb31eda523e13a00e23008f75f4fc109d78b8d0ab8a0542644bcf15b60",
+    "opencc/HKVariantsFull.txt": "052476196b29f0f6f8c13c843812a99d525e125cab76e8b70c5829aa1c4d0d3b",
+    "opencc/t2hkf.json": "c3b15d7b534765281682a3fa27163d75016f9d8833ef631d75fa1c25785425ef",
+    "symbols_cantonese.yaml": "a3169434a822b5a80ba00942ddc6028fd52ea82e5374f29f0c0452829580be0d"
+}
+
+
+def deploy_sources():
+    for name, expected in SCHEMA_FILES.items():
+        if sys.argv[2] == "upstream":
+            revision = LOENGFAN if name.startswith("loengfan.") else CANTONESE
+            url = f"https://raw.githubusercontent.com/{revision}/{name}"
+            with urlopen(url, timeout=60) as response:
+                data = response.read()
+        else:
+            data = (source / name).read_bytes()
+        data = data.replace(b"\r\n", b"\n")
+        if name != "jyut6ping3.chars.dict.yaml":
+            data = data.replace(b"\n", b"\r\n")
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError(f"方案來源同評測快照不符：{name}")
+        (shared / name).write_bytes(data)
+
+
 if sys.argv[3] == "deploy":
     if any(isolated.iterdir()):
         raise RuntimeError("請先移走 work/rebuild/stock，避免重用舊部署。")
@@ -30,18 +69,7 @@ if sys.argv[3] == "deploy":
         hashlib.sha256((install / "rime.dll").read_bytes()).hexdigest(), encoding="ascii"
     )
     shutil.copytree(install / "data", shared)
-    for pattern in (
-        "jyut6ping3*.dict.yaml",
-        "jyut6ping3.schema.yaml",
-        "symbols_cantonese.yaml",
-        "essay-cantonese.txt",
-    ):
-        for f in source.glob(pattern):
-            shutil.copy2(f, shared)
-    for f in ("loengfan.schema.yaml", "loengfan.dict.yaml"):
-        shutil.copy2(source / f, shared)
-    for f in ("t2hkf.json", "HKVariantsFull.txt"):
-        shutil.copy2(source / "opencc" / f, shared / "opencc")
+    deploy_sources()
     print(
         {
             p.name: hashlib.sha256(p.read_bytes()).hexdigest()

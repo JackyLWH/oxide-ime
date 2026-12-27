@@ -1,5 +1,7 @@
 """驗證評測片段唔會跨越原文或人工分段嘅邊界。"""
 
+import hashlib
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -40,3 +42,19 @@ class FragmentTests(unittest.TestCase):
     def test_misaligned_readings_stop_extraction(self):
         with self.assertRaises(ValueError):
             self.extract("甲乙，丙丁", ["甲乙", "丙"])
+
+    def test_repository_corpora_match_original_text_and_codes(self):
+        folder = Path(__file__).parent / "corpus"
+        for name in ("cantonese", "chinese"):
+            with self.subTest(name=name):
+                text = (folder / f"{name}.txt").read_bytes()
+                meta = json.loads((folder / f"{name}-input-metadata.json").read_bytes())
+                rows = json.loads((folder / f"{name}-inputs.json").read_bytes())
+                self.assertEqual(hashlib.sha256(text).hexdigest(), meta["sha256"])
+                self.assertEqual(len(rows), meta["segments"])
+                original_boundaries(text.decode("utf-8-sig"), rows)
+                for row in rows:
+                    self.assertEqual(row["split"], name)
+                    syllables = row["jyutping"].split()
+                    self.assertEqual(len(syllables), len(row["text"]))
+                    self.assertEqual("".join(syllables), row["code"])
