@@ -34,11 +34,8 @@ jobs:
         run: |
           . ./scripts/release-info.ps1
           $release = Get-ImeRelease
-          foreach ($test in 'real_store', 'scope', 'uiless_activation') {
-            python -B "tests/tsf_${test}_test.py" $release.Dll
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
-          foreach ($case in 'proxy-position', 'proxy-backspace', 'late-layout', 'anchor', 'zero-size-focus', 'worksheet-anchor') {
+          # 託管 runner 冇登錄 Oxide 設定檔，隔離宿主直接由 DLL 建立文字服務。
+          foreach ($case in 'proxy-position', 'proxy-backspace', 'late-layout', 'anchor', 'initial-layout', 'zero-size-focus', 'worksheet-anchor', 'pages', 'layout-show', 'window-cancel') {
             python -B tests/tsf_mouse_test.py $release.Dll --regression $case
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }

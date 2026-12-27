@@ -170,7 +170,7 @@ pwsh -NoProfile -File .\tests\tsf_xaml_test.ps1 -FixtureOnly
 pwsh -NoProfile -File .\tests\tsf_xaml_test.ps1 -Architecture x86 -FixtureOnly
 ~~~
 
-建置發行 DLL 後，可喺隔離資料下核對選字、滑鼠點擊、長文提交、密碼欄同 TSF 候選介面。
+託管 runner 用 `tsf_mouse_test.py` 直接載入 DLL，唔需要安裝輸入法。`tsf_real_store_test.py`、`tsf_scope_test.py` 同 `tsf_uiless_activation_test.py` 要喺已登錄香港或台灣 Oxide 設定檔嘅 Windows 測試機執行。建置發行 DLL 後，可喺隔離資料下核對選字、滑鼠點擊、長文提交、密碼欄同 TSF 候選介面。
 
 ~~~powershell
 . .\scripts\release-info.ps1
