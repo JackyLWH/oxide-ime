@@ -2270,7 +2270,7 @@ fn measure_jyutping(fuzzy_enabled: bool) {
         base.input_mode = InputMode::Jyutping;
         base.limit_chars = true;
         base.fuzzy_enabled = fuzzy_enabled;
-        base.set_fuzzy(crate::homophone::Fuzzy::standard());
+        base.set_fuzzy(crate::smart::tests::template_fuzzy());
         base.dictionaries.as_mut().unwrap().ranking = Arc::new(
             Ranking::parse(&std::fs::read_to_string("assets/templates/common-rank.txt").unwrap())
                 .unwrap(),

@@ -13,13 +13,15 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{GetAncestor, GetWindowRect, GA_ROOT},
 };
 
+pub(super) const RECHECK_LAYOUT: usize = 8;
 pub(super) const REFRESH_LAYOUT: usize = 4;
 pub(super) const INITIAL_LAYOUT_TIMEOUT: usize = 6;
 const INITIAL_WAIT_MS: u32 = 60;
 
 pub(super) struct LayoutWatch {
-    context: ComPtr,
+    pub(super) context: ComPtr,
     _subscription: Option<SinkSubscription>,
+    pub(super) backspaces: std::collections::VecDeque<(isize, FocusStamp)>,
     queued: bool,
     pending: Option<InitialLayout>,
 }
@@ -53,6 +55,7 @@ pub(super) unsafe fn watch(service: *mut TextService, context: Raw) {
         (*service).layout = Some(LayoutWatch {
             context,
             _subscription: subscription,
+            backspaces: Default::default(),
             queued: false,
             pending: None,
         });
@@ -62,6 +65,9 @@ pub(super) unsafe fn watch(service: *mut TextService, context: Raw) {
 // SAFETY: 服務仍存活，先取出監察狀態，再釋放可能同步回呼嘅訂閱。
 pub(super) unsafe fn stop(service: *mut TextService) {
     let layout = (*service).layout.take();
+    if layout.is_some() {
+        (*service).window.cancel_event_timer(RECHECK_LAYOUT);
+    }
     if layout
         .as_ref()
         .is_some_and(|layout| layout.pending.is_some())
@@ -77,7 +83,11 @@ fn focused_bounds(class: Option<&str>) -> Option<RECT> {
         return None;
     }
     let bounds = window_bounds(window)?;
-    if class.is_none() && (bounds.right <= bounds.left || bounds.bottom <= bounds.top) {
+    if class.is_none()
+        && (bounds.right <= bounds.left
+            || bounds.bottom <= bounds.top
+            || crate::tsf::candidate_window::placement::detached_root().is_some())
+    {
         // XAML 的焦點代理 HWND 可以是 0×0；它不代表搜尋欄的可視範圍。
         // 只以同一視窗樹的根視窗驗證 TSF 座標，保留 Excel 等有效子視窗的邊界。
         // SAFETY: 只即時查詢焦點 HWND 的父系，不保存或銷毀傳回的 HWND。
@@ -131,11 +141,19 @@ pub(super) unsafe fn await_initial_layout(service: *mut TextService, anchor: Opt
         return false;
     }
     if (*service).window.has_anchor() || (*service).window.visible_rect().is_some() {
+        // Preedit 提供嘅係組字起點。只跟隨整行搬動，唔跟隨同一行嘅字碼增長。
+        if let Some(rect) = anchor.filter(|_| ready(anchor, None)) {
+            (*service).window.follow_line(rect);
+        }
         return false;
     }
     // Excel 工作表首個範圍可能仍指向公式列，保留原座標作逾時後備。
     let top = focused_bounds(Some("EXCEL7")).map(|rect| rect.top);
     if ready(anchor, top) {
+        // 宿主可喺第一幀後先調整輸入欄，亦未必再發版面通知。只覆核一次。
+        (*service)
+            .window
+            .start_event_timer(RECHECK_LAYOUT, INITIAL_WAIT_MS);
         return false;
     }
     let started = Instant::now();
@@ -233,7 +251,7 @@ unsafe fn refresh_window(service: *mut TextService, timed_out: bool) {
                 finish_initial_wait(service, timed_out);
                 anchor.filter(|_| valid)
             }
-            None if anchor.is_none() => return,
+            None if !ready(anchor, None) => return,
             None => anchor,
         };
         if let Some(position) = position {

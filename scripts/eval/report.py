@@ -14,12 +14,15 @@ oxide_modes = {"oxide": "開", "oxide_no_fuzzy": "關"}
 names = {
     "oxide": "Oxide 粵拼（模糊音開）",
     "oxide_no_fuzzy": "Oxide 粵拼（模糊音關）",
-    "jyut6ping3": "Rime 粵拼＋八股文",
-    "luna_pinyin": "朙月拼音＋八股文",
+    "jyut6ping3": "Rime 粵拼（預設）",
+    "jyut6ping3_nine": "Rime 粵拼（九句）",
+    "luna_pinyin": "朙月拼音（預設）",
+    "luna_pinyin_nine": "朙月拼音（九句）",
 }
 groups = {"cantonese": "粵語測試語料", "chinese": "書面語測試語料"}
 modes = ["全拼", "混拼", "簡拼"]
 rows = defaultdict(list)
+by_length = defaultdict(list)
 out = []
 
 
@@ -80,6 +83,7 @@ repeat = {}
 for scheme in names:
     if scheme not in oxide_modes:
         proof = metrics["models"][scheme]
+        assert proof["max_sentences"] == (9 if scheme.endswith("_nine") else 1)
         assert proof["language"] == "zh-hant-t-essay-bgw"
         assert proof["mapped_bytes"] > 0 and proof["double_array"] > 0
     first = {}
@@ -102,6 +106,8 @@ for scheme in names:
                 record = (rank, status, [us])
                 first[key] = (hash_candidates(values), record)
                 rows[scheme, case["group"], kind, j].append(record)
+                if kind == "句":
+                    by_length[scheme, case["group"], (len(t) - 1) // 5, j].append(record)
             else:
                 values0, record = first[key]
                 assert len(record[2]) == 1
@@ -164,6 +170,20 @@ for g, label in groups.items():
     for j, mode in enumerate(modes):
         for s, name in names.items():
             line(mode, name, *detail(rows[s, g, "句", j], s))
+title("整句按字數分組")
+out.append("按去除標點後嘅預期文字計字數，唔計拼音長度。每個區間嘅樣本數係原句數，每句每種拼寫測一次。命中率用首輪，延遲合併兩輪，列中位數 / P95（ms）。樣本少嘅組別只供參考。")
+for g, label in groups.items():
+    buckets = sorted({b for _, group, b, _ in by_length if group == g})
+    out.append("\n### " + label + "句長")
+    for j, mode in enumerate(modes):
+        out.append("\n#### " + label + "・" + mode)
+        table("字數|樣本數|方案|Top-1|Top-9|引擎 ms")
+        for b in buckets:
+            for scheme, name in names.items():
+                records = by_length[scheme, g, b, j]
+                assert len(records) == len(by_length["oxide", g, b, j]) > 0
+                line(f"{5*b+1}–{5*b+5}", len(records), name, *score(records),
+                     timing([us / 1000 for r in records for us in r[2]]))
 title("二至四字片段命中率")
 out.append("每份語料獨立去重，保留片段第一次出現時嘅讀音。逐個片段單獨輸入，唔提供前文。")
 for g, label in groups.items():
@@ -189,11 +209,25 @@ out.append(
     + "。"
 )
 title("Windows 同離線延遲")
+version = Path("release-version.txt").read_text(encoding="utf8").strip()
+expected = {f"oxide_ime_{version}.dll", f"oxide_ime_{version}_x86.dll",
+            f"oxide_ime_broker_{version}.exe", f"oxide_ime_maintenance_{version}.exe", "rime.dll"}
+if set(metrics["measured_binaries"]) != expected:
+    raise ValueError("量度組建唔符合目前版本，請先重跑 -PerformanceOnly")
+out.append("### 量度組建")
+table("Release 檔案|用途|SHA-256")
+for filename, digest in sorted(metrics["measured_binaries"].items()):
+    if filename == "rime.dll":
+        continue
+    use = ("IPC 同 TSF" if "broker" in filename else
+           "TSF" if filename.endswith(".dll") and "_x86" not in filename else "核對組建，冇計時")
+    line(f"`{filename}`", use, f"`{digest}`")
+out.append("\n### Broker 記憶體同 IPC\n")
 ipc = metrics["ipc"]
 ram = metrics["memory"]
 assert len(ram) == 12
 out.append(
-    "12 次全新 Broker 程序暖機後嘅記憶體中位數，工作集 %.1f MiB，私人提交量 %.1f MiB。唔包括宿主、Maintenance 或磁碟快取。"
+    "12 次全新 Broker 程序暖機後嘅記憶體中位數，工作集 %.1f MiB，私人認可記憶體 %.1f MiB。唔包括宿主、Maintenance 或磁碟快取。"
     % tuple(median(map(float, x)) for x in zip(*ram))
 )
 table("Broker 首項|啟動至有效答案 ms|首次成功往返 ms|暖機往返 ms")
@@ -208,14 +242,21 @@ for kind in ("字", "句"):
         timing(warm),
     )
 out.append(
-    "\n每格為中位數 / P95，每種首項 6 次（P95 即最大值），暖機各 360 次。程序啟動起計，每隔約 2 ms 再試至取得有效答案；首次成功往返只計最後一次請求。每次重新連接命名管道，無清除 Windows 檔案快取。"
+    "\n每格為中位數 / P95，每種首項 6 次（P95 即最大值），暖機各 360 次。程序啟動起計，每隔約 2 ms 再試至取得有效答案；首次成功往返只計最後一次請求。每次重新連接命名管道，冇清除 Windows 檔案快取。"
 )
+out.append("\n### 離線查字同組句")
 table("離線操作|樣本數|P50 ms|P95 ms")
 for label, n, a, b in metrics["lookup"]:
-    line(label, n, f"{int(a) / 1e6:.4f}", f"{int(b) / 1e6:.4f}")
+    parts = label.split("-")
+    group = {"lookup": "查字", "wide": "大量候選"}.get(parts[0], "組句")
+    mode = parts[0] if len(parts) == 1 else parts[1]
+    scheme = {"Cangjie": "倉頡", "Quick": "速成", "Stroke": "筆劃", "Jyutping": "粵拼"}[mode]
+    code = f" `{parts[2]}`" if len(parts) == 3 else ""
+    line(f"{scheme}{group}{code}", n, f"{int(a) / 1e6:.4f}", f"{int(b) / 1e6:.4f}")
 out.append(
-    "\nlookup 依次用倉頡 a、onf，速成 of、qo，筆劃 uiou、uioi，粵拼 ngo、si。wide 為大量候選。其餘係直接呼叫組句器，固定短碼重複 40 輪，唔包含介面。呢張表用排序後零起點索引 ⌊n×p⌋，其餘 P95 用最近秩。"
+    "\n普通查字依次用倉頡 a、onf，速成 of、qo，筆劃 uiou、uioi，粵拼 ngo、si。組句直接呼叫組句器，固定短碼重複 40 輪，唔包含介面。呢張表用排序後零起點索引 ⌊n×p⌋，其餘 P95 用最近秩。"
 )
+out.append("\n### Windows TSF")
 table("TSF 最後一鍵|第一輪 P50 / P95 ms|第二輪 P50 / P95 ms|未見目標 / 樣本")
 logs = metrics["tsf"]
 assert len(logs[0]) == len(logs[1]) == 6
@@ -228,7 +269,7 @@ for a, b in zip(*logs):
         str(int(a[4]) + int(b[4])) + "/" + str(int(a[1]) + int(b[1])),
     )
 out.append(
-    "\nWindows TSF 隔離宿主量度暖機後最後一鍵至 UIElement 更新，包含輸入服務同實際 Broker 通訊，唔包括螢幕繪製。呢批短碼唔代表長句，亦唔可以直接同離線整段時間相減。"
+    "\n每輪每個字碼測 40 次。Windows TSF 隔離宿主量度暖機後最後一鍵至 UIElement 更新，包含輸入服務同實際 Broker 通訊，唔包括螢幕繪製。呢批短碼唔代表長句，亦唔可以直接同離線整段時間相減。"
 )
 path = Path("docs/benchmark.md")
 marker = "<!-- results -->"

@@ -16,7 +16,8 @@ work = P.Path("work/current").resolve()
 install = P.Path(sys.argv[1]).resolve()
 source = P.Path(sys.argv[2]).resolve()
 scratch = work.parent / "rebuild"
-isolated = scratch / "stock"
+nine = "--nine" in sys.argv
+isolated = scratch / ("stock-nine" if nine else "stock")
 isolated.mkdir(parents=True, exist_ok=True)
 shared = isolated / "shared"
 model = "zh-hant-t-essay-bgw.gram"
@@ -65,7 +66,10 @@ def deploy_sources():
 if sys.argv[3] == "deploy":
     if any(isolated.iterdir()):
         raise RuntimeError("請先移走 work/rebuild/stock，避免重用舊部署。")
-    (scratch / "rime-sha256.log").write_text(
+    if nine:
+        for name in ("jyut6ping3", "luna_pinyin"):
+            (isolated / f"{name}.custom.yaml").write_bytes(b'patch:\n  "translator/max_sentences": 9\n')
+    (scratch / ("rime-nine-sha256.log" if nine else "rime-sha256.log")).write_text(
         hashlib.sha256((install / "rime.dll").read_bytes()).hexdigest(), encoding="ascii"
     )
     shutil.copytree(install / "data", shared)
@@ -177,6 +181,7 @@ if sys.argv[3] == "deploy":
 init(c.byref(t))
 s = create()
 mode = sys.argv[3]
+result_name = mode + ("_nine" if nine else "")
 assert s and schema(s, mode.encode())
 for o in ["ascii_mode", "simplification", "trad_tw"]:
     opt(s, o.encode(), 0)
@@ -225,12 +230,19 @@ config = (isolated / "build" / (mode + ".schema.yaml")).read_text(encoding="utf8
 for field in ('language: "zh-hant-t-essay-bgw"', "contextual_suggestions: true",
               "max_homophones: 7", "max_homographs: 7"):
     assert field in config, field
+import re
+translator = re.search(r"(?m)^translator:\s*\n((?:[ \t]+.*\n)+)", config)
+assert translator, "缺少 translator"
+limit = re.search(r"(?m)^  max_sentences: (\d+)$", translator[1])
+actual = int(limit[1]) if limit else 1
+assert actual == (9 if nine else 1), actual
+print(result_name, "max_sentences", actual, flush=True)
 probe = "neihou" if mode == "jyut6ping3" else "nihao"
 assert decode(probe)[0]
 clear(s)
 mapped = [m for m in psutil.Process().memory_maps(grouped=False)
           if m.path.lower().endswith(model)]
-print(mode, mapped, flush=True)
+print(result_name, mapped, flush=True)
 assert any(P.Path(m.path).samefile(shared / model) for m in mapped)
 if "probe" in sys.argv:
     destroy(s)
@@ -238,7 +250,7 @@ if "probe" in sys.argv:
     sys.exit()
 cases = json.loads((work / "cases.json").read_text(encoding="utf8"))
 try:
-    with (work / (mode + ".jsonl")).open("w", encoding="utf8") as out:
+    with (work / (result_name + ".jsonl")).open("w", encoding="utf8") as out:
         for rnd in range(int(sys.argv[4])):
             for i, row in enumerate(cases):
                 if row["kind"] == "前文":

@@ -34,6 +34,42 @@ use crate::simplify::{self, Converter};
 use crate::smart::{CandidateContext, Decoded, Request as SmartRequest};
 
 const MAX_CLIENTS: usize = 8;
+const PER_PROCESS: usize = MAX_CLIENTS / 2;
+
+#[derive(Default, Clone)]
+struct Slots(Arc<Mutex<Vec<u32>>>);
+
+struct Slot {
+    slots: Slots,
+    pid: u32,
+}
+
+impl Slots {
+    fn acquire(&self, pid: u32) -> Option<Slot> {
+        let mut active = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if pid == 0
+            || active.len() >= MAX_CLIENTS
+            || active.iter().filter(|&&p| p == pid).count() >= PER_PROCESS
+        {
+            return None;
+        }
+        active.push(pid);
+        Some(Slot {
+            slots: self.clone(),
+            pid,
+        })
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut active = self.slots.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = active.iter().position(|&pid| pid == self.pid) {
+            active.swap_remove(i);
+        }
+    }
+}
+
 const MAX_CLIPBOARD_BYTES_IN_FLIGHT: usize = 2 * MAX_BODY;
 const MAX_SNAPSHOTS: usize = 512;
 const MAX_SNAPSHOT_INDICES: usize = 2_000_000;
@@ -63,6 +99,8 @@ struct Snapshot {
 }
 
 struct BrokerState {
+    owner: String,
+    binaries: std::path::PathBuf,
     dictionary: Arc<Mutex<DictionaryStore>>,
     smart: SmartCache,
     snapshots: Mutex<VecDeque<Arc<Snapshot>>>,
@@ -450,13 +488,17 @@ fn new_snapshot_token() -> Result<u64, String> {
     }
 }
 
-fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), String> {
+fn handle_client(
+    pipe: OwnedHandle,
+    state: Arc<BrokerState>,
+    process: u32,
+    accepted: Instant,
+) -> Result<(), String> {
     use Operation::*;
 
-    let process = client_process(&pipe)?;
-    let mut deadline = Instant::now() + Duration::from_secs(2);
+    let mut deadline = accepted + Duration::from_secs(2);
     let mut header = [0u8; 8];
-    read_all(&pipe, &mut header, deadline)?;
+    read_all(&pipe, &mut header, accepted + super::protocol::TIMEOUT)?;
     if &header[..4] != MAGIC {
         return Err("查字要求無效".into());
     }
@@ -465,7 +507,7 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
     if operation == SmartLookup {
         deadline = Instant::now() + SMART_SERVER_TIMEOUT;
     }
-    let sid = identity::client_appcontainer_sid(&pipe)?;
+    let sid = identity::client_appcontainer_sid(&pipe, &state.owner)?;
     let client = Client { process, sid };
     let mut length = u16::from_le_bytes([header[6], header[7]]) as usize;
     if operation == ConvertClipboard {
@@ -635,6 +677,9 @@ fn handle_client(pipe: OwnedHandle, state: Arc<BrokerState>) -> Result<(), Strin
         }
         Modes if length == 0 && flags & INDEPENDENT_MODES == INDEPENDENT_MODES => {
             let action = ModeAction::try_from(flags & !INDEPENDENT_MODES)?;
+            if action != ModeAction::Read && !identity::mode_writer(process, &state.binaries) {
+                return reply(&pipe, Status::Invalid, 0, &[], deadline);
+            }
             let value = state
                 .modes
                 .lock()
@@ -746,6 +791,8 @@ pub(crate) fn serve(replace: bool) -> Result<(), String> {
     let dictionary = Arc::new(Mutex::new(DictionaryStore::for_root(&root)?));
     let modes = Mutex::new(ModeStore::new(id, &root)?);
     let state = Arc::new(BrokerState {
+        owner: super::pipe::current_user_sid()?,
+        binaries: project_files::binaries(&root),
         smart: SmartCache::start(root, dictionary.clone()),
         dictionary,
         snapshots: Mutex::new(VecDeque::new()),
@@ -756,9 +803,9 @@ pub(crate) fn serve(replace: bool) -> Result<(), String> {
     static PIPE_FAILURE: WarningLimit = WarningLimit::new();
     static CLIENT_LIMIT: WarningLimit = WarningLimit::new();
     static REQUEST_FAILURE: WarningLimit = WarningLimit::new();
-    // 只有接收執行緒增加名額，每個工作執行緒持有一份強參照。
+    // 接收時先按 PID 分配名額，避免單一客戶端佔滿所有連線。
     // 建立失敗、正常結束或 panic unwind 都會自動釋放。
-    let clients = Arc::new(());
+    let clients = Slots::default();
     while !stopped(&stop)? {
         let pipe = match create_pipe(&name, &security, false, None) {
             Ok(pipe) => pipe,
@@ -780,7 +827,11 @@ pub(crate) fn serve(replace: bool) -> Result<(), String> {
                 continue;
             }
         }
-        if Arc::strong_count(&clients) > MAX_CLIENTS {
+        let accepted = Instant::now();
+        let Ok(process) = client_process(&pipe) else {
+            continue;
+        };
+        let Some(slot) = clients.acquire(process) else {
             if CLIENT_LIMIT.ready() {
                 diagnostics::event(
                     Level::Warning,
@@ -790,12 +841,11 @@ pub(crate) fn serve(replace: bool) -> Result<(), String> {
                 );
             }
             continue;
-        }
+        };
         let state = state.clone();
-        let slot = clients.clone();
         let worker = std::thread::Builder::new().spawn(move || {
             let _slot = slot;
-            if handle_client(pipe, state).is_err() && REQUEST_FAILURE.ready() {
+            if handle_client(pipe, state, process, accepted).is_err() && REQUEST_FAILURE.ready() {
                 diagnostics::event(Level::Warning, "broker", "request_failed", &[]);
             }
         });
@@ -810,6 +860,23 @@ pub(crate) fn serve(replace: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn per_process_slots_leave_room_and_recover() {
+        let slots = Slots::default();
+        let first: Vec<_> = (0..PER_PROCESS)
+            .map(|_| slots.acquire(1).unwrap())
+            .collect();
+        assert!(slots.acquire(1).is_none());
+        let second: Vec<_> = (0..PER_PROCESS)
+            .map(|_| slots.acquire(2).unwrap())
+            .collect();
+        assert!(slots.acquire(3).is_none());
+        drop(first);
+        assert!(slots.acquire(3).is_some());
+        drop(second);
+        assert!(slots.0.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn shared_conversion_budget_releases_capacity_after_failure_or_completion() {

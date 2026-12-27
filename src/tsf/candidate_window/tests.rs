@@ -244,6 +244,36 @@ fn candidate_window_uses_installed_emoji_fonts() {
 }
 
 #[test]
+fn monitor_above_and_left_preserves_negative_coordinates() {
+    let work = Rect {
+        left: -1920,
+        top: -1080,
+        right: 0,
+        bottom: 0,
+    };
+    let proxy_example = Rect {
+        left: -816,
+        top: -499,
+        right: -784,
+        bottom: -483,
+    };
+    assert_eq!(
+        fit_to_monitor(proxy_example, 551, 76, 6, Some(work)),
+        (-816, -477)
+    );
+    let right_edge = Rect {
+        left: -50,
+        right: -49,
+        top: -32,
+        bottom: -16,
+    };
+    assert_eq!(
+        fit_to_monitor(right_edge, 551, 76, 6, Some(work)),
+        (-551, -114)
+    );
+}
+
+#[test]
 fn candidate_gap_respects_screen_edges() {
     let work = Rect {
         left: 0,

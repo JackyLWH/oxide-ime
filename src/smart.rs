@@ -320,6 +320,18 @@ pub(crate) mod tests {
 
     const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
+    pub(crate) fn template_fuzzy() -> std::sync::Arc<Fuzzy> {
+        Fuzzy::from_config(&public_data::test_template(public_data::FUZZY))
+            .expect("正式模糊音範本無效")
+    }
+
+    #[test]
+    fn benchmark_uses_packaged_y_initial_rule() {
+        let fuzzy = template_fuzzy();
+        assert!(fuzzy.codes("je4").iter().any(|code| code == "ye"));
+        assert!(fuzzy.codes("jyu4").iter().any(|code| code == "yu"));
+    }
+
     pub(crate) fn decoder() -> &'static Decoder {
         static DECODER: std::sync::OnceLock<Decoder> = std::sync::OnceLock::new();
         DECODER.get_or_init(|| {
@@ -333,7 +345,7 @@ pub(crate) mod tests {
                 &public_data::test_template(public_data::JYUTPING_WORDS),
                 CharModel::load(root),
                 &dictionary,
-                &Fuzzy::standard(),
+                &template_fuzzy(),
                 &ranking,
             )
             .unwrap()

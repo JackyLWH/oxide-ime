@@ -6,6 +6,81 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, GUITHREADINFO};
 
+// 代理視窗可以有實際大小，但整個位於宿主以外。負座標本身唔代表無效。
+pub(in crate::tsf) fn detached_root() -> Option<(crate::tsf::ffi::Raw, Rect)> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, GetWindowRect, GA_ROOT};
+    let mut child = Default::default();
+    let mut root = windows_sys::Win32::Foundation::RECT::default();
+    // SAFETY: 只喺目前執行緒查詢焦點同父系，可寫矩形只借用至 API 返回。
+    unsafe {
+        let focus = crate::win32::GetFocus();
+        let hwnd = GetAncestor(focus, GA_ROOT);
+        if hwnd.is_null()
+            || focus == hwnd
+            || GetWindowRect(focus, &mut child) == 0
+            || GetWindowRect(hwnd, &mut root) == 0
+            || child.right <= child.left
+            || child.bottom <= child.top
+            || root.right <= root.left
+            || root.bottom <= root.top
+            || (child.right > root.left
+                && child.left < root.right
+                && child.bottom > root.top
+                && child.top < root.bottom)
+        {
+            return None;
+        }
+        Some((
+            hwnd,
+            Rect {
+                left: root.left,
+                top: root.top,
+                right: root.right,
+                bottom: root.bottom,
+            },
+        ))
+    }
+}
+
+fn proxy_fallback(hwnd: crate::tsf::ffi::Raw, bounds: Rect) -> Rect {
+    use windows_sys::Win32::UI::Input::Ime::*;
+    let mut form = COMPOSITIONFORM::default();
+    let mut point = Point::default();
+    // SAFETY: 同執行緒嘅視窗，只讀 IMM 位置。借用嘅 HIMC 經同一 HWND 歸還。
+    unsafe {
+        let imc = ImmGetContext(hwnd);
+        if !imc.is_null() {
+            let valid = ImmGetCompositionWindow(imc, &mut form) != 0;
+            ImmReleaseContext(hwnd, imc);
+            if valid
+                && form.dwStyle & (CFS_POINT | CFS_FORCE_POSITION) != 0
+                && ClientToScreen(hwnd, &mut form.ptCurrentPos) != 0
+            {
+                point = form.ptCurrentPos;
+            } else {
+                point.x = bounds.right;
+            }
+        } else {
+            point.x = bounds.right;
+        }
+    }
+    if point.x < bounds.left
+        || point.x >= bounds.right
+        || point.y < bounds.top
+        || point.y >= bounds.bottom
+    {
+        // 冇可用文字位置時只作可見後備，唔將代理座標當成真實插入點。
+        point.x = bounds.left.midpoint(bounds.right);
+        point.y = bounds.top.midpoint(bounds.bottom);
+    }
+    Rect {
+        left: point.x,
+        top: point.y,
+        right: point.x,
+        bottom: point.y.saturating_add(1),
+    }
+}
+
 pub(super) fn fallback_rect() -> Option<Rect> {
     let mut info = GUITHREADINFO {
         cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
@@ -19,6 +94,7 @@ pub(super) fn fallback_rect() -> Option<Rect> {
         // SAFETY: 只借用本執行緒剛取得嘅視窗，座標喺呼叫期間獨佔可寫。
         (unsafe { ClientToScreen(window, &mut point) } != 0).then_some(point)
     };
+    let proxy = detached_root();
     if !info.hwndCaret.is_null() {
         let rect = info.rcCaret;
         let top = Point {
@@ -31,6 +107,15 @@ pub(super) fn fallback_rect() -> Option<Rect> {
         };
         if let Some(top) = to_screen(info.hwndCaret, top) {
             if let Some(bottom) = to_screen(info.hwndCaret, bottom) {
+                if let Some((hwnd, bounds)) = proxy {
+                    if top.x < bounds.left
+                        || top.x >= bounds.right
+                        || top.y < bounds.top
+                        || top.y >= bounds.bottom
+                    {
+                        return Some(proxy_fallback(hwnd, bounds));
+                    }
+                }
                 return Some(Rect {
                     left: top.x,
                     top: top.y,
@@ -39,6 +124,9 @@ pub(super) fn fallback_rect() -> Option<Rect> {
                 });
             }
         }
+    }
+    if let Some((hwnd, bounds)) = proxy {
+        return Some(proxy_fallback(hwnd, bounds));
     }
     // 部分應用程式沒有傳回 TSF 文字座標，也不使用系統插入點。
     // 至少將候選窗放在取得焦點的控制項內，避免候選完全無法顯示。

@@ -17,6 +17,50 @@ use super::super::{
     key_owner, npp_trace, scope, TextService,
 };
 
+pub(in crate::tsf::service) const PROXY_BACKSPACE: usize = 9;
+
+// SAFETY: 事件由持有服務嘅視窗執行緒派送，組字結束會連同 LayoutWatch 清空。
+pub(in crate::tsf::service) unsafe fn proxy_backspace(service: *mut TextService, token: isize) {
+    let Some(watch) = (*service).layout.as_mut() else {
+        return;
+    };
+    let Some(&(id, focus)) = watch.backspaces.front() else {
+        return;
+    };
+    if token != id {
+        return;
+    }
+    watch.backspaces.pop_front();
+    let context = watch.context.clone();
+    let raw = context.as_raw();
+    if focus.is_current(service, raw)
+        && (*service).composition.context() == raw
+        && !scope::bypass(service, raw)
+        && effective_session(service, raw).is_some_and(|s| s.is_composing() && !s.menu_open)
+    {
+        perform_key(service, raw, Key::Backspace);
+    }
+}
+
+// SAFETY: 只排程已由引擎接受嘅退格，試探期間唔進入可寫編輯工作階段。
+unsafe fn queue_proxy_backspace(service: *mut TextService, context: Raw) {
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    static NEXT: AtomicIsize = AtomicIsize::new(1);
+    if crate::tsf::candidate_window::placement::detached_root().is_none()
+        || (*service).composition.context() != context
+    {
+        return;
+    }
+    let focus = FocusStamp::capture(service);
+    let Some(watch) = (*service).layout.as_mut() else {
+        return;
+    };
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    if watch.backspaces.len() < 64 && (*service).window.post_event(PROXY_BACKSPACE, id) {
+        watch.backspaces.push_back((id, focus));
+    }
+}
+
 pub(in crate::tsf::service) const FINISH_SHIFT_TAP: usize = 7;
 
 pub(in crate::tsf::service) struct DeferredShiftTap {
@@ -94,7 +138,12 @@ pub(in crate::tsf::service) unsafe extern "system" fn on_test_key_down(
             }
             let probe = npp_trace::Probe::begin(service, message);
             let (handled, decision) = match observe_key_down(service, context, message) {
-                Ok(_) => (true, KeyDecision::EngineAction),
+                Ok(action) => {
+                    if matches!(action, Key::Backspace) {
+                        queue_proxy_backspace(service, context);
+                    }
+                    (true, KeyDecision::EngineAction)
+                }
                 Err(_) if host_edit_waits(service, context, key) => {
                     (true, KeyDecision::FinishHostEdit)
                 }
@@ -166,6 +215,13 @@ pub(in crate::tsf::service) unsafe extern "system" fn on_key_down(
             let message = KeyMessage::capture(key, flags);
             if scope::bypass(service, context) {
                 return ffi::S_OK;
+            }
+            if key == 8 {
+                if let Some(watch) = (*service).layout.as_mut() {
+                    if watch.context.as_raw() == context {
+                        watch.backspaces.pop_back();
+                    }
+                }
             }
             // 有些 TSF 宿主直接呼叫 OnKeyDown／OnKeyUp，不會先試探按鍵。
             let probe = npp_trace::Probe::begin(service, message);

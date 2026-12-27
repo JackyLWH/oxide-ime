@@ -86,11 +86,12 @@ def input_hashes(repo, work):
 def check(repo, work):
     inputs = work / "inputs"
     inputs.mkdir(parents=True, exist_ok=True)
+    revisions = {}
     for project, branch, files in SOURCES:
         # 同一個專案只取一次修訂，避免混用同一批來源的不同版本。
         commits = f"https://api.github.com/repos/{project}/commits"
         if "cj3.txt" in files:
-            # 倉頡範本首行會寫入修訂，只記錄碼表本身的最後一次更新。
+            # 來源清單只記錄倉頡碼表本身最後一次更新。
             sha = json.loads(download(f"{commits}?sha={branch}&path=cj3.txt&per_page=1"))[0]["sha"]
         else:
             sha = json.loads(download(f"{commits}/{branch}"))["sha"]
@@ -99,14 +100,47 @@ def check(repo, work):
         for name in files:
             data = download(f"https://raw.githubusercontent.com/{project}/{sha}/{name}")
             (inputs / Path(name).name).write_bytes(data.replace(b"\r\n", b"\n"))
+            if name in ("cj3.txt", "stroke.dict.yaml"):
+                revisions["cangjie3.dict.yaml" if name == "cj3.txt" else name] = sha
             if name == "cj3.txt":
                 (inputs / "cj3.sha").write_bytes(sha.encode())
+    write(work / "revisions.json", revisions)
     (inputs / "charcount.json").write_bytes(download(WORDS_HK).replace(b"\r\n", b"\n"))
     return (
         not (repo / STATE).exists()
         or read(repo / STATE)["inputs"] != input_hashes(repo, work)
         or read(repo / MANIFEST) != hashes(repo / "assets/templates", TEMPLATES)
+        or not development_synced(repo, read(repo / MANIFEST))
     )
+
+
+def development_synced(repo, manifest):
+    data = repo / "data"
+    try:
+        return (read(data / ".initialized") == {"format": 1, "sha256": manifest}
+                and hashes(data / "dictionaries", TEMPLATES) == manifest)
+    except (OSError, ValueError):
+        return False
+
+
+def sync_development(repo, templates, manifest):
+    data = repo / "data"
+    folder = data / "dictionaries"
+    baseline = data / ".initialized"
+    previous = read(baseline)["sha256"] if baseline.exists() else {}
+    # 先檢查成組檔案，唔覆蓋開發機自行改過嘅字庫。
+    for name in TEMPLATES:
+        target = folder / name
+        if target.is_symlink() or (target.exists() and
+                sha256(target.read_bytes()).hexdigest() not in (previous.get(name), manifest[name])):
+            raise ValueError(f"開發字庫已修改：{name}")
+    for name in TEMPLATES:
+        target = folder / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(templates / name, target)
+    if hashes(folder, TEMPLATES) != manifest:
+        raise ValueError("開發字庫核對失敗")
+    write(baseline, {"format": 1, "sha256": manifest})
 
 
 def identity(word, choice):
@@ -164,7 +198,9 @@ def generate(repo, work, generator, failure_test=False):
             # 首次建立紀錄時，只略過本來已有的選詞。
             previous = read(templates / "s2t/s2t-phrase.min.json")
             known = sorted(identity(k, v) for k, v in choices.items() if previous.get(k) == v["output"])
-        state = {"inputs": input_hashes(repo, work), "notified": known}
+        state = {"inputs": input_hashes(repo, work), "notified": known,
+                 "sources": read(work / "revisions.json")}
+        sync_development(repo, staged, manifest)
         for name in sorted(changed):
             shutil.copyfile(staged / name, templates / name)
             print(f"更新 {name}")

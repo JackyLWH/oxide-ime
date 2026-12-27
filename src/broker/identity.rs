@@ -48,7 +48,10 @@ impl Drop for Impersonation {
     }
 }
 
-pub(super) fn client_appcontainer_sid(pipe: &OwnedHandle) -> Result<Option<String>, String> {
+pub(super) fn client_appcontainer_sid(
+    pipe: &OwnedHandle,
+    owner: &str,
+) -> Result<Option<String>, String> {
     // SAFETY: 管道由本次連線持有，成功先建立還原守衛。
     if unsafe { ImpersonateNamedPipeClient(pipe.as_raw_handle()) } == 0 {
         return Err(last_error());
@@ -62,6 +65,9 @@ pub(super) fn client_appcontainer_sid(pipe: &OwnedHandle) -> Result<Option<Strin
     // SAFETY: OpenThreadToken 成功，唯一擁有權交畀 OwnedHandle。
     let token = unsafe { own_handle(raw) }?;
     drop(identity);
+    if super::pipe::token_user_sid(&token)? != owner {
+        return Err("管道客戶端唔屬於目前帳戶".into());
+    }
     let info = token_information(&token, TokenAppContainerSid as u32)?;
     // SAFETY: TokenAppContainerSid 成功回傳至少一個對齊嘅指標欄位。
     let sid = unsafe { info.as_ptr().cast::<Raw>().read() };
@@ -70,6 +76,54 @@ pub(super) fn client_appcontainer_sid(pipe: &OwnedHandle) -> Result<Option<Strin
         // SAFETY: 非空 SID 屬於仍然存活嘅權杖查詢緩衝區。
         sid => unsafe { sid_string(sid) }.map(Some),
     }
+}
+
+// 只喺修改共用狀態時核對客戶端有載入同一安裝目錄嘅 TSF DLL。
+// PID 來自管道核心物件，唔使用請求提供嘅路徑或程序編號。
+pub(super) fn mode_writer(pid: u32, directory: &Path) -> bool {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, MODULEENTRY32W, TH32CS_SNAPMODULE,
+        TH32CS_SNAPMODULE32,
+    };
+    if pid == 0 {
+        return false;
+    }
+    for _ in 0..3 {
+        // SAFETY: 只讀取連線程序嘅模組清單，成功時交由 OwnedHandle 釋放。
+        let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) };
+        if raw == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+            if crate::win32::last_error_code() == windows_sys::Win32::Foundation::ERROR_BAD_LENGTH {
+                continue;
+            }
+            return false;
+        }
+        // SAFETY: 已排除失敗值，快照只有一個擁有者。
+        let Ok(snapshot) = (unsafe { own_handle(raw) }) else {
+            return false;
+        };
+        let mut entry = MODULEENTRY32W {
+            dwSize: std::mem::size_of::<MODULEENTRY32W>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: 快照仍有效，已設定結構大小，輸出可寫。
+        let mut found = unsafe { Module32FirstW(snapshot.as_raw_handle(), &mut entry) };
+        while found != 0 {
+            if let Some(n) = entry.szExePath.iter().position(|&v| v == 0) {
+                let path = std::path::PathBuf::from(OsString::from_wide(&entry.szExePath[..n]));
+                if (Binary::Dll64.matches(&path) || Binary::Dll32.matches(&path))
+                    && path
+                        .parent()
+                        .is_some_and(|dir| same_directory(dir, directory))
+                {
+                    return true;
+                }
+            }
+            // SAFETY: 沿用同一快照及有效嘅輸出結構。
+            found = unsafe { Module32NextW(snapshot.as_raw_handle(), &mut entry) };
+        }
+        return false;
+    }
+    false
 }
 
 pub(super) fn verify_server(

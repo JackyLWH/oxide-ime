@@ -64,21 +64,11 @@ python -B scripts/generate-help.py --font 'C:\Fonts\NotoSansCJKhk-Bold.otf' --ou
 | `C:\Program Files\OxideIME\licenses` | 專案 MIT 授權及隨附嘅第三方授權。 |
 | `%LOCALAPPDATA%\OxideIME` | 預設用戶資料根目錄，包含 `assets/`、`dictionaries/`、`setting/` 及 `.initialized`。 |
 
-自訂資料路徑記喺 `HKCU\Software\OxideIME\DataDirectory`。一般權限嘅 Maintenance 執行初始化並複製範本。安裝或覆蓋安裝會更新用戶 `assets/` 嘅四張操作圖及圖標。已存在嘅詞庫及設定會保留，用戶自行刪除嘅既有字庫也維持刪除狀態。完整重置字庫會取代 `dictionaries/` 並重建 SHA-256 更新基準。
+自訂資料路徑記喺 `HKCU\Software\OxideIME\DataDirectory`。一般權限嘅 Maintenance 執行初始化並複製範本。安裝或覆蓋安裝會更新用戶 `assets/` 嘅四張操作圖及圖標。已存在嘅詞庫及設定會保留，唔會補回用戶自行刪除嘅字庫。完整重置字庫會取代 `dictionaries/` 並重建 SHA-256 更新基準。
 
 正式安裝以受保護嘅 Maintenance 執行兩種位元架構嘅 `regsvr32.exe` 登錄 DLL，並以 `wevtutil.exe` 管理事件資訊清單。登入維護程序會啟動及監察 Broker。Broker 通訊時會核對對方嘅 Windows 工作階段同執行檔位置。
 
-公開版 `custom.dict.yaml` 範本只啟用以下四個候選指令。兩欄之間係一個 Tab。剪貼簿指令喺粵拼會自動用 `zc`，其他方案沿用 `zv`。刪除或註釋任何一行，對應嘅候選就會停用。
-
-~~~text
-__oxide_clipboard_raw__	zv
-__oxide_clipboard_s2t__	zv
-__oxide_time__	ztime
-__oxide_date__	zdate
-#__oxide_send_input_clipboard_raw__	Alt+V
-~~~
-
-最後一行係預設停用嘅全域快捷鍵範例。移除行首嘅 `#` 先會啟用。打包檢查會逐行比對範本，避免啟用快捷鍵或夾帶私人詞條。
+打包時會逐行核對[公開自訂字庫](../assets/templates/custom.dict.yaml)，只啟用四個[候選指令](guide.md#日期時間同剪貼簿候選)，全域快捷鍵範例維持註釋狀態，避免夾帶私人詞條。
 
 安裝程式會登記香港同台灣繁體中文嘅 TSF 設定檔，再將揀好嘅設定檔加入目前帳戶嘅鍵盤清單。指定香港時會補上所需語言並確認 `0C04` 項目。自動安裝可傳入 `/INPUTLANGUAGE=hk` 或 `/INPUTLANGUAGE=tw`。可用 `tests/tsf_profile_registration_test.ps1 -Language hk` 核對登記，台灣使用 `-Language tw`。
 
@@ -90,9 +80,7 @@ __oxide_date__	zdate
 
 ### 安裝版本判斷
 
-v3.3 沿用 v3.0 嘅相容性分界。安裝測試從 `release-version.txt` 讀取目標版本，分開測試由 v3.0 或 v3.1 升級同原版本覆蓋安裝。
-
-低於 3.0 時必須明確撳「是」先可以繼續。安裝程式核對版本、固定安裝路徑、卸載命令同執行檔。確認後鎖定安裝，停止相關程序，以桌面用戶權限清理實際資料目錄內嘅管理項，並保留其他檔案。舊維護程式支援清理參數時會啟用資料同字體兩項。最早兩版冇字體收據，唔會刪除無法證明歸屬嘅字體。之後執行舊 Inno 卸載程式，核對退出碼、登錄同殘留檔案。未清乾淨就停止，唔會覆蓋未移除嘅 DLL。如卸載途中失敗，已刪除嘅資料唔會自動復原，請先備份。全新或已安裝 3.0 或以上版本沿用一般安裝流程。
+全新安裝、同版覆蓋同 v3.0 或以上嘅升級都用一般安裝流程。低於 v3.0 嘅版本要先[備份資料](guide.md#升級前備份)。用戶明確撳「是」後，安裝程式先會清理實際資料目錄內嘅管理項目，執行舊版卸載程式，並核對退出碼、登錄同殘留檔案。無法證明由 Oxide 代裝嘅字體會保留。清理失敗會停止安裝，已刪除嘅資料唔會自動復原。
 
 ## 字庫同模型維護
 
@@ -102,9 +90,9 @@ v3.3 沿用 v3.0 嘅相容性分界。安裝測試從 `release-version.txt` 讀�
 
 用戶端預設每 30 日檢查，亦可從右鍵選單手動更新。Maintenance 先按 `.initialized` 核對用戶檔案。如有任何成員經用戶更改或刪除，會保留成組原檔。更新器會鎖定 `main` 嘅一個提交，從同一提交下載清單同需要更新嘅成品。雜湊完全相同嘅組別會略過下載。其餘組別須整組通過大小、SHA-256 同格式驗證，寫入前再核對基準。系統會喺提交基準前重新核對整組內容，寫入中斷可由交易紀錄復原。自訂字典、模糊音規則、簡轉繁私人規則同單字表都唔屬於下載項目。
 
-常用字排名沿用粵典 65% 同國教院 112 年語料 35%。兩份來源各自以 Unicode 17.0 NFC 歸一化，排除低於 0.0002% 嘅字，再各自重新正規化及加權，同分按 Unicode 碼位排序。[排名來源與雜湊](../licenses/common-ranking-manifest.json)
+常用字排名採用粵典 65% 同國教院 112 年語料 35%。兩份來源各自以 Unicode 17.0 NFC 歸一化，排除低於 0.0002% 嘅字，再各自重新正規化及加權，同分按 Unicode 碼位排序。[排名來源與雜湊](../licenses/common-ranking-manifest.json)
 
-如需重新擷取固定語料，先核對[國教院附錄 1](https://teric.naer.edu.tw/wSite/DoDownload?xmlId=2068770&fileName=1761555949158&format=xlsx)嘅 SHA-256，再用 `python scripts/extract-naer-112-charcount.py work/naer-112.xlsx work/naer-112-charcount.csv` 讀取「112年語料字頻表」。核對後只更新 `assets/dictionary-build/naer-112-charcount.csv`，由工作流程重建排名。
+如需重新擷取固定語料，按[來源清單](../licenses/common-ranking-manifest.json)嘅 workbook 網址取得國教院附錄 1，核對 SHA-256。如網站限制下載，可直接用專案隨附嘅 [CSV](../assets/dictionary-build/naer-112-charcount.csv) 重建排名。如要由原始試算表擷取，就用 `python scripts/extract-naer-112-charcount.py work/naer-112.xlsx work/naer-112-charcount.csv` 讀取「112年語料字頻表」。核對後只更新 `assets/dictionary-build/naer-112-charcount.csv`，由工作流程重建排名。
 
 ### 倉頡、速成及粵拼智能組句
 
@@ -122,7 +110,7 @@ v3.3 沿用 v3.0 嘅相容性分界。安裝測試從 `release-version.txt` 讀�
 
 #### 來源同發佈
 
-[檢查腳本](../scripts/dictionaries/dictionaries.py) 按 GitHub 專案固定修訂再下載所需檔案，統一換行後比對 SHA-256。倉頡碼表首行嘅修訂只跟隨 `cj3.txt` 嘅最後一次更改。建置資料位於 [assets/dictionary-build](../assets/dictionary-build/)，包括倉頡候選修正、固定嘅國教院字頻 CSV 及三份簡轉繁規則。這些檔案亦參與比對。
+[檢查腳本](../scripts/dictionaries/dictionaries.py) 按 GitHub 專案固定修訂再下載所需檔案，統一換行後比對 SHA-256。倉頡同筆劃嘅上游修訂記喺 `scripts/dictionaries/state.json` 嘅 `sources`，倉頡以 `cj3.txt` 最後一次更改為準。建置資料位於 [assets/dictionary-build](../assets/dictionary-build/)，包括倉頡候選修正、固定嘅國教院字頻 CSV 及三份簡轉繁規則。呢啲檔案亦會一併核對。
 
 | 組別 | 來源 | 更新嘅範本 |
 | --- | --- | --- |
@@ -162,7 +150,11 @@ v3.3 沿用 v3.0 嘅相容性分界。安裝測試從 `release-version.txt` 讀�
 
 ## 驗證
 
+[效能量度同準確率評測](benchmark.md#重跑)獨立執行。以下測試用嚟核對程式功能同相容性。
+
 ### Rust、Python 同 Windows TSF
+
+[程式驗證](../.github/workflows/code.yml) 喺 main 收到推送或有人提交 PR 時，喺 Windows 建置 x64／x86 Release，執行 Rust、Python 同隔離 TSF 測試。純文件改動會略過。字庫排程由獨立工作流程負責。
 
 ~~~powershell
 cargo fmt --all -- --check
@@ -199,9 +191,13 @@ XAML 測試可加 `-LongText .\work\sample.txt`，使用指定嘅 UTF-8 合成�
 
 `zv`（粵拼用 `zc`）只由輸入所在嘅宿主讀取剪貼簿。讀唔到就唔會發出轉換要求。受限宿主取得文字後，沿用已驗證身分嘅 Broker 連線，傳送該次文字快照。ConvertClipboard 旗標 0 代表簡轉繁，2 代表繁轉簡。兩者共用相同大小、並行用量限制同逾時。簡體模式第一項優先用 Broker 繁轉簡結果，服務失敗先沿用本機轉換。Broker 唔會代讀剪貼簿。
 
-### 首次候選定位
+### 候選窗定位同代理視窗退格
 
-組字起點有有效文字範圍就即時顯示。首次缺少版面、文字範圍被裁切或座標超出焦點視窗時，等 TSF 版面通知，最多等一個 60 ms 計時器週期。到期時再讀組字起點，仍未有效先用後備位置。Excel 工作表會保留公式列座標作最後後備。候選顯示後沿用組字起點，後續輸入及翻頁唔重設計時器。版面通知仍可跟隨捲動更新位置。
+有效組字起點會即時顯示，首幀後 60 ms 再核對一次。未取得可靠位置就等版面通知，最多等 60 ms 先用後備。之後按版面通知同新嘅組字起點更新位置。Excel 工作表另外保留公式列座標作後備。
+
+焦點子視窗完全喺根視窗外時，以根視窗範圍核對座標，唔會單憑負座標判斷位置。系統插入點同 IMM 組字位置都唔可用時，以根視窗中心作後備，未必貼住實際插入點。呢類代理視窗如只試探退格，服務會喺訊息佇列核對焦點同組字後處理。正常收到按鍵回呼就取消對應嘅後備事件。
+
+隔離測試用 `tests/tsf_mouse_test.py` 嘅 `--regression` 參數。用 `proxy-position` 核對視窗外座標，`proxy-backspace` 核對漏派、正常派送、連續退格同取消，`late-layout` 核對輸入欄上下移動，`anchor` 核對捲動同組字起點。
 
 ### 快捷鍵回歸測試
 
@@ -225,6 +221,8 @@ py -3-32 -X utf8 -B tests/tsf_panic_test.py work/build/cargo/i686-pc-windows-msv
 故障案例會輸出合成 panic 訊息。測試會核對文件內容、候選關閉、同一宿主下一次上屏及 COM 物件釋放。正式使用時，事件日誌嘅 `tsf_panic` 只記錄回呼名稱，方便定位發生問題嘅入口。
 
 ### AppContainer 同組句
+
+Broker 按管道提供嘅 PID 分配連線，總共最多 8 條，每個程序最多 4 條。由接受連線起計，請求標頭限時 750 ms。客戶端須屬於同一帳戶同工作階段。修改共用模式時，另核對客戶端有載入同一程式目錄嘅 Oxide TSF DLL。無法核對時拒絕寫入。呢項檢查唔能夠區分同一宿主內嘅不同呼叫者，亦唔能夠防止多個程序合共佔滿連線。
 
 `integration-fixtures` 組建提供合成剪貼簿及隔離測試介面。發行安裝包使用預設組建。
 
@@ -266,7 +264,7 @@ python -B scripts/dictionaries/dictionaries.py generate --repo $copy
 python -B scripts/dictionaries/dictionaries.py check --repo $copy
 ~~~
 
-安裝及下載用嘅 `assets/templates/` 同開發用嘅 `data/dictionaries/` 各自獨立。工作流程只更新公開範本。手動同步開發用字庫時，要先確認開發副本同公開範本逐個位元組一致，先至可以更新 `data/.initialized` 入面對應嘅 SHA-256。唔好用私人修改重寫基準。
+生成器同步更新 `assets/templates/`、`data/dictionaries/` 同 `data/.initialized`，逐份核對 SHA-256。開發副本如同舊基準及新成品都唔一致，流程會停止，避免覆寫私人修改。
 
 相同來源再次檢查應顯示 `changed=false`。冇待寄通知時亦會顯示 `pending=false`。
 
@@ -384,14 +382,14 @@ Notepad++ 條件相符嘅 Scintilla 編輯區可批量寫入至少 1,024 個 UTF
 
 ## 清理工作目錄
 
-停止建置同測試程序後，可以移除 `work/build/` 同 `work/rebuild/`。後者存放訓練中間檔、Rime 隔離部署、評測套件同原始日誌。請先執行 `scripts/eval/collect.py` 收集量度數據，確認[報告](benchmark.md#重跑)可重建。以下目錄由 Git 忽略。要重跑評測，請保留本機來源同量度結果。
+停止建置同測試程序後，可以移除 `work/build/` 同 `work/rebuild/`。後者存放訓練中間檔、Rime 隔離部署、評測套件同原始日誌。清理前請按[重跑指引](benchmark.md#重跑)收集量度數據，確認報告可由 `work/current/` 重建。以下目錄由 Git 忽略。要重跑評測，請保留本機來源同量度結果。
 
 | 路徑 | 用途 |
 | --- | --- |
 | `work/sources/training/` | 正式訓練語料、解析工具快照及去重所需嘅 dev／test 來源，獨立於評測語料 |
 | `work/sources/words/` | 同正式字庫來源雜湊一致嘅 Rime Cantonese 詞表同詞頻 |
 | `work/sources/rime/` | 繁體詞級標準版八股文及官方配置 |
-| `work/current/` | 本次案例、Oxide 模糊音開／關同兩套 Rime 嘅逐例結果、訓練重疊及量度數據 |
+| `work/current/` | 本次案例、Oxide 模糊音開／關同兩套 Rime 預設／九句組嘅逐例結果、訓練重疊及量度數據 |
 | `outputs/` | 現行安裝程式同四個正式程式元件 |
 
 [完整來源、雜湊同重建指令](../licenses/智能組句資料來源.md)。

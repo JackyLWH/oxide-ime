@@ -815,6 +815,21 @@ def pipe_request(pipe, flags, operation, payload=b""):
         kernel.CloseHandle(handle)
 
 
+def check_mode_guard(pipe, fixture):
+    # 只對測試自行啟動嘅隔離 Broker，父程序無載入測試 DLL。
+    assert fixture.parent == (ROOT / "work/smart-tsf").resolve()
+    startup = fixture / "data/setting/startup-mode.txt"
+    initial = startup.read_bytes()
+    before = pipe_request(pipe, 0xE0, 10)
+    assert before[0] == 0
+    for action in (1, 3, 11):
+        status, _, _ = pipe_request(pipe, 0xE0 | action, 10)
+        assert status == 4, f"未載入 TSF 嘅程序未被拒絕：{action}, {status}"
+    assert pipe_request(pipe, 0xE0, 10) == before
+    assert startup.read_bytes() == initial
+    print("PASS　隔離 Broker 拒絕無 TSF 客戶端嘅模式同設定寫入。", flush=True)
+
+
 def wait_for_broker(broker, pipe, asset_mode):
     request = json.dumps({"code": "ofvd", "locked": [], "position": None, "include_base": False}).encode()
     started = time.perf_counter()
@@ -963,9 +978,9 @@ def check_word_reload(pipe, fixture):
 def stage_fixture(fixture, dll, broker, asset_mode):
     outputs = fixture / "outputs"
     outputs.mkdir()
-    staged_dll = outputs / "oxide_ime_smart_tsf_fixture.dll"
-    # 開發版測試目錄使用與正式執行檔名稱相同的 Broker 身分規則。
     version = (ROOT / "release-version.txt").read_text(encoding="utf-8").strip()
+    staged_dll = outputs / f"oxide_ime_{version}.dll"
+    # 開發版測試目錄使用與正式執行檔名稱相同的 Broker 身分規則。
     broker_name = broker.name if broker.name.startswith("oxide_ime_broker_v") else f"oxide_ime_broker_{version}.exe"
     staged_broker = outputs / broker_name
     shutil.copy2(dll, staged_dll)
@@ -1150,6 +1165,7 @@ def main():
         try:
             wait_for_broker(server, pipe, args.asset_mode)
             if args.asset_mode == "all-assets":
+                check_mode_guard(pipe, fixture)
                 check_word_matches(pipe)
             check_jyutping_readings(pipe, args.asset_mode)
             # 排名錯誤仍須令測試失敗，但唔應阻止其餘宿主及重啟驗證。

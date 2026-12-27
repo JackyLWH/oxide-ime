@@ -700,6 +700,64 @@ def worker(dll_path, ui_less=False, regression=None):
         store.layout_origin = (155, 125)
         assert wait_visible().left == 155
         press(0x1B)
+    elif regression in ("proxy-backspace", "proxy-position"):
+        child = u.CreateWindowExW(0, "STATIC", "", 0x50000000,
+                                  20, -670, 360, 22, hwnd, None, None, None)
+        assert child
+        u.SetFocus(child)
+        assert u.GetFocus() == child
+        store.layout_origin = (122, -568)
+        press(ord("A"))
+        if regression == "proxy-position":
+            assert not candidate_window(allow_hidden=True), "採用咗主窗以外嘅代理座標"
+            time.sleep(.10)
+            pump_messages()
+            actual = Rect()
+            assert u.GetWindowRect(candidate_window(), c.byref(actual))
+            assert 100 <= actual.left < 580 and 100 <= actual.top < 330, actual.top
+        else:
+            first = store.content()
+            press(ord("A"))
+            assert event(4, 8) == 1
+            assert store.content() != first, "試探回呼唔應直接改碼"
+            pump_messages()
+            assert store.content() == first, "只有試探回呼時漏咗退格"
+            press(ord("A"))
+            press(8)
+            pump_messages()
+            assert store.content() == first, "正常派送時重複退格"
+            press(ord("A"))
+            press(ord("A"))
+            assert event(4, 8) and event(4, 8)
+            pump_messages()
+            assert store.content() == first, "連續退格必須逐次處理"
+            assert event(4, 8) == 1
+            press(0x1B)
+            press(ord("A"))
+            pump_messages()
+            assert store.content() == first, "舊組字事件影響新組字"
+        press(0x1B)
+        u.SetFocus(hwnd)
+        u.DestroyWindow(child)
+    elif regression == "late-layout":
+        store.layout_origin = (165, 200)
+        press(ord("A"))
+        win = candidate_window()
+        rect = Rect()
+        assert u.GetWindowRect(win, c.byref(rect))
+        y = rect.top
+        original = store.content()
+        assert event(4, 8)
+        pump_messages()
+        assert store.content() == original, "正常焦點唔應靠試探回呼退格"
+        store.layout_origin = (165, 150)
+        time.sleep(.10)
+        pump_messages()
+        assert u.GetWindowRect(win, c.byref(rect)) and rect.top == y - 50, (rect.top, y)
+        store.layout_origin = (165, 200)
+        press(ord("A"))
+        assert u.GetWindowRect(win, c.byref(rect)) and rect.top == y
+        press(0x1B)
     elif regression == "zero-size-focus":
         # XAML InputSite 可接收焦點，但自身並不佔用畫面空間。
         child = u.CreateWindowExW(0, "STATIC", "", 0x50000000,

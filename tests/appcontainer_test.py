@@ -377,13 +377,13 @@ def main():
             prepare_runtime(runtime, args.python_root)
             for name in ("appcontainer_tsf_child.py", "tsf_real_store_test.py"):
                 shutil.copy2(ROOT / "tests" / name, tests / name)
-            test_dll = outputs / "rust_ime_sandbox_fixture.dll"
             version = (ROOT / "release-version.txt").read_text(encoding="utf-8").strip()
+            test_dll = outputs / f"oxide_ime_{version}.dll"
             broker = outputs / f"oxide_ime_broker_{version}.exe"
             shutil.copy2(dll, test_dll)
             desktop_dll = test_dll
             if args.desktop_dll:
-                desktop_dll = outputs / "rust_ime_desktop_fixture.dll"
+                desktop_dll = outputs / f"oxide_ime_{version}_x86.dll"
                 shutil.copy2(args.desktop_dll, desktop_dll)
             shutil.copy2(broker_source, broker)
             (data / "cangjie3.dict.yaml").write_text(

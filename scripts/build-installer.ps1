@@ -18,12 +18,12 @@ if (Test-Path (Join-Path $release.Project '.git')) {
 }
 $dictionary = Join-Path $templates 'cangjie3.dict.yaml'
 $header = Get-Content -LiteralPath $dictionary -TotalCount 1
-if ($header -cnotmatch '^# Cangjie3-Plus，來源修訂 [0-9a-f]{40}$' -or
+if ($header -cne '# encoding: utf-8' -or
     -not ([IO.File]::ReadAllText((Join-Path $licenses 'Cangjie3-Plus-MIT.txt')).StartsWith('MIT License'))) {
     throw '公用倉頡範本及授權必須取自 Cangjie3-Plus。'
 }
 $commands = @(
-    '---', '...',
+    '# 呢個係自訂字庫，可以自由刪除或增加你自訂嘅詞條或功能', '#', '', '---', '...', '',
     "__oxide_clipboard_raw__`tzv", "__oxide_clipboard_s2t__`tzv",
     "__oxide_time__`tztime", "__oxide_date__`tzdate",
     "#__oxide_send_input_clipboard_raw__`tAlt+V"

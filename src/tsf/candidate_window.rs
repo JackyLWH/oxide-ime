@@ -5,7 +5,7 @@ mod emoji;
 pub(crate) use emoji::supports_colrv1;
 mod layout;
 mod paint;
-mod placement;
+pub(super) mod placement;
 use layout::{CandidateFont, PANEL_FONT_POINTS};
 use placement::{fit_to_monitor, fit_toast, monitor_work_area};
 use windows_sys::Win32::Foundation::POINT as Point;
@@ -523,6 +523,15 @@ impl CandidateWindow {
 
     pub(crate) fn relocate(&mut self, anchor: Rect) {
         self.anchor = Some(anchor);
+    }
+
+    pub(crate) fn follow_line(&mut self, rect: Rect) {
+        if self
+            .anchor
+            .is_some_and(|old| rect.top >= old.bottom || rect.bottom <= old.top)
+        {
+            self.relocate(rect);
+        }
     }
 
     pub(crate) fn has_anchor(&self) -> bool {

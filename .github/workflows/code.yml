@@ -1,0 +1,44 @@
+name: Oxide IME 程式驗證
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '**.md', 'scripts/dictionaries/state.json', 'scripts/dictionaries/choices.json']
+  pull_request:
+    paths-ignore: ['docs/**', '**.md', 'scripts/dictionaries/state.json', 'scripts/dictionaries/choices.json']
+permissions:
+  contents: read
+concurrency:
+  group: code-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Windows Release x64 / x86
+        run: |
+          rustup target add i686-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/build-release.ps1
+      - name: Rust
+        run: cargo test --release --locked --features dictionary-build --lib
+      - name: Python
+        run: python -B -m unittest discover -s tests -p 'test_*.py'
+      - name: Windows TSF 隔離宿主
+        run: |
+          . ./scripts/release-info.ps1
+          $release = Get-ImeRelease
+          foreach ($test in 'real_store', 'scope', 'uiless_activation') {
+            python -B "tests/tsf_${test}_test.py" $release.Dll
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          foreach ($case in 'proxy-position', 'proxy-backspace', 'late-layout', 'anchor', 'zero-size-focus', 'worksheet-anchor') {
+            python -B tests/tsf_mouse_test.py $release.Dll --regression $case
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }

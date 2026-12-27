@@ -265,9 +265,12 @@ pub(super) unsafe fn sid_string(sid: Raw) -> Result<String, String> {
     Ok(value)
 }
 
-fn current_user_sid() -> Result<String, String> {
-    let token = token()?;
-    let info = token_information(&token, 1)?;
+pub(super) fn current_user_sid() -> Result<String, String> {
+    token_user_sid(&token()?)
+}
+
+pub(super) fn token_user_sid(token: &OwnedHandle) -> Result<String, String> {
+    let info = token_information(token, 1)?;
     let user = info
         .as_ptr()
         .cast::<windows_sys::Win32::Security::TOKEN_USER>();
@@ -379,6 +382,10 @@ fn transfer_all(
 ) -> Result<(), TransferError> {
     let mut offset = 0;
     while offset < length {
+        // 即使每次分段讀寫都同步完成，亦唔可以越過同一個絕對期限。
+        if Instant::now() >= deadline {
+            return Err(TransferError::TimedOut);
+        }
         let operation = OverlappedIo::new()?;
         let size = (length - offset).min(u32::MAX as usize) as u32;
         let pending = transfer(offset, size, operation.data.get()) == 0;
@@ -706,9 +713,21 @@ mod tests {
             read_all(&client, &mut byte, Instant::now()),
             Err(TransferError::TimedOut)
         ));
-        drop(server);
+        let until = || Instant::now() + Duration::from_millis(100);
+        assert!(matches!(
+            read_all(&client, &mut byte, until()),
+            Err(TransferError::TimedOut)
+        ));
+        assert!(write_all(&server, b"x", until()).is_ok());
         assert!(matches!(
             read_all(&client, &mut byte, Instant::now()),
+            Err(TransferError::TimedOut)
+        ));
+        assert!(read_all(&client, &mut byte, until()).is_ok());
+        assert_eq!(byte, *b"x");
+        drop(server);
+        assert!(matches!(
+            read_all(&client, &mut byte, until()),
             Err(TransferError::Failed(_))
         ));
     }

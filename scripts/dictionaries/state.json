@@ -32,5 +32,9 @@
     "d23d5c567f249cf8e256ebf638c9783d39873c558437622923c8e8d590d20508",
     "d3c9d345adcf10f27a3152e41b6a1d75c65cf841b5588f737d75c92e3c71a860",
     "dc97243b19cf05d38c94c873dcc38a63b5bd3391d4124185ee551526d36e63c6"
-  ]
+  ],
+  "sources": {
+    "cangjie3.dict.yaml": "41ff4f3dcd44d286052ee2c7fde569af54be0182",
+    "stroke.dict.yaml": "1e8fff9b9494ddec23b0cbc526bcfd8171a6fd48"
+  }
 }

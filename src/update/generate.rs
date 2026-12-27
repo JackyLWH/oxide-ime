@@ -24,8 +24,8 @@ pub(crate) fn run(input: &Path, output: &Path, rules: &Path, choices: &Path) -> 
         return Err("倉頡來源修訂無效".into());
     }
     let groups = [
-        vec![cangjie_yaml(&source("cj3.txt")?, sha)?],
-        vec![source("stroke.dict.yaml")?],
+        vec![cangjie_yaml(&source("cj3.txt")?)?],
+        vec![stroke_yaml(&source("stroke.dict.yaml")?)?],
         vec![characters, words],
         vec![source("TSCharacters.txt")?, source("TSPhrases.txt")?],
         vec![s2t.json],
@@ -59,7 +59,50 @@ pub(crate) fn words(
     crate::project_files::write_new_file(destination, contents.as_bytes()).map_err(message)
 }
 
-fn cangjie_yaml(source: &str, sha: &str) -> Result<String, String> {
+const STROKE_HEADER: &str = r#"# Rime dictionary: stroke
+# encoding: utf-8
+#
+# 五筆畫
+# h,s,p,n,z 代表橫、豎、撇、捺、折
+#
+# 主碼表源自行政院國家發展委員會，CNS11643中文標準交換碼全字庫網站，http://www.cns11643.gov.tw。
+# 由 Kunki Chou 整理
+#
+# 附碼表源自北大中文論壇
+# 由孙海峰, 徐孟罗, 唐捺之, 谢振斌諸君整理
+#
+# 四季的風, 雪齋, Kunki Chou 製作 Rime 輸入方案
+#
+# 超集擴充數據（至 Ext J）來自宋天
+#
+
+---
+...
+
+"#;
+const CANGJIE_HEADER: &str = r#"# encoding: utf-8
+#
+# 倉頡三代補完計畫
+#
+#
+# 說明：
+# 倉頡三代補完計畫
+# 專案網址：https://github.com/Arthurmcarthur/Cangjie3-Plus
+# 相關項目：倉頡五代補完計畫
+# 專案網址：https://github.com/Jackchows/Cangjie5
+#
+
+---
+...
+
+"#;
+
+fn stroke_yaml(source: &str) -> Result<String, String> {
+    let (_, body) = source.split_once("\n...\n").ok_or("筆劃碼表缺少正文")?;
+    Ok(format!("{STROKE_HEADER}{}", body.trim_start_matches('\n')))
+}
+
+fn cangjie_yaml(source: &str) -> Result<String, String> {
     let mut lines = source.trim_start_matches('\u{feff}').lines();
     if lines.next() != Some("encode=UTF-8") {
         return Err("Cangjie3-Plus 碼表編碼不符".into());
@@ -68,8 +111,7 @@ fn cangjie_yaml(source: &str, sha: &str) -> Result<String, String> {
     if lines.next().is_none() {
         return Err("Cangjie3-Plus 缺少碼表正文".into());
     }
-    let mut yaml =
-        format!("# Cangjie3-Plus，來源修訂 {sha}\n---\nname: cangjie3\nsort: original\n...\n");
+    let mut yaml = CANGJIE_HEADER.to_owned();
     let mut count = 0;
     for line in lines.filter(|line| !line.is_empty()) {
         let (code, text) = line
@@ -95,4 +137,25 @@ fn cangjie_yaml(source: &str, sha: &str) -> Result<String, String> {
         return Err("Cangjie3-Plus 碼表不完整".into());
     }
     Ok(yaml)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packaged_headers_and_stroke_body_are_stable() {
+        let stroke = include_str!("../../assets/templates/stroke.dict.yaml");
+        let cj = include_str!("../../assets/templates/cangjie3.dict.yaml");
+        assert!(cj
+            .strip_prefix(CANGJIE_HEADER)
+            .unwrap()
+            .starts_with("日\ta\n"));
+        assert!(stroke
+            .strip_prefix(STROKE_HEADER)
+            .unwrap()
+            .starts_with("㐀\tshhsh\n"));
+        assert_eq!(stroke_yaml(stroke).unwrap(), stroke);
+        assert!(stroke_yaml("no header").is_err());
+    }
 }

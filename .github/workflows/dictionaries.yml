@@ -45,7 +45,7 @@ jobs:
       - name: 提交同一批成品與來源紀錄
         if: steps.generate.outcome == 'success'
         run: |
-          git add -- assets/templates assets/dictionary-build/manifest.json scripts/dictionaries/state.json scripts/dictionaries/choices.json
+          git add -- assets/templates data/dictionaries data/.initialized assets/dictionary-build/manifest.json scripts/dictionaries/state.json scripts/dictionaries/choices.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git diff --cached --quiet
           if ($LASTEXITCODE -eq 0) { exit 0 }

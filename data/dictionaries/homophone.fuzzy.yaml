@@ -1,11 +1,25 @@
 # 每條 derive 會保留原讀音，並加入替換結果。規則依次套用。
 # 正則式套用於帶調粵拼（例如 ngo5）；替換可用 $1 等擷取群組。
 rules:
-  - 'derive/^ng([aeiou])/$1/'
-  - 'derive/^([aeiou])/ng$1/'
-  - 'derive/^n(?!g)/l/'
-  - 'derive/n(?=\d)/ng/'
-  - 'derive/ng(?=\d)/n/'
-  - 'derive/t(?=\d)/k/'
-  - 'derive/k(?=\d)/t/'
-  # - 'derive/^(g|k)wo/$1o/'
+  - 'derive/^ng([aeiou])/$1/'           # 元音前嘅聲母 ng- 可以省略，例如 ngaan5 → aan5。
+  - 'derive/^([aeiou])/ng$1/'           # 元音開頭可以加聲母 ng-，例如 on1 → ngon1。
+  - 'derive/^n(?!g)/l/'                 # 聲母 n- 可以寫成 l-，但唔包括 ng-，例如 nei5 → lei5。
+  #- 'derive/^(g|k)wo/${1}o/'           # 字首 gwo-／kwo- 可以省略 w，例如 gwok3 → gok3。
+  #- 'derive/^ng(?=\d)/m/'              # 獨立成音節嘅 ng 可以寫成 m，例如 ng4 → m4。
+  - 'derive/n(?=\d)/ng/'                # 韻尾 -n 可以寫成 -ng，例如 han4 → hang4。
+  - 'derive/ng(?=\d)/n/'                # 韻尾 -ng 可以寫成 -n，例如 sang1 → san1。
+  - 'derive/t(?=\d)/k/'                 # 韻尾 -t 可以寫成 -k，例如 bat1 → bak1。
+  - 'derive/k(?=\d)/t/'                 # 韻尾 -k 可以寫成 -t，例如 bak1 → bat1。
+  #- 'derive/m(?=\d)/n/'                # 韻尾 -m 可以寫成 -n，例如 dim2 → din2。
+  #- 'derive/n(?=\d)/m/'                # 韻尾 -n 可以寫成 -m，例如 din2 → dim2。
+  #- 'derive/p(?=\d)/t/'                # 韻尾 -p 可以寫成 -t，例如 dip2 → dit2。
+  #- 'derive/t(?=\d)/p/'                # 韻尾 -t 可以寫成 -p，例如 dit2 → dip2。
+  #- 'derive/^([aeiou])/q$1/'           # 元音開頭可以加 q，例如 on1 → qon1。
+  - 'derive/^jy?([aeiou])/y$1/'         # 元音前嘅字首 j-／jy- 可以寫成 y-，例如 je4 → ye4、jyu4 → yu4。
+  #- 'derive/^jyu/ju/'                  # 字首 jyu- 可以省略 y，例如 jyu4 → ju4。
+  #- 'derive/yu(?!ng|k)/y/'             # yu 後面唔係 ng 或 k 就可以省略 u，例如 jyu4 → jy4。
+  #- 'derive/(g|k)u(?!ng|k)/${1}wu/'    # gu／ku 後面唔係 ng 或 k 就可以加 w，例如 gu1 → gwu1。
+  #- 'derive/eoi(?=\d)/eoy/'            # 聲調數字前嘅 eoi 可以寫成 eoy，例如 seoi2 → seoy2。
+  #- 'derive/eo/oe/'                    # eo 可以寫成 oe，例如 geoi1 → goei1。
+  #- 'derive/oe/eo/'                    # oe 可以寫成 eo，例如 hoe1 → heo1。
+  #- 'derive/aa(?=\d)/a/'               # 緊貼聲調數字前嘅 aa 可以縮成 a，例如 gaa1 → ga1，gaan1 唔變。

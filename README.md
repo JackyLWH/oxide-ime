@@ -1,18 +1,18 @@
 # Oxide IME
 
-Oxide IME 係一款 Windows 中文輸入法，支援**倉頡三代、速成、筆劃同粵拼**。安裝包已經附有字庫，查字、智能組句同繁簡轉換都可以離線使用。
+Oxide IME 係一款 Windows 中文輸入法，支援**倉頡三代、速成、筆劃同粵拼**。安裝包附有字庫同組句模型，查字、智能組句同繁簡轉換都可以離線使用。
 
-**[下載 Oxide IME v3.3 安裝程式](https://github.com/JackyLWH/oxide-ime/releases/download/v3.3/OxideIme-Setup-v3.3.exe)** · [呢版有咩更新？](https://github.com/JackyLWH/oxide-ime/releases/tag/v3.3) · [使用手冊](docs/guide.md)
+**[下載 Oxide IME v3.4 安裝程式](https://github.com/JackyLWH/oxide-ime/releases/download/v3.4/OxideIme-Setup-v3.4.exe)** · [呢版有咩更新？](https://github.com/JackyLWH/oxide-ime/releases/tag/v3.4) · [使用手冊](docs/guide.md)
 
 適用於 x64 Windows 10（組建 19041 或以上）同 Windows 11，支援 32 位元同 64 位元應用程式。
 
-> **舊版用戶請留意**　v3.0 至 v3.2 可以直接覆蓋安裝。低於 v3.0 嘅版本需要完整卸載，會刪除自訂字典同設定。請先[備份資料](docs/guide.md#升級前備份)。
+> **舊版用戶請留意**　v3.0 至 v3.3 可以直接覆蓋安裝。低於 v3.0 嘅版本需要完整卸載，會刪除自訂字典同設定。請先[備份資料](docs/guide.md#升級前備份)。
 
 ## 第一次使用
 
-1. 執行安裝程式，揀「繁體中文（香港）」或「繁體中文（台灣）」。其他選項可以保留預設值。
+1. 執行安裝程式，揀「繁體中文（香港）」或「繁體中文（台灣）」。其餘選項可保留預設值。
 2. 開啟記事本，撳 **Win+Space** 揀 **Oxide IME**。如果工作列顯示「英」，單獨撳一下 **Shift** 切換到「中」。
-3. 撳 **F4**，用第 **7** 項「輸入方案」切換到你慣用嘅方案。試打下表嘅字碼，見到想要嘅字就撳對應數字揀字。
+3. 撳 **F4**，喺第 **7** 項「輸入方案」揀慣用方案。試打下表嘅字碼，再撳候選編號揀字。
 
 | 輸入方案 | 試打一個字 | 點樣輸入 |
 | --- | --- | --- |
@@ -29,12 +29,12 @@ Oxide IME 係一款 Windows 中文輸入法，支援**倉頡三代、速成、�
 | 切換繁／簡 | `Ctrl+/` |
 | 揀字 | **↑／↓** 揀候選，**空格** 確認，或直接撳主鍵盤上排嘅候選編號 |
 | 翻頁 | **Ctrl+↑／↓** |
-| 取消組字 | **Esc**。開始組字時已取代嘅選取文字唔會還原。 |
+| 取消組字 | **Esc**（唔會還原已取代嘅選取文字） |
 | 更改輸入方案同設定 | **F4** |
 
 喺工作列嘅「中／英」圖示撳右鍵，揀「使用說明」，就可以離線睇[通用操作圖](assets/help/通用操作.png)同各方案嘅鍵位。
 
-[自訂詞條](docs/guide.md#自訂詞條) · [同音搜尋](docs/guide.md#同音搜尋) · [剪貼簿快捷鍵](docs/guide.md#全域輸入剪貼簿原文) · [問題排查](docs/guide.md#問題排查) · [開發及維護](docs/maintenance.md) · [實測報告](docs/benchmark.md) · [AI 生成測試語料](tests/corpus/)
+[自訂詞條](docs/guide.md#自訂詞條) · [同音搜尋](docs/guide.md#同音搜尋) · [剪貼簿快捷鍵](docs/guide.md#全域輸入剪貼簿原文) · [問題排查](docs/guide.md#問題排查) · [開發及維護](docs/maintenance.md) · [實測報告](docs/benchmark.md)
 
 ## 授權及貢獻者
 

@@ -1,8 +1,18 @@
-# Cangjie3-Plus，來源修訂 41ff4f3dcd44d286052ee2c7fde569af54be0182
+# encoding: utf-8
+#
+# 倉頡三代補完計畫
+#
+#
+# 說明：
+# 倉頡三代補完計畫
+# 專案網址：https://github.com/Arthurmcarthur/Cangjie3-Plus
+# 相關項目：倉頡五代補完計畫
+# 專案網址：https://github.com/Jackchows/Cangjie5
+#
+
 ---
-name: cangjie3
-sort: original
 ...
+
 日	a
 曰	a
 昌	aa

@@ -17,7 +17,7 @@ import dictionaries as ci
 OLD = {"candidates": ["昇平", "升平"], "output": "昇平"}
 NEW = {"candidates": ["紮着", "扎着"], "output": "紮着"}
 CANGJIE = (
-    "# source\n---\nname: cangjie3\nsort: original\n...\n"
+    "# source\n\n---\n...\n\n"
     "令\tomsl\n令\toii\n産\tyhhqm\n彦\tyhhhh\n𢒱\tyhhhh\n"
 )
 
@@ -93,6 +93,28 @@ class UpdateTests(unittest.TestCase):
         (self.rules / "naer-112-charcount.csv").write_bytes(b"changed")
         self.assertTrue(ci.check(self.repo, self.work))
 
+    def test_development_mirror_and_private_changes(self):
+        ci.check(self.repo, self.work)
+        self.build()
+        manifest = ci.read(self.repo / ci.MANIFEST)
+        self.assertTrue(ci.development_synced(self.repo, manifest))
+        custom = self.repo / "data/dictionaries/custom.dict.yaml"
+        custom.write_bytes(b"private")
+        self.assertTrue(ci.check(self.repo, self.work))
+        with self.assertRaisesRegex(ValueError, "custom"):
+            self.build()
+        self.assertEqual(custom.read_bytes(), b"private")
+
+    def test_packaged_data(self):
+        manifest = ci.read(ROOT / ci.MANIFEST)
+        self.assertEqual(ci.hashes(ROOT / "assets/templates", ci.TEMPLATES), manifest)
+        self.assertTrue(ci.development_synced(ROOT, manifest))
+        for name in ("stroke", "custom", "cangjie3"):
+            text = (ROOT / f"assets/templates/{name}.dict.yaml").read_text(encoding="utf8")
+            header, body = text.split("\n---\n...\n\n", 1)
+            self.assertTrue(all(not l or l.startswith("#") for l in header.splitlines()))
+            self.assertIn("\t", body.splitlines()[0])
+
     def test_cangjie_overrides_survive_regeneration_and_keep_candidate_order(self):
         self.assertTrue(ci.check(self.repo, self.work))
         self.build(lambda staged: (staged / "cangjie3.dict.yaml").write_bytes(
@@ -102,12 +124,12 @@ class UpdateTests(unittest.TestCase):
         expected = (
             "令\toii\n產\tyhhqm\n産\tyhhqm\n彥\tyhhhh\n彦\tyhhhh\n𢒱\tyhhhh\n"
         )
-        self.assertEqual(path.read_bytes().decode().partition("...\n")[2], expected)
+        self.assertEqual(path.read_bytes().decode().partition("...\n\n")[2], expected)
         manifest = json.loads((self.rules / "manifest.json").read_bytes())
         self.assertEqual(manifest[path.name], hashlib.sha256(path.read_bytes()).hexdigest())
         self.assertFalse(ci.check(self.repo, self.work))
         self.build()
-        self.assertEqual(path.read_bytes().decode().partition("...\n")[2], expected)
+        self.assertEqual(path.read_bytes().decode().partition("...\n\n")[2], expected)
         rules = self.rules / "cangjie3-overrides.json"
         rules.write_bytes(rules.read_bytes() + b"\n")
         self.assertTrue(ci.check(self.repo, self.work))
