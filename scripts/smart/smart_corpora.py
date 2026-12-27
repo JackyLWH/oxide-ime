@@ -19,7 +19,7 @@ from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[2]
-WORK = ROOT / "work" / "candidate-model"
+WORK = ROOT / "work"
 LEGICOST = "https://huggingface.co/datasets/Borrison/hk-legicost/resolve/340bd1917399d31286108bd8b8182686b9e8fa79/data/"
 WIKINEWS_DUMP = "zhwikinews-20261101-pages-articles.xml.bz2"
 WIKIPARSER_REV = "d922022ab6f4a41ed80ce8a4b480fc6b0d8fe902"

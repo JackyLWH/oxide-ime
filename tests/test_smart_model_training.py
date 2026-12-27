@@ -12,42 +12,18 @@ from zipfile import ZipFile
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts" / "smart"
 sys.path.insert(0, str(SCRIPTS))
 
-from smart_corpora import Document, clean_text, deduplicate, is_published_news, moztw, tatoeba, write_corpus
+from smart_corpora import Document, clean_text, deduplicate, is_published_news, moztw, tatoeba
 
 TRAINER = runpy.run_path(str(SCRIPTS / "train-smart-model.py"))
 compile_model = TRAINER["compile_model"]
-BENCHMARK = runpy.run_path(str(SCRIPTS / "benchmark-smart-input.py"))
 HEADER = Struct("<8s4I")
 ROW = Struct("<QIHh")
 EDGE = Struct("<Hh")
 
 
 class ModelTraining(unittest.TestCase):
-    def test_audit_keeps_priority_groups_and_left_context(self):
-        from audit_jyutping import reorder, tokens
-        self.assertEqual(list(tokens("屋企人返工", {"屋企", "屋企人", "返工"})), ["屋企人", "返工"])
-        items = [("甲", True, False), ("乙", False, False),
-                 ("丙", False, False), ("丁", False, True)]
-        def scorer(text, context):
-            self.assertEqual(context, "前文")
-            return {"甲": -30, "乙": -10, "丙": -1, "丁": 0}[text]
-        self.assertEqual(reorder(items, "前文", scorer), ["甲", "丙", "乙", "丁"])
-
-    def test_audit_counts_longest_text_prefix_without_guessing_cause(self):
-        from audit_jyutping import classify
-        for steps, expected in [([3, 2, 2], "詞條排序"), ([3, 3, 2], "句路徑"),
-                                ([2, 2, 2], "未見下一段"), ([3, 3, 3], "完整文字前綴曾保留")]:
-            self.assertEqual(classify("香港人", steps, []), expected)
-        self.assertEqual(classify("香港人", [3, 3, 3], ["香港人"]), "首位")
-
-
-    def test_yue_report_treats_timeouts_and_tenth_as_misses(self):
-        from hk_benchmark import summary
-        rows = [(1, 2, False), (9, 3, False), (10, 4, False), (0, 41, True)]
-        self.assertEqual(summary(rows), "1/4 (25.00%) · 2/4 (50.00%) · 41.00 · 1")
-
     def test_hong_kong_pool_weighting_and_selection(self):
-        from hk_experiment import filtered, weighted_scales
+        from training_pool import filtered, weighted_scales
         self.assertEqual(list(filtered(["我哋今日出街。", "今天出門。", "佢@a", "冇"])), ["我哋今日出街"])
         sizes = {"hkcancor": 10, "parallel": 25, "cmn": 200}
         weights = weighted_scales(sizes, 0.60, {"parallel": 60}, TRAINER["source_scales"])
@@ -75,7 +51,7 @@ class ModelTraining(unittest.TestCase):
                 smart_corpora.conversion_table("table.json", "rev", digest)
 
     def test_training_filter_blocks_held_out_substrings_and_duplicates(self):
-        experiment = runpy.run_path(str(SCRIPTS / "evaluate_corpus.py"))
+        experiment = runpy.run_path(str(SCRIPTS / "training_pool.py"))
         docs = [
             Document("hkcancor", "dev", "dev", ("原有資料",)),
             Document("hkcancor", "train", "one", ("原有資料", "保留句", "我今日去街啦")),
@@ -85,11 +61,6 @@ class ModelTraining(unittest.TestCase):
         self.assertEqual([d.spans for d in cleaned], [("保留句",), ("其他句",)])
         self.assertEqual(len(excluded), 1)
         self.assertEqual(experiment["training_pool"](docs, set(), excluded)[0], cleaned)
-
-    def test_corpus_experiment_spellings(self):
-        experiment = runpy.run_path(str(SCRIPTS / "evaluate_corpus.py"))
-        self.assertEqual(dict(experiment["forms"](["ngo", "gwok", "jan"])),
-                         {"full": "ngogwokjan", "mixed": "ngogwjan", "short": "nggwj"})
 
     def test_oral_weight_can_be_less_than_half(self):
         scales = TRAINER["source_scales"]
@@ -129,17 +100,6 @@ class ModelTraining(unittest.TestCase):
         self.assertFalse(is_published_news("草稿<!-- 草稿備註 {{Publish}} -->"))
         self.assertFalse(is_published_news("說明頁 <nowiki>{{Publish}}</nowiki>"))
 
-    def test_benchmark_labels_new_written_sources_and_limits_passage_length(self):
-        text = "查詢結果會按原本順序顯示"
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "corpus.jsonl"
-            write_corpus(path, [Document("wikinews", "test", "article", (text, "短句"))])
-            lookup = {"quick": dict.fromkeys(text, "aa")}
-            cases = list(BENCHMARK["source_cases"](path, "test", lookup, 10, 8, 10))
-        self.assertEqual(len(cases), 1)
-        self.assertEqual(cases[0]["domain"], "written/wikinews")
-        self.assertEqual(cases[0]["text"], text[:10])
-
     def test_keeps_hong_kong_characters_and_breaks_at_non_han_text(self):
         self.assertEqual(clean_text("返工。見到佢 ABC 咗𡃉！"), ("返工", "見到佢", "咗𡃉"))
 
@@ -166,14 +126,6 @@ class ModelTraining(unittest.TestCase):
                 Document("hkcancor", "train", "one", ("返工", "返工")),
             ],
         )
-
-    def test_unseen_benchmark_excludes_targets_found_inside_training_passages(self):
-        cases = [{"text": "落去食飯"}, {"text": "今日好凍"}, {"text": "茶餐廳"}]
-        documents = [
-            Document("hkcancor", "train", "one", ("我哋落去食飯啦", "好凍", "今日")),
-            Document("hkcancor", "dev", "two", ("今日好凍",)),
-        ]
-        self.assertEqual(BENCHMARK["unseen_cases"](cases, documents), cases[1:])
 
     def test_learns_context_and_never_counts_test_text(self):
         documents = [

@@ -150,7 +150,7 @@ def compile_model(documents, order, oral, smoothing, *, scales=source_scales):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--sources", type=Path, default=WORK / "sources")
+    parser.add_argument("--sources", type=Path, default=WORK / "sources/training")
     parser.add_argument("--corpus", type=Path, help="指定實驗語料，省略時使用 3.0 已篩選訓練池")
     parser.add_argument("--output", type=Path,
                         default=ROOT / "assets/models/hk-candidate.bin")
@@ -164,13 +164,13 @@ def main():
 
     production = args.corpus is None
     if production:
-        args.corpus = WORK.parent / "corpus30" / "train.jsonl"
+        args.corpus = WORK / "rebuild/train.jsonl"
     if args.prepare_only or args.prepare or not args.corpus.is_file():
         verified_sources(args.sources, args.offline)
         docs = prepare(args.sources)
         if production:
-            from evaluate_corpus import release_pool
-            docs = release_pool(docs, args.corpus.parent / "cmn.bz2")
+            from training_pool import release_pool
+            docs = release_pool(docs, args.sources / "cmn.bz2")
         summary = write_corpus(args.corpus, docs)
         print(json.dumps(summary, ensure_ascii=False), flush=True)
     if args.prepare_only:
@@ -179,7 +179,7 @@ def main():
     docs = load_corpus(args.corpus)
     scales = source_scales
     if production:
-        from hk_experiment import production_docs, weighted_scales
+        from training_pool import production_docs, weighted_scales
         docs = production_docs(list(docs))
 
         def scales(sizes, oral):

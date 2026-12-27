@@ -329,7 +329,14 @@ pub(crate) mod tests {
                     .unwrap_or_else(|_| panic!("缺少公用倉頡資料"));
             let ranking =
                 Ranking::parse(&public_data::test_template(public_data::RANKING)).unwrap();
-            Decoder::open(root, &dictionary, &Fuzzy::standard(), &ranking).unwrap()
+            Decoder::build(
+                &public_data::test_template(public_data::JYUTPING_WORDS),
+                CharModel::load(root),
+                &dictionary,
+                &Fuzzy::standard(),
+                &ranking,
+            )
+            .unwrap()
         })
     }
 

@@ -34,7 +34,7 @@ Oxide IME 係一款 Windows 中文輸入法，支援**倉頡三代、速成、�
 
 喺工作列嘅「中／英」圖示撳右鍵，揀「使用說明」，就可以離線睇[通用操作圖](assets/help/通用操作.png)同各方案嘅鍵位。
 
-[自訂詞條](docs/guide.md#自訂詞條) · [同音搜尋](docs/guide.md#同音搜尋) · [剪貼簿快捷鍵](docs/guide.md#全域輸入剪貼簿原文) · [問題排查](docs/diagnostics.md) · [全部文件](docs/README.md)
+[自訂詞條](docs/guide.md#自訂詞條) · [同音搜尋](docs/guide.md#同音搜尋) · [剪貼簿快捷鍵](docs/guide.md#全域輸入剪貼簿原文) · [問題排查](docs/guide.md#問題排查) · [開發及維護](docs/maintenance.md) · [實測報告](docs/benchmark.md)
 
 ## 授權及貢獻者
 

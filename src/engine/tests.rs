@@ -2230,39 +2230,76 @@ fn jyutping_context_is_independent_and_survives_one_confirmed_character() {
 }
 
 #[test]
-#[ignore = "以 OXIDE_SHORT_CASES 提供離線短詞案例"]
-fn benchmark_jyutping_history() {
-    let Ok(path) = std::env::var("OXIDE_SHORT_CASES") else {
-        return;
+#[ignore = "由 scripts/eval 產生測試資料，獨立執行"]
+fn benchmark_jyutping() {
+    measure_jyutping(true);
+}
+
+#[test]
+#[ignore = "沿用相同案例，只喺測試工作階段關閉模糊音"]
+fn benchmark_exact_jyutping() {
+    measure_jyutping(false);
+}
+
+fn measure_jyutping(fuzzy_enabled: bool) {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        y: Vec<String>,
+        context: String,
+        kind: String,
+    }
+    let root = std::path::Path::new("work/current");
+    let rows: Vec<Case> =
+        serde_json::from_slice(&std::fs::read(root.join("cases.json")).unwrap()).unwrap();
+    let filename = if fuzzy_enabled {
+        "oxide.jsonl"
+    } else {
+        "oxide_no_fuzzy.jsonl"
     };
-    let rows: Vec<(String, String, String)> =
-        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let mut out = std::io::BufWriter::new(std::fs::File::create(root.join(filename)).unwrap());
+    use std::io::Write;
     smart::with_test_decode_time(std::time::Duration::from_millis(41), || {
-        let mut base = smart_session(InputMode::Jyutping);
-        base.limit_chars = false;
-        base.fuzzy_enabled = false;
+        let mut base = Session::new(Arc::new(
+            Dictionary::load(
+                std::path::Path::new("assets/templates/cangjie3.dict.yaml"),
+                None,
+            )
+            .unwrap(),
+        ));
+        base.ascii_mode = false;
+        base.input_mode = InputMode::Jyutping;
+        base.limit_chars = true;
+        base.fuzzy_enabled = fuzzy_enabled;
         base.set_fuzzy(crate::homophone::Fuzzy::standard());
         base.dictionaries.as_mut().unwrap().ranking = Arc::new(
             Ranking::parse(&std::fs::read_to_string("assets/templates/common-rank.txt").unwrap())
                 .unwrap(),
         );
-        for (i, (context, code, expected)) in rows.iter().enumerate() {
-            for on in [i % 2 == 0, i % 2 != 0] {
-                let mut session = base.clone();
-                if !on {
-                    session.prediction.toggle_candidates(InputMode::Jyutping);
+        for round in 0..2 {
+            for (i, row) in rows.iter().enumerate() {
+                let history = row.kind == "前文";
+                for j in 0..if history { 2 } else { 3 } {
+                    let mut session = base.clone();
+                    if history {
+                        if j == 0 {
+                            session.prediction.toggle_candidates(InputMode::Jyutping);
+                        }
+                        session.candidate_context.record(&row.context);
+                    }
+                    session.raw = row.y[if history { 0 } else { j }].clone();
+                    let start = std::time::Instant::now();
+                    session.refresh();
+                    let texts: Vec<_> = session.candidates().into_iter().map(|x| x.text).collect();
+                    let us = start.elapsed().as_secs_f64() * 1e6;
+                    let status = match session.lookup_failure {
+                        Some(LookupFailure::SearchLimit) => "time",
+                        Some(LookupFailure::Unavailable) => "offline",
+                        None if session.shows_lookup_message() || texts.is_empty() => "empty",
+                        None => "ok",
+                    };
+                    serde_json::to_writer(&mut out, &(round, i, j, status, us, texts)).unwrap();
+                    writeln!(out).unwrap();
                 }
-                session.candidate_context.record(context);
-                session.raw = code.clone();
-                let start = std::time::Instant::now();
-                session.refresh();
-                let spent = start.elapsed().as_micros();
-                let rank = session
-                    .candidates()
-                    .iter()
-                    .position(|c| &c.text == expected)
-                    .map_or(0, |i| i + 1);
-                println!("short {i} {on} {rank} {spent}");
             }
         }
     });

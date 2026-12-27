@@ -12,16 +12,16 @@ from urllib.request import Request, urlopen
 
 
 ROOT = Path(__file__).resolve().parents[2]
-RIME_REVISION = "259f0e48bba840c3a2e0d117539e96937f3d89bc"
+RIME_REVISION = "f4fc87a8e7aff7450e4fe8edeef6cc03af1753db"
 RIME_URL = f"https://raw.githubusercontent.com/rime/rime-cantonese/{RIME_REVISION}"
 DICTIONARY = "jyut6ping3.words.dict.yaml"
 ESSAY = "essay-cantonese.txt"
-PUBLIC_READINGS_SHA = "f9db483f86658e06f608517502f54bcd3d43f9b7e57cf9e1b83143ef107b1a07"
+PUBLIC_READINGS_SHA = "db3f991ef276b8a4fa05d27757ac76fbbfa6e8f60e9000c6819132c53eeb3cd2"
 SOURCES = (
-    (DICTIONARY, f"{RIME_URL}/{DICTIONARY}", 2_630_257,
-     "54d174ad2bb997e4a678b7b076b84e4dc5914481b32467cdea3b43e88b7d5474"),
-    (ESSAY, f"{RIME_URL}/{ESSAY}", 3_416_812,
-     "d08836175f598219f43c2f2f9e12e12711212dbefe08d57b2eddb7a9d9f22a5d"),
+    (DICTIONARY, f"{RIME_URL}/{DICTIONARY}", 5_933_635,
+     "2a5fefcc3b64aa5bfba0e108ee752af13a5cd68c671db681861026fed8904811"),
+    (ESSAY, f"{RIME_URL}/{ESSAY}", 2_919_789,
+     "c165c3a5b540b2967da9ab777ca8bfcaec09bdc554914961ce5f158821a598cd"),
 )
 
 WORDS = "jyut6ping3.words.dict.csv.json"
@@ -73,7 +73,7 @@ def verified_source(cache_dir, source, offline):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cache-dir", type=Path, default=ROOT / "work" / "smart-data" / "sources")
+    parser.add_argument("--cache-dir", type=Path, default=ROOT / "work/sources/words")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "assets" / "templates")
     parser.add_argument("--maintenance", type=Path, help="path to the rebuilt Oxide IME maintenance EXE")
     parser.add_argument("--offline", action="store_true", help="use only verified cached sources")
