@@ -2,7 +2,7 @@
 
 Oxide IME 係一款 Windows 中文輸入法，支援**倉頡三代、速成、筆劃同粵拼**。安裝包附有字庫同組句模型，查字、智能組句同繁簡轉換都可以離線使用。
 
-**[下載 Oxide IME v3.4 安裝程式](https://github.com/JackyLWH/oxide-ime/releases/download/v3.4/OxideIme-Setup-v3.4.exe)** · [呢版有咩更新？](https://github.com/JackyLWH/oxide-ime/releases/tag/v3.4) · [使用手冊](docs/guide.md) · [觀看使用示範影片](assets/demo.mp4)
+**[下載 Oxide IME v3.4 安裝程式](https://github.com/JackyLWH/oxide-ime/releases/download/v3.4/OxideIme-Setup-v3.4.exe)** · [呢版有咩更新？](https://github.com/JackyLWH/oxide-ime/releases/tag/v3.4) · [使用手冊](docs/guide.md)
 
 適用於 x64 Windows 10（組建 19041 或以上）同 Windows 11，支援 32 位元同 64 位元應用程式。
 
@@ -10,10 +10,7 @@ Oxide IME 係一款 Windows 中文輸入法，支援**倉頡三代、速成、�
 
 ## 使用示範影片
 
-
-
-https://github.com/user-attachments/assets/0235e0fe-d189-4587-9e01-f98609ff16c7
-
+https://github.com/user-attachments/assets/5922cbef-e9ca-4af6-9514-a3e43ec5f1e8
 
 ## 第一次使用
 
