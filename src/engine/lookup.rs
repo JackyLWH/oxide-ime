@@ -24,7 +24,7 @@ impl Session {
     }
 
     pub(super) fn candidate_readings(&self, index: usize, text: &str) -> Vec<Option<Arc<str>>> {
-        if self.input_mode != InputMode::Jyutping {
+        if self.input_mode != InputMode::Jyutping && self.homophone_anchor().is_none() {
             return Vec::new();
         }
         let mut readings: Vec<_> = self.composition.readings().collect();
@@ -55,6 +55,21 @@ impl Session {
         match item {
             Match::Jyutping(item) => align_readings(vec![Some(item.reading.clone())], text),
             Match::Smart(item) => smart_readings(item, text),
+            Match::Homophone {
+                reading,
+                text: base,
+                ..
+            } if !reading.is_empty() => {
+                // 來源字後面嘅讀音說明亦佔顯示格，但唔加注音。
+                let Some(comment) = text.strip_prefix(&**base) else {
+                    return Vec::new();
+                };
+                let mut cells = align_readings(vec![Some(reading.clone())], base);
+                if !cells.is_empty() {
+                    cells.extend(comment.graphemes(true).map(|_| None));
+                }
+                cells
+            }
             _ => Vec::new(),
         }
     }

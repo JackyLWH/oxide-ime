@@ -131,6 +131,7 @@ enum Match {
         original: Arc<str>,
         text: Arc<str>,
         comment: Arc<str>,
+        reading: Arc<str>,
     },
     Generated {
         text: Arc<str>,

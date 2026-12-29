@@ -1713,7 +1713,14 @@ fn homophone_sessions_keep_source_comments_and_check_exact_tones() {
         .ui_text(0)
         .unwrap()
         .starts_with("日 \"jat6, mat6, jat2, mik6\""));
+    let view = common.candidates();
+    assert_eq!(view[0].readings[0].as_deref(), Some("jat6"));
+    assert_eq!(view[0].readings.len(), view[0].text.graphemes(true).count());
     let exact = make_session("azx");
+    assert!(exact
+        .candidates()
+        .iter()
+        .all(|x| x.readings[0].as_deref() == Some("jat6")));
     assert!(exact.ui_text(0).unwrap().starts_with("日 \"jat6\""));
     assert!(!exact
         .matches

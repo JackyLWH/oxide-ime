@@ -229,20 +229,23 @@ fn multisyllable_matches(fuzzy: &Fuzzy, left: &[Cow<'_, [String]>], right: &str)
 }
 
 /// 音序為零時按來源音組查詢；其餘按來源字的讀音次序查同音同調。
+/// 候選原文、來源說明同本次配對嘅帶調讀音。
+pub(crate) type Homophone = (String, String, Arc<str>);
+
 pub(crate) fn lookup(
     fuzzy: &Fuzzy,
     source: &str,
     tone_index: usize,
     use_fuzzy: bool,
     ranking: &Ranking,
-) -> Vec<(String, String)> {
+) -> Vec<Homophone> {
     let data = &fuzzy.data;
     let readings = data.readings.get(source).map(Vec::as_slice).unwrap_or(&[]);
     if readings.is_empty() && tone_index == 0 {
-        return vec![(source.to_owned(), "無拼音數據".to_owned())];
+        return vec![(source.to_owned(), "無拼音數據".to_owned(), Arc::from(""))];
     }
     if tone_index > readings.len() {
-        return vec![("「輸入錯誤」".to_owned(), String::new())];
+        return vec![("「輸入錯誤」".to_owned(), String::new(), Arc::from(""))];
     }
     let same_tone = tone_index != 0;
     let selected = if same_tone {
@@ -259,6 +262,7 @@ pub(crate) fn lookup(
     let mut result = vec![(
         source.to_owned(),
         format!("\"{label}\" 嘅{exact_label}同音字"),
+        selected[0].reading.clone(),
     )];
     let mut seen = HashSet::from([source]);
     let mut seen_stems = HashSet::new();
@@ -282,7 +286,7 @@ pub(crate) fn lookup(
             entries
                 .into_iter()
                 .filter(|entry| seen.insert(entry.text.as_ref()))
-                .map(|entry| (entry.text.to_string(), String::new())),
+                .map(|entry| (entry.text.to_string(), String::new(), entry.reading.clone())),
         );
     }
     result
@@ -406,7 +410,7 @@ pub(crate) fn jyutping_candidates(
 mod tests {
     use super::*;
 
-    fn lookup(source: &str, tone: usize) -> Vec<(String, String)> {
+    fn lookup(source: &str, tone: usize) -> Vec<Homophone> {
         super::lookup(&Fuzzy::standard(), source, tone, true, &Ranking::default())
     }
 
@@ -453,11 +457,18 @@ mod tests {
         let normal = lookup("日", 0);
         assert_eq!(
             normal[0],
-            ("日".into(), "\"jat6, mat6, jat2, mik6\" 嘅同音字".into())
+            (
+                "日".into(),
+                "\"jat6, mat6, jat2, mik6\" 嘅同音字".into(),
+                "jat6".into()
+            )
         );
         assert!(normal.iter().any(|candidate| candidate.0 == "一"));
         let exact = lookup("日", 1);
-        assert_eq!(exact[0], ("日".into(), "\"jat6\" 嘅完全同音字".into()));
+        assert_eq!(
+            exact[0],
+            ("日".into(), "\"jat6\" 嘅完全同音字".into(), "jat6".into())
+        );
         assert!(!exact.iter().any(|candidate| candidate.0 == "一"));
         assert_eq!(lookup("日", 5)[0].0, "「輸入錯誤」");
         assert_eq!(lookup("測試無讀音", 0)[0].1, "無拼音數據");
@@ -475,7 +486,7 @@ mod tests {
         let results = |tone, enabled| {
             super::lookup(&fuzzy, "甲", tone, enabled, &Ranking::default())
                 .into_iter()
-                .map(|(text, _)| text)
+                .map(|(text, _, _)| text)
                 .collect::<String>()
         };
         assert_eq!(results(0, true), "甲乙丙丁");
@@ -503,12 +514,16 @@ mod tests {
         let results = super::lookup(&fuzzy, "叮", 0, true, &ranking);
         assert_eq!(
             results[0],
-            ("叮".into(), "\"mei4, mei1, myu3, mit2\" 嘅同音字".into())
+            (
+                "叮".into(),
+                "\"mei4, mei1, myu3, mit2\" 嘅同音字".into(),
+                "mei4".into()
+            )
         );
         assert_eq!(
             results
                 .iter()
-                .map(|(text, _)| text.as_str())
+                .map(|(text, _, _)| text.as_str())
                 .collect::<Vec<_>>(),
             ["叮", "未", "美", "米", "喵", "末"]
         );
@@ -520,6 +535,23 @@ mod tests {
             super::lookup(&fuzzy, "叮", 2, true, &ranking)[0].1,
             "\"mei1\" 嘅完全同音字"
         );
+    }
+
+    #[test]
+    fn homophones_keep_the_reading_matched_before_deduplication() {
+        let data = Data::from_json(
+            r#"{"甲":{"gaap3":"預設"},"乙":{"jyut6":"預設","gaap3":"罕見"},"丙":{"gaap2":"常用"}}"#,
+        )
+        .unwrap();
+        let f = Fuzzy::standard_for(Arc::new(data));
+        for tone in [0, 1] {
+            let hits = super::lookup(&f, "甲", tone, false, &Ranking::default());
+            assert_eq!(&*hits.iter().find(|h| h.0 == "乙").unwrap().2, "gaap3");
+            assert_eq!(
+                hits.iter().any(|h| h.0 == "丙" && &*h.2 == "gaap2"),
+                tone == 0
+            );
+        }
     }
 
     #[test]
@@ -581,10 +613,10 @@ mod tests {
         .unwrap();
         let fuzzy = Fuzzy::standard_for(Arc::new(data));
         let ranking = Ranking::default();
-        let texts = |results: Vec<(String, String)>| {
+        let texts = |results: Vec<Homophone>| {
             results
                 .into_iter()
-                .map(|(text, _)| text)
+                .map(|(text, _, _)| text)
                 .collect::<Vec<_>>()
         };
         assert_eq!(

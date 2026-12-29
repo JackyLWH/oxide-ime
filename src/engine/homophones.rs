@@ -224,11 +224,11 @@ impl Session {
         Some(self.phonetic_matches(entries))
     }
 
-    fn phonetic_matches(&self, entries: Vec<(String, String)>) -> Vec<Match> {
+    fn phonetic_matches(&self, entries: Vec<crate::homophone::Homophone>) -> Vec<Match> {
         let mut seen = HashSet::<Arc<str>>::new();
         let mut result = Vec::new();
         let converter = self.converter();
-        for (original, comment) in entries {
+        for (original, comment, reading) in entries {
             if original == "「輸入錯誤」" && comment.is_empty() {
                 continue;
             }
@@ -259,6 +259,7 @@ impl Session {
                     original: original.clone(),
                     text,
                     comment: comment.clone(),
+                    reading: reading.clone(),
                 });
             }
         }

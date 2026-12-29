@@ -718,7 +718,7 @@ fn handle_client(
                 Err(_) => return reply(&pipe, Status::Busy, 0, &[], deadline),
             }
         }
-        Homophones if length > 0 => {
+        Homophones | HomophoneReadings if length > 0 => {
             let input = std::str::from_utf8(&payload).map_err(|_| "字音查詢編碼無效")?;
             if input.chars().count() > 20 {
                 0
@@ -737,10 +737,14 @@ fn handle_client(
                     flags & HOMOPHONE_NO_FUZZY == 0,
                     &ranking,
                 );
-                let count = entries.len() * 2;
-                for (text, comment) in entries {
+                let annotated = operation == HomophoneReadings;
+                let count = entries.len() * if annotated { 3 } else { 2 };
+                for (text, comment, reading) in entries {
                     add_text(&mut body, &text)?;
                     add_text(&mut body, &comment)?;
+                    if annotated {
+                        add_text(&mut body, &reading)?;
+                    }
                 }
                 count
             }

@@ -638,7 +638,7 @@ pub(crate) fn homophones(
     text: &str,
     tone: usize,
     use_fuzzy: bool,
-) -> Result<Vec<(String, String)>, String> {
+) -> Result<Vec<crate::homophone::Homophone>, String> {
     let tone = tone.min((HOMOPHONE_NO_FUZZY - 1) as usize) as u8;
     let flags = tone | (u8::from(!use_fuzzy) * HOMOPHONE_NO_FUZZY);
     if text.is_empty() || text.len() > MAX_PREFIX {
@@ -646,19 +646,24 @@ pub(crate) fn homophones(
     }
     let (count, body) = request(
         client_pipe_name()?,
-        Operation::Homophones,
+        Operation::HomophoneReadings,
         flags,
         text.as_bytes(),
     )?;
-    if count % 2 != 0 {
+    if count % 3 != 0 {
         return Err("字音候選資料不完整".into());
     }
-    Ok(decode_response(&body, count)?
-        .as_chunks::<2>()
+    decode_response(&body, count)?
+        .as_chunks::<3>()
         .0
         .iter()
-        .map(|pair| (pair[0].to_string(), pair[1].to_string()))
-        .collect())
+        .map(|&[text, comment, reading]| {
+            if !reading.is_empty() && !crate::homophone::valid_reading(reading) {
+                return Err("無效同音字讀音".into());
+            }
+            Ok((text.to_owned(), comment.to_owned(), Arc::from(reading)))
+        })
+        .collect()
 }
 
 pub(crate) fn convert_clipboard(text: &str) -> Result<String, String> {
