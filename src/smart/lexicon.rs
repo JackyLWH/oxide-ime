@@ -206,6 +206,8 @@ impl Decoder {
             quick_codes: Spellings::default(),
             jyutping: Lexicon::default(),
             jyutping_codes: Spellings::default(),
+            #[cfg(test)]
+            reading_costs: HashMap::new(),
             jyutping_readings: Vec::new(),
             terms: Vec::new(),
             text: String::new(),
@@ -238,6 +240,10 @@ impl Decoder {
                 let id = *characters
                     .entry(character)
                     .or_insert_with(|| result.register_character(character, ranking));
+                #[cfg(test)]
+                result
+                    .reading_costs
+                    .insert((id, symbol), fuzzy.reading_cost(character, reading));
                 jyutping.insert([symbol], id, result.terms[id].prior);
             }
         }

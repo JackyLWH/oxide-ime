@@ -129,6 +129,21 @@ impl Fuzzy {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn reading_cost(&self, ch: char, reading: &str) -> u8 {
+        let mut buf = [0; 4];
+        self.data
+            .readings
+            .get(&*ch.encode_utf8(&mut buf))
+            .unwrap()
+            .iter()
+            .find(|e| &*e.reading == reading)
+            .unwrap()
+            .status
+            .tier()
+            - 1
+    }
+
     pub(crate) fn canonical_characters(&self) -> impl Iterator<Item = (char, &str)> + '_ {
         self.data
             .canonical

@@ -46,6 +46,8 @@ fn matching_hits<'a>(hits: &'a [Hit], children: &[(u32, u32)]) -> impl Iterator<
 
 #[cfg(test)]
 thread_local! {
+    // 只供離線配對實驗。bit 0 搜尋時扣分，bit 1 搜尋後重排。
+    pub(crate) static READING_ARM: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     static OFFLINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -79,6 +81,8 @@ impl Budget {
 #[derive(Clone, Copy, Default)]
 struct WordPath {
     node: usize,
+    #[cfg(test)]
+    reading_cost: u8,
     ends: [u32; MAX_WORD],
     length: u8,
     penalty: f32,
@@ -151,6 +155,8 @@ struct Search<'a> {
     hits: Vec<Vec<Hit>>,
     limit: bool,
     annotate: bool,
+    #[cfg(test)]
+    arm: u8,
     budget: Budget,
 }
 
@@ -188,6 +194,8 @@ impl Decoder {
             hits: Vec::new(),
             limit,
             annotate: mode == InputMode::Jyutping && request.include_readings,
+            #[cfg(test)]
+            arm: if prefer_full { READING_ARM.get() } else { 0 },
             budget: Budget(deadline),
         };
         let decoded = match search.run(spellings, use_fuzzy, prefer_full, converter, model) {
@@ -247,6 +255,8 @@ impl Search<'_> {
         };
         let mut seen = HashSet::new();
         let mut candidates = Vec::new();
+        #[cfg(test)]
+        let mut costs = Vec::new();
         for item in sentences {
             self.budget.check_time()?;
             let original: String = item
@@ -265,6 +275,15 @@ impl Search<'_> {
                 && request.locked.is_empty()
                 && !item.prediction
                 && item.words.len() == 1;
+            #[cfg(test)]
+            let cost = if self.arm & 2 != 0 {
+                item.words
+                    .iter()
+                    .map(|w| u32::from(w.path.reading_cost))
+                    .sum::<u32>()
+            } else {
+                0
+            };
             let candidate = Candidate {
                 text,
                 parts: item
@@ -280,6 +299,10 @@ impl Search<'_> {
                 return Ok(Decoded::InvalidTail { prefix: candidate });
             }
             if candidate.valid(request) {
+                #[cfg(test)]
+                if self.arm & 2 != 0 {
+                    costs.push(cost);
+                }
                 candidates.push(candidate);
                 if candidates.len() == MAX_RESULTS {
                     break;
@@ -287,6 +310,30 @@ impl Search<'_> {
             }
         }
         self.budget.check_time()?;
+        #[cfg(test)]
+        if self.arm & 2 != 0 {
+            let mut offset = 0;
+            for group in
+                candidates.chunk_by_mut(|a, b| (a.direct, a.prediction) == (b.direct, b.prediction))
+            {
+                let mut order: Vec<_> = (0..group.len())
+                    .map(|i| (((i + 1) as f64).ln() + f64::from(costs[offset + i]), i))
+                    .collect();
+                order.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut dest = vec![0; group.len()];
+                for (new, &(_, old)) in order.iter().enumerate() {
+                    dest[old] = new;
+                }
+                for i in 0..group.len() {
+                    while dest[i] != i {
+                        let j = dest[i];
+                        group.swap(i, j);
+                        dest.swap(i, j);
+                    }
+                }
+                offset += group.len();
+            }
+        }
         Ok(Decoded::Complete(candidates))
     }
 }
@@ -353,12 +400,28 @@ impl Search<'_> {
         after_separator(&self.request.code, end)
     }
 
+    fn matched_word(&self, start: usize, term: usize, path: WordPath) -> Word {
+        #[cfg(test)]
+        let path = {
+            let mut path = path;
+            if self.arm != 0 && path.length == 1 {
+                let symbol = self.lexicon.nodes[path.node].symbol;
+                path.reading_cost = self.decoder.reading_costs[&(term, symbol)];
+                if self.arm & 1 != 0 {
+                    path.penalty += f32::from(path.reading_cost);
+                }
+            }
+            path
+        };
+        Word { start, term, path }
+    }
+
     fn words_at(&self, start: usize, path: WordPath) -> impl Iterator<Item = Word> + '_ {
         self.lexicon
             .terms(path.node)
             .filter(|&term| !self.limit || self.decoder.terms[term].allowed)
             .take(32)
-            .map(move |term| Word { start, term, path })
+            .map(move |term| self.matched_word(start, term, path))
     }
 
     fn word_paths(&mut self, start: usize, stop: usize) -> Result<Vec<Word>, SearchLimit> {
@@ -720,11 +783,7 @@ impl Search<'_> {
                 else {
                     continue;
                 };
-                let word = Word {
-                    start,
-                    term,
-                    path: WordPath::default().extend(node, hit),
-                };
+                let word = self.matched_word(start, term, WordPath::default().extend(node, hit));
                 let prediction = prediction || hit.prediction;
                 let score = suffix + self.word_score(word);
                 if choice[start].is_none_or(|(before, approximate, _)| {
