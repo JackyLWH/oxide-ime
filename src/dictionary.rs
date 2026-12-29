@@ -22,6 +22,8 @@ pub(crate) const MAX_CODE_LEN: usize = 256;
 struct Entry {
     code: Box<str>,
     text: Arc<str>,
+    // 重用結構內嘅對齊空間，查排名同去重毋須再解碼每個單字。
+    single: Option<char>,
     command: Option<Command>,
     allowed_in_hong_kong: bool,
     custom: bool,
@@ -40,6 +42,12 @@ enum LookupKind {
 enum CandidatePriority {
     Ordinary,
     Private,
+}
+
+fn single_char(text: &str) -> Option<char> {
+    let mut chars = text.chars();
+    let first = chars.next()?;
+    chars.next().is_none().then_some(first)
 }
 
 impl Entry {
@@ -71,15 +79,17 @@ impl Entry {
 }
 
 #[derive(Default)]
-pub(crate) struct Ranking(HashMap<char, usize>);
+pub(crate) struct Ranking(HashMap<char, u32>);
 
 impl Ranking {
     pub(crate) fn parse(source: &str) -> Result<Self, String> {
+        // Unicode 純量值數目遠低於 u32::MAX，重複字會拒絕載入。
         let mut ranks = HashMap::new();
         for (rank, line) in source.trim_start_matches('\u{feff}').lines().enumerate() {
             let mut chars = line.chars();
             let ch = chars.next().ok_or("排名有空白列")?;
-            if chars.next().is_some() || ch.is_control() || ranks.insert(ch, rank).is_some() {
+            if chars.next().is_some() || ch.is_control() || ranks.insert(ch, rank as u32).is_some()
+            {
                 return Err("排名有無效或重複的字".into());
             }
         }
@@ -89,12 +99,12 @@ impl Ranking {
         Ok(Self(ranks))
     }
 
-    pub(crate) fn rank(&self, text: &str) -> usize {
-        let mut chars = text.chars();
-        match (chars.next(), chars.next()) {
-            (Some(ch), None) => self.0.get(&ch).copied().unwrap_or(usize::MAX),
-            _ => usize::MAX,
-        }
+    pub(crate) fn rank(&self, text: &str) -> u32 {
+        self.rank_char(single_char(text))
+    }
+
+    fn rank_char(&self, ch: Option<char>) -> u32 {
+        ch.and_then(|c| self.0.get(&c).copied()).unwrap_or(u32::MAX)
     }
 
     fn standard() -> Arc<Self> {
@@ -116,8 +126,9 @@ impl Ranking {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DictionaryMatch {
-    entry: usize,
-    form: usize,
+    // 每份碼表同轉換表上限 16 MiB，詞條同轉換結果索引均可用 u32。
+    entry: u32,
+    form: u32,
 }
 
 #[derive(Debug)]
@@ -180,11 +191,7 @@ impl Dictionary {
             if entry.custom || entry.command.is_some() {
                 return None;
             }
-            let mut text = entry.text.chars();
-            let character = text.next()?;
-            text.next()
-                .is_none()
-                .then(|| (character, entry.code.as_ref(), entry.quick()))
+            Some((entry.single?, entry.code.as_ref(), entry.quick()))
         })
     }
 
@@ -199,7 +206,7 @@ impl Dictionary {
     }
 
     fn is_exact_code(&self, mode: InputMode, item: DictionaryMatch, code: &str) -> bool {
-        let entry = &self.entries[item.entry];
+        let entry = &self.entries[item.entry as usize];
         match mode {
             InputMode::Jyutping => entry.jyutping_shortcut() == code,
             InputMode::Quick if !entry.custom && entry.command.is_none() => {
@@ -281,6 +288,7 @@ impl Dictionary {
                 entries.push(Entry {
                     code: code.into(),
                     text: Arc::from(text),
+                    single: single_char(text),
                     command: Command::from_marker(text),
                     allowed_in_hong_kong: allowed_text(text),
                     custom: table > 0,
@@ -405,16 +413,18 @@ impl Dictionary {
             }
         }
         if let Some(scores) = scores {
-            // 把分數放入原排序項嘅對齊空間，唔另建同樣長度嘅排序鍵向量。
+            // 原地更新排序鍵，唔另建同樣長度嘅分數向量。
             for (_, priority, score, rank, index) in &mut ordered {
                 if *priority == CandidatePriority::Ordinary {
-                    *score = scores.weighted_rank(*rank, &self.entries[*index].text);
+                    *score = scores.weighted_rank(*rank, &self.entries[*index as usize].text);
                 }
             }
         }
         ordered.sort_unstable();
         self.render_matches(
-            ordered.into_iter().map(|(_, _, _, _, index)| index),
+            ordered
+                .into_iter()
+                .map(|(_, _, _, _, index)| index as usize),
             converter,
         )
     }
@@ -451,7 +461,7 @@ impl Dictionary {
 
     fn append_ordered(
         &self,
-        ordered: &mut Vec<(bool, CandidatePriority, i32, usize, usize)>,
+        ordered: &mut Vec<(bool, CandidatePriority, i32, u32, u32)>,
         kind: LookupKind,
         prefix: &str,
         limit_chars: bool,
@@ -518,11 +528,11 @@ impl Dictionary {
                 CandidatePriority::Ordinary
             };
             let rank = if priority == CandidatePriority::Ordinary {
-                ranking.rank(&entry.text)
+                ranking.rank_char(entry.single)
             } else {
                 0
             };
-            ordered.push((prediction, priority, 0, rank, index));
+            ordered.push((prediction, priority, 0, rank, index as u32));
         };
         if by_table {
             (0..self.entries.len()).for_each(append);
@@ -547,11 +557,14 @@ impl Dictionary {
         } else {
             Vec::new()
         };
-        let mut insert = |text| {
-            let text = decode_dictionary_text(text);
+        let mut insert = |text, single: Option<char>| {
+            let text = if single.is_some() {
+                text
+            } else {
+                decode_dictionary_text(text)
+            };
             if !bits.is_empty() {
-                let mut chars = text.chars();
-                if let (Some(ch), None) = (chars.next(), chars.next()) {
+                if let Some(ch) = single.or_else(|| single_char(&text)) {
                     let slot = &mut bits[ch as usize / 64];
                     let mask = 1 << (ch as usize % 64);
                     let fresh = *slot & mask == 0;
@@ -565,13 +578,16 @@ impl Dictionary {
             let entry = &self.entries[index];
             if let Some(converter) = converter {
                 for (form, text) in converter.candidate_forms(&entry.text).enumerate() {
-                    if insert(text) {
-                        result.push(DictionaryMatch { entry: index, form });
+                    if insert(text, None) {
+                        result.push(DictionaryMatch {
+                            entry: index as u32,
+                            form: form as u32,
+                        });
                     }
                 }
-            } else if insert(Cow::Borrowed(entry.text.as_ref())) {
+            } else if insert(Cow::Borrowed(entry.text.as_ref()), entry.single) {
                 result.push(DictionaryMatch {
-                    entry: index,
+                    entry: index as u32,
                     form: 0,
                 });
             }
@@ -588,7 +604,7 @@ impl Dictionary {
         let rendered = if let Some(converter) = converter {
             converter
                 .candidate_forms(text)
-                .nth(item.form)
+                .nth(item.form as usize)
                 .expect("候選轉換索引無效")
         } else {
             Cow::Borrowed(text)
@@ -601,15 +617,15 @@ impl Dictionary {
     }
 
     pub(crate) fn source(&self, item: DictionaryMatch) -> &Arc<str> {
-        &self.entries[item.entry].text
+        &self.entries[item.entry as usize].text
     }
 
     pub(crate) fn command(&self, item: DictionaryMatch) -> Option<Command> {
-        self.entries[item.entry].command
+        self.entries[item.entry as usize].command
     }
 
     pub(crate) fn is_custom(&self, item: DictionaryMatch) -> bool {
-        self.entries[item.entry].custom
+        self.entries[item.entry as usize].custom
     }
 
     pub(crate) fn reverse(&self, text: &str, mode: InputMode) -> String {
@@ -749,6 +765,21 @@ mod tests {
             [0, 1, 2, 3]
         );
         assert_eq!(dict.original(items[2]), "甲\n乙");
+    }
+
+    #[test]
+    fn compact_matches_preserve_converted_forms_and_escaped_single_chars() {
+        assert_eq!(std::mem::size_of::<DictionaryMatch>(), 8);
+        let table = format!("...\n钁\ta\n镢\ta\n\\n\ta\n{}", "钁\ta\n".repeat(2048));
+        let dict = Dictionary::parse([("base", table.as_str())]).unwrap();
+        let converter = crate::simplify::current();
+        let items = dict.render_matches(0..dict.entries.len(), Some(&converter));
+        let values: Vec<_> = items
+            .iter()
+            .map(|&item| dict.text(item, Some(&converter)))
+            .collect();
+        assert_eq!(values, ["镢", "䦆", "\n"]);
+        assert_eq!(dict.original(items[0]), "钁");
     }
 
     #[test]

@@ -30,6 +30,7 @@ struct Edge {
 pub(super) struct CharModel {
     alphabet: Vec<char>,
     unigrams: Vec<f32>,
+    single: Vec<Option<Context>>,
     contexts: HashMap<u64, Context>,
     edges: Vec<Edge>,
     history_mask: u64,
@@ -66,10 +67,8 @@ impl ContextScores {
             matches.extend(letters.chars().map(|ch| (ch, (i + 1) as u8)));
         }
         (!matches.is_empty()
-            || model.contexts.contains_key(&history)
-            || model
-                .contexts
-                .contains_key(&(history & u64::from(u16::MAX))))
+            || model.context(history).is_some()
+            || model.context(history & u64::from(u16::MAX)).is_some())
         .then_some(Self {
             model,
             history,
@@ -77,7 +76,7 @@ impl ContextScores {
         })
     }
 
-    pub(crate) fn weighted_rank(&self, rank: usize, text: &str) -> i32 {
+    pub(crate) fn weighted_rank(&self, rank: u32, text: &str) -> i32 {
         let mut chars = text.chars();
         let first = chars.next();
         let bonus = match (first, chars.next()) {
@@ -85,7 +84,7 @@ impl ContextScores {
             _ => 0,
         };
         // 未列入常用字表嘅候選只喺同類之間加權。
-        if rank == usize::MAX {
+        if rank == u32::MAX {
             return i32::MAX - i32::from(bonus);
         }
         let symbol = first
@@ -206,7 +205,9 @@ impl CharModel {
             .collect::<Result<_, _>>()?;
         let symbol_limit = character_count + 3;
         let history_mask = (1u64 << (16 * (order - 1))) - 1;
-        let mut contexts = HashMap::with_capacity(row_count);
+        // 每條搜尋路徑都可能退回單字前文。用緊密字號索引，避免重複雜湊。
+        let mut single = vec![None; symbol_limit];
+        let mut contexts = HashMap::with_capacity(row_count.saturating_sub(symbol_limit));
         let mut edges = Vec::with_capacity(edge_count);
         let mut previous_key = 0;
         for row in bytes[row_start..edge_start].as_chunks::<ROW>().0 {
@@ -238,14 +239,16 @@ impl CharModel {
                 previous = symbol;
                 edges.push(Edge { symbol, score });
             }
-            contexts.insert(
-                key,
-                Context {
-                    start: start as u32,
-                    end: end as u32,
-                    backoff,
-                },
-            );
+            let context = Context {
+                start: start as u32,
+                end: end as u32,
+                backoff,
+            };
+            if key < symbol_limit as u64 {
+                single[key as usize] = Some(context);
+            } else {
+                contexts.insert(key, context);
+            }
             previous_key = key;
         }
         if edges.len() != edge_count {
@@ -254,6 +257,7 @@ impl CharModel {
         Ok(Self {
             alphabet,
             unigrams,
+            single,
             contexts,
             edges,
             history_mask,
@@ -285,10 +289,18 @@ impl CharModel {
         (history, score)
     }
 
+    fn context(&self, history: u64) -> Option<&Context> {
+        if history < self.single.len() as u64 {
+            self.single[history as usize].as_ref()
+        } else {
+            self.contexts.get(&history)
+        }
+    }
+
     fn score(&self, mut history: u64, symbol: u16) -> f32 {
         let mut backoff = 0.0;
         while history != 0 {
-            if let Some(row) = self.contexts.get(&history) {
+            if let Some(row) = self.context(history) {
                 let edges = &self.edges[row.start as usize..row.end as usize];
                 if let Ok(index) = edges.binary_search_by_key(&symbol, |edge| edge.symbol) {
                     return backoff + f32::from(edges[index].score) * 0.001;
@@ -356,7 +368,7 @@ mod character_tests {
         assert_eq!(gain("在"), 0);
         assert_eq!(gain("擬器"), 0);
         assert!(gain("擬") > 0 && (gain("器") - 2 * gain("擬")).abs() <= 2);
-        assert!(words.weighted_rank(usize::MAX, "器") < words.weighted_rank(usize::MAX, "在"));
+        assert!(words.weighted_rank(u32::MAX, "器") < words.weighted_rank(u32::MAX, "在"));
         assert!(
             ContextScores::current(CandidateContext::default(), ["器".into(), String::new()])
                 .is_none()

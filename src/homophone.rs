@@ -328,6 +328,7 @@ fn ranked_jyutping<'a>(
     code: &str,
     use_fuzzy: bool,
     ranking: &Ranking,
+    limit_chars: bool,
     context: Option<&ContextScores>,
 ) -> impl Iterator<Item = (bool, &'a Reading)> {
     let (stem, tone) = typed_reading(code);
@@ -356,6 +357,7 @@ fn ranked_jyutping<'a>(
     }
     let mut entries: Vec<_> = best
         .into_values()
+        .filter(|(_, entry)| !limit_chars || allowed_text(&entry.text))
         .map(|(prediction, entry)| (prediction, ranking.rank(&entry.text), entry.order, entry))
         .collect();
     if let Some(scores) = context {
@@ -387,8 +389,7 @@ pub(crate) fn jyutping_candidates(
     converter: Option<&Converter>,
     context: Option<&ContextScores>,
 ) -> (Vec<JyutpingCandidate>, usize) {
-    let entries = ranked_jyutping(fuzzy, code, use_fuzzy, ranking, context)
-        .filter(|(_, entry)| !limit_chars || allowed_text(&entry.text));
+    let entries = ranked_jyutping(fuzzy, code, use_fuzzy, ranking, limit_chars, context);
     let mut seen = HashSet::<Arc<str>>::new();
     let mut candidates = Vec::new();
     let mut exact = 0;
