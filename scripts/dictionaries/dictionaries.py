@@ -1,5 +1,7 @@
 """以固定來源下載字庫輸入，核對生成結果和處理通知。"""
 import argparse
+import csv
+import io
 from email.message import EmailMessage
 from hashlib import sha256
 import json
@@ -83,6 +85,58 @@ def input_hashes(repo, work):
     return hashes(work / "inputs", INPUTS) | hashes(repo / "assets/dictionary-build", RULES)
 
 
+def record(path):
+    """以生成器實際讀到嘅位元組計算，詞條數按各來源格式統計。"""
+    raw = path.read_bytes()
+    text = raw.decode("utf-8-sig")
+    extra = {}
+    if path.suffix == ".json":
+        value = json.loads(text)
+        count = len(value)
+        if path.name.endswith(".dict.csv.json"):
+            extra["readings"] = sum(len(options) for options in value.values())
+        if path.name == CANGJIE_OVERRIDES:
+            count = sum(len(changes) for changes in value.values())
+    elif path.suffix == ".csv":
+        rows = csv.reader(io.StringIO(text, newline=""))
+        next(rows, None)
+        count = sum(1 for row in rows if row and row[0].strip())
+    elif path.name == "homophone.fuzzy.yaml":
+        count = sum(line.lstrip().startswith("- ") for line in text.splitlines())
+    else:
+        if path.name == "cj3.txt":
+            text = text.split("[DATA]\n", 1)[-1]
+        elif path.name.endswith(".dict.yaml"):
+            text = text.split("\n...\n", 1)[-1]
+        count = sum(bool(line.strip()) and not line.lstrip().startswith("#") for line in text.splitlines())
+    return {"bytes": len(raw), "entries": count, "sha256": sha256(raw).hexdigest(), **extra}
+
+
+def provenance(repo, work, templates):
+    inputs = work / "inputs"
+    revisions = read(work / "revisions.json")
+    sources = {}
+    for project, _, files in SOURCES:
+        revision = revisions[project]
+        if not re.fullmatch("[0-9a-f]{40}", revision):
+            raise ValueError(f"無效修訂：{project}")
+        for remote in files:
+            name = Path(remote).name
+            sources[name] = dict(record(inputs / name), revision=revision,
+                                 url=f"https://raw.githubusercontent.com/{project}/{revision}/{remote}")
+    frequency = record(inputs / "charcount.json")
+    sources["charcount.json"] = dict(frequency, url=WORDS_HK, revision="sha256:" + frequency["sha256"])
+    rules = repo / "assets/dictionary-build"
+    materials = {name: record(rules / name) for name in RULES}
+    # 本機固定快照以內容識別，無需每次下載試算表。
+    naer = materials["naer-112-charcount.csv"]
+    naer["revision"] = "sha256:" + naer["sha256"]
+    naer["source"] = "licenses/common-ranking-manifest.json#/sources/naer_112/workbook"
+    naer["path"] = "assets/dictionary-build/naer-112-charcount.csv"
+    return {"sources": sources, "materials": materials,
+            "templates": {name: record(templates / name) for name in TEMPLATES}}
+
+
 def check(repo, work):
     inputs = work / "inputs"
     inputs.mkdir(parents=True, exist_ok=True)
@@ -97,21 +151,35 @@ def check(repo, work):
             sha = json.loads(download(f"{commits}/{branch}"))["sha"]
         if not re.fullmatch("[0-9a-f]{40}", sha):
             raise ValueError(f"無效的 GitHub 修訂：{project}")
+        revisions[project] = sha
         for name in files:
             data = download(f"https://raw.githubusercontent.com/{project}/{sha}/{name}")
             (inputs / Path(name).name).write_bytes(data.replace(b"\r\n", b"\n"))
-            if name in ("cj3.txt", "stroke.dict.yaml"):
-                revisions["cangjie3.dict.yaml" if name == "cj3.txt" else name] = sha
             if name == "cj3.txt":
                 (inputs / "cj3.sha").write_bytes(sha.encode())
     write(work / "revisions.json", revisions)
     (inputs / "charcount.json").write_bytes(download(WORDS_HK).replace(b"\r\n", b"\n"))
-    return (
-        not (repo / STATE).exists()
-        or read(repo / STATE)["inputs"] != input_hashes(repo, work)
-        or read(repo / MANIFEST) != hashes(repo / "assets/templates", TEMPLATES)
-        or not development_synced(repo, read(repo / MANIFEST))
-    )
+    if not (repo / STATE).exists() or not (repo / MANIFEST).exists():
+        return True
+    state = read(repo / STATE)
+    manifest = read(repo / MANIFEST)
+    if (state["inputs"] != input_hashes(repo, work)
+            or manifest != hashes(repo / "assets/templates", TEMPLATES)
+            or not development_synced(repo, manifest)):
+        return True
+    # 同內容唔追逐無關嘅上游提交，保留觀察到該版本時嘅來源。
+    current = provenance(repo, work, repo / "assets/templates")
+    for name, item in current["sources"].items():
+        previous = state.get("sources", {}).get(name)
+        if not isinstance(previous, dict):
+            return True
+        if item["url"].startswith("https://raw.githubusercontent.com/"):
+            revision = previous.get("revision", "")
+            if not re.fullmatch("[0-9a-f]{40}", revision):
+                return True
+            item["url"] = item["url"].replace(item["revision"], revision)
+            item["revision"] = revision
+    return any(state.get(key) != value for key, value in current.items())
 
 
 def development_synced(repo, manifest):
@@ -199,7 +267,7 @@ def generate(repo, work, generator, failure_test=False):
             previous = read(templates / "s2t/s2t-phrase.min.json")
             known = sorted(identity(k, v) for k, v in choices.items() if previous.get(k) == v["output"])
         state = {"inputs": input_hashes(repo, work), "notified": known,
-                 "sources": read(work / "revisions.json")}
+                 **provenance(repo, work, staged)}
         sync_development(repo, staged, manifest)
         for name in sorted(changed):
             shutil.copyfile(staged / name, templates / name)

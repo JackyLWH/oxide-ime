@@ -11,10 +11,40 @@
     "essay-cantonese.txt": "448e58db92a891d111216cd347131f69bbd4f817ea41946aba3ce776e5d2eb76",
     "jyut6ping3.words.dict.yaml": "10c11da85426f226e3d77cae11454842c3e39aa9001a4199c3626822d7b6bfa4",
     "naer-112-charcount.csv": "621b4f4d03ef4d47bf454c5d4911d653629c5d375914fb6040771f6ce6975b14",
-    "s2t-rules/STPhrasesMultiOverrideHK.json": "cc348686c38e38b0fa5b2b1caccdc70fd47f63929e0e3c4e76e611e6dacabfbf",
+    "s2t-rules/STPhrasesMultiOverrideHK.json": "5d21d2acff154b15e541ca07cd30ce018febfebe279bb18427700629bdce7e12",
     "s2t-rules/exclusions.json": "a18d9a545fad0cab7f9ee408ad1ab6952b718c471bf730eb283aaca9a7b85ccc",
     "s2t-rules/uncommon-fonts.json": "48b02c3c9f64207265b230a0021b97b731cd1f50be7f65042ebf051048a33e4e",
     "stroke.dict.yaml": "b3e93dce89c185f45c3d6e189b86b3a8626913352cc85e1094c786579a665791"
+  },
+  "materials": {
+    "cangjie3-overrides.json": {
+      "bytes": 127,
+      "entries": 3,
+      "sha256": "520723a39712fe8aac8f0dd7c0e1933d5ca794e218194ac8bb6a726a23703868"
+    },
+    "naer-112-charcount.csv": {
+      "bytes": 111169,
+      "entries": 14279,
+      "path": "assets/dictionary-build/naer-112-charcount.csv",
+      "revision": "sha256:621b4f4d03ef4d47bf454c5d4911d653629c5d375914fb6040771f6ce6975b14",
+      "sha256": "621b4f4d03ef4d47bf454c5d4911d653629c5d375914fb6040771f6ce6975b14",
+      "source": "licenses/common-ranking-manifest.json#/sources/naer_112/workbook"
+    },
+    "s2t-rules/STPhrasesMultiOverrideHK.json": {
+      "bytes": 2805,
+      "entries": 120,
+      "sha256": "5d21d2acff154b15e541ca07cd30ce018febfebe279bb18427700629bdce7e12"
+    },
+    "s2t-rules/exclusions.json": {
+      "bytes": 15,
+      "entries": 1,
+      "sha256": "a18d9a545fad0cab7f9ee408ad1ab6952b718c471bf730eb283aaca9a7b85ccc"
+    },
+    "s2t-rules/uncommon-fonts.json": {
+      "bytes": 2733,
+      "entries": 91,
+      "sha256": "48b02c3c9f64207265b230a0021b97b731cd1f50be7f65042ebf051048a33e4e"
+    }
   },
   "notified": [
     "21e7b6b7586a5c668d7971421a366f58544d391e73c8742deb345a2829828b4b",
@@ -36,7 +66,132 @@
     "e6eedd227e8d996dc6f33556e0a9044e7f30805c4167115e1fde3e0a6ab73451"
   ],
   "sources": {
-    "cangjie3.dict.yaml": "41ff4f3dcd44d286052ee2c7fde569af54be0182",
-    "stroke.dict.yaml": "f82e1d854e8bed022a743e6bbdeb798b6193ce07"
+    "STPhrases.txt": {
+      "bytes": 1009771,
+      "entries": 49313,
+      "revision": "67d18a1407535d38051b7a71908d983eaea96a56",
+      "sha256": "e1a3afe8fcd993615ab71aede02a980f3cf7aef0fe3c73f697e64d040f764f24",
+      "url": "https://raw.githubusercontent.com/BYVoid/OpenCC/67d18a1407535d38051b7a71908d983eaea96a56/data/dictionary/STPhrases.txt"
+    },
+    "TSCharacters.txt": {
+      "bytes": 104520,
+      "entries": 4148,
+      "revision": "67d18a1407535d38051b7a71908d983eaea96a56",
+      "sha256": "9ff46a7d30e5765375eb13d33f2b03a34d298913caf2b120380679f33ae1642d",
+      "url": "https://raw.githubusercontent.com/BYVoid/OpenCC/67d18a1407535d38051b7a71908d983eaea96a56/data/dictionary/TSCharacters.txt"
+    },
+    "TSPhrases.txt": {
+      "bytes": 9177,
+      "entries": 498,
+      "revision": "67d18a1407535d38051b7a71908d983eaea96a56",
+      "sha256": "1b1e60a3d50492bc088bcd4372152570b5f0ccbe2ded0b66c90b6b8eeb5f849f",
+      "url": "https://raw.githubusercontent.com/BYVoid/OpenCC/67d18a1407535d38051b7a71908d983eaea96a56/data/dictionary/TSPhrases.txt"
+    },
+    "char.csv": {
+      "bytes": 667759,
+      "entries": 34362,
+      "revision": "b794140515df1f84b6afe165936277049fce7ab4",
+      "sha256": "1880d5f56807b1fcbd48b4d6642efbeac99e26fdf57c0477861fa50ca2aa4da2",
+      "url": "https://raw.githubusercontent.com/CanCLID/rime-cantonese-upstream/b794140515df1f84b6afe165936277049fce7ab4/char.csv"
+    },
+    "charcount.json": {
+      "bytes": 69073,
+      "entries": 6306,
+      "revision": "sha256:459c208b274ef500065eb779556fdceba5bf0da655e0106a39ddcc4d7e70818c",
+      "sha256": "459c208b274ef500065eb779556fdceba5bf0da655e0106a39ddcc4d7e70818c",
+      "url": "https://words.hk/faiman/analysis/charcount.json"
+    },
+    "cj3.txt": {
+      "bytes": 1363762,
+      "entries": 116455,
+      "revision": "41ff4f3dcd44d286052ee2c7fde569af54be0182",
+      "sha256": "0727cacc60542ebe09326c7e70dc802e85193921ee1c2cc4acc2870ad1f7bfb9",
+      "url": "https://raw.githubusercontent.com/Arthurmcarthur/Cangjie3-Plus/41ff4f3dcd44d286052ee2c7fde569af54be0182/cj3.txt"
+    },
+    "essay-cantonese.txt": {
+      "bytes": 2794142,
+      "entries": 226260,
+      "revision": "7c38d08310ffafe8d408942cc3d1bd6719e7a9d1",
+      "sha256": "448e58db92a891d111216cd347131f69bbd4f817ea41946aba3ce776e5d2eb76",
+      "url": "https://raw.githubusercontent.com/rime/rime-cantonese/7c38d08310ffafe8d408942cc3d1bd6719e7a9d1/essay-cantonese.txt"
+    },
+    "jyut6ping3.words.dict.yaml": {
+      "bytes": 5880483,
+      "entries": 225050,
+      "revision": "7c38d08310ffafe8d408942cc3d1bd6719e7a9d1",
+      "sha256": "10c11da85426f226e3d77cae11454842c3e39aa9001a4199c3626822d7b6bfa4",
+      "url": "https://raw.githubusercontent.com/rime/rime-cantonese/7c38d08310ffafe8d408942cc3d1bd6719e7a9d1/jyut6ping3.words.dict.yaml"
+    },
+    "stroke.dict.yaml": {
+      "bytes": 3396330,
+      "entries": 170386,
+      "revision": "f82e1d854e8bed022a743e6bbdeb798b6193ce07",
+      "sha256": "b3e93dce89c185f45c3d6e189b86b3a8626913352cc85e1094c786579a665791",
+      "url": "https://raw.githubusercontent.com/rime/rime-stroke/f82e1d854e8bed022a743e6bbdeb798b6193ce07/stroke.dict.yaml"
+    }
+  },
+  "templates": {
+    "cangjie3.dict.yaml": {
+      "bytes": 1164627,
+      "entries": 116456,
+      "sha256": "c9da8a2dd0e71b775116db8926f990cd4bf464ddcf0145c994f5047dba6b7cb9"
+    },
+    "common-rank.txt": {
+      "bytes": 17666,
+      "entries": 4415,
+      "sha256": "b9c67c3273b284ad026e76ea636cf9aa62a8f69fa42b2963699c13a13fecb75a"
+    },
+    "custom.dict.yaml": {
+      "bytes": 231,
+      "entries": 4,
+      "sha256": "6d10718f0f6dbc1cf93dfb28a5ef34065ec16f240fa8b547c6f602d62dad96db"
+    },
+    "homophone.fuzzy.yaml": {
+      "bytes": 2400,
+      "entries": 8,
+      "sha256": "3aa8f3f6d0a3cf52d40ac4694a085460d45886df34e72a0e8508d401d2292aa8"
+    },
+    "jyut6ping3.chars.dict.csv.json": {
+      "bytes": 1229513,
+      "entries": 27051,
+      "readings": 36793,
+      "sha256": "aff022c3bc87113a946aeff795fd2a131d1b7f26899b186c4aa0fd3bc8c7b546"
+    },
+    "jyut6ping3.words.dict.csv.json": {
+      "bytes": 8502015,
+      "entries": 219336,
+      "readings": 223816,
+      "sha256": "3a6625e52342e09a9435fecfc07f11697c8a802f65453e23fda92804d31bd752"
+    },
+    "s2t/custom.json": {
+      "bytes": 295,
+      "entries": 13,
+      "sha256": "c59588557d71b9861aefe6a8d74641fec94522ea1980fbcfc4a805cb62e9d921"
+    },
+    "s2t/s2t-char.min.json": {
+      "bytes": 29389,
+      "entries": 2449,
+      "sha256": "413d6cce12aee19c6007763841aaaf9afc1ac81c2746dad5b3426ca050a3b3ae"
+    },
+    "s2t/s2t-phrase.min.json": {
+      "bytes": 1204260,
+      "entries": 49312,
+      "sha256": "caa2e38488cce1e82b0b9408eca89fba84949f566dc530d81fff21609ff45ef9"
+    },
+    "stroke.dict.yaml": {
+      "bytes": 3396155,
+      "entries": 170386,
+      "sha256": "15cdf948d7a7856080b43355367f4878aff8293796fa9d22e37a2eb63589ef63"
+    },
+    "t2s/TSCharacters.txt": {
+      "bytes": 104520,
+      "entries": 4148,
+      "sha256": "9ff46a7d30e5765375eb13d33f2b03a34d298913caf2b120380679f33ae1642d"
+    },
+    "t2s/TSPhrases.txt": {
+      "bytes": 9177,
+      "entries": 498,
+      "sha256": "1b1e60a3d50492bc088bcd4372152570b5f0ccbe2ded0b66c90b6b8eeb5f849f"
+    }
   }
 }

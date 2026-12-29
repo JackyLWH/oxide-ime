@@ -1,5 +1,5 @@
 {
-  "description": "Oxide IME 常用字排名的資料來源及發佈快照",
+  "description": "常用字字頻來源、權重與固定材料。現行上游及成品數值見 scripts/dictionaries/state.json。",
   "retrieved": "2026-12-02",
   "unicode_version": "17.0.0",
   "minimum_percent": 0.0002,
@@ -9,25 +9,7 @@
       "weight_percent": 65,
       "license": "公有領域",
       "source_page": "https://words.hk/faiman/analysis/charcount/",
-      "files": {
-        "charcount.json": {
-          "url": "https://words.hk/faiman/analysis/charcount.json",
-          "sha256": "459c208b274ef500065eb779556fdceba5bf0da655e0106a39ddcc4d7e70818c",
-          "bytes": 69073
-        },
-        "charcount.csv": {
-          "url": "https://words.hk/faiman/analysis/charcount.csv",
-          "sha256": "eb60c5210e7b196f80ebefd1a37034b75eae57c4602fba4a97dc135429bcd7a4",
-          "bytes": 50204
-        }
-      },
-      "statistics": {
-        "han_characters": 5596,
-        "han_count": 2467731,
-        "minimum_count": 5,
-        "retained_characters": 3970,
-        "retained_count": 2464566
-      }
+      "input": "scripts/dictionaries/state.json#sources/charcount.json"
     },
     "naer_112": {
       "source": "吳鑑城、林韋均（2025）。解讀媒體字詞：新聞與社群媒體用語調查（112年）。國家教育研究院。附錄 1。",
@@ -65,8 +47,6 @@
       "assets/templates/common-rank.txt",
       "data/dictionaries/common-rank.txt"
     ],
-    "sha256": "b9c67c3273b284ad026e76ea636cf9aa62a8f69fa42b2963699c13a13fecb75a",
-    "bytes": 17666,
-    "han_characters": 4415
+    "record": "scripts/dictionaries/state.json#templates/common-rank.txt"
   }
 }

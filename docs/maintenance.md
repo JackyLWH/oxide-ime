@@ -110,7 +110,9 @@ python -B scripts/generate-help.py --font 'C:\Fonts\NotoSansCJKhk-Bold.otf' --ou
 
 #### 來源同發佈
 
-[檢查腳本](../scripts/dictionaries/dictionaries.py) 按 GitHub 專案固定修訂再下載所需檔案，統一換行後比對 SHA-256。倉頡同筆劃嘅上游修訂記喺 `scripts/dictionaries/state.json` 嘅 `sources`，倉頡以 `cj3.txt` 最後一次更改為準。建置資料位於 [assets/dictionary-build](../assets/dictionary-build/)，包括倉頡候選修正、固定嘅國教院字頻 CSV 及三份簡轉繁規則。呢啲檔案亦會一併核對。
+[檢查腳本](../scripts/dictionaries/dictionaries.py) 按 GitHub 專案固定修訂再下載所需檔案，統一換行後比對 SHA-256。倉頡以 `cj3.txt` 最後一次更改為準，同一專案嘅其他檔案共用同一修訂。建置資料位於 [assets/dictionary-build](../assets/dictionary-build/)，包括倉頡候選修正、固定嘅國教院字頻 CSV 及三份簡轉繁規則。呢啲檔案亦會一併核對。
+
+[來源紀錄](../scripts/dictionaries/state.json) 嘅 `sources` 記錄 GitHub 原檔嘅下載網址同修訂，粵典冇 Git 修訂就用內容雜湊識別。固定材料記喺 `materials`，十二份成品記喺 `templates`。下載檔案統一 LF 後先計位元組數同 SHA-256。原始文字碼表按有效資料行、CSV 按標題後嘅資料列、JSON 按最外層項目、模糊音按啟用規則計數。粵拼成品另列 `readings`，同一詞嘅多個讀音分開計。上游內容冇變就保留上次生成時嘅修訂。
 
 | 組別 | 來源 | 更新嘅範本 |
 | --- | --- | --- |

@@ -39,14 +39,14 @@ class UpdateTests(unittest.TestCase):
             for name in paths:
                 path = base / name
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(b"before")
+                path.write_bytes(b"{}" if path.suffix == ".json" else b"before")
         cangjie = self.rules / "cangjie3-overrides.json"
         cangjie.write_bytes((ROOT / "assets/dictionary-build" / cangjie.name).read_bytes())
         (self.templates / "s2t/s2t-phrase.min.json").write_bytes(
             json.dumps({"升平": "昇平"}).encode()
         )
         self.choices = {}
-        self.frequency = b"first"
+        self.frequency = b'{"a":1}'
         self.sha = "a" * 40
         self.head = self.sha
 
@@ -83,7 +83,7 @@ class UpdateTests(unittest.TestCase):
         first = self.state.read_bytes()
         self.assertFalse(ci.check(self.repo, self.work))
         self.assertEqual(self.state.read_bytes(), first)
-        self.frequency = b"second"
+        self.frequency = b'{"a":2}'
         self.assertTrue(ci.check(self.repo, self.work))
         self.build()
         self.assertFalse(ci.check(self.repo, self.work))
@@ -105,7 +105,29 @@ class UpdateTests(unittest.TestCase):
             self.build()
         self.assertEqual(custom.read_bytes(), b"private")
 
+    def test_source_and_template_inventory(self):
+        ci.check(self.repo, self.work)
+        self.build()
+        state = ci.read(self.state)
+        self.assertEqual(set(state["sources"]), set(ci.INPUTS) - {"cj3.sha"})
+        self.assertEqual(state["sources"]["charcount.json"]["entries"], 1)
+        self.assertEqual(state["sources"]["cj3.txt"]["revision"], self.sha)
+        self.assertEqual(state["sources"]["char.csv"]["bytes"], 5)
+        for name, info in state["sources"].items():
+            self.assertEqual(info["sha256"], state["inputs"][name])
+        state["sources"]["char.csv"]["entries"] += 1
+        ci.write(self.state, state)
+        self.assertTrue(ci.check(self.repo, self.work))
+
     def test_packaged_data(self):
+        state = ci.read(ROOT / ci.STATE)
+        for name in ci.TEMPLATES:
+            self.assertEqual(state["templates"][name], ci.record(ROOT / "assets/templates" / name))
+        for name in ci.RULES:
+            self.assertEqual(state["materials"][name]["sha256"], ci.record(ROOT / "assets/dictionary-build" / name)["sha256"])
+        for name, info in state["sources"].items():
+            self.assertEqual(info["sha256"], state["inputs"][name])
+
         manifest = ci.read(ROOT / ci.MANIFEST)
         self.assertEqual(ci.hashes(ROOT / "assets/templates", ci.TEMPLATES), manifest)
         self.assertTrue(ci.development_synced(ROOT, manifest))
