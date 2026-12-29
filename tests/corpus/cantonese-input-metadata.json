@@ -1,8 +1,8 @@
 {
-  "articles": 1,
-  "segments": 633,
+  "articles": 2,
+  "segments": 1394,
   "oversize_split": 7,
-  "sha256": "ca32368d9e1e715cf8ab6789307ba9020d69a6d88483f7d49e9cac04066555ac",
-  "min_keys": 7,
+  "sha256": "fa0ee128d47add660b53bfd42aedae421d3ee20d173566dc727bd01eb16edee4",
+  "min_keys": 6,
   "max_keys": 139
 }
