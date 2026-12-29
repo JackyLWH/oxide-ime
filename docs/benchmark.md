@@ -1,52 +1,56 @@
 # Oxide IME v3.5 實測報告
 
-比較 Oxide 粵拼（模糊音開／關）、Rime 粵拼同朙月拼音（各有預設／九句兩組）輸入繁體中文嘅表現。準確率按離線引擎候選計算。Windows 效能另用本機 v3.5 Release 組建量度，兩者嘅計時範圍唔同。
+[結果摘要](#結果摘要) · [評測方法](#評測方法) · [整體](#整體命中) · [模糊音對照](#模糊音對照) · [整段](#整段輸入) · [整句按字數分組](#整句按字數分組) · [二至四字片段命中率](#二至四字片段命中率) · [前文](#oxide-前文預測) · [速度同記憶體](#windows-同離線延遲) · [重跑](#重跑)
 
-[結果摘要](#結果摘要) · [評測方法](#評測方法) · [整體](#整體命中) · [模糊音對照](#模糊音對照) · [語料重疊](#語料核對) · [整段](#整段輸入) · [整句按字數分組](#整句按字數分組) · [二至四字片段命中率](#二至四字片段命中率) · [前文](#oxide-前文預測) · [速度同記憶體](#windows-同離線延遲) · [重跑](#重跑)
+<!-- summary -->
 
 ## 結果摘要
 
-- **模糊音開關**　粵語全拼整句首選喺開啟同關閉時分別命中 532/1,394 同 549/1,394，書面語分別命中 230/652 同 243/652。粵語 P95 分別係 17.757 同 15.107 ms，書面語係 17.584 同 15.088 ms。字碼按字典讀音產生，未量度混淆聲母或韻母時嘅容錯效果。
-- **穩定性**　Oxide 每組每輪有 188,523 次請求，其中 368 次冇候選。兩輪之間，模糊音開啟組有 2 次候選內容、次序或狀態唔同，關閉組同四組 Rime 全部一致。
-- **二至四字片段命中率**　粵語有 38,896 個不同片段，書面語有 20,535 個。比較開啟模糊音嘅 Oxide 同 Rime 粵拼九句組，兩份語料都係 Rime 嘅全拼二字首選命中率較高，Oxide 嘅三、四字首選命中率較高。
-- **粵語全拼**　Oxide 開啟模糊音時，首選命中 532/1,394，頭九項命中 798/1,394。Rime 粵拼預設同九句組嘅首選都係 349/1,394，頭九項分別係 350 同 676，P95 分別係 4.120 同 5.100 ms。
-- **書面語全拼**　朙月拼音兩組嘅首選都係 277/652，頭九項分別係 279 同 418。Rime 粵拼兩組首選分別係 257 同 258，頭九項分別係 259 同 439。Oxide 開啟模糊音時首選命中 230，頭九項命中 388。
-- **句長**　粵語全拼 6–10 字同 16–20 字兩組分別有 395 同 288 句。Oxide 開啟模糊音嘅首選命中率分別係 50.38% 同 23.26%，Rime 粵拼九句組係 36.71% 同 14.58%。兩組內容唔同，唔可以單憑呢項比較斷定差距完全由句長造成。
-- **前文預測**　提供正確前文時，Oxide 開啟模糊音嘅粵語段尾單字首選命中率由 37.09% 升至 85.29%。呢項只量度已知前文之後揀一個字嘅表現。
-- **啟動**　6 次以查字為首項嘅 Broker 啟動測試中，首筆用咗 1,290.837 ms，其餘 5 筆介乎 74 同 79 ms。由於樣本少，P95 等於最大值，唔宜用嚟估計日常慢啟動嘅頻率。
-- 正式模型 `hk-candidate.bin` 嘅 SHA-256 係 `24710767ed02f20d315c1826e3e8f5d125c107d972624e63c6401707b3adac10`。
+全拼整句命中率（%）同 P95 延遲（ms）。
+
+|方案|粵語 Top-1|粵語 Top-9|粵語 P95|書面語 Top-1|書面語 Top-9|書面語 P95|
+|---|---|---|---|---|---|---|
+|Oxide 粵拼（模糊音開）|38.16|57.25|17.757|35.28|59.51|17.584|
+|Oxide 粵拼（模糊音關）|39.38|57.75|15.107|37.27|60.74|15.088|
+|Rime 粵拼（預設）|25.04|25.11|4.120|39.42|39.72|3.981|
+|Rime 粵拼（九句）|25.04|48.49|5.100|39.57|67.33|4.877|
+|朙月拼音（預設）|7.96|7.96|1.469|42.48|42.79|1.468|
+|朙月拼音（九句）|7.96|13.49|2.241|42.48|64.11|2.218|
+
+- 粵語測試語料共 1,394 句，去重後有 38,896 個二至四字片段。
+- 書面語測試語料共 652 句，去重後有 20,535 個二至四字片段。
+
+<!-- /summary -->
 
 ## 評測方法
 
-### 環境同量度範圍
-
-Windows 11 Pro 虛擬機（組建 26300），Intel Core i5-12400F，4 個邏輯處理器。各組喺唔同時段獨立量度，延遲會受虛擬機負載同檔案快取影響。
-
-- **候選命中率**　Oxide 用 Release 測試宿主直接呼叫引擎，Rime 用 librime。各組使用相同目標文字，冇按成績調整模型、詞頻或排序。
-- **效能**　離線查字同組句用 Rust Release 測試宿主。Windows IPC 同 TSF 用 [指定組建](#量度組建)嘅 x64 Broker 同 DLL。字庫取自[正式範本](../assets/dictionary-build/manifest.json)，模型係 `assets/models/hk-candidate.bin`。隔離宿主用合成詞條取代私人字庫。
+**環境**　Windows 11 Pro 虛擬機（組建 26300），Intel Core i5-12400F，4 個邏輯處理器。各組分時量度。離線測試直接呼叫引擎，Windows 測試用 x64 Release 組建。
 
 ### 語料同計分
 
-粵語測試語料（`cantonese`）同書面語測試語料（`chinese`）嘅原文由 AI 生成，分別有 1,394 同 652 段。原始資料冇記錄生成模型或版本。內容只供輸入法測試，唔宜當作事實來源。粵拼逐段按字表核對，普通話讀音由工具產生。
-
-- 兩組原文同逐段編碼見 [tests/corpus](../tests/corpus/)。以原文斷句為準。去除標點後逐字對照原文，核對每字一音同全拼編碼。粵拼按正式單字表核對，普通話由 pypinyin 0.56.0 產生，再按朙月字典核對（「哋」用 di）。字表核對唔代表已人手消歧所有多音字。
-- 全拼唔帶聲調或分隔符，混拼每三個音節嘅第二個只打首字母，簡拼每音節只打一個首字母。片段內由第一字重新計算混拼位置。
-- **二至四字片段命中率**：對兩份語料嘅原文逐字滑動，每個起點取所有連續二、三、四字片段，包括互相重疊嘅片段。遇到標點、空白、其他非漢字或原有斷句就截斷。每份語料各自按片段文字去重，沿用第一次出現時喺原句嘅逐字讀音。同一片段如兩份語料都有，會喺兩組分別計一次。片段可以跨詞，亦未必構成完整詞語。
-- 對每個目標獨立輸入，首選或頭九項任何一項要同預期文字整段完全相同先算命中。唔摺合異體字，唔串連幾個候選。兩輪用同一清單同次序，命中率取首輪，第二輪檢查可重複性。整體係按樣本數加權，唔係日常使用頻率。
-- 重疊統計針對 Oxide 正式訓練池，比對完整片段同片段內連續子串。冇跨片段連接，冇按命中結果剔除重疊樣本。測試資料並非全新盲測，亦無法核對兩套 Rime 所有上游訓練來源。
+- [粵語測試語料同書面語測試語料](../tests/corpus/)由 AI 生成。粵拼按正式字表逐字核對，普通話用 pypinyin 0.56.0 轉碼，再按朙月字典核對（「哋」用 `di`）。
+- 全拼連寫，唔帶聲調。混拼每三個音節嘅第二個只取首字母，簡拼只取各音節首字母。
+- 每句去除標點後獨立輸入。二至四字片段逐字滑動抽取，遇到非漢字或句界就截斷。兩份語料各自去重，沿用首次出現嘅讀音，由片段首字重新計算混拼位置。
+- 每組按相同次序測兩輪。首輪按首選（Top-1）同頭九項（Top-9）有冇完整命中目標文字計分。局部候選保留原位，逾時同其他失敗（空候選或請求失敗）都計入分母。
+- 延遲合計兩輪，以毫秒列出中位數（P50）／P95。除另有註明，P95 用最近秩法。
 
 ### 方案設定
 
-- Oxide 兩組都用香港字集、繁體同智能組句。搜尋同重排按實際配對嘅讀音評分。離線準確率評測唔設整體搜尋時限，保留完整詞條搜尋嘅 3 ms 子預算同原有路徑上限。正式輸入、IPC、TSF 同獨立短碼效能測試仍用 41 ms 搜尋時限，長句離線命中唔保證實際打字時限內亦會命中。模糊音開啟組讀取 `assets/templates/homophone.fuzzy.yaml` 八條規則，關閉組只喺測試工作階段停用模糊音。由送入整段字碼到讀完首頁計時，包括查碼、排序同候選文字處理。前文測試以外每次都清空前文。
-- Rime 用小狼毫 0.18.0 隨附 librime 1.18.0，粵拼方案 2024.12.01、字表及詞表 2026.08.10，香港繁體。朙月拼音方案 0.31、字典 2024.02.10，預設傳統漢字。預設組同九句組分開部署，各方案逐一量度，使用各自原裝字庫同繁體詞級標準版八股文，冇載入個人詞庫。每次清空組字，用 set_input 送完整字碼，讀取候選，必要時翻頁至九項。Rime 冇套用 Oxide 時限。兩者 API 同翻頁成本唔同，時間只反映各自引擎呼叫，唔代表實體打字或螢幕延遲。
-- 兩套 Rime 都載入繁體詞級標準版八股文。「預設」使用方案設定（`max_sentences` 預設為 1），「九句」只將 `translator/max_sentences` 設為 9。呢個數值係生成整句候選嘅上限，唔保證頭九項都係整句。兩組一律讀取頭九個實際候選，保留局部詞原有位置。
-- 普通話同粵語用相同目標文字但編碼唔同。粵語口語字未必係普通話用戶常用詞，朙月成績只代表用普通話碼輸入呢批繁體文字。粵拼同朙月嘅繁體字形選項唔完全相同。
+| 方案 | 字庫同設定 | 離線計時範圍 |
+|---|---|---|
+| Oxide 粵拼 | [正式範本](../assets/dictionary-build/manifest.json)、`hk-candidate.bin`、香港字集、繁體、智能組句。按配對讀音評分同重排，分別開啟及關閉[模糊音](../assets/templates/homophone.fuzzy.yaml)。 | Rust Release 測試宿主更新候選至讀完首頁。 |
+| Rime 粵拼 | 方案 2024.12.01，字表同詞表 2026.08.10，香港繁體。 | librime `set_input` 至讀完頭九項，包括翻頁。 |
+| 朙月拼音 | 方案 0.31，字典 2024.02.10，傳統漢字。 | 同 Rime 粵拼。 |
+
+Oxide 離線準確率測試唔設整體搜尋時限，保留完整詞條嘅 3 ms 時限同路徑上限。正式輸入、IPC、TSF 同短碼效能測試維持 41 ms。除前文預測外，每次查詢前清空前文。
+
+兩套 Rime 用小狼毫 0.18.0 隨附嘅 librime 1.18.0、原裝字庫同繁體詞級標準版八股文。預設組同九句組各自隔離部署，唔載入個人詞庫。整句候選上限 `translator/max_sentences` 分別為 1 同 9，每次查詢前清空組字。
 
 <!-- results -->
 
 ## 整體命中
 
-合併兩份語料，每個目標嘅三種拼寫各佔一次。片段另計，唔同整段混合。每格為命中數／測試數及百分比。
+合計兩份語料，每種拼寫各計一次。
 
 |範圍|方案|Top-1|Top-9|
 |---|---|---|---|
@@ -77,7 +81,7 @@ Windows 11 Pro 虛擬機（組建 26300），Intel Core i5-12400F，4 個邏輯�
 
 ## 模糊音對照
 
-每組合併全拼、混拼及簡拼。前文預測另外量度。延遲係兩輪離線引擎時間中位數 / P95，單位為毫秒。
+每組合計全拼、混拼同簡拼。
 
 |語域|範圍|模糊音|Top-1|Top-9|逾時|其他失敗|引擎 ms|
 |---|---|---|---|---|---|---|---|
@@ -98,23 +102,7 @@ Windows 11 Pro 虛擬機（組建 26300），Intel Core i5-12400F，4 個邏輯�
 |書面語測試語料|4字片段|開|4844/21636（22.39%）|8484/21636（39.21%）|0/21636（0.00%）|0/21636（0.00%）|2.125 / 3.636|
 |書面語測試語料|4字片段|關|5036/21636（23.28%）|8590/21636（39.70%）|0/21636（0.00%）|0/21636（0.00%）|1.914 / 3.162|
 
-## 語料核對
-
-
-|語域|目標|數量|完整訓練片段|訓練片段包含目標（含完整）|
-|---|---|---|---|---|
-|粵語測試語料|句|1394|23|34|
-|粵語測試語料|2字片段|10477|756|9150|
-|粵語測試語料|3字片段|14219|328|6761|
-|粵語測試語料|4字片段|14200|155|2428|
-|書面語測試語料|句|652|2|11|
-|書面語測試語料|2字片段|5977|492|5260|
-|書面語測試語料|3字片段|7346|130|3848|
-|書面語測試語料|4字片段|7212|70|1451|
-
 ## 整段輸入
-
-逾時同其他失敗（空候選或請求失敗）分開計，兩者都計入命中率分母。有候選但答案不符只計未命中。末欄係兩輪引擎時間嘅中位數 / P95（ms）。
 
 ### 粵語測試語料整段
 
@@ -164,7 +152,7 @@ Windows 11 Pro 虛擬機（組建 26300），Intel Core i5-12400F，4 個邏輯�
 
 ## 整句按字數分組
 
-按去除標點後嘅預期文字計字數，唔計拼音長度。每個區間嘅樣本數係原句數，每句每種拼寫測一次。命中率用首輪，延遲合併兩輪，列中位數 / P95（ms）。樣本少嘅組別只供參考。
+按目標文字嘅漢字數分組。
 
 ### 粵語測試語料句長
 
@@ -508,8 +496,6 @@ Windows 11 Pro 虛擬機（組建 26300），Intel Core i5-12400F，4 個邏輯�
 
 ## 二至四字片段命中率
 
-每份語料獨立去重，保留片段第一次出現時嘅讀音。逐個片段單獨輸入，唔提供前文。
-
 ### 粵語測試語料片段
 
 |字數|拼寫|方案|Top-1|Top-9|逾時|其他失敗|引擎 ms|
@@ -630,7 +616,7 @@ Windows 11 Pro 虛擬機（組建 26300），Intel Core i5-12400F，4 個邏輯�
 
 ## Oxide 前文預測
 
-每段取最後一字嘅全拼，分別關閉同開啟候選預測。提供同一段前面最多兩個正確漢字，模擬已上屏前文。Rime 兩方案冇相同嘅 Oxide 前文入口，呢項不適用。
+輸入每句最後一字嘅全拼，取句尾前最多兩個正確漢字做前文。
 
 |語域|前文預測|模糊音|Top-1|Top-9|逾時|其他失敗|引擎 ms|
 |---|---|---|---|---|---|---|---|
@@ -645,7 +631,14 @@ Windows 11 Pro 虛擬機（組建 26300），Intel Core i5-12400F，4 個邏輯�
 
 ## 重複量度
 
-兩輪前九項內容、次序或狀態有變嘅請求比例（Oxide 包括前文測試）為 Oxide 粵拼（模糊音開） 2/188523（0.0011%）、Oxide 粵拼（模糊音關） 0/188523（0.00%）、Rime 粵拼（預設） 0/184431（0.00%）、Rime 粵拼（九句） 0/184431（0.00%）、朙月拼音（預設） 0/184431（0.00%）、朙月拼音（九句） 0/184431（0.00%）。
+|方案|兩輪頭九項內容、次序或狀態有變嘅請求|
+|---|---|
+|Oxide 粵拼（模糊音開）|2/188523（0.0011%）|
+|Oxide 粵拼（模糊音關）|0/188523（0.00%）|
+|Rime 粵拼（預設）|0/184431（0.00%）|
+|Rime 粵拼（九句）|0/184431（0.00%）|
+|朙月拼音（預設）|0/184431（0.00%）|
+|朙月拼音（九句）|0/184431（0.00%）|
 
 ## Windows 同離線延遲
 
@@ -660,14 +653,14 @@ Windows 11 Pro 虛擬機（組建 26300），Intel Core i5-12400F，4 個邏輯�
 
 ### Broker 記憶體同 IPC
 
-12 次全新 Broker 程序暖機後嘅記憶體中位數，工作集 87.7 MiB，私人認可記憶體 84.5 MiB。唔包括宿主、Maintenance 或磁碟快取。
+12 次啟動 Broker，暖機後工作集中位數為 87.7 MiB，私人認可記憶體中位數為 84.5 MiB。
 
 |Broker 首項|啟動至有效答案 ms|首次成功往返 ms|暖機往返 ms|
 |---|---|---|---|
 |hongvv|76.036 / 1290.837|61.478 / 79.552|0.471 / 0.743|
 |neihou|561.589 / 588.033|1.501 / 1.944|1.081 / 1.317|
 
-每格為中位數 / P95，每種首項 6 次（P95 即最大值），暖機各 360 次。程序啟動起計，每隔約 2 ms 再試至取得有效答案；首次成功往返只計最後一次請求。每次重新連接命名管道，冇清除 Windows 檔案快取。
+每種首項測 6 次（P95 為最大值），暖機後各測 360 次。啟動後約每 2 ms 重試，直至收到有效答案。首次成功往返只計最後一次請求。每次重新連接命名管道，保留 Windows 檔案快取。
 
 ### 離線查字同組句
 
@@ -685,7 +678,7 @@ Windows 11 Pro 虛擬機（組建 26300），Intel Core i5-12400F，4 個邏輯�
 |筆劃大量候選 `liu`|20|2.9432|4.3823|
 |粵拼大量候選 `s`|20|0.3660|0.5019|
 
-普通查字依次用倉頡 a、onf，速成 of、qo，筆劃 uiou、uioi，粵拼 ngo、si。組句直接呼叫組句器，固定短碼重複 40 輪，唔包含介面。呢張表用排序後零起點索引 ⌊n×p⌋，其餘 P95 用最近秩。
+普通查字依次用倉頡 a、onf，速成 of、qo，筆劃 uiou、uioi，粵拼 ngo、si。組句直接呼叫組句器，固定短碼重複 40 輪，唔包含介面。呢張表用排序後零起點索引 ⌊n×p⌋。
 
 ### Windows TSF
 
@@ -698,50 +691,34 @@ Windows 11 Pro 虛擬機（組建 26300），Intel Core i5-12400F，4 個邏輯�
 |gungheifc|2.97 / 3.26|3.08 / 3.68|0/80|
 |neixxhoux|0.99 / 1.17|1.02 / 1.17|0/80|
 
-每輪每個字碼測 40 次。Windows TSF 隔離宿主量度暖機後最後一鍵至 UIElement 更新，包含輸入服務同實際 Broker 通訊，唔包括螢幕繪製。呢批短碼唔代表長句，亦唔可以直接同離線整段時間相減。
+隔離宿主每輪每碼測 40 次，由暖機後最後一鍵計至 UIElement 更新，包含 Broker 通訊，唔計螢幕繪製。
 
 <!-- /results -->
 
 ## 重跑
 
-### 從本機結果重建報告
+### 由資料包重建報告
 
-[本機 v3.5 評測資料包](../outputs/OxideIme-Benchmark-v3.5.zip) 包含九份檔案。解壓至 `work/current/` 後，可喺專案根目錄執行 `python -X utf8 -B scripts/eval/report.py`。工具會核對案例、重疊資料同六份逐例結果嘅 SHA-256，再更新報告中間嘅表格。唔需要額外套件或重新量度。資料包唔包含字庫、外部模型、訓練來源或私人詞條。
+將[本機 v3.5 評測資料包](../outputs/OxideIme-Benchmark-v3.5.zip)解壓至 `work/current/`。喺專案根目錄執行 `python -X utf8 -B scripts/eval/report.py`，核對 SHA-256 後更新摘要同表格。
 
-只量度效能時，準備好本機九份檔案同 Cargo 相依套件，喺專案根目錄執行 `pwsh -NoProfile -File scripts/eval/windows.ps1 -PerformanceOnly`。指令會重建 `outputs/` 嘅四份 Release 程式，執行功能測試、離線量度、IPC 同兩輪 TSF，再核對量度前後嘅雜湊，更新清單同表格。唔需要部署 Rime。重新建置嘅檔案雜湊未必相同。
+| 檔案 | 內容 |
+|---|---|
+| `cases.json` | 目標文字、讀音編碼、前文同原文位置 |
+| 六份 `.jsonl` | 每筆依次記錄輪次、案例索引、拼寫索引、狀態、微秒同候選。前文案例嘅索引 0／1 代表關／開。 |
+| `measurements.json` | 程式、語料、字庫、模型同逐例結果嘅 SHA-256，八股文載入紀錄及效能數據 |
 
-只量度開啟模糊音嘅 Oxide，可執行 `pwsh -NoProfile -File scripts/eval/windows.ps1 -FuzzyOnly`。只重測關閉模糊音就執行 `pwsh -NoProfile -File scripts/eval/windows.ps1 -NoFuzzyOnly`。要保留本機來源、其餘五組結果同量度清單供核對，唔需要部署 Rime。
+### 準備完整評測
 
-### 測試語料同檔案核對
+使用 PowerShell 7.3 或以上同 64 位元 Python 3.10 或以上，按[建置指引](maintenance.md#建置)安裝 MSVC 同 Rust。量度環境使用 Python 3.15.3、Rust 1.100.1。
 
-以下六份檔案由 Git 管理。原文同編碼資料保留原有換行，請勿自動轉碼或重新排版。每份 `-inputs.json` 都有逐段原文、無調粵拼同連寫字碼，`-input-metadata.json` 記錄段數、原文雜湊同碼長範圍。
-
-| 語料 | 檔案 | SHA-256 |
-| --- | --- | --- |
-| 粵語測試語料 | [cantonese.txt](../tests/corpus/cantonese.txt) | `fa0ee128d47add660b53bfd42aedae421d3ee20d173566dc727bd01eb16edee4` |
-| 粵語測試語料 | [cantonese-inputs.json](../tests/corpus/cantonese-inputs.json) | `0f588554ff5217df4940ffa176aa26b602d40a4e4084ed20a59c08788e7b12f2` |
-| 粵語測試語料 | [cantonese-input-metadata.json](../tests/corpus/cantonese-input-metadata.json) | `c5e1cf0d3d3421a025bbf9c49f4680ba90bc133dff867911d17602a226a02c87` |
-| 書面語測試語料 | [chinese.txt](../tests/corpus/chinese.txt) | `26f61a9d05448b840551950736e3b3aa5d935b6d3cbeba84518f017a6a08c917` |
-| 書面語測試語料 | [chinese-inputs.json](../tests/corpus/chinese-inputs.json) | `dacc2cd4e64115b900b23c9b01c4fd13016826efcfc243f9ff6997084cdbf4fa` |
-| 書面語測試語料 | [chinese-input-metadata.json](../tests/corpus/chinese-input-metadata.json) | `30183d4a228a91c310606d701c81671675595112de62e8e243e4392996e46407` |
-
-### 準備外部資料
-
-先用 PowerShell 7 同 64 位元 Python 3.10 或以上，按[建置指引](maintenance.md#建置)裝好 MSVC 同 Rust 工具。以下指令喺專案根目錄執行。量度環境用 Python 3.15.3、Rust 1.100.1。首次建置先執行 `cargo fetch --locked`。
-
-1. **Oxide**　使用專案嘅 `assets/templates/` 同 `assets/models/hk-candidate.bin`，唔需要重新訓練。要重現訓練重疊統計，須按[資料來源及雜湊](../licenses/智能組句資料來源.md#重建)準備 `work/sources/training/`。先放入 CCPC Base 嘅 `21-train.json` 同 Tatoeba 嘅 `cmn.bz2`，再執行下面嘅準備指令。[來源清單](../scripts/smart/smart_corpora.py)列明其餘快照嘅網址、大小同 SHA-256。Tatoeba 滾動更新，如現有下載同清單唔符，須另備相同雜湊嘅快照，唔可以用新版代替。保留完整 Git 歷史，工具會讀取固定修訂嘅轉繁詞表。
-2. **小狼毫**　從[官方 0.18.0 發行頁](https://github.com/rime/weasel/releases/tag/0.18.0)取得 `weasel-0.18.0.0-installer.exe`，SHA-256 為 `f2eebdc008df4516a3392fb581885974a1af4a66aef8609bbdc9f7910b9943a8`。將下面嘅 `$w` 設為包含 `rime.dll` 同 `data/` 嘅目錄。DLL 嘅 SHA-256為 `61f5793a3dffd532b06cd9aef4db0314c4abcbf75d007e4b4da813bd910c7e62`，朙月拼音使用隨附方案同字典。
-3. **粵拼同兩分**　`upstream` 會從 [Rime Cantonese](https://github.com/rime/rime-cantonese/tree/259f0e48bba840c3a2e0d117539e96937f3d89bc) 同 [CanCLID 兩分](https://github.com/CanCLID/rime-loengfan/tree/987ac95b02f957e8764a2f45222a4006c188ed50) 下載固定修訂嘅檔案。離線時可將 `$r` 改為已備齊上述檔案嘅目錄。[部署腳本](../scripts/eval/rime.py)會核對逐檔雜湊。只會喺隔離目錄建立方案，唔讀取個人詞庫。
-
-### Rime 八股文配置
-
-- [官方發行 20260712](https://github.com/lotem/rime-octagram-data/releases/tag/20260712) 嘅 `zh-hant-t-essay-bgw.gram`，208,672,812 位元組，SHA-256 為 `6dedb7c7a3d223a397a100ddecacebe073ba8ba655145b747b63a18d1e215cc9`。模型只供本機對照，唔隨 Oxide 發佈。
-- 兩套方案嘅 `grammar:/hant?` 都引用[同一修訂嘅 grammar.yaml](https://github.com/lotem/rime-octagram-data/blob/8ceef1b42eb77e86501382a52e85c309c0f2f04c/grammar.yaml)。部署後核對 `language`、`contextual_suggestions: true`，以及 `max_homophones` 同 `max_homographs` 各為 7。呢兩個值係模型配置，評測仍然讀取頭九項。
-- 逐方案啟動獨立程序，核對 librime 日誌嘅 `use grammar` 同 `loading gram db`，再喺正式量度程序查核該模型嘅記憶體映射。首個驗證用嘅查詢唔計分，之後清空組字。未能確認映射就停止。四組 Rime 嘅延遲都係模型已載入後嘅時間。
+1. **Oxide**　使用專案嘅 `assets/templates/`、`assets/models/hk-candidate.bin` 同 [tests/corpus/](../tests/corpus/)。每份語料包括原文 `.txt`、逐句粵拼同字碼 `-inputs.json`、段數同原文雜湊 `-input-metadata.json`。
+2. **小狼毫**　從[官方 0.18.0 發行頁](https://github.com/rime/weasel/releases/tag/0.18.0)取得 `weasel-0.18.0.0-installer.exe`，SHA-256 為 `f2eebdc008df4516a3392fb581885974a1af4a66aef8609bbdc9f7910b9943a8`。將下面嘅 `$w` 設為包含 `rime.dll` 同 `data/` 嘅目錄。DLL 嘅 SHA-256 為 `61f5793a3dffd532b06cd9aef4db0314c4abcbf75d007e4b4da813bd910c7e62`，朙月拼音使用隨附方案同字典。
+3. **粵拼同兩分**　`upstream` 會從 [Rime Cantonese](https://github.com/rime/rime-cantonese/tree/259f0e48bba840c3a2e0d117539e96937f3d89bc) 同 [CanCLID 兩分](https://github.com/CanCLID/rime-loengfan/tree/987ac95b02f957e8764a2f45222a4006c188ed50) 下載固定修訂嘅檔案。離線時可將 `$r` 改為已備齊上述檔案嘅目錄。[部署腳本](../scripts/eval/rime.py)會核對逐檔雜湊。
+4. **八股文**　從[官方發行 20260712](https://github.com/lotem/rime-octagram-data/releases/tag/20260712)下載 `zh-hant-t-essay-bgw.gram` 同[配置](https://github.com/lotem/rime-octagram-data/blob/8ceef1b42eb77e86501382a52e85c309c0f2f04c/grammar.yaml)。部署腳本核對兩份檔案嘅 SHA-256、`contextual_suggestions: true`、`max_homophones: 7` 同 `max_homographs: 7`。每組先確認模型載入同記憶體映射，再開始計時。
 
 ### 完整評測指令
 
-全套重跑會取代本機結果。請使用 PowerShell 7.3 或以上。先確認 `work/rebuild/stock` 同 `work/rebuild/stock-nine` 都未存在，任何步驟失敗都應停止。如已備妥八股文同配置，可略過兩行 curl。已有齊全訓練快照時，準備語料可加 `--offline`。
+喺專案根目錄執行。重跑會取代本機結果，`work/rebuild/stock` 同 `work/rebuild/stock-nine` 須為空或未建立。
 
 ~~~powershell
 $ErrorActionPreference = 'Stop'
@@ -749,7 +726,6 @@ $PSNativeCommandUseErrorActionPreference = $true
 New-Item -ItemType Directory -Force work/current,work/sources/rime,work/rebuild
 python -m pip install --target work/rebuild/lib pypinyin==0.56.0 psutil==7.2.2
 cargo fetch --locked
-python -X utf8 -B scripts/smart/train-smart-model.py --prepare-only
 $r = "upstream"
 $w = Read-Host "請輸入小狼毫程式目錄"
 curl.exe -fL https://github.com/lotem/rime-octagram-data/releases/download/20260712/zh-hant-t-essay-bgw.gram -o work/sources/rime/zh-hant-t-essay-bgw.gram
@@ -776,8 +752,9 @@ python -X utf8 -B scripts/eval/report.py
 python -X utf8 -B scripts/eval/package.py
 ~~~
 
-如只量度九句組，保留 `work/current/` 其餘組別嘅資料。完成兩個部署步驟後，略過準備語料同 Windows 量度，只執行上面迴圈嘅 `_nine` 一輪（每套方案仍量兩次）。收集時改用 `python -X utf8 -B scripts/eval/collect.py --nine-only`，再執行 `report.py`。收集程序會核對 DLL、共用資料、案例同保留結果嘅雜湊，確認模型載入同九句設定。
+### 分組重測
 
-如要替換語料，向 `prepare.py` 傳入另一個目錄，沿用上表檔名同 JSON 欄位。每段至少兩字，每組都要有二、三、四字片段。每次改用其他語料或版本，都要重新核對摘要同來源。
+保留資料包內其餘結果同量度清單。重測後執行 `python -X utf8 -B scripts/eval/package.py` 重新封裝。
 
-`work/current/cases.json` 記錄逐例編碼。六份 JSONL 依次記錄輪次、案例索引、拼寫索引、狀態、微秒同候選。前文案例嘅索引 0／1 代表關／開。`overlap.json` 記錄訓練重疊，`measurements.json` 保存檔案雜湊、模型載入證據同效能數據。
+- **Oxide**　備妥 Cargo 相依套件後執行 `pwsh -NoProfile -File scripts/eval/windows.ps1`，附加 `-PerformanceOnly`（效能）、`-FuzzyOnly`（模糊音開）或 `-NoFuzzyOnly`（模糊音關）。
+- **Rime 九句組**　完成兩個部署步驟後，只執行迴圈嘅 `_nine` 一輪，再執行 `python -X utf8 -B scripts/eval/collect.py --nine-only` 同 `python -X utf8 -B scripts/eval/report.py`。

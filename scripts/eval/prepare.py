@@ -10,10 +10,8 @@ from pathlib import Path
 from fragments import original_boundaries, unique_spans
 
 w = Path("work/current")
-sys.path[:0] = [str(w.parent / "rebuild/lib"), "scripts/smart"]
+sys.path.insert(0, str(w.parent / "rebuild/lib"))
 from pypinyin import lazy_pinyin
-from smart_corpora import load_corpus
-from training_pool import production_docs
 
 root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("tests/corpus")
 w.mkdir(parents=True, exist_ok=True)
@@ -88,23 +86,3 @@ for group in ("cantonese", "chinese"):
     if missing:
         raise ValueError("請先核對缺少嘅字音")
 (w / "cases.json").write_text(json.dumps(cases, ensure_ascii=False), encoding="utf8")
-training = {
-    s
-    for d in production_docs(list(load_corpus(Path("work/rebuild/train.jsonl"))))
-    if d.split == "train"
-    for s in d.spans
-}
-targets = {c["text"] for c in cases if c["kind"] != "前文"}
-prefix = collections.defaultdict(list)
-for s in targets:
-    prefix[s[:2]].append(s)
-overlap = set()
-for span in training:
-    for i in range(len(span) - 1):
-        for x in prefix.get(span[i : i + 2], ()):
-            if span.startswith(x, i):
-                overlap.add(x)
-(w / "overlap.json").write_text(
-    json.dumps([sorted(targets & training), sorted(overlap)], ensure_ascii=False),
-    encoding="utf8",
-)

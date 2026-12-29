@@ -3,13 +3,12 @@
 import json
 import re
 import sys
-from hashlib import sha256
 from pathlib import Path
 
-root = Path("work/current")
-defaults = ("jyut6ping3", "luna_pinyin")
-nine = tuple(s + "_nine" for s in defaults)
-rime_groups = defaults + nine
+from results import (
+    DEFAULTS as defaults, INPUTS, MANIFEST, NINE as nine, RIME as rime_groups,
+    ROOT as root, fingerprint, iter_results, load_metrics,
+)
 
 
 def log(name):
@@ -39,10 +38,6 @@ def rime_evidence(scheme):
     }
 
 
-def fingerprint(path):
-    return sha256(path.read_bytes()).hexdigest()
-
-
 def shared_data(folder):
     shared = root.parent / "rebuild" / folder / "shared"
     return {p.relative_to(shared).as_posix(): fingerprint(p)
@@ -55,55 +50,36 @@ def verify_nine(metrics):
         raise ValueError("九句組嘅 Rime DLL 或資料同預設組唔一致")
 
 
-def validate_rows(result, *, oxide):
-    cases = json.loads((root / "cases.json").read_text(encoding="utf8"))
-    with (root / result).open(encoding="utf8") as stream:
-        for rnd in range(2):
-            for i, case in enumerate(cases):
-                if case["kind"] == "前文" and not oxide:
-                    continue
-                for j in range(2 if case["kind"] == "前文" else 3):
-                    row = json.loads(next(stream))
-                    if row[:3] != [rnd, i, j] or len(row[5]) > 9:
-                        raise ValueError(f"案例次序或候選數量有誤：{rnd}, {i}, {j}")
-        if stream.read():
-            raise ValueError("對照組有多餘案例")
+def update_results(metrics, schemes):
+    cases = json.loads((root / "cases.json").read_bytes())
+    for scheme in schemes:
+        for _ in iter_results(scheme, cases):
+            pass
+        name = scheme + ".jsonl"
+        metrics["inputs"][name] = fingerprint(root / name)
+    MANIFEST.write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf8")
 
 
 if sys.argv[1:] == ["--nine-only"]:
-    manifest = root / "measurements.json"
-    metrics = json.loads(manifest.read_bytes())
+    metrics = load_metrics(replacing={s + ".jsonl" for s in nine})
     verify_nine(metrics)
-    for name, digest in metrics["inputs"].items():
-        if Path(name).stem not in nine and fingerprint(root / name) != digest:
-            raise ValueError(f"基準已變更：{name}")
     for scheme in defaults:
-        if metrics["models"][scheme].get("max_sentences", 1) != 1:
+        if metrics["models"][scheme]["max_sentences"] != 1:
             raise ValueError(scheme)
-        metrics["models"][scheme]["max_sentences"] = 1
     for scheme in nine:
         metrics["models"][scheme] = rime_evidence(scheme)
-        name = scheme + ".jsonl"
-        validate_rows(name, oxide=False)
-        metrics["inputs"][name] = fingerprint(root / name)
-    manifest.write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf8")
+    update_results(metrics, nine)
     sys.exit(0)
 
 
 if sys.argv[1:] in (["--no-fuzzy-only"], ["--fuzzy-only"]):
     # 只用既有語料同基準，唔讀取或重建 Rime 部署同 Windows 量度日誌。
-    manifest = root / "measurements.json"
-    metrics = json.loads(manifest.read_text(encoding="utf8"))
     result = "oxide_no_fuzzy.jsonl" if sys.argv[1] == "--no-fuzzy-only" else "oxide.jsonl"
+    metrics = load_metrics(replacing={result})
     for name, digest in metrics["sources"].items():
-        if fingerprint(Path(name)) != digest:
+        if not name.startswith("work/") and fingerprint(Path(name)) != digest:
             raise ValueError(f"評測來源已變更：{name}")
-    for name, digest in metrics["inputs"].items():
-        if name != result and fingerprint(root / name) != digest:
-            raise ValueError(f"基準已變更：{name}")
-    validate_rows(result, oxide=True)
-    metrics["inputs"][result] = fingerprint(root / result)
-    manifest.write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf8")
+    update_results(metrics, [Path(result).stem])
     sys.exit(0)
 
 version = Path("release-version.txt").read_text(encoding="utf8").strip()
@@ -136,27 +112,21 @@ performance = {
     ],
 }
 if sys.argv[1:] == ["--performance-only"]:
-    metrics = json.loads((root / "measurements.json").read_bytes())
-    for name, digest in metrics["inputs"].items():
-        if fingerprint(root / name) != digest:
-            raise ValueError(f"原始結果已變更：{name}")
+    metrics = load_metrics()
     if sources != {k: v for k, v in metrics["sources"].items() if not k.startswith("work/")}:
         raise ValueError("字庫、模型或測試語料同準確率量度唔一致")
     metrics["measured_binaries"] = {**release, "rime.dll": metrics["measured_binaries"]["rime.dll"]}
 elif not sys.argv[1:]:
     metrics = {
         "measured_binaries": {**release, "rime.dll": log("rime-sha256").strip()},
-        "sources": {**sources, **{file.as_posix(): fingerprint(file)
-                                  for file in sorted(Path("work/sources").rglob("*")) if file.is_file()}},
+        "sources": sources,
         "rime_data": shared_data("stock"),
         "models": {s: rime_evidence(s) for s in rime_groups},
-        "inputs": {
-            name: fingerprint(root / name)
-            for name in ("cases.json", "overlap.json", "oxide.jsonl", "oxide_no_fuzzy.jsonl",
-                         *(s + ".jsonl" for s in rime_groups))
-        },
+        "inputs": {name: fingerprint(root / name) for name in INPUTS},
     }
     verify_nine(metrics)
+    for name in ("grammar.yaml", "zh-hant-t-essay-bgw.gram"):
+        metrics["sources"][f"work/sources/rime/{name}"] = metrics["rime_data"][name]
 else:
     raise ValueError("參數無效")
 metrics.update(performance)
@@ -165,4 +135,4 @@ if (len(metrics["lookup"]) != 11 or len(metrics["memory"]) != 12
         or any(sum(row[:2] == [tag, kind] and len(row) == width for row in metrics["ipc"]) != count
                for kind in ("字", "句") for tag, width, count in (("first", 4, 6), ("warm", 32, 12)))):
     raise ValueError("量度未完成")
-(root / "measurements.json").write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf8")
+MANIFEST.write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf8")
