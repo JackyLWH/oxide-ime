@@ -753,6 +753,8 @@ def worker(dll_path, ui_less=False, regression=None):
         store.layout_origin = (165, 150)
         time.sleep(.10)
         pump_messages()
+        assert u.GetWindowRect(win, c.byref(rect)) and rect.top == y
+        press(ord("A"))
         assert u.GetWindowRect(win, c.byref(rect)) and rect.top == y - 50, (rect.top, y)
         store.layout_origin = (165, 200)
         press(ord("A"))

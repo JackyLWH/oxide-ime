@@ -13,7 +13,6 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{GetAncestor, GetWindowRect, GA_ROOT},
 };
 
-pub(super) const RECHECK_LAYOUT: usize = 8;
 pub(super) const REFRESH_LAYOUT: usize = 4;
 pub(super) const INITIAL_LAYOUT_TIMEOUT: usize = 6;
 const INITIAL_WAIT_MS: u32 = 60;
@@ -65,9 +64,6 @@ pub(super) unsafe fn watch(service: *mut TextService, context: Raw) {
 // SAFETY: 服務仍存活，先取出監察狀態，再釋放可能同步回呼嘅訂閱。
 pub(super) unsafe fn stop(service: *mut TextService) {
     let layout = (*service).layout.take();
-    if layout.is_some() {
-        (*service).window.cancel_event_timer(RECHECK_LAYOUT);
-    }
     if layout
         .as_ref()
         .is_some_and(|layout| layout.pending.is_some())
@@ -150,10 +146,6 @@ pub(super) unsafe fn await_initial_layout(service: *mut TextService, anchor: Opt
     // Excel 工作表首個範圍可能仍指向公式列，保留原座標作逾時後備。
     let top = focused_bounds(Some("EXCEL7")).map(|rect| rect.top);
     if ready(anchor, top) {
-        // 宿主可喺第一幀後先調整輸入欄，亦未必再發版面通知。只覆核一次。
-        (*service)
-            .window
-            .start_event_timer(RECHECK_LAYOUT, INITIAL_WAIT_MS);
         return false;
     }
     let started = Instant::now();
