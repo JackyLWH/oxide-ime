@@ -61,6 +61,10 @@ pub(crate) struct JyutpingCandidate {
 }
 
 impl Reading {
+    fn uncommon(&self) -> bool {
+        matches!(self.status, Status::Rare | Status::Obsolete)
+    }
+
     fn stem(&self) -> &str {
         &self.reading[..self.reading.len() - 1]
     }
@@ -338,10 +342,12 @@ fn ranked_jyutping<'a>(
             for entry in readings {
                 let last = entry.reading.as_bytes()[entry.reading.len() - 1];
                 if (use_fuzzy || entry.stem() == spelling) && tone.is_none_or(|tone| tone == last) {
-                    // 同字嘅字頻相同，用匹配類型同原始次序揀保留嘅讀音。
+                    // 同字先揀完整匹配，再揀常用層，最後按原始次序。
                     let hit = (prediction, entry.as_ref());
                     let saved = best.entry(entry.text.as_ref()).or_insert(hit);
-                    if (prediction, entry.order) < (saved.0, saved.1.order) {
+                    if (prediction, entry.uncommon(), entry.order)
+                        < (saved.0, saved.1.uncommon(), saved.1.order)
+                    {
                         *saved = hit;
                     }
                 }
@@ -356,13 +362,16 @@ fn ranked_jyutping<'a>(
         entries.sort_by_cached_key(|&(prediction, rank, order, entry)| {
             (
                 prediction,
+                entry.uncommon(),
                 scores.weighted_rank(rank, &entry.text),
                 rank,
                 order,
             )
         });
     } else {
-        entries.sort_unstable_by_key(|&(prediction, rank, order, _)| (prediction, rank, order));
+        entries.sort_unstable_by_key(|&(prediction, rank, order, entry)| {
+            (prediction, entry.uncommon(), rank, order)
+        });
     }
     entries
         .into_iter()
@@ -564,7 +573,7 @@ mod tests {
         let ranking = Ranking::parse("押\n呀\n").unwrap();
         assert_eq!(
             jyutping_texts(&fuzzy, "aa", true, &ranking),
-            ["呀", "安", "押", "愛"]
+            ["安", "呀", "押", "愛"]
         );
         assert_eq!(
             jyutping_texts(&fuzzy, "aa", false, &ranking),
@@ -598,7 +607,7 @@ mod tests {
     }
 
     #[test]
-    fn reverse_uses_json_order_and_homophones_use_tier_then_json_order() {
+    fn jyutping_merges_rare_and_obsolete_after_usual_readings() {
         let data = Data::from_json(
             r#"{
             "罕":{"ngo5":"罕見"},
@@ -613,6 +622,13 @@ mod tests {
         .unwrap();
         let fuzzy = Fuzzy::standard_for(Arc::new(data));
         let ranking = Ranking::default();
+        let ranked = Ranking::parse("末\n罕\n字\n次\n先\n").unwrap();
+        let (hits, _) = jyutping_candidates(&fuzzy, "ngoxx", true, &ranked, false, None, None);
+        assert_eq!(
+            hits.iter().map(|h| &*h.text).collect::<Vec<_>>(),
+            ["字", "次", "先", "末", "罕"]
+        );
+        assert_eq!(&*hits[0].reading, "o5");
         let texts = |results: Vec<Homophone>| {
             results
                 .into_iter()
@@ -621,11 +637,11 @@ mod tests {
         };
         assert_eq!(
             jyutping_texts(&fuzzy, "ngoxx", true, &ranking),
-            ["罕", "先", "次", "字", "末"]
+            ["先", "次", "字", "罕", "末"]
         );
         assert_eq!(
             jyutping_texts(&fuzzy, "ngoxx", false, &ranking),
-            ["罕", "次", "字", "末"]
+            ["次", "罕", "字", "末"]
         );
         assert_eq!(
             texts(super::lookup(&fuzzy, "次", 0, true, &ranking)),
