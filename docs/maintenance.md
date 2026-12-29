@@ -17,7 +17,9 @@ TSF DLL 喺應用程式內處理按鍵、組字同候選窗。Broker 提供字�
 | `src/project_files.rs`、`src/public_data.rs`、`src/win32.rs` | 路徑、共用資料格式同快取，以及 Windows API 輔助。 |
 | [scripts/](../scripts/) 及 [tests/](../tests/) | 建置、診斷及隔離宿主。開發版安裝或覆蓋安裝用 `register.ps1`，解除登錄用 `unregister.ps1`。 |
 | [tests/corpus/](../tests/corpus/) | 粵語測試語料同書面語測試語料。每組包括原文、讀音同編碼、核對資料，跟 Git 一齊管理。 |
-| [scripts/smart/](../scripts/smart/) | 組句詞庫重建同模型訓練。評測工具見 [scripts/eval/](../scripts/eval/)。 |
+| [scripts/dictionaries/](../scripts/dictionaries/) | 公開字庫生成、來源核對同更新通知。 |
+| [scripts/smart/](../scripts/smart/) | 訓練語料整理同候選打分模型訓練。 |
+| [scripts/eval/](../scripts/eval/) | 評測案例、量度、報告同資料包。 |
 | [assets/](../assets/) 及 [data/](../data/) | 安裝範本、模型、操作圖及開發資料。 |
 | `outputs/`、`work/`、`backups/` | 發行產物、建置快取同過程紀錄、必要備份。重建來源見下方清單。 |
 
@@ -249,30 +251,26 @@ python -B tests/tsf_smart_test.py "$build/oxide_ime.dll" "$build/oxide-ime-broke
 
 ### 字庫生成驗證
 
-GitHub Actions 只提供正常更新流程。本機命令列另外保留兩個專用診斷指令。`failure-test` 會破壞暫存副本以驗證生成器拒絕錯誤來源，預期以失敗結束。`smtp-test` 會用環境變數嘅實際 SMTP 設定寄出電郵，唔屬於下方離線單元測試。
-
-喺 Windows 專案根目錄執行以下指令。測試使用隔離目錄及模擬 SMTP。第二條只下載及核對來源，暫存資料位於 `work/ci-generation`。
+喺 Windows 專案根目錄執行。以下指令按 [state.json](../scripts/dictionaries/state.json) 指定嘅修訂及雜湊重建字庫，核對十二份範本、打包清單、來源同選詞紀錄。驗證只寫入暫存目錄。
 
 ~~~powershell
-python -B tests/test_dictionary_workflow.py -v
-python -B scripts/dictionaries/dictionaries.py check
-~~~
-
-如要驗證實際生成，可將範本、建置資料同狀態複製到新嘅暫存目錄。以下指令只更新副本，唔會提交或寄信。
-
-~~~powershell
-$copy = Join-Path 'work/ci-generation' ([guid]::NewGuid().ToString())
-New-Item -ItemType Directory -Path "$copy/assets", "$copy/scripts/dictionaries" -Force | Out-Null
-Copy-Item -Recurse assets/templates, assets/dictionary-build -Destination "$copy/assets"
-Copy-Item scripts/dictionaries/*.json -Destination "$copy/scripts/dictionaries"
+python -X utf8 -B tests/test_dictionary_workflow.py -v
 cargo build --release --locked --features dictionary-build --bin oxide-ime-maintenance
-python -B scripts/dictionaries/dictionaries.py generate --repo $copy
-python -B scripts/dictionaries/dictionaries.py check --repo $copy
+python -X utf8 -B scripts/dictionaries/dictionaries.py verify
 ~~~
 
-生成器同步更新 `assets/templates/`、`data/dictionaries/` 同 `data/.initialized`，逐份核對 SHA-256。開發副本如同舊基準及新成品都唔一致，流程會停止，避免覆寫私人修改。
+`verify` 優先讀取 `work/ci-generation/inputs/` 嘅同名快照，缺少時按來源網址下載。粵典字頻會更新，若線上版本已變，須將符合紀錄嘅 `charcount.json` 放入該目錄。備齊九份上游檔案後可離線驗證。
 
-相同來源再次檢查應顯示 `changed=false`。冇待寄通知時亦會顯示 `pending=false`。
+要更新至上游最新版本，依次執行以下指令。先完成上面嘅生成器建置，確認 `check` 成功先執行 `generate`。
+
+~~~powershell
+python -X utf8 -B scripts/dictionaries/dictionaries.py check
+python -X utf8 -B scripts/dictionaries/dictionaries.py generate
+~~~
+
+`check` 下載最新來源到 `work/ci-generation/inputs/`。`generate` 使用同一批輸入，更新 `assets/templates/`、`data/dictionaries/`、`data/.initialized` 同相關清單。開發副本如同舊基準及新成品都唔一致，流程會停止，避免覆寫私人修改。
+
+本機診斷用嘅 `failure-test` 會改壞暫存副本以驗證生成器拒絕錯誤來源，預期以失敗結束。`smtp-test` 會按環境變數嘅 SMTP 設定寄出測試電郵。
 
 ## 診斷及相容性
 
@@ -388,14 +386,14 @@ Notepad++ 條件相符嘅 Scintilla 編輯區可批量寫入至少 1,024 個 UTF
 
 ## 清理工作目錄
 
-停止建置同測試程序後，可以移除 `work/build/` 同 `work/rebuild/`。後者存放訓練中間檔、Rime 隔離部署、評測套件同原始日誌。清理前請按[重跑指引](benchmark.md#重跑)收集量度數據，確認報告可由 `work/current/` 重建。以下目錄由 Git 忽略。要重跑評測，請保留本機來源同量度結果。
+停止建置同測試程序後，可以移除 `work/build/` 同 `work/rebuild/`。後者存放訓練中間檔、Rime 隔離部署、評測套件同原始日誌。清理前請按[重跑指引](benchmark.md#重跑)收集量度數據，確認報告可由 `work/current/` 重建。以下目錄由 Git 忽略。由資料包重建報告只需 `work/current/` 嘅八份檔案。
 
 | 路徑 | 用途 |
 | --- | --- |
 | `work/sources/training/` | 正式訓練語料、解析工具快照及去重所需嘅 dev／test 來源，獨立於評測語料 |
-| `work/sources/words/` | 同正式字庫來源雜湊一致嘅 Rime Cantonese 詞表同詞頻 |
+| `work/ci-generation/inputs/` | 字庫生成快照，重建指定版本時須保留相應嘅粵典字頻 |
 | `work/sources/rime/` | 繁體詞級標準版八股文及官方配置 |
-| `work/current/` | 本次案例、Oxide 模糊音開／關同兩套 Rime 預設／九句組嘅逐例結果、訓練重疊及量度數據 |
-| `outputs/` | 現行安裝程式同四個正式程式元件 |
+| `work/current/` | 本次案例、Oxide 模糊音開／關同兩套 Rime 預設／九句組嘅逐例結果同量度清單 |
+| `outputs/` | 安裝程式、四個正式程式元件同評測資料包 |
 
 [完整來源、雜湊同重建指令](../licenses/智能組句資料來源.md)。

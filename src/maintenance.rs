@@ -52,15 +52,6 @@ pub(super) fn run() -> Result<(), String> {
                 Path::new(choices),
             )
         }
-        #[cfg(feature = "dictionary-build")]
-        [cmd, words, essay, characters, output] if cmd == "--rebuild-jyutping-words" => {
-            update::generate::words(
-                Path::new(words),
-                Path::new(essay),
-                Path::new(characters),
-                Path::new(output),
-            )
-        }
         [command, updates, rest @ ..] if command == "--initialize" => {
             require_normal_user()?;
             let updates = updates.to_str().ok_or("無效的公用資料選項")?;

@@ -151,7 +151,7 @@ def compile_model(documents, order, oral, smoothing, *, scales=source_scales):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sources", type=Path, default=WORK / "sources/training")
-    parser.add_argument("--corpus", type=Path, help="指定實驗語料，省略時使用 3.0 已篩選訓練池")
+    parser.add_argument("--corpus", type=Path, help="指定實驗語料，省略時使用 正式模型嘅訓練語料")
     parser.add_argument("--output", type=Path,
                         default=ROOT / "assets/models/hk-candidate.bin")
     parser.add_argument("--offline", action="store_true")
@@ -180,7 +180,7 @@ def main():
     scales = source_scales
     if production:
         from training_pool import production_docs, weighted_scales
-        docs = production_docs(list(docs))
+        docs = production_docs(list(docs), args.sources)
 
         def scales(sizes, oral):
             return weighted_scales(sizes, oral, {"parallel": 60}, source_scales)

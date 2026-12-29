@@ -18,8 +18,8 @@ W = ROOT / "work/sources/training"
 MARKERS = set("佢咗嘅喺係唔冇哋畀咁嗰呢啲攞乜嚟睇噉搵嘢嘞喎啦仲咩撳")
 
 
-def parallel(split):
-    for line in (W / f"21-{split}.json").read_text(encoding="utf8").splitlines():
+def parallel(path):
+    for line in path.read_text(encoding="utf8").splitlines():
         yield json.loads(line)["translation"]["yue"]
 
 
@@ -29,9 +29,9 @@ def filtered(lines):
             yield from (t for t in clean_text(line) if 3 <= len(t) <= 48)
 
 
-def production_docs(old):
+def production_docs(old, sources=W):
     # 只讀 train，排除索引由已凍結嘅開發／保留清單產生。
-    path = W / "21-train.json"
+    path = sources / "21-train.json"
     if (
         sha256(path.read_bytes()).hexdigest()
         != "38e6e62d3b73380d6222e8f458d4ca2d9ca72c31c8ba6c6faedc0001f7a90db6"
@@ -44,7 +44,7 @@ def production_docs(old):
     spans = tuple(
         dict.fromkeys(
             t
-            for i, t in enumerate(filtered(parallel("train")))
+            for i, t in enumerate(filtered(parallel(path)))
             if i not in skip and t not in seen
         )
     )
@@ -85,7 +85,7 @@ def cmn(path):
 
 
 def training_pool(docs, targets, exclusions=()):
-    # 四字起封鎖整段子串。較短嘅目標只比對段尾，評測另標出所有重疊。
+    # 四字起封鎖整段子串。較短嘅目標只比對段尾。
     blocked = defaultdict(set)
     for text in targets:
         blocked[text[:4]].add(text)

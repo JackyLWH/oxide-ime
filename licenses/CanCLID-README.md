@@ -1,4 +1,4 @@
-[English](README-en.md)
+[English](https://github.com/CanCLID/rime-cantonese-upstream/blob/main/README-en.md)
 
 # rime-cantonese 上游詞表
 

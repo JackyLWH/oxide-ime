@@ -236,7 +236,41 @@ def apply_cangjie_overrides(path, rules):
     path.write_bytes((header + separator + "\n".join(output)).encode())
 
 
-def generate(repo, work, generator, failure_test=False):
+def verify(repo, work, generator):
+    """按 state.json 固定修訂重建，唔修改公開範本、開發副本或通知紀錄。"""
+    state = read(repo / STATE)
+    sources = state["sources"]
+    work.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=work) as directory:
+        scratch = Path(directory)
+        inputs = scratch / "inputs"
+        inputs.mkdir()
+        revisions = {}
+        for project, _, files in SOURCES:
+            revision = sources[Path(files[0]).name]["revision"]
+            if not re.fullmatch("[0-9a-f]{40}", revision):
+                raise ValueError(f"無效修訂：{project}")
+            revisions[project] = revision
+        write(scratch / "revisions.json", revisions)
+        (inputs / "cj3.sha").write_bytes(sources["cj3.txt"]["revision"].encode())
+        for name in INPUTS:
+            if name == "cj3.sha":
+                continue
+            cached = work / "inputs" / name
+            info = sources[name]
+            if cached.is_file() and cached.stat().st_size <= MAX_BYTES:
+                data = cached.read_bytes().replace(b"\r\n", b"\n")
+            else:
+                data = download(info["url"]).replace(b"\r\n", b"\n")
+            if sha256(data).hexdigest() != info["sha256"]:
+                raise ValueError(f"請提供符合來源紀錄嘅快照：{cached}")
+            (inputs / name).write_bytes(data)
+        if input_hashes(repo, scratch) != state["inputs"]:
+            raise ValueError("重建材料同來源紀錄不符")
+        generate(repo, scratch, generator, verify_only=True)
+
+
+def generate(repo, work, generator, failure_test=False, *, verify_only=False):
     templates = repo / "assets/templates"
     rules = repo / "assets/dictionary-build"
     inputs = work / "inputs"
@@ -268,6 +302,12 @@ def generate(repo, work, generator, failure_test=False):
             known = sorted(identity(k, v) for k, v in choices.items() if previous.get(k) == v["output"])
         state = {"inputs": input_hashes(repo, work), "notified": known,
                  **provenance(repo, work, staged)}
+        if verify_only:
+            if changed or manifest != read(repo / MANIFEST):
+                raise ValueError(f"重建結果同範本或清單不符：{sorted(changed)}")
+            if state != read(repo / STATE) or choices != read(repo / CHOICES):
+                raise ValueError("字庫來源或選詞紀錄不符")
+            return
         sync_development(repo, staged, manifest)
         for name in sorted(changed):
             shutil.copyfile(staged / name, templates / name)
@@ -333,7 +373,7 @@ def output(name, value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["check", "generate", "failure-test", "smtp-test", "notify"])
+    parser.add_argument("command", choices=["check", "verify", "generate", "failure-test", "smtp-test", "notify"])
     parser.add_argument("--repo", type=Path, default=ROOT)
     parser.add_argument("--work", type=Path, default=ROOT / "work/ci-generation")
     parser.add_argument("--generator", type=Path,
@@ -343,6 +383,9 @@ def main():
         changed = check(args.repo, args.work)
         output("changed", changed)
         output("pending", not changed and bool(pending(args.repo)))
+    elif args.command == "verify":
+        verify(args.repo, args.work, args.generator)
+        print("字庫重建結果同來源紀錄一致")
     elif args.command in ("generate", "failure-test"):
         generate(args.repo, args.work, args.generator, args.command == "failure-test")
         output("pending", bool(pending(args.repo)))

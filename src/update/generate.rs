@@ -49,16 +49,6 @@ pub(crate) fn run(input: &Path, output: &Path, rules: &Path, choices: &Path) -> 
     .map_err(message)
 }
 
-pub(crate) fn words(
-    yaml: &Path,
-    essay: &Path,
-    characters: &Path,
-    destination: &Path,
-) -> Result<(), String> {
-    let contents = jyutping::build_words(&read(yaml)?, &read(essay)?, &read(characters)?)?;
-    crate::project_files::write_new_file(destination, contents.as_bytes()).map_err(message)
-}
-
 const STROKE_HEADER: &str = r#"# Rime dictionary: stroke
 # encoding: utf-8
 #

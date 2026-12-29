@@ -61,7 +61,7 @@ class UpdateTests(unittest.TestCase):
 
         self.enterContext(patch.object(ci, "download", side_effect=source))
 
-    def build(self, extra=None):
+    def build(self, extra=None, *, verify=False):
         def generator(command, check):
             _, flag, inputs, staged, rules, choices = command
             self.assertEqual(flag, "--build-dictionaries")
@@ -75,7 +75,25 @@ class UpdateTests(unittest.TestCase):
                 extra(Path(staged))
 
         with patch.object(subprocess, "run", side_effect=generator):
-            ci.generate(self.repo, self.work, Path("generator"))
+            action = ci.verify if verify else ci.generate
+            action(self.repo, self.work, Path("generator"))
+
+    def test_verify_uses_fixed_sources_without_publishing(self):
+        ci.check(self.repo, self.work)
+        self.build()
+        state = self.state.read_bytes()
+        self.head = "b" * 40
+        with patch.object(ci, "download", side_effect=AssertionError("unexpected download")):
+            self.build(verify=True)
+        (self.work / "inputs/char.csv").unlink()
+        self.build(verify=True)
+        with self.assertRaisesRegex(ValueError, "common-rank"):
+            self.build(lambda staged: (staged / "common-rank.txt").write_bytes(b"bad"), verify=True)
+        self.assertEqual((self.templates / "common-rank.txt").read_bytes(), b"rank")
+        (self.work / "inputs/char.csv").write_bytes(b"bad")
+        with self.assertRaisesRegex(ValueError, "char.csv"):
+            self.build(verify=True)
+        self.assertEqual(self.state.read_bytes(), state)
 
     def test_checkpoint_skips_identical_inputs_and_detects_remote_and_fixed_changes(self):
         self.assertTrue(ci.check(self.repo, self.work))

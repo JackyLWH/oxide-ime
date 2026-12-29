@@ -9,7 +9,7 @@
       "weight_percent": 65,
       "license": "公有領域",
       "source_page": "https://words.hk/faiman/analysis/charcount/",
-      "input": "scripts/dictionaries/state.json#sources/charcount.json"
+      "input": "scripts/dictionaries/state.json#/sources/charcount.json"
     },
     "naer_112": {
       "source": "吳鑑城、林韋均（2025）。解讀媒體字詞：新聞與社群媒體用語調查（112年）。國家教育研究院。附錄 1。",
@@ -27,11 +27,8 @@
         "bytes": 4079644
       },
       "snapshot": {
-        "path": "assets/dictionary-build/naer-112-charcount.csv",
-        "extraction_script": "scripts/extract-naer-112-charcount.py",
-        "sha256": "621b4f4d03ef4d47bf454c5d4911d653629c5d375914fb6040771f6ce6975b14",
-        "bytes": 111169,
-        "rows": 14279
+        "record": "scripts/dictionaries/state.json#/materials/naer-112-charcount.csv",
+        "extraction_script": "scripts/extract-naer-112-charcount.py"
       },
       "statistics": {
         "han_characters": 14279,
@@ -47,6 +44,6 @@
       "assets/templates/common-rank.txt",
       "data/dictionaries/common-rank.txt"
     ],
-    "record": "scripts/dictionaries/state.json#templates/common-rank.txt"
+    "record": "scripts/dictionaries/state.json#/templates/common-rank.txt"
   }
 }
