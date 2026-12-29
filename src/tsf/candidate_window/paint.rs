@@ -317,11 +317,30 @@ pub(super) unsafe fn paint_buffered(dc: Raw, model: &PaintModel) {
         paint_contents(dc, model);
         return;
     }
+    // 繪製中斷或 panic 時亦要解除點陣圖選取，再釋放私有 GDI 物件。
+    struct Buffer {
+        dc: Raw,
+        previous: Raw,
+        bitmap: Raw,
+    }
+    impl Drop for Buffer {
+        fn drop(&mut self) {
+            // SAFETY: 呢個緩衝區獨佔相容 DC 同點陣圖，previous 屬於原有 DC。
+            unsafe {
+                SelectObject(self.dc, self.previous);
+                DeleteDC(self.dc);
+                DeleteObject(self.bitmap);
+            }
+        }
+    }
+    let buffer = Buffer {
+        dc: memory,
+        previous,
+        bitmap,
+    };
     paint_contents(memory, model);
     let copied = BitBlt(dc, 0, 0, model.width, model.height, memory, 0, 0, SRCCOPY);
-    SelectObject(memory, previous);
-    DeleteObject(bitmap);
-    DeleteDC(memory);
+    drop(buffer);
     if copied == 0 {
         paint_contents(dc, model);
     }
@@ -362,6 +381,16 @@ fn composite_text(model: &PaintModel, mask: &[u32], output: &mut [u32]) {
         let bottom = item.rect.bottom.clamp(0, model.height - 1) as usize;
         for y in top..bottom {
             for x in left..right {
+                // 筆畫只向外擴一點。連鄰邊都空白就唔需要逐點做灰階混合。
+                let offset = (y * scale - 1) * stride + x * scale - 1;
+                if x + 1 < width
+                    && (0..scale + 2).all(|dy| {
+                        let start = offset + dy * stride;
+                        mask[start..start + scale + 2] == [0; SUPERSAMPLE as usize + 2]
+                    })
+                {
+                    continue;
+                }
                 let mut sum = 0;
                 for sample_y in y * scale..(y + 1) * scale {
                     let row = sample_y * stride;
@@ -422,6 +451,20 @@ pub(super) unsafe fn render_surface(model: &PaintModel) -> Option<Surface> {
         for x in 0..model.width {
             let left = x * SUPERSAMPLE;
             let corner = corner_row && (left < radius || left + SUPERSAMPLE > width - radius);
+            // 圓角以外全部不透明，同色嘅 3×3 區塊可直接複製，保留邊界嘅逐點取樣。
+            if !corner {
+                let offset = (top * width + left) as usize;
+                let stride = width as usize;
+                let first = source_pixels[offset];
+                if (0..SUPERSAMPLE as usize).all(|dy| {
+                    let start = offset + dy * stride;
+                    source_pixels[start..start + SUPERSAMPLE as usize]
+                        == [first; SUPERSAMPLE as usize]
+                }) {
+                    output_pixels[(y * model.width + x) as usize] = first | 0xff00_0000;
+                    continue;
+                }
+            }
             let (mut alpha, mut red, mut green, mut blue) = (0u32, 0u32, 0u32, 0u32);
             for sy in 0..SUPERSAMPLE {
                 for sx in 0..SUPERSAMPLE {

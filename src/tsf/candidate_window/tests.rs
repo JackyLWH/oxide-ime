@@ -1084,3 +1084,50 @@ fn identical_candidates_skip_paint_and_move_with_the_first_code() {
     assert!(window.visible_rect().is_some());
     assert!(window.model.paint_events.get() > paints);
 }
+
+#[test]
+#[ignore = "隔離量度分層候選窗嘅繪製時間同像素"]
+fn benchmark_candidate_paint() {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    use std::time::Instant;
+    let mut window = CandidateWindow::new();
+    let items: Vec<_> = (0..9)
+        .map(|i| CandidateView {
+            text: "模擬".into(),
+            readings: vec![Some(Arc::from("mou4")), Some(Arc::from("ji5"))],
+            selected: i == 0,
+        })
+        .collect();
+    for count in [2, 9] {
+        window.update(
+            &items[..count],
+            0,
+            Some(Rect {
+                left: 100,
+                top: 40,
+                right: 101,
+                bottom: 60,
+            }),
+        );
+        let mut samples = Vec::new();
+        let mut reference = None;
+        for _ in 0..101 {
+            let start = Instant::now();
+            // SAFETY: 視窗喺測試執行緒持有模型，繪製後先讀取仍然存活嘅表面。
+            let pixels = unsafe {
+                let surface = render_surface(&window.model).unwrap();
+                samples.push(start.elapsed().as_nanos());
+                let mut hash = DefaultHasher::new();
+                surface.bitmap.pixels().hash(&mut hash);
+                hash.finish()
+            };
+            assert_eq!(*reference.get_or_insert(pixels), pixels);
+        }
+        samples.remove(0);
+        samples.sort_unstable();
+        println!(
+            "paint {count} {} {} {reference:?}",
+            samples[49], samples[94]
+        );
+    }
+}
