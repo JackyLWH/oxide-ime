@@ -2269,49 +2269,54 @@ fn measure_jyutping(fuzzy_enabled: bool) {
     };
     let mut out = std::io::BufWriter::new(std::fs::File::create(root.join(filename)).unwrap());
     use std::io::Write;
-    smart::with_test_decode_time(std::time::Duration::from_millis(41), || {
-        let mut base = Session::new(Arc::new(
-            Dictionary::load(
-                std::path::Path::new("assets/templates/cangjie3.dict.yaml"),
-                None,
-            )
-            .unwrap(),
-        ));
-        base.ascii_mode = false;
-        base.input_mode = InputMode::Jyutping;
-        base.limit_chars = true;
-        base.fuzzy_enabled = fuzzy_enabled;
-        base.set_fuzzy(crate::smart::tests::template_fuzzy());
-        base.dictionaries.as_mut().unwrap().ranking = Arc::new(
-            Ranking::parse(&std::fs::read_to_string("assets/templates/common-rank.txt").unwrap())
+    crate::smart::offline_accuracy(|| {
+        smart::with_test_decoder(|| {
+            let mut base = Session::new(Arc::new(
+                Dictionary::load(
+                    std::path::Path::new("assets/templates/cangjie3.dict.yaml"),
+                    None,
+                )
                 .unwrap(),
-        );
-        for round in 0..2 {
-            for (i, row) in rows.iter().enumerate() {
-                let history = row.kind == "前文";
-                for j in 0..if history { 2 } else { 3 } {
-                    let mut session = base.clone();
-                    if history {
-                        if j == 0 {
-                            session.prediction.toggle_candidates(InputMode::Jyutping);
+            ));
+            base.ascii_mode = false;
+            base.input_mode = InputMode::Jyutping;
+            base.limit_chars = true;
+            base.fuzzy_enabled = fuzzy_enabled;
+            base.set_fuzzy(crate::smart::tests::template_fuzzy());
+            base.dictionaries.as_mut().unwrap().ranking = Arc::new(
+                Ranking::parse(
+                    &std::fs::read_to_string("assets/templates/common-rank.txt").unwrap(),
+                )
+                .unwrap(),
+            );
+            for round in 0..2 {
+                for (i, row) in rows.iter().enumerate() {
+                    let history = row.kind == "前文";
+                    for j in 0..if history { 2 } else { 3 } {
+                        let mut session = base.clone();
+                        if history {
+                            if j == 0 {
+                                session.prediction.toggle_candidates(InputMode::Jyutping);
+                            }
+                            session.candidate_context.record(&row.context);
                         }
-                        session.candidate_context.record(&row.context);
+                        session.raw = row.y[if history { 0 } else { j }].clone();
+                        let start = std::time::Instant::now();
+                        session.refresh();
+                        let texts: Vec<_> =
+                            session.candidates().into_iter().map(|x| x.text).collect();
+                        let us = start.elapsed().as_secs_f64() * 1e6;
+                        let status = match session.lookup_failure {
+                            Some(LookupFailure::SearchLimit) => "time",
+                            Some(LookupFailure::Unavailable) => "offline",
+                            None if session.shows_lookup_message() || texts.is_empty() => "empty",
+                            None => "ok",
+                        };
+                        serde_json::to_writer(&mut out, &(round, i, j, status, us, texts)).unwrap();
+                        writeln!(out).unwrap();
                     }
-                    session.raw = row.y[if history { 0 } else { j }].clone();
-                    let start = std::time::Instant::now();
-                    session.refresh();
-                    let texts: Vec<_> = session.candidates().into_iter().map(|x| x.text).collect();
-                    let us = start.elapsed().as_secs_f64() * 1e6;
-                    let status = match session.lookup_failure {
-                        Some(LookupFailure::SearchLimit) => "time",
-                        Some(LookupFailure::Unavailable) => "offline",
-                        None if session.shows_lookup_message() || texts.is_empty() => "empty",
-                        None => "ok",
-                    };
-                    serde_json::to_writer(&mut out, &(round, i, j, status, us, texts)).unwrap();
-                    writeln!(out).unwrap();
                 }
             }
-        }
+        })
     });
 }

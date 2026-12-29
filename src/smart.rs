@@ -4,6 +4,8 @@ mod bench;
 mod lexicon;
 mod model;
 mod search;
+#[cfg(test)]
+pub(crate) use search::offline_accuracy;
 mod spelling;
 
 use std::path::{Path, PathBuf};

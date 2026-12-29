@@ -44,10 +44,31 @@ fn matching_hits<'a>(hits: &'a [Hit], children: &[(u32, u32)]) -> impl Iterator<
         .map(|index| hits[index])
 }
 
+#[cfg(test)]
+thread_local! {
+    static OFFLINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn offline_accuracy(run: impl FnOnce()) {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            OFFLINE.set(self.0);
+        }
+    }
+    let _guard = Restore(OFFLINE.replace(true));
+    run();
+}
+
 pub(super) struct Budget(Instant);
 
 impl Budget {
     pub(super) fn check_time(&self) -> Result<(), SearchLimit> {
+        #[cfg(test)]
+        if OFFLINE.get() {
+            return Ok(());
+        }
         if Instant::now() >= self.0 {
             return Err(SearchLimit::Time);
         }
@@ -456,7 +477,10 @@ impl Search<'_> {
 
     fn exact_dictionary_words(&self) -> Vec<Word> {
         let length = self.request.code.len();
-        let deadline = (Instant::now() + EXACT_WORD_BUDGET).min(self.budget.0);
+        let local = Instant::now() + EXACT_WORD_BUDGET;
+        let deadline = local.min(self.budget.0);
+        #[cfg(test)]
+        let deadline = if OFFLINE.get() { local } else { deadline };
         let mut suffix = vec![MAX_WORD + 1; length + 1];
         suffix[length] = 0;
         for start in (0..length).rev() {
