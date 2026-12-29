@@ -33,7 +33,7 @@ pub(super) struct Term {
 pub(super) struct Lexicon {
     pub nodes: Vec<Node>,
     edges: Vec<(u32, u32)>,
-    terms: Vec<u32>,
+    terms: Vec<Ending>,
 }
 
 #[derive(Default)]
@@ -45,6 +45,23 @@ pub(super) struct Node {
     pub symbol: u32,
 }
 
+// 字庫大小限制令詞號遠少於 2^30。低兩位存匹配讀音成本，形碼及整詞為零。
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Ending(u32);
+
+impl Ending {
+    fn new(id: usize, cost: u8) -> Self {
+        assert!(id < 1 << 30 && cost <= 2);
+        Self(((id as u32) << 2) | u32::from(cost))
+    }
+    fn id(self) -> usize {
+        (self.0 >> 2) as usize
+    }
+    fn cost(self) -> u8 {
+        (self.0 & 3) as u8
+    }
+}
+
 impl Lexicon {
     pub fn children(&self, node: usize) -> &[(u32, u32)] {
         let here = &self.nodes[node];
@@ -52,19 +69,19 @@ impl Lexicon {
         &self.edges[here.edge_start as usize..next.edge_start as usize]
     }
 
-    pub fn terms(&self, node: usize) -> impl Iterator<Item = usize> + '_ {
+    pub fn terms(&self, node: usize) -> impl Iterator<Item = (usize, u8)> + '_ {
         let here = &self.nodes[node];
         let next = &self.nodes[node + 1];
         self.terms[here.term_start as usize..next.term_start as usize]
             .iter()
-            .map(|&id| id as usize)
+            .map(|e| (e.id(), e.cost()))
     }
 }
 
 struct Builder {
     nodes: Vec<Node>,
     links: HashMap<(u32, u32), u32>,
-    endings: Vec<(u32, u32)>,
+    endings: Vec<(u32, Ending)>,
 }
 
 impl Builder {
@@ -76,7 +93,7 @@ impl Builder {
         }
     }
 
-    fn insert(&mut self, symbols: impl IntoIterator<Item = u32>, id: usize, prior: f32) {
+    fn insert(&mut self, symbols: impl IntoIterator<Item = u32>, id: usize, prior: f32, cost: u8) {
         let mut parent = 0;
         for symbol in symbols {
             let child = *self.links.entry((parent, symbol)).or_insert_with(|| {
@@ -95,7 +112,7 @@ impl Builder {
             parent = child;
         }
         self.nodes[parent as usize].term_start += 1;
-        self.endings.push((parent, id as u32));
+        self.endings.push((parent, Ending::new(id, cost)));
     }
 
     fn finish(self, terms: &[Term]) -> Lexicon {
@@ -107,7 +124,7 @@ impl Builder {
         // 建表時已記低父節點同符號，唔需要再遍歷雜湊表。
         drop(links);
         let mut edges = vec![(0, 0); nodes.len() - 1];
-        let mut ids = vec![0; endings.len()];
+        let mut ids = vec![Ending::default(); endings.len()];
         // 每個節點只存起點，下一個節點嘅起點就係終點。末項只作界線。
         nodes.push(Node::default());
         // 將分支數、詞數累加到各段終點，倒序填入後就係起點。
@@ -138,13 +155,13 @@ impl Builder {
             let end = nodes[i + 1].term_start as usize;
             nodes[i].term_start = used as u32;
             ids[start..end].sort_unstable_by(|&left, &right| {
-                terms[right as usize]
+                terms[right.id()]
                     .prior
-                    .total_cmp(&terms[left as usize].prior)
+                    .total_cmp(&terms[left.id()].prior)
                     .then(left.cmp(&right))
             });
             for j in start..end {
-                if j == start || ids[j] != ids[used - 1] {
+                if j == start || ids[j].id() != ids[used - 1].id() {
                     ids[used] = ids[j];
                     used += 1;
                 }
@@ -206,8 +223,6 @@ impl Decoder {
             quick_codes: Spellings::default(),
             jyutping: Lexicon::default(),
             jyutping_codes: Spellings::default(),
-            #[cfg(test)]
-            reading_costs: HashMap::new(),
             jyutping_readings: Vec::new(),
             terms: Vec::new(),
             text: String::new(),
@@ -227,7 +242,7 @@ impl Decoder {
             quick.insert_shape(code, character);
             if let Entry::Vacant(slot) = characters.entry(character) {
                 let id = *slot.insert(result.register_character(character, ranking));
-                shapes.insert([character as u32], id, result.terms[id].prior);
+                shapes.insert([character as u32], id, result.terms[id].prior, 0);
             }
         }
         // 倉頡單字最先登記，詞號可直接判斷有冇形碼，毋須另一張集合。
@@ -235,16 +250,12 @@ impl Decoder {
         result.cangjie_codes = cangjie.finish();
         result.quick_codes = quick.finish();
         let mut codes = JyutpingCodes::default();
-        for (character, reading) in fuzzy.canonical_characters() {
+        for (character, reading, cost) in fuzzy.canonical_characters() {
             if let Some(symbol) = codes.add(reading, fuzzy) {
                 let id = *characters
                     .entry(character)
                     .or_insert_with(|| result.register_character(character, ranking));
-                #[cfg(test)]
-                result
-                    .reading_costs
-                    .insert((id, symbol), fuzzy.reading_cost(character, reading));
-                jyutping.insert([symbol], id, result.terms[id].prior);
+                jyutping.insert([symbol], id, result.terms[id].prior, cost);
             }
         }
         let Ordered(words): Ordered<Ordered<u32>> =
@@ -281,14 +292,14 @@ impl Decoder {
                 if parts.next().is_some() {
                     return Err(invalid());
                 }
-                jyutping.insert(symbols[..length].iter().copied(), id, prior);
+                jyutping.insert(symbols[..length].iter().copied(), id, prior, 0);
             }
             if word.chars().all(|character| {
                 characters
                     .get(&character)
                     .is_some_and(|&id| id < shape_count)
             }) {
-                shapes.insert(word.chars().map(u32::from), id, prior);
+                shapes.insert(word.chars().map(u32::from), id, prior, 0);
             }
             result.register(&word, prior);
         }
@@ -360,17 +371,20 @@ mod tests {
         });
         let mut tree = Builder::new();
         for id in [2, 0, 1, 2] {
-            tree.insert([9, 7], id, terms[id].prior);
+            tree.insert([9, 7], id, terms[id].prior, 0);
         }
-        tree.insert([1], 2, 3.0);
-        tree.insert([9, 4], 0, 1.0);
+        tree.insert([1], 2, 3.0, 2);
+        tree.insert([9, 4], 0, 1.0, 1);
         let lexicon = tree.finish(&terms);
         assert_eq!(lexicon.children(0), &[(1, 3), (9, 1)]);
         assert_eq!(lexicon.children(1), &[(4, 4), (7, 2)]);
         assert_eq!(lexicon.terms(1).count(), 0);
-        assert_eq!(lexicon.terms(2).collect::<Vec<_>>(), [1, 2, 0]);
-        assert_eq!(lexicon.terms(3).collect::<Vec<_>>(), [2]);
-        assert_eq!(lexicon.terms(4).collect::<Vec<_>>(), [0]);
+        assert_eq!(
+            lexicon.terms(2).collect::<Vec<_>>(),
+            [(1, 0), (2, 0), (0, 0)]
+        );
+        assert_eq!(lexicon.terms(3).collect::<Vec<_>>(), [(2, 2)]);
+        assert_eq!(lexicon.terms(4).collect::<Vec<_>>(), [(0, 1)]);
         assert!(lexicon.children(4).is_empty());
     }
 }

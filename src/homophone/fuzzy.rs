@@ -129,26 +129,14 @@ impl Fuzzy {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn reading_cost(&self, ch: char, reading: &str) -> u8 {
-        let mut buf = [0; 4];
-        self.data
-            .readings
-            .get(&*ch.encode_utf8(&mut buf))
-            .unwrap()
-            .iter()
-            .find(|e| &*e.reading == reading)
-            .unwrap()
-            .status
-            .tier()
-            - 1
-    }
-
-    pub(crate) fn canonical_characters(&self) -> impl Iterator<Item = (char, &str)> + '_ {
-        self.data
-            .canonical
-            .iter()
-            .filter_map(|entry| Some((entry.text.chars().next()?, entry.reading.as_ref())))
+    pub(crate) fn canonical_characters(&self) -> impl Iterator<Item = (char, &str, u8)> + '_ {
+        self.data.canonical.iter().filter_map(|entry| {
+            Some((
+                entry.text.chars().next()?,
+                entry.reading.as_ref(),
+                entry.status.tier() - 1,
+            ))
+        })
     }
 
     fn derive_codes(rules: &[Rule], reading: &str) -> Result<Vec<String>, String> {

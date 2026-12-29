@@ -46,8 +46,6 @@ fn matching_hits<'a>(hits: &'a [Hit], children: &[(u32, u32)]) -> impl Iterator<
 
 #[cfg(test)]
 thread_local! {
-    // 只供離線配對實驗。bit 0 搜尋時扣分，bit 1 搜尋後重排。
-    pub(crate) static READING_ARM: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     static OFFLINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -81,7 +79,6 @@ impl Budget {
 #[derive(Clone, Copy, Default)]
 struct WordPath {
     node: usize,
-    #[cfg(test)]
     reading_cost: u8,
     ends: [u32; MAX_WORD],
     length: u8,
@@ -155,8 +152,7 @@ struct Search<'a> {
     hits: Vec<Vec<Hit>>,
     limit: bool,
     annotate: bool,
-    #[cfg(test)]
-    arm: u8,
+    score_readings: bool,
     budget: Budget,
 }
 
@@ -194,8 +190,7 @@ impl Decoder {
             hits: Vec::new(),
             limit,
             annotate: mode == InputMode::Jyutping && request.include_readings,
-            #[cfg(test)]
-            arm: if prefer_full { READING_ARM.get() } else { 0 },
+            score_readings: prefer_full,
             budget: Budget(deadline),
         };
         let decoded = match search.run(spellings, use_fuzzy, prefer_full, converter, model) {
@@ -255,8 +250,7 @@ impl Search<'_> {
         };
         let mut seen = HashSet::new();
         let mut candidates = Vec::new();
-        #[cfg(test)]
-        let mut costs = Vec::new();
+        let mut costs = [0u32; MAX_RESULTS];
         for item in sentences {
             self.budget.check_time()?;
             let original: String = item
@@ -275,8 +269,7 @@ impl Search<'_> {
                 && request.locked.is_empty()
                 && !item.prediction
                 && item.words.len() == 1;
-            #[cfg(test)]
-            let cost = if self.arm & 2 != 0 {
+            let cost = if self.score_readings {
                 item.words
                     .iter()
                     .map(|w| u32::from(w.path.reading_cost))
@@ -299,10 +292,7 @@ impl Search<'_> {
                 return Ok(Decoded::InvalidTail { prefix: candidate });
             }
             if candidate.valid(request) {
-                #[cfg(test)]
-                if self.arm & 2 != 0 {
-                    costs.push(cost);
-                }
+                costs[candidates.len()] = cost;
                 candidates.push(candidate);
                 if candidates.len() == MAX_RESULTS {
                     break;
@@ -310,32 +300,42 @@ impl Search<'_> {
             }
         }
         self.budget.check_time()?;
-        #[cfg(test)]
-        if self.arm & 2 != 0 {
+        if self.score_readings && costs[..candidates.len()].iter().any(|&x| x != 0) {
             let mut offset = 0;
             for group in
                 candidates.chunk_by_mut(|a, b| (a.direct, a.prediction) == (b.direct, b.prediction))
             {
-                let mut order: Vec<_> = (0..group.len())
-                    .map(|i| (((i + 1) as f64).ln() + f64::from(costs[offset + i]), i))
-                    .collect();
-                order.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let mut dest = vec![0; group.len()];
-                for (new, &(_, old)) in order.iter().enumerate() {
-                    dest[old] = new;
-                }
-                for i in 0..group.len() {
-                    while dest[i] != i {
-                        let j = dest[i];
-                        group.swap(i, j);
-                        dest.swap(i, j);
-                    }
-                }
+                rerank(group, &costs[offset..offset + group.len()]);
                 offset += group.len();
             }
+            self.budget.check_time()?;
         }
         Ok(Decoded::Complete(candidates))
     }
+}
+
+// 同一組最多 27 項。按 ln(原名次) + 成本穩定排序，唔重新對音或複製詞句。
+fn rerank<T>(items: &mut [T], costs: &[u32]) {
+    if items.len() < 2 || costs.iter().all(|&cost| cost == 0) {
+        return;
+    }
+    let mut scores = [0.0; MAX_RESULTS];
+    for (i, &cost) in costs.iter().enumerate() {
+        let score = ((i + 1) as f64).ln() + f64::from(cost);
+        let at = scores[..i].partition_point(|&v| v <= score);
+        scores.copy_within(at..i, at + 1);
+        scores[at] = score;
+        items[at..=i].rotate_right(1);
+    }
+}
+
+#[test]
+fn reading_rerank_uses_original_rank_within_group() {
+    let mut items = [1, 2, 3, 4];
+    rerank(&mut items, &[2, 1, 0, 0]);
+    assert_eq!(items, [3, 4, 2, 1]);
+    rerank(&mut items, &[0; 4]);
+    assert_eq!(items, [3, 4, 2, 1]);
 }
 
 fn prefer_complete_syllables(
@@ -400,26 +400,18 @@ impl Search<'_> {
         after_separator(&self.request.code, end)
     }
 
-    fn matched_word(&self, start: usize, term: usize, path: WordPath) -> Word {
-        #[cfg(test)]
-        let path = {
-            let mut path = path;
-            if self.arm != 0 && path.length == 1 {
-                let symbol = self.lexicon.nodes[path.node].symbol;
-                path.reading_cost = self.decoder.reading_costs[&(term, symbol)];
-                if self.arm & 1 != 0 {
-                    path.penalty += f32::from(path.reading_cost);
-                }
-            }
-            path
-        };
+    fn matched_word(&self, start: usize, (term, cost): (usize, u8), mut path: WordPath) -> Word {
+        if self.score_readings {
+            path.reading_cost = cost;
+            path.penalty += f32::from(cost);
+        }
         Word { start, term, path }
     }
 
     fn words_at(&self, start: usize, path: WordPath) -> impl Iterator<Item = Word> + '_ {
         self.lexicon
             .terms(path.node)
-            .filter(|&term| !self.limit || self.decoder.terms[term].allowed)
+            .filter(|&(term, _)| !self.limit || self.decoder.terms[term].allowed)
             .take(32)
             .map(move |term| self.matched_word(start, term, path))
     }
@@ -779,7 +771,7 @@ impl Search<'_> {
                 let Some(term) = self
                     .lexicon
                     .terms(node)
-                    .find(|&term| !self.limit || self.decoder.terms[term].allowed)
+                    .find(|&(term, _)| !self.limit || self.decoder.terms[term].allowed)
                 else {
                     continue;
                 };

@@ -5,7 +5,7 @@ mod lexicon;
 mod model;
 mod search;
 #[cfg(test)]
-pub(crate) use search::{offline_accuracy, READING_ARM};
+pub(crate) use search::offline_accuracy;
 mod spelling;
 
 use std::path::{Path, PathBuf};
@@ -246,8 +246,6 @@ pub(crate) struct Decoder {
     quick_codes: Spellings,
     jyutping: Lexicon,
     jyutping_codes: Spellings,
-    #[cfg(test)]
-    reading_costs: std::collections::HashMap<(usize, u32), u8>,
     jyutping_readings: Vec<String>,
     terms: Vec<Term>,
     text: String,
