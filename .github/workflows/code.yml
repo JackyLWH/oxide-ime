@@ -21,11 +21,28 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Windows Release x64 / x86
+      - name: Rust 工具鏈同格式
         run: |
-          rustup target add i686-pc-windows-msvc
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./scripts/build-release.ps1
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup show active-toolchain
+          cargo fmt --all -- --check
+      - name: RustSec 依賴檢查
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $archive = Join-Path $env:RUNNER_TEMP 'cargo-audit.zip'
+          $folder = Join-Path $env:RUNNER_TEMP 'rustsec'
+          Invoke-WebRequest 'https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-pc-windows-msvc-v0.23.0.zip' -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne 'aafeb61206730029601a72e669a12231f8674427e6248d02f6cb382cb36d56b4') { throw 'cargo-audit 雜湊不符' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $folder
+          & (Join-Path $folder 'cargo-audit-x86_64-pc-windows-msvc-v0.23.0/cargo-audit.exe') audit --file Cargo.lock
+      - name: Clippy x64 / x86
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          foreach ($target in 'x86_64-pc-windows-msvc','i686-pc-windows-msvc') {
+            cargo clippy --release --locked --all-targets --all-features --target $target -- -D warnings -D clippy::undocumented_unsafe_blocks
+          }
+      - name: Windows Release x64 / x86
+        run: ./scripts/build-release.ps1
       - name: Rust
         run: cargo test --release --locked --features dictionary-build --lib
       - name: Python
@@ -35,7 +52,14 @@ jobs:
           . ./scripts/release-info.ps1
           $release = Get-ImeRelease
           # 託管 runner 冇登錄 Oxide 設定檔，隔離宿主直接由 DLL 建立文字服務。
-          foreach ($case in 'proxy-position', 'proxy-backspace', 'late-layout', 'anchor', 'initial-layout', 'zero-size-focus', 'worksheet-anchor', 'pages', 'layout-show', 'window-cancel') {
+          $cases = @(
+            'proxy-position', 'proxy-backspace', 'late-layout', 'anchor', 'initial-layout',
+            'zero-size-focus', 'worksheet-anchor', 'pages', 'layout-show', 'window-cancel',
+            'layout-show-menu', 'f4', 'queue', 'click-cancel-lock', 'focus-cancel-lock',
+            'edit-before-cancel', 'cancel-lock-refused', 'cancel-during-write', 'commit-during-cancel',
+            'long-anchor-rejected', 'retry-ui', 'stale-ui', 'retry-mouse', 'long'
+          )
+          foreach ($case in $cases) {
             python -B tests/tsf_mouse_test.py $release.Dll --regression $case
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }

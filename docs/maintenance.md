@@ -23,7 +23,7 @@ TSF DLL 喺應用程式內處理按鍵、組字同候選窗。Broker 提供字�
 
 ## 建置
 
-喺專案根目錄執行以下指令。要先裝好 Rust MSVC 嘅 `x86_64-pc-windows-msvc` 及 `i686-pc-windows-msvc` 目標、MSVC C++ 建置工具、包含 `rc.exe` 同 `mc.exe` 嘅 Windows SDK，以及 PowerShell 7。建置安裝包另需 Inno Setup 7.1 或以上，使 `ISCC.exe` 可從命令列呼叫。
+工具鏈由 [rust-toolchain.toml](../rust-toolchain.toml) 鎖定，喺專案根目錄用 rustup 執行 Cargo 會選用指定版本。要先裝好 Rust MSVC 嘅 `x86_64-pc-windows-msvc` 及 `i686-pc-windows-msvc` 目標、MSVC C++ 建置工具、包含 `rc.exe` 同 `mc.exe` 嘅 Windows SDK，以及 PowerShell 7。建置安裝包另需 Inno Setup 7.1 或以上，使 `ISCC.exe` 可從命令列呼叫。
 
 ~~~powershell
 pwsh -NoProfile -File .\scripts\build-release.ps1 -Offline
@@ -154,10 +154,12 @@ python -B scripts/generate-help.py --font 'C:\Fonts\NotoSansCJKhk-Bold.otf' --ou
 
 ### Rust、Python 同 Windows TSF
 
-[程式驗證](../.github/workflows/code.yml) 喺 main 收到推送或有人提交 PR 時，喺 Windows 建置 x64／x86 Release，執行 Rust、Python 同隔離 TSF 測試。純文件改動會略過。字庫排程由獨立工作流程負責。
+[程式驗證](../.github/workflows/code.yml) 喺 main 收到推送或有人提交 PR 時，喺 Windows 建置 x64／x86 Release，執行 Rust、Python 同隔離 TSF 測試。會執行 rustfmt、兩種架構嘅 Clippy 同 RustSec 依賴檢查。純文件改動會略過。字庫排程由獨立工作流程負責。
 
 ~~~powershell
 cargo fmt --all -- --check
+# 須另裝 cargo-audit 0.23.0，並連線更新 RustSec 公告
+cargo audit --file Cargo.lock
 cargo test --release --locked --offline --all-targets -- --test-threads=1
 cargo test --release --locked --offline --target i686-pc-windows-msvc --all-targets -- --test-threads=1
 cargo clippy --release --locked --offline --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
