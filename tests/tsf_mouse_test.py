@@ -1166,7 +1166,7 @@ def verify_input_modes(store, press, ui_less, manager, ui_sink, candidate_window
     else:
         label = c.create_unicode_buffer(512)
         u.GetWindowTextW(candidate_window(), label, len(label))
-        assert "1. 你" in label.value and "9. 加長候選..." in label.value
+        assert "1. 你" in label.value and "9. 加長候選文字" in label.value
         press(ord("9"))
         assert store.content() == before + "加長候選文字"
     before = store.content()

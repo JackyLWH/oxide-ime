@@ -570,7 +570,7 @@ def check_private(host):
     before = host.store.content()
     host.type_keys("mynote")
     preview = host.previews()[0]
-    assert preview == PRIVATE_TEXT[:4] + "...", f"速成私人詞條縮略文字有誤：{preview!r}"
+    assert preview == PRIVATE_TEXT[:20].replace("\n", "↵") + "...", f"速成私人詞條縮略文字有誤：{preview!r}"
     host.commit(before, PRIVATE_TEXT, ord("1"))
 
 

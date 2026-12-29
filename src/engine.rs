@@ -25,13 +25,13 @@ const PREVIEW_LIMIT: usize = 20;
 
 /// 候選框只取得縮略文字；實際提交仍使用未截斷的字串。
 pub(crate) fn preview(text: &str, mode: InputMode) -> String {
-    let (limit, suffix) = match mode {
-        InputMode::Cangjie | InputMode::Jyutping => (PREVIEW_LIMIT, "…"),
-        InputMode::Quick | InputMode::Stroke => (4, "..."),
+    let suffix = match mode {
+        InputMode::Cangjie | InputMode::Jyutping => "…",
+        InputMode::Quick | InputMode::Stroke => "...",
     };
     let mut graphemes = text.graphemes(true);
     let mut result = String::new();
-    for grapheme in graphemes.by_ref().take(limit) {
+    for grapheme in graphemes.by_ref().take(PREVIEW_LIMIT) {
         result.push_str(match grapheme {
             "\n" | "\r" | "\r\n" => "↵",
             _ => grapheme,

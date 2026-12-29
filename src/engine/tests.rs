@@ -6,9 +6,17 @@ use crate::dictionary::{decode_dictionary_text, Ranking, DICTIONARY_FILES};
 
 #[test]
 fn preview_keeps_graphemes_and_counts_crlf_as_one_newline() {
+    for mode in [InputMode::Quick, InputMode::Stroke] {
+        let twenty = "👩‍💻".repeat(20);
+        assert_eq!(preview(&twenty, mode), twenty);
+        assert_eq!(
+            preview(&format!("{twenty}甲"), mode),
+            format!("{twenty}...")
+        );
+    }
     assert_eq!(
         preview("甲e\u{301}👩‍💻\r\n乙", InputMode::Stroke),
-        "甲e\u{301}👩‍💻↵..."
+        "甲e\u{301}👩‍💻↵乙"
     );
     assert_eq!(preview("🧑🏽‍💻\r\n字", InputMode::Cangjie), "🧑🏽‍💻↵字");
 }
@@ -1139,7 +1147,10 @@ fn quick_uses_both_tables_and_commits_page_two_in_full() {
     session.handle(Key::Letter('o'));
     assert_eq!(session.ui_text(0).as_deref(), Some("吧"));
     assert_eq!(session.ui_text(1).as_deref(), Some("你"));
-    assert_eq!(session.ui_text(10).as_deref(), Some("自訂長文..."));
+    assert_eq!(
+        session.ui_text(10).as_deref(),
+        Some("自訂長文超過四字↵下一行")
+    );
     session.handle(Key::Letter('f'));
     assert_eq!(session.candidates().len(), 9);
     assert_eq!(session.ui_text(2).as_deref(), Some("任"));
@@ -1148,7 +1159,7 @@ fn quick_uses_both_tables_and_commits_page_two_in_full() {
         session.handle(Key::Next);
     }
     assert_eq!(session.page(), 1);
-    assert_eq!(session.candidates()[0].text, "自訂長文...");
+    assert_eq!(session.candidates()[0].text, "自訂長文超過四字↵下一行");
     assert_eq!(
         session.handle(Key::Select(0)).edit,
         Edit::CommitCandidate("自訂長文超過四字\n下一行".into())
