@@ -579,7 +579,7 @@ pub(super) fn stopped(event: &OwnedHandle) -> Result<bool, String> {
     }
 }
 
-pub(super) fn connect(pipe: &OwnedHandle, stop: Option<&OwnedHandle>) -> Result<bool, String> {
+pub(super) fn connect(pipe: &OwnedHandle, stop: &OwnedHandle) -> Result<bool, String> {
     let operation = OverlappedIo::new()?;
     // SAFETY: 管道同連線用 OVERLAPPED 保留至完成或取消。
     if unsafe { ConnectNamedPipe(pipe.as_raw_handle(), operation.data.get()) } != 0 {
@@ -588,10 +588,6 @@ pub(super) fn connect(pipe: &OwnedHandle, stop: Option<&OwnedHandle>) -> Result<
     match crate::win32::last_error_code() {
         ERROR_PIPE_CONNECTED => Ok(true),
         ERROR_IO_PENDING => {
-            let Some(stop) = stop else {
-                operation.complete(pipe, true, u32::MAX)?;
-                return Ok(true);
-            };
             let handles = [stop.as_raw_handle(), operation.event.as_raw_handle()];
             // SAFETY: 陣列數量同傳入長度一致，兩個事件喺等待期間均有效。
             match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, u32::MAX) } {
@@ -663,21 +659,6 @@ pub(super) fn open_client(name: &[u16], deadline: Instant) -> Result<OwnedHandle
     }
 }
 
-pub(super) fn open_anchor(name: &[u16]) -> Result<OwnedHandle, String> {
-    // SAFETY: 重試沿用同一有效管道名稱，控制代碼只由 own_handle 接管。
-    unsafe {
-        own_handle(CreateFileW(
-            name.as_ptr(),
-            0x0012_0003,
-            0,
-            ptr::null_mut(),
-            3,
-            0,
-            ptr::null_mut(),
-        ))
-    }
-}
-
 pub(super) fn client_process(pipe: &OwnedHandle) -> Result<u32, String> {
     let mut client_session = 0;
     let mut server_session = 0;
@@ -700,6 +681,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn first_client_can_arrive_before_listening_without_losing_the_name() {
+        let name = wide(&format!(
+            r"\\.\pipe\OxideIme-FirstClient-{}",
+            std::process::id()
+        ));
+        let security = make_security().unwrap();
+        let stop = OverlappedIo::new().unwrap().event;
+        let first = create_pipe(&name, &security, true, None).unwrap();
+        let until = || Instant::now() + Duration::from_secs(1);
+        let client = open_client(&name, until()).unwrap();
+        assert!(write_all(&client, b"first", until()).is_ok());
+        assert!(connect(&first, &stop).unwrap());
+        let next = create_pipe(&name, &security, false, None).unwrap();
+        let mut bytes = [0; 5];
+        assert!(read_all(&first, &mut bytes, until()).is_ok());
+        assert_eq!(&bytes, b"first");
+        drop((client, first));
+        assert!(create_pipe(&name, &security, true, None).is_err());
+        let other = open_client(&name, until()).unwrap();
+        assert!(connect(&next, &stop).unwrap());
+        assert_eq!(server_process(&other).unwrap(), std::process::id());
+    }
+
+    #[test]
     fn pending_pipe_read_distinguishes_wait_timeout_from_a_closed_pipe() {
         let name = wide(&format!(
             r"\\.\pipe\OxideIme-TimeoutTest-{}",
@@ -707,7 +712,8 @@ mod tests {
         ));
         let server = create_pipe(&name, &make_security().unwrap(), true, None).unwrap();
         let client = open_client(&name, Instant::now() + Duration::from_secs(1)).unwrap();
-        assert!(connect(&server, None).unwrap());
+        let stop = OverlappedIo::new().unwrap().event;
+        assert!(connect(&server, &stop).unwrap());
         let mut byte = [0];
         assert!(matches!(
             read_all(&client, &mut byte, Instant::now()),

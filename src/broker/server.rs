@@ -4,14 +4,15 @@ use std::collections::VecDeque;
 use std::os::windows::io::OwnedHandle;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::identity;
 use super::modes::{ModeAction, ModeStore};
 use super::pipe::{
-    client_process, connect, create_pipe, create_stop_event, make_security, open_anchor, pipe_name,
-    project_id, read_all, request_stop, stopped, write_all, Raw,
+    client_process, connect, create_pipe, create_stop_event, make_security, pipe_name, project_id,
+    read_all, request_stop, stopped, write_all, Raw,
 };
 use super::protocol::{
     add_text, decode_lookup_context, read_u32, Operation, Status, CLIPBOARD_T2S,
@@ -148,12 +149,8 @@ impl Drop for ClipboardReservation<'_> {
 }
 
 impl Snapshot {
-    fn active(&self) -> bool {
-        self.created.elapsed() < SNAPSHOT_TTL
-    }
-
     fn available_to(&self, client: &Client) -> bool {
-        self.client == *client && self.active()
+        self.client == *client && self.created.elapsed() < SNAPSHOT_TTL
     }
 
     fn write_previews(
@@ -326,7 +323,8 @@ impl BrokerState {
                 .snapshots
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            snapshots.retain(|snapshot| snapshot.active());
+            let now = Instant::now();
+            snapshots.retain(|snapshot| now.duration_since(snapshot.created) < SNAPSHOT_TTL);
             let token = loop {
                 let token = new_snapshot_token()?;
                 if !snapshots.iter().any(|entry| entry.token == token) {
@@ -436,11 +434,14 @@ impl BrokerState {
             .unwrap_or_else(|error| error.into_inner());
         let snapshot = snapshots
             .iter()
-            .find(|entry| entry.token == token && entry.available_to(client));
+            .rev()
+            .find(|entry| entry.token == token && entry.available_to(client))
+            .cloned();
+        drop(snapshots);
         if snapshot.is_none() {
             diagnostics::event(Level::Detail, "broker", "snapshot_unavailable", &[]);
         }
-        snapshot.cloned().ok_or_else(|| "候選快照已過期".into())
+        snapshot.ok_or_else(|| "候選快照已過期".into())
     }
 }
 
@@ -490,7 +491,7 @@ fn new_snapshot_token() -> Result<u64, String> {
 
 fn handle_client(
     pipe: OwnedHandle,
-    state: Arc<BrokerState>,
+    state: &BrokerState,
     process: u32,
     accepted: Instant,
 ) -> Result<(), String> {
@@ -773,6 +774,53 @@ fn reply(
     write_all(pipe, body, deadline).map_err(String::from)
 }
 
+struct Connection {
+    pipe: OwnedHandle,
+    slot: Slot,
+    accepted: Instant,
+}
+
+impl Connection {
+    fn serve(self, state: &BrokerState) {
+        static REQUEST_FAILURE: WarningLimit = WarningLimit::new();
+        if handle_client(self.pipe, state, self.slot.pid, self.accepted).is_err()
+            && REQUEST_FAILURE.ready()
+        {
+            diagnostics::event(Level::Warning, "broker", "request_failed", &[]);
+        }
+    }
+}
+
+// 一般連續打字共用一個工作執行緒。零容量通道只交畀正等候嘅接收端，
+// 並行要求仍獨立處理，唔會排喺慢連線後面。每條連線重新驗證身分。
+fn dispatch(
+    idle: &mut Option<SyncSender<Connection>>,
+    state: &Arc<BrokerState>,
+    mut request: Connection,
+) -> std::io::Result<()> {
+    if let Some(sender) = idle {
+        match sender.try_send(request) {
+            Ok(()) => return Ok(()),
+            Err(TrySendError::Full(pending)) => {
+                let state = state.clone();
+                std::thread::Builder::new().spawn(move || pending.serve(&state))?;
+                return Ok(());
+            }
+            Err(TrySendError::Disconnected(pending)) => request = pending,
+        }
+    }
+    let state = state.clone();
+    let (sender, receiver) = sync_channel::<Connection>(0);
+    std::thread::Builder::new().spawn(move || {
+        request.serve(&state);
+        for next in receiver {
+            next.serve(&state);
+        }
+    })?;
+    *idle = Some(sender);
+    Ok(())
+}
+
 pub(crate) fn serve(replace: bool) -> Result<(), String> {
     let root = project_files::executable_root()?;
     if project_files::installed(&root) && project_files::installation_in_progress()? {
@@ -784,12 +832,9 @@ pub(crate) fn serve(replace: bool) -> Result<(), String> {
     if replace {
         request_stop(&root)?;
     }
-    // 保留第一個實例直至程序結束，避免其他程序在請求之間佔用管道名稱。
-    // 它必須先接上本程序的客戶端，否則外來查詢可能連到無人處理的保留實例。
+    // 首個實例直接接收查詢，避免 Broker 同啟動期間嘅客戶爭用同一條管道。
     let deadline = replace.then(|| Instant::now() + Duration::from_secs(5));
-    let anchor = create_pipe(&name, &security, true, deadline)?;
-    let _anchor_client = open_anchor(&name)?;
-    connect(&anchor, None)?;
+    let mut listener = create_pipe(&name, &security, true, deadline)?;
     let stop = create_stop_event(&root)?;
     let id = project_id(&root);
     let dictionary = Arc::new(Mutex::new(DictionaryStore::for_root(&root)?));
@@ -806,32 +851,36 @@ pub(crate) fn serve(replace: bool) -> Result<(), String> {
     diagnostics::event(Level::Info, "broker", "ready", &[]);
     static PIPE_FAILURE: WarningLimit = WarningLimit::new();
     static CLIENT_LIMIT: WarningLimit = WarningLimit::new();
-    static REQUEST_FAILURE: WarningLimit = WarningLimit::new();
+    let mut idle = None;
     // 接收時先按 PID 分配名額，避免單一客戶端佔滿所有連線。
     // 建立失敗、正常結束或 panic unwind 都會自動釋放。
     let clients = Slots::default();
-    while !stopped(&stop)? {
-        let pipe = match create_pipe(&name, &security, false, None) {
-            Ok(pipe) => pipe,
-            Err(_) => {
-                if PIPE_FAILURE.ready() {
-                    diagnostics::event(Level::Error, "broker", "create_pipe_failed", &[]);
-                }
-                std::thread::sleep(Duration::from_millis(20));
-                continue;
-            }
-        };
-        match connect(&pipe, Some(&stop)) {
-            Ok(true) => (),
-            Ok(false) => break,
-            Err(_) => {
-                if PIPE_FAILURE.ready() {
-                    diagnostics::event(Level::Warning, "broker", "connect_failed", &[]);
-                }
-                continue;
-            }
+    'serve: while !stopped(&stop)? {
+        let connected = connect(&listener, &stop);
+        if matches!(connected, Ok(false)) {
+            break;
         }
         let accepted = Instant::now();
+        // 交畀工作執行緒或釋放斷線實例之前，先保證有下一條管道持有名稱。
+        let next = loop {
+            if let Ok(pipe) = create_pipe(&name, &security, false, None) {
+                break pipe;
+            }
+            if PIPE_FAILURE.ready() {
+                diagnostics::event(Level::Error, "broker", "create_pipe_failed", &[]);
+            }
+            if stopped(&stop)? {
+                break 'serve;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let pipe = std::mem::replace(&mut listener, next);
+        if connected.is_err() {
+            if PIPE_FAILURE.ready() {
+                diagnostics::event(Level::Warning, "broker", "connect_failed", &[]);
+            }
+            continue;
+        }
         let Ok(process) = client_process(&pipe) else {
             continue;
         };
@@ -846,14 +895,12 @@ pub(crate) fn serve(replace: bool) -> Result<(), String> {
             }
             continue;
         };
-        let state = state.clone();
-        let worker = std::thread::Builder::new().spawn(move || {
-            let _slot = slot;
-            if handle_client(pipe, state, process, accepted).is_err() && REQUEST_FAILURE.ready() {
-                diagnostics::event(Level::Warning, "broker", "request_failed", &[]);
-            }
-        });
-        if worker.is_err() && REQUEST_FAILURE.ready() {
+        let request = Connection {
+            pipe,
+            slot,
+            accepted,
+        };
+        if dispatch(&mut idle, &state, request).is_err() && PIPE_FAILURE.ready() {
             diagnostics::event(Level::Error, "broker", "spawn_failed", &[]);
         }
     }

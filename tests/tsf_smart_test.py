@@ -815,6 +815,27 @@ def pipe_request(pipe, flags, operation, payload=b""):
         kernel.CloseHandle(handle)
 
 
+def check_concurrent_read(pipe):
+    # 保持第一條連線嘅標頭未齊，第二條須先得到回覆，第一條仍可完成。
+    header = struct.pack("<4sBBH", b"RI01", 0xE0, 10, 0)
+    with open(pipe, "r+b", buffering=0) as pending:
+        pending.write(header[:4])
+        deadline = time.monotonic() + 0.5
+        while True:
+            try:
+                result = pipe_request(pipe, 0xE0, 10)
+                break
+            except OSError as error:
+                if error.winerror != 231 or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.002)
+        assert result[0] == 0
+        pending.write(header[4:])
+        magic, status, count, size = struct.unpack("<4sIII", pending.read(16))
+        assert magic == b"RI01" and (status, count, pending.read(size)) == result
+    print("PASS　慢連線同新要求可獨立完成。", flush=True)
+
+
 def check_mode_guard(pipe, fixture):
     # 只對測試自行啟動嘅隔離 Broker，父程序無載入測試 DLL。
     assert fixture.parent == (ROOT / "work/smart-tsf").resolve()
@@ -1165,6 +1186,7 @@ def main():
         try:
             wait_for_broker(server, pipe, args.asset_mode)
             if args.asset_mode == "all-assets":
+                check_concurrent_read(pipe)
                 check_mode_guard(pipe, fixture)
                 check_word_matches(pipe)
             check_jyutping_readings(pipe, args.asset_mode)
