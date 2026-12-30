@@ -42,7 +42,7 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline
 
 原圖位於 [assets/oxide-ime.png](../assets/oxide-ime.png)。更換原圖後先執行 `pwsh -NoProfile -File scripts/build-icon.ps1` 重建 Windows 圖標，再重建使用說明。只修改操作文字時，直接修改繪圖程式同重建操作圖即可。
 
-四張圖使用同一組鍵盤同版面，由 `scripts/generate-help.py` 生成。需要 Python 3.9 或以上、Pillow 10 或以上同 Noto Sans CJK HK Bold。以 `--font` 指定獨立 OTF。使用標準 Noto Sans CJK Bold TTC 時預設取香港字形嘅索引 4，可用 `--font-index` 指定其他索引。[繪圖程式](../scripts/generate-help.py) · [Noto Sans CJK 官方下載說明](https://github.com/notofonts/noto-cjk/blob/main/Sans/README.md)
+四張圖由 `scripts/generate-help.py` 生成，共用鍵盤同版面。需要 Python 3.9 或以上、Pillow 10 或以上同 Noto Sans CJK HK Bold。以 `--font` 指定獨立 OTF。使用標準 Noto Sans CJK Bold TTC 時預設取香港字形嘅索引 4，可用 `--font-index` 指定其他索引。[繪圖程式](../scripts/generate-help.py) · [Noto Sans CJK 官方下載說明](https://github.com/notofonts/noto-cjk/blob/main/Sans/README.md)
 
 ~~~powershell
 python -B scripts/generate-help.py --font 'C:\Fonts\NotoSansCJKhk-Bold.otf' --output work/help-preview
@@ -68,11 +68,11 @@ python -B scripts/generate-help.py --font 'C:\Fonts\NotoSansCJKhk-Bold.otf' --ou
 
 自訂資料路徑記喺 `HKCU\Software\OxideIME\DataDirectory`。一般權限嘅 Maintenance 執行初始化並複製範本。安裝或覆蓋安裝會更新用戶 `assets/` 嘅四張操作圖及圖標。已存在嘅詞庫及設定會保留，唔會補回用戶自行刪除嘅字庫。完整重置字庫會取代 `dictionaries/` 並重建 SHA-256 更新基準。
 
-正式安裝以受保護嘅 Maintenance 執行兩種位元架構嘅 `regsvr32.exe` 登錄 DLL，並以 `wevtutil.exe` 管理事件資訊清單。登入維護程序會啟動及監察 Broker。Broker 通訊時會核對對方嘅 Windows 工作階段同執行檔位置。
+安裝時由 Maintenance 執行 x64 同 x86 嘅 `regsvr32.exe` 登錄 DLL，並以 `wevtutil.exe` 管理事件資訊清單。登入維護程序會啟動及監察 Broker。Broker 通訊時會核對對方嘅 Windows 工作階段同執行檔位置。
 
 打包時會逐行核對[公開自訂字庫](../assets/templates/custom.dict.yaml)，只啟用四個[候選指令](guide.md#日期時間同剪貼簿候選)，全域快捷鍵範例維持註釋狀態，避免夾帶私人詞條。
 
-安裝程式會登記香港同台灣繁體中文嘅 TSF 設定檔，再將揀好嘅設定檔加入目前帳戶嘅鍵盤清單。指定香港時會補上所需語言並確認 `0C04` 項目。自動安裝可傳入 `/INPUTLANGUAGE=hk` 或 `/INPUTLANGUAGE=tw`。可用 `tests/tsf_profile_registration_test.ps1 -Language hk` 核對登記，台灣使用 `-Language tw`。
+安裝程式會登記香港同台灣繁體中文嘅 TSF 設定檔，再將所選設定檔加入目前帳戶嘅鍵盤清單。指定香港時會補上所需語言並確認 `0C04` 項目。自動安裝可傳入 `/INPUTLANGUAGE=hk` 或 `/INPUTLANGUAGE=tw`。可用 `tests/tsf_profile_registration_test.ps1 -Language hk` 核對登記，台灣使用 `-Language tw`。
 
 安裝程式結束碼 `10` 表示未完成檔案核對或登錄，`11` 表示用戶資料初始化延後至登入時重試，`12` 表示未能啟用所選 Windows 鍵盤項目。
 
@@ -88,7 +88,7 @@ python -B scripts/generate-help.py --font 'C:\Fonts\NotoSansCJKhk-Bold.otf' --ou
 
 ### 字庫成品及更新
 
-[字庫工作流程](#字庫生成同電郵通知)每星期檢查公開來源，用已啟用 `dictionary-build` 嘅 Maintenance 生成公用字庫。固定嘅國教院 CSV 以及同文堂規則放喺 `assets/dictionary-build/`。每次打包先核對目前 Git 修訂、十二份範本嘅名稱及 SHA-256。安裝同完整重置都直接使用安裝包內嘅範本。選裝字體先需要額外下載。
+[字庫工作流程](#字庫生成同電郵通知)每星期檢查公開來源，用啟用 `dictionary-build` 嘅 Maintenance 生成公用字庫。固定嘅國教院 CSV 以及同文堂規則放喺 `assets/dictionary-build/`。打包前會核對 Git 修訂、十二份範本嘅名稱同 SHA-256。安裝同完整重置都直接使用安裝包內嘅範本。選裝字體先需要額外下載。
 
 用戶端預設每 30 日檢查，亦可從右鍵選單手動更新。Maintenance 先按 `.initialized` 核對用戶檔案。如有任何成員經用戶更改或刪除，會保留成組原檔。更新器會鎖定 `main` 嘅一個提交，從同一提交下載清單同需要更新嘅成品。雜湊完全相同嘅組別會略過下載。其餘組別須整組通過大小、SHA-256 同格式驗證，寫入前再核對基準。系統會喺提交基準前重新核對整組內容，寫入中斷可由交易紀錄復原。自訂字典、模糊音規則、簡轉繁私人規則同單字表都唔屬於下載項目。
 
@@ -106,7 +106,7 @@ python -B scripts/generate-help.py --font 'C:\Fonts\NotoSansCJKhk-Bold.otf' --ou
 
 客戶端整句請求時限為 50 ms。Broker 最多處理 45 ms，預留最後 4 ms 整理及回傳。組句搜尋逾時會顯示「已達上限」。關閉智能組句時，倉頡超過六碼或速成超過三碼，而且冇完整或預測候選，組字區會顯示原碼並隱藏候選框。
 
-速成、粵拼嘅 F4 第 9 項同筆劃嘅第 8 項各有獨立嘅「候選預測」，三項都預設開啟。已有嘅設定會保留。啟用時，喺普通字庫原有匹配組別內，以最近由 Oxide 上屏嘅最多兩個連續漢字協助排序。粵拼智能組句亦使用此記憶，分段確認時會先接上已確認文字，再取最後兩個連續漢字。應用程式原生空格、標點、移動、刪除、點擊輸入區或焦點切換會清空前文。有配對讀音嘅粵拼候選會依實際配對嘅音節顯示逐字注音。[模型來源、授權及重建](../licenses/智能組句資料來源.md)
+[候選預測](guide.md#預測同分段組句)用最近上屏嘅一至兩個連續漢字，喺原有匹配組別內調整排序。分段組句會先接上已確認文字，再取最後兩字。原生空格、標點、移動游標、刪除、點擊輸入區或轉換焦點都會清空前文。[模型來源、授權同重建](../licenses/智能組句資料來源.md)
 
 ### 字庫生成同電郵通知
 
@@ -135,7 +135,7 @@ python -B scripts/generate-help.py --font 'C:\Fonts\NotoSansCJKhk-Bold.otf' --ou
 
 #### 通知設定
 
-如公開倉庫連續 60 日冇活動，GitHub 可能停用排程。喺 **Actions → Oxide IME 字庫** 撳 **Enable workflow** 重新啟用，再撳 **Run workflow** 選擇 `main` 即可即時檢查。[GitHub 排程停用及重開說明](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)
+如公開專案連續 60 日冇活動，GitHub 可能停用排程。喺 **Actions → Oxide IME 字庫** 撳 **Enable workflow** 重新啟用，再撳 **Run workflow** 選擇 `main` 即可即時檢查。[GitHub 排程停用及重開說明](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)
 
 請喺 GitHub 個人 **Settings → Notifications → Actions** 啟用電郵並選擇只收失敗通知。排程通知會送畀最後修改排程嘅帳戶。正常更新唔另寄成功信。手動測試失敗只驗證手動執行通知，排程通知要以實際 `schedule` 事件核對。
 
@@ -160,7 +160,7 @@ python -B scripts/generate-help.py --font 'C:\Fonts\NotoSansCJKhk-Bold.otf' --ou
 
 ### Rust、Python 同 Windows TSF
 
-[程式驗證](../.github/workflows/code.yml) 喺 main 收到推送或有人提交 PR 時，喺 Windows 建置 x64／x86 Release，執行 Rust、Python 同隔離 TSF 測試。會執行 rustfmt、兩種架構嘅 Clippy 同 RustSec 依賴檢查。純文件改動會略過。字庫排程由獨立工作流程負責。
+[程式驗證](../.github/workflows/code.yml) 喺 main 收到推送或有人提交 PR 時，喺 Windows 建置 x64／x86 Release，執行 Rust、Python 3.11 或以上同隔離 TSF 測試。會執行 rustfmt、兩種架構嘅 Clippy 同 RustSec 依賴檢查。純文件改動會略過。更新 Cargo.lock 時要一併核對 `licenses/Rust/` 嘅版本目錄同授權原文。字庫排程由獨立工作流程負責。
 
 ~~~powershell
 cargo fmt --all -- --check
@@ -195,17 +195,14 @@ python -B .\tests\tsf_uiless_activation_test.py $release.Dll
 
 XAML 測試可加 `-LongText .\work\sample.txt`，使用指定嘅 UTF-8 合成長文。
 
-### 受限宿主嘅剪貼簿候選
+### 候選窗繪製同引擎效能
 
-`zv`（粵拼用 `zc`）只由輸入所在嘅宿主讀取剪貼簿。讀唔到就唔會發出轉換要求。受限宿主取得文字後，沿用已驗證身分嘅 Broker 連線，傳送該次文字快照。ConvertClipboard 旗標 0 代表簡轉繁，2 代表繁轉簡。兩者共用相同大小、並行用量限制同逾時。簡體模式第一項優先用 Broker 繁轉簡結果，服務失敗先沿用本機轉換。Broker 唔會代讀剪貼簿。
+~~~powershell
+cargo test --release --locked --offline --lib benchmark_candidate_paint -- --ignored --nocapture
+cargo test --release --locked --offline --lib benchmark_resident_tables -- --ignored --nocapture
+~~~
 
-### 候選窗定位同代理視窗退格
-
-有效組字起點會即時顯示。未取得可靠位置就等版面通知，最多等 60 ms 先用後備。顯示後按版面通知同新嘅組字起點更新位置。宿主如持續提供錯誤座標，候選窗仍可能錯位。Excel 工作表另外保留公式列座標作後備。
-
-焦點子視窗完全喺根視窗外時，以根視窗範圍核對座標，唔會單憑負座標判斷位置。系統插入點同 IMM 組字位置都唔可用時，以根視窗中心作後備，未必貼住實際插入點。呢類代理視窗如只試探退格，服務會喺訊息佇列核對焦點同組字後處理。正常收到按鍵回呼就取消對應嘅後備事件。
-
-隔離測試用 `tests/tsf_mouse_test.py` 嘅 `--regression` 參數。用 `proxy-position` 核對視窗外座標，`proxy-backspace` 核對漏派、正常派送、連續退格同取消，`late-layout` 核對輸入欄上下移動，`anchor` 核對捲動同組字起點。
+第一項分別繪製兩項同九項粵拼候選，各預熱一次，再量度 100 次分層繪製，輸出排序後第 50 同第 95 筆（納秒）同像素雜湊。比較時用同一部機、字型、DPI 同 Rust 工具鏈。第二項量度四種方案查字、組句、長候選列表同記憶體。完整評測指令見[實測報告](benchmark.md#重跑)。
 
 ### 快捷鍵回歸測試
 
@@ -230,7 +227,10 @@ py -3-32 -X utf8 -B tests/tsf_panic_test.py work/build/cargo/i686-pc-windows-msv
 
 ### AppContainer 同組句
 
-Broker 按管道提供嘅 PID 分配連線，總共最多 8 條，每個程序最多 4 條。由接受連線起計，請求標頭限時 750 ms。客戶端須屬於同一帳戶同工作階段。修改共用模式時，另核對客戶端有載入同一程式目錄嘅 Oxide TSF DLL。無法核對時拒絕寫入。呢項檢查唔能夠區分同一宿主內嘅不同呼叫者，亦唔能夠防止多個程序合共佔滿連線。
+Broker 用首條命名管道接收查詢，交出連線前會先建立下一條管道，持續保留管道名稱。連續請求重用一條工作執行緒，並行請求可獨立處理。
+
+- 整體上限 8 條連線，每個 PID 最多 4 條，請求標頭限時 750 ms。
+- 每次連線都核對帳戶同工作階段。修改共用模式時，另核對同一程式目錄嘅 Oxide TSF DLL 有冇載入客戶端。無法核對就拒絕寫入。檢查以程序為單位，同一宿主內嘅呼叫者共用身分。
 
 `integration-fixtures` 組建提供合成剪貼簿及隔離測試介面。發行安裝包使用預設組建。
 
@@ -318,7 +318,7 @@ Oxide 將明確標記為密碼或 PIN 嘅欄位交給應用程式處理，並略
 
 同一次組字首次產生剪貼簿候選時會讀取並轉換文字，後續字碼沿用同份快照。`command/clipboard` 嘅 `read_ms` 與 `conversion_ms` 可區分讀取及轉換耗時。兩者合計達 250 毫秒時亦會寫入操作通道。
 
-受限宿主出現剪貼簿候選異常時，先查 `command/clipboard_unavailable`。宿主攞唔到剪貼簿就唔會要求 Broker 轉換。宿主讀到內容後，再核對 Broker 嘅請求及回應。
+受限宿主讀唔到剪貼簿時，查 `command/clipboard_unavailable`。只有宿主讀到文字後先會交畀 Broker。ConvertClipboard 旗標 0 代表簡轉繁，2 代表繁轉簡，兩者共用大小、並行用量同逾時限制。簡體模式下如 Broker 失敗，原文候選會退回本機轉換。
 
 Notepad++ 條件相符嘅 Scintilla 編輯區可批量寫入至少 1,024 個 UTF-8 位元組嘅剪貼簿或自訂字庫候選。條件包括 UTF-8、視窗式 IME、可寫入及單一一般選取範圍。Oxide 結束組字後使用 `SCI_REPLACESEL`，其他情況沿用 TSF。重現延遲時記下自動換行、IME 模式同選區，查 `edit/scintilla_replace` 嘅 `elapsed_ms` 與 `expected_length`。 [Scintilla 取代選取範圍](https://scintilla.org/ScintillaDoc.html#SCI_REPLACESEL)
 
@@ -330,9 +330,11 @@ Notepad++ 條件相符嘅 Scintilla 編輯區可批量寫入至少 1,024 個 UTF
 
 #### 首個候選窗位置同 Excel 工作表
 
+組字起點可靠就即時顯示，否則最多等 60 ms。顯示後按版面通知更新。焦點子視窗完全喺根視窗外時，以根視窗範圍核對座標，保留多螢幕負座標。系統插入點同 IMM 組字位置都不可用時，以根視窗中心作後備。代理視窗如只試探退格，服務會喺訊息佇列核對焦點同組字後處理。正常收到按鍵回呼就取消後備事件。
+
 如工作管理員搜尋欄嘅候選框錯位，請先記錄 Windows 版本同顯示比例。部分 XAML 焦點視窗嘅寬度或高度係零。遇到呢種情況，Oxide 會用同一視窗樹嘅根視窗核對座標。可用 `--regression zero-size-focus` [重跑定位測試](#驗證)。
 
-先記低第一個字碼嘅位置、候選框第一次出現喺邊度，以及連續輸入時有冇移動。文字範圍可靠時會即時顯示，毋須等待。位置未確定時，查看 `layout/initial_wait`，再用 `layout/initial_position` 嘅 `timed_out` 同 `elapsed_ms` 分辨係收到版面通知，定係等到計時器到期。隔離測試用 `--regression initial-layout`。
+先記低第一個字碼嘅位置、候選框第一次出現喺邊度，以及連續輸入時有冇移動。位置未確定時，查看 `layout/initial_wait`，再用 `layout/initial_position` 嘅 `timed_out` 同 `elapsed_ms` 分辨係收到版面通知，定係等到計時器到期。隔離測試用 `--regression initial-layout`。
 
 初次組字時，Excel 可能先回傳公式列嘅座標。若初次候選嘅座標仍在工作表上方，Oxide 會短暫等候儲存格佈局通知，逾時則沿用可用嘅定位資訊。重現時請區分直接喺儲存格輸入與喺公式列編輯，並記錄候選首次出現嘅位置。`initial_wait` 事件嘅 `worksheet=1` 表示有工作表上緣座標。隔離宿主嘅 `--regression worksheet-anchor` 案例覆蓋儲存格通知、取消及逾時回退。 [工作表定位測試](../tests/tsf_mouse_test.py)
 
@@ -372,8 +374,8 @@ Notepad++ 條件相符嘅 Scintilla 編輯區可批量寫入至少 1,024 個 UTF
 .\scripts\diagnostics\OxideIme-LoL-ReadOnly.ps1 -CompareNative -Seconds 360 -OutputDirectory .\work\diagnostics
 ```
 
-1. 顯示「追蹤已開始」後，喺追蹤視窗撳 `1`。進入練習模式，喺聊天欄揀 **Microsoft 倉頡**，試打並確認係咪能組字及選字。回追蹤視窗按 `Y` 或 `N`。
-2. 喺追蹤視窗撳 `2`。回同一場、同一聊天欄，從 Windows 輸入法選單切到 **Oxide IME**，用相同字碼試打，再標記結果。
+1. 顯示「追蹤已開始」後，喺追蹤視窗撳 `1`。進入練習模式，喺聊天欄揀 **Microsoft 倉頡**，試打並確認係咪能組字及選字。返到追蹤視窗撳 `Y` 或 `N`。
+2. 喺追蹤視窗撳 `2`。返到同一場嘅聊天欄，從 Windows 輸入法選單切到 **Oxide IME**，用相同字碼試打，再標記結果。
 3. 喺追蹤視窗撳 `3`。切返 **Microsoft 倉頡** 做相同測試及標記。聊天欄可用 `Esc` 關閉。最後喺追蹤視窗撳 Enter，保留 `OxideIme-LoL-Compare-*.jsonl`。
 
 如要追蹤首次入場、手動重啟及切換，用同一命令省略 `-CompareNative`。依次喺追蹤視窗撳 `0` 標記桌面對照、`1` 標記首次入場、`2` 標記重啟前、`3` 標記切換前。每次試打後都回報 `Y` 或 `N`，並另記切換嘅輸入法。追蹤結束後保留 `OxideIme-LoL-ReadOnly-*.jsonl`。
@@ -392,7 +394,7 @@ Notepad++ 條件相符嘅 Scintilla 編輯區可批量寫入至少 1,024 個 UTF
 | --- | --- |
 | `work/sources/training/` | 正式訓練語料、解析工具快照及去重所需嘅 dev／test 來源，獨立於評測語料 |
 | `work/ci-generation/inputs/` | 字庫生成快照，重建指定版本時須保留相應嘅粵典字頻 |
-| `work/sources/rime/` | 繁體詞級標準版八股文及官方配置 |
+| `work/sources/rime/` | 繁體詞級標準版八股文同官方配置。離線部署所需嘅固定版本方案檔放喺 `schemas/` |
 | `work/current/` | 本次案例、Oxide 模糊音開／關同兩套 Rime 預設／九句組嘅逐例結果同量度清單 |
 | `outputs/` | 安裝程式、四個正式程式元件同評測資料包 |
 

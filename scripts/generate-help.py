@@ -232,7 +232,7 @@ BOTTOM_RIGHT = (813, 733, 1554, 990)
 def general(guide):
     keyboard(guide, "general")
     left = (46, 455, 787, 763)
-    guide.panel(left, "切換、組字及選字", "green")
+    guide.panel(left, "切換、組字同揀字", "green")
     guide.bullets(
         (73, 522, 762, 751),
         (
@@ -240,8 +240,8 @@ def general(guide):
             "撳空格、上排數字或用滑鼠揀字。分段時會留待最後一次上屏。",
             "撳 ↑／↓ 逐項揀字，可跨頁。撳 Ctrl+↑／↓ 直接翻頁。",
             "撳 ←／→ 逐碼移動。新字碼插喺游標，Backspace 刪左一碼。",
-            "撳 Enter 上屏原始字碼。",
-            "撳 Esc 清除組字。開始組字時已取代原先選取嘅文字。",
+            "撳 Enter 上屏原碼。詞條預覽最多 20 個字元，揀字可輸入全文。",
+            "撳 Esc 取消組字。已取代嘅選取文字唔會還原。",
             "可用 Ctrl+/ 切換繁／簡，組字期間一樣適用。",
         ),
         "green", size=21, gap=5,
@@ -271,7 +271,7 @@ def general(guide):
 def homophones(guide, bounds):
     guide.card(bounds, "同音及字根反查", "orange", (
         "撳 ↑／↓ 移到候選字，再撳 Z 查當前方案嘅字根同同音字。",
-        "撳 X 可逐個查來源字嘅讀音，搵出同音同調嘅字。",
+        "撳 X 逐個讀音查同音同調字。字上方顯示配對到嘅粵拼。",
         "移到另一個同音候選再撳 Z，就可改用嗰個字做來源。",
         "同音候選每頁有 9 項，可用上排 1–9 直接揀字。",
     ))
@@ -292,7 +292,7 @@ def shape(guide):
         "倉頡按字根取碼，如 onf → 你。一般候選每頁有 2 項。",
         "速成取首尾碼，如 of → 你。一般候選每頁有 9 項。",
         "速成預設開啟候選預測，可喺 F4 第 9 項切換。",
-        "此功能會參考最近上屏嘅最多兩個字重排候選。",
+        "預測會參考最近上屏嘅一至兩個字，喺同組內重排候選。",
     ))
     homophones(guide, TOP_RIGHT)
     guide.card(BOTTOM_LEFT, "智能組句", "blue", (
@@ -317,10 +317,10 @@ def stroke(guide):
         "L 或小鍵盤 6 可代替任意一筆。用小鍵盤前先開 Num Lock。",
         "例如 UUIU 可查「王」，UULU 亦配對到。",
         "候選預測預設開啟，可喺 F4 第 8 項切換。",
-        "此功能會參考最近上屏嘅最多兩個字重排候選。",
+        "預測會參考最近上屏嘅一至兩個字，喺同組內重排候選。",
     ))
     homophones(guide, BOTTOM_LEFT)
-    guide.card(BOTTOM_RIGHT, "選字與組字", "green", (
+    guide.card(BOTTOM_RIGHT, "揀字同組字", "green", (
         "每頁有 9 個候選，可用主鍵盤上排 1–9 揀字。",
         "撳 ↑／↓ 逐項揀字，Ctrl+↑／↓ 翻頁。撳空格或點選可上屏。",
         "撳 ←／→ 逐筆移動，Backspace 刪左一筆，Esc 取消整段。",
@@ -332,7 +332,7 @@ def jyutping(guide):
     keyboard(guide, "jyutping")
     guide.card(TOP_LEFT, "全拼、簡拼及混合輸入", "blue", (
         "可用全拼連打，例如 sikfaan → 食飯。",
-        "用簡拼 ghfc 或混合 gungheifc，都可揀「恭喜發財」。",
+        "用簡拼 ghfc 或混拼 gungheifc，都可揀「恭喜發財」。",
         "F4 第 5 項係模糊音，第 8 項係智能組句，兩項預設都開啟。",
         "F4 第 9 項係候選預測，預設開啟，參考最近上屏嘅一至兩個字。",
     ))
@@ -347,7 +347,7 @@ def jyutping(guide):
         "可省略聲調。如輸入 ngo 再加 xx，可揀「我」（ngo5）。",
     ), "cyan")
     segments(guide, BOTTOM_LEFT)
-    guide.card(BOTTOM_RIGHT, "候選注音及選字", "green", (
+    guide.card(BOTTOM_RIGHT, "候選注音同揀字", "green", (
         "如候選字有配對嘅讀音，上方會顯示完整粵拼同聲調。",
         "例如「銀行」嘅「行」可顯示 hong4。",
         "每頁有 9 項。用空格、上排數字或滑鼠揀字，只上屏文字。",
