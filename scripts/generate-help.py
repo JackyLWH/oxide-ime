@@ -321,10 +321,10 @@ def stroke(guide):
     ))
     homophones(guide, BOTTOM_LEFT)
     guide.card(BOTTOM_RIGHT, "揀字同組字", "green", (
-        "每頁有 9 個候選，可用主鍵盤上排 1–9 揀字。",
+        "每頁有 9 個候選。",
         "撳 ↑／↓ 逐項揀字，Ctrl+↑／↓ 翻頁。",
         "撳 ←／→ 逐筆移動，Backspace 刪左一筆，Esc 取消整段。",
-        "撳空格、小鍵盤 Enter 或點選揀字；主鍵盤 Enter 上屏原碼。",
+        "撳空格、上排數字、小鍵盤 Enter 或用滑鼠揀字；\n主鍵盤 Enter 上屏原碼。",
     ))
 
 
