@@ -217,7 +217,7 @@ def keyboard(guide, scheme):
                 x += 64
             guide.key(
                 x, 175 + row * 49, width, label,
-                "cyan" if label in keypad else "plain",
+                "green" if scheme == "stroke" and label == "Enter" else "cyan" if label in keypad else "plain",
                 height=92 if label in ("+", "Enter") else 43,
                 note=keypad.get(label),
             )
@@ -240,7 +240,7 @@ def general(guide):
             "撳空格、上排數字或用滑鼠揀字。分段時會留待最後一次上屏。",
             "撳 ↑／↓ 逐項揀字，可跨頁。撳 Ctrl+↑／↓ 直接翻頁。",
             "撳 ←／→ 逐碼移動。新字碼插喺游標，Backspace 刪左一碼。",
-            "撳 Enter 上屏原碼。詞條預覽最多 20 個字元，揀字可輸入全文。",
+            "主鍵盤 Enter 上屏原碼。詞條預覽最多 20 字元，揀字可輸入全文。",
             "撳 Esc 取消組字。已取代嘅選取文字唔會還原。",
             "可用 Ctrl+/ 切換繁／簡，組字期間一樣適用。",
         ),
@@ -322,9 +322,9 @@ def stroke(guide):
     homophones(guide, BOTTOM_LEFT)
     guide.card(BOTTOM_RIGHT, "揀字同組字", "green", (
         "每頁有 9 個候選，可用主鍵盤上排 1–9 揀字。",
-        "撳 ↑／↓ 逐項揀字，Ctrl+↑／↓ 翻頁。撳空格或點選可上屏。",
+        "撳 ↑／↓ 逐項揀字，Ctrl+↑／↓ 翻頁。",
         "撳 ←／→ 逐筆移動，Backspace 刪左一筆，Esc 取消整段。",
-        "撳 Enter 會上屏原始輸入字碼。",
+        "撳空格、小鍵盤 Enter 或點選揀字；主鍵盤 Enter 上屏原碼。",
     ))
 
 

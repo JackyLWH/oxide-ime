@@ -136,17 +136,18 @@ class TsfHost:
               [t.PTR, c.c_size_t, c.c_ssize_t, c.POINTER(t.LONG)], self.context, key, flags, c.byref(eaten)))
         return eaten.value
 
-    def press(self, key):
+    def press(self, key, flags=0):
         foreground = self.foreground_window()
         locks = self.store.lock_id
         writes = self.store.write_count
-        assert self.event(4, key) == 1, f"按鍵 {key:#x} 未通過 TSF 預判"
-        assert self.event(6, key) == 1, (
+        assert self.event(4, key, flags) == 1, f"按鍵 {key:#x} 未通過 TSF 預判"
+        assert self.event(6, key, flags) == 1, (
             f"按鍵 {key:#x} 未被 TSF 處理，前景 {foreground!r} → {self.foreground_window()!r}，"
             f"文字鎖 {locks} → {self.store.lock_id}，寫入 {writes} → {self.store.write_count}"
         )
-        if self.event(5, key):
-            self.event(7, key)
+        release_flags = flags | 0xC0000000 if flags else 0
+        if self.event(5, key, release_flags):
+            self.event(7, key, release_flags)
 
     def type_keys(self, code):
         for index, key in enumerate(code, 1):
@@ -368,6 +369,22 @@ def check_inputs(host, asset_mode, sample_count, appcontainer):
     for key in (0x68, 0x65, 0x67, 0x67):
         host.press(key)
     host.commit(before, "日", ord("1"))
+    # 小鍵盤 Enter 帶延伸鍵旗標；確認目前選中嘅候選，主鍵盤 Enter 照常上屏原碼。
+    before = host.store.content()
+    host.press(0x67)
+    candidates = host.previews()
+    assert len(candidates) >= 2, candidates
+    host.press(DOWN)
+    write_start = host.store.write_count
+    host.press(ENTER, 0x011C0001)
+    host.assert_commit(before, candidates[1], write_start)
+    before = host.store.content()
+    host.type_keys("u")
+    write_start = host.store.write_count
+    host.press(ENTER, 0x001C0001)
+    host.assert_commit(before, "u", write_start)
+    assert host.event(4, ENTER, 0x011C0001) == 0, "無組字時不應攔截小鍵盤 Enter"
+    assert host.event(4, ENTER, 0x001C0001) == 0, "無組字時不應攔截主鍵盤 Enter"
     check_stroke_prediction(host, asset_mode)
     host.menu("筆劃", "開")
     host.press(ord("8"))  # 保留關閉狀態供重啟後驗證。

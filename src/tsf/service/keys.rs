@@ -90,6 +90,10 @@ impl KeyMessage {
             && matches!(self.scancode(), 0x2a | 0x36)
     }
 
+    fn is_keypad_enter(self) -> bool {
+        self.key == 0x0d && self.flags & (1 << 24) != 0
+    }
+
     fn is_keypad_navigation(self) -> bool {
         self.flags & EXTENDED_OR_FAKE == 0
             && matches!(
@@ -266,6 +270,7 @@ pub(super) fn translate_key(
     menu_open: bool,
     stroke_input: bool,
     keypad_navigation: bool,
+    keypad_enter: bool,
 ) -> Option<Key> {
     let Modifiers {
         shift,
@@ -315,6 +320,7 @@ pub(super) fn translate_key(
         return Some(match key {
             0x08 => Key::Backspace,
             0x1b => Key::Escape,
+            0x0d if stroke_input && keypad_enter && !menu_open => Key::Space,
             0x0d => Key::Enter,
             0x20 => Key::Space,
             0x31..=0x39 => Key::Select(key - 0x31),
@@ -382,7 +388,7 @@ mod tests {
             assert_ne!(translate_key(key, ctrl, true, true), Some(expected));
             assert_eq!(translate_key(key, ctrl, false, false), None);
             assert_eq!(
-                super::translate_key(key, ctrl, true, false, false, true),
+                super::translate_key(key, ctrl, true, false, false, true, false),
                 Some(Key::Block)
             );
         }
@@ -576,7 +582,7 @@ mod tests {
         composing: bool,
         menu_open: bool,
     ) -> Option<Key> {
-        super::translate_key(key, modifiers, composing, menu_open, false, false)
+        super::translate_key(key, modifiers, composing, menu_open, false, false, false)
     }
 
     #[test]
@@ -706,22 +712,98 @@ mod tests {
     }
 
     #[test]
+    fn keypad_enter_confirms_only_during_stroke_composition() {
+        for keypad in [false, true] {
+            let message = KeyMessage {
+                key: 0x0d,
+                flags: 0x001c0001 | if keypad { 1 << 24 } else { 0 },
+                time: 0,
+            };
+            assert_eq!(message.is_keypad_enter(), keypad);
+            for stroke in [false, true] {
+                for composing in [false, true] {
+                    for menu in [false, true] {
+                        let expected = if composing && !menu && stroke && keypad {
+                            Some(Key::Space)
+                        } else if composing || menu {
+                            Some(Key::Enter)
+                        } else {
+                            None
+                        };
+                        assert_eq!(
+                            super::translate_key(
+                                message.key,
+                                Modifiers::default(),
+                                composing,
+                                menu,
+                                stroke,
+                                message.is_keypad_navigation(),
+                                message.is_keypad_enter(),
+                            ),
+                            expected
+                        );
+                    }
+                }
+            }
+            for mods in [
+                Modifiers {
+                    ctrl: true,
+                    ..Modifiers::default()
+                },
+                Modifiers {
+                    shift: true,
+                    ..Modifiers::default()
+                },
+                Modifiers {
+                    alt: true,
+                    ..Modifiers::default()
+                },
+                Modifiers {
+                    win: true,
+                    ..Modifiers::default()
+                },
+            ] {
+                assert_eq!(
+                    super::translate_key(message.key, mods, true, false, true, false, keypad),
+                    Some(Key::Block)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn stroke_numpad_keys_are_distinct_from_selection_and_navigation() {
         for key in 0x64..=0x69 {
             let digit = (b'0' + (key - 0x60) as u8) as char;
             for composing in [false, true] {
                 assert_eq!(
-                    super::translate_key(key, Modifiers::default(), composing, false, true, false),
+                    super::translate_key(
+                        key,
+                        Modifiers::default(),
+                        composing,
+                        false,
+                        true,
+                        false,
+                        false
+                    ),
                     Some(Key::Numpad(digit))
                 );
             }
             assert_eq!(
-                super::translate_key(key - 0x30, Modifiers::default(), true, false, true, false),
+                super::translate_key(
+                    key - 0x30,
+                    Modifiers::default(),
+                    true,
+                    false,
+                    true,
+                    false,
+                    false
+                ),
                 Some(Key::Select(key - 0x61))
             );
         }
         assert_eq!(
-            super::translate_key(0x25, Modifiers::default(), true, false, true, false),
+            super::translate_key(0x25, Modifiers::default(), true, false, true, false, false),
             Some(Key::MoveCaret(true))
         );
     }

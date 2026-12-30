@@ -363,6 +363,7 @@ unsafe fn observe_key_down(
             session.menu_open,
             session.stroke_input(),
             message.is_keypad_navigation(),
+            message.is_keypad_enter(),
         )
         .ok_or(KeyDecision::Unmapped)?
     };
