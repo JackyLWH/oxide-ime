@@ -699,7 +699,7 @@ Oxide 離線準確率測試唔設整體搜尋時限，保留完整詞條嘅 3 ms
 
 ### 由資料包重建報告
 
-將[本機 v3.5 評測資料包](../outputs/OxideIme-Benchmark-v3.5.zip)解壓至 `work/current/`。喺專案根目錄執行 `python -X utf8 -B scripts/eval/report.py`，核對 SHA-256 後更新摘要同表格。
+將[v3.5 評測資料包](https://github.com/JackyLWH/oxide-ime/releases/download/v3.5/OxideIme-Benchmark-v3.5.zip)解壓至 `work/current/`。喺專案根目錄執行 `python -X utf8 -B scripts/eval/report.py`，核對 SHA-256 後更新摘要同表格。
 
 | 檔案 | 內容 |
 |---|---|
