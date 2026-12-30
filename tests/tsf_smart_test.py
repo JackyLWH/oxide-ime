@@ -69,7 +69,7 @@ class TrackingUiSink(t.UiElementSink):
 
 
 class TsfHost:
-    def __init__(self, dll):
+    def __init__(self, dll, *, appcontainer=False):
         self.ole = ole = t.load_ole32()
         ole.CoRevokeClassObject.argtypes = [t.DWORD]
         check("CoInitializeEx", ole.CoInitializeEx(None, 2))
@@ -83,6 +83,10 @@ class TsfHost:
 
         create = t.create_com
         self.manager = manager = create(ole, "529a9e6b-6587-4f23-ab9e-9c7d683e3c50", "3e90ade3-7594-4cb0-bb58-69628f5f458c")
+        self.profiles = create(ole, "33c53a50-f456-4884-b049-85fd643ecfed", "71c6e74c-0f28-11d8-a82a-00065b84435c")
+        # 沙盒先選定程序內嘅設定檔，桌面仍測試有焦點後切換輸入法。
+        if appcontainer:
+            t.activate_oxide_profile(self.profiles)
         client = t.DWORD()
         check("ActivateEx", t.call(manager, 14, [c.POINTER(t.DWORD), t.DWORD], c.byref(client), 4))
         self.ui_manager = interface(manager, UI_MANAGER)
@@ -98,8 +102,8 @@ class TsfHost:
                                      client.value, 0, self.store.ptr, c.byref(self.context), c.byref(cookie)))
         check("Push context", t.call(self.document, 4, [t.PTR], self.context))
         check("Focus", t.call(manager, 8, [t.PTR], self.document))
-        self.profiles = create(ole, "33c53a50-f456-4884-b049-85fd643ecfed", "71c6e74c-0f28-11d8-a82a-00065b84435c")
-        t.activate_oxide_profile(self.profiles)
+        if not appcontainer:
+            t.activate_oxide_profile(self.profiles)
         assert self.proxy.processor, "未啟用程序內的測試 DLL"
         self.key_sink = interface(self.proxy.processor, t.IKEYEVENTSINK)
         self.oleauto = c.WinDLL("oleaut32")
@@ -249,7 +253,7 @@ class TsfHost:
 def exercise(dll, asset_mode, sample_count, appcontainer, peer):
     if appcontainer:
         assert_appcontainer(dll.parent.parent)
-    host = TsfHost(dll)
+    host = TsfHost(dll, appcontainer=appcontainer)
     try:
         if peer:
             host.menu("粵拼", "關", "關")

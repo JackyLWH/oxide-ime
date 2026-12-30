@@ -197,6 +197,8 @@ def main():
     check("register test factory", ole.CoRegisterClassObject(c.byref(t.OUR_CLSID), proxy.ptr, 1, 1, c.byref(registration)))
     manager = t.create_com(ole, "529a9e6b-6587-4f23-ab9e-9c7d683e3c50", "3e90ade3-7594-4cb0-bb58-69628f5f458c")
     profiles = t.create_com(ole, "33c53a50-f456-4884-b049-85fd643ecfed", "71c6e74c-0f28-11d8-a82a-00065b84435c")
+    # 先為測試程序選定 Oxide，避免 ActivateEx 載入用戶其他輸入法。
+    t.activate_oxide_profile(profiles)
     client = t.DWORD()
     check("ActivateEx UIElement only", t.call(manager, 14, [c.POINTER(t.DWORD), t.DWORD], c.byref(client), 4))
     hr, ui_source = t.query(manager, t.guid("4ea48a35-60ae-446f-8fd6-e6a8d82459f7"))
@@ -214,7 +216,6 @@ def main():
     check("context", t.call(document, 3, [t.DWORD, t.DWORD, t.PTR, t.PPTR, c.POINTER(t.DWORD)], client.value, 0, store.ptr, c.byref(context), c.byref(cookie)))
     check("push", t.call(document, 4, [t.PTR], context))
     check("focus", t.call(manager, 8, [t.PTR], document))
-    t.activate_oxide_profile(profiles)
     if not proxy.processor:
         raise RuntimeError("AppContainer 內沒有啟用文字服務")
     hr, sink = t.query(proxy.processor, t.IKEYEVENTSINK)
@@ -607,6 +608,7 @@ def main():
         check("建立正式版測試代理", ole.CoRegisterClassObject(c.byref(t.OUR_CLSID), system_proxy.ptr, 1, 1, c.byref(registration)))
         manager = t.create_com(ole, "529a9e6b-6587-4f23-ab9e-9c7d683e3c50", "3e90ade3-7594-4cb0-bb58-69628f5f458c")
         profiles = t.create_com(ole, "33c53a50-f456-4884-b049-85fd643ecfed", "71c6e74c-0f28-11d8-a82a-00065b84435c")
+        t.activate_oxide_profile(profiles)
         client = t.DWORD()
         check("正式版 TSF 啟用", t.call(manager, 14, [c.POINTER(t.DWORD), t.DWORD], c.byref(client), 4))
         document, context, cookie = t.PTR(), t.PTR(), t.DWORD()
@@ -615,7 +617,6 @@ def main():
         check("正式版文字區", t.call(document, 3, [t.DWORD, t.DWORD, t.PTR, t.PPTR, c.POINTER(t.DWORD)], client.value, 0, store.ptr, c.byref(context), c.byref(cookie)))
         check("正式版推入文字區", t.call(document, 4, [t.PTR], context))
         check("正式版焦點", t.call(manager, 8, [t.PTR], document))
-        t.activate_oxide_profile(profiles)
         if not system_proxy.processor:
             raise RuntimeError("TSF 未建立已登錄的正式版文字服務")
         hr, sink = t.query(system_proxy.processor, t.IKEYEVENTSINK)
