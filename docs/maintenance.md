@@ -1,6 +1,6 @@
 # Oxide IME 開發及維護指南
 
-[專案架構](#專案架構) · [建置](#建置) · [安裝](#安裝同卸載) · [字庫同模型](#字庫同模型維護) · [驗證](#驗證) · [診斷](#診斷及相容性) · [清理](#清理工作目錄)
+[專案架構](#專案架構) · [建置](#建置) · [發佈](#發佈檢查清單) · [安裝](#安裝同卸載) · [字庫同模型](#字庫同模型維護) · [驗證](#驗證) · [診斷](#診斷及相容性) · [清理](#清理工作目錄)
 
 ## 專案架構
 
@@ -34,9 +34,36 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1 -Offline
 
 第一條指令會建置 x64／x86 DLL、Broker 同 Maintenance。要打包可直接執行第二條，會一併建置上述元件，再產生 `outputs/OxideIme-Setup-vX.Y.exe`。發行版本及檔名由 [release-version.txt](../release-version.txt) 決定。Cargo 相依套件尚未下載時，省略 `-Offline`。`work/build/` 嘅編譯及封裝快取可重新產生。
 
-公開發佈時從相應嘅 Git 標籤建置，將同版本嘅公開安裝包上傳至 [GitHub Releases](https://github.com/JackyLWH/oxide-ime/releases)。發佈說明以 GitHub Release 為準，不另建重複文件；發佈前核對說明，並用正式組建驗證安裝包。測試用嘅 `integration-fixtures` 包含合成剪貼簿同故障注入介面，唔可以用作發行。
+測試用嘅 `integration-fixtures` 包含合成剪貼簿同故障注入介面，唔可以用作正式發行。
 
 開發版嘅 `outputs/` 對應正式安裝嘅 `bin/`，開發版嘅 `data/` 對應實際用戶資料根目錄。兩者嘅字庫都可以獨立修改。打包只會讀取 `assets/templates/` 嘅公開範本，唔好將開發資料夾嘅私人詞條複製入範本或提交到 Git。
+
+### 發佈檢查清單
+
+- [ ] 確認目標版本及上一個正式版本，核對 `release-version.txt`、`Cargo.toml` 同 `Cargo.lock` 嘅版本號。
+- [ ] 更新 [README](../README.md) 嘅下載連結、Release 連結及舊版升級範圍；同步 [使用手冊](guide.md) 嘅版本及操作說明。
+- [ ] 按改動範圍更新相關文件及操作圖；只有影響評測方法或結果嘅改動先需要重測及更新實測報告。
+- [ ] 核對程式改動，執行相關[驗證](#驗證)並建置正式 x64／x86 元件及安裝包；Codex 參與嘅提交須加上 `Co-authored-by: Codex <codex@users.noreply.github.com>`。
+- [ ] 將經驗證嘅提交合併至 `main`，建立對應版本嘅 Git 標籤；確認安裝包從同一修訂建置，再上傳至 [GitHub Releases](https://github.com/JackyLWH/oxide-ime/releases)。
+- [ ] 核對上傳後安裝包嘅檔名、大小及 SHA-256 與本機一致；確認 Release 已公開、下載連結有效及 CI 通過。完成後清理暫存，保留正式成品。
+
+#### Release 文案範本
+
+由 v3.8 開始使用以下範本，標題使用 `Oxide IME vX.Y`。按實際改動填寫內容及連結，保留更新內容同安裝說明。SHA-256 由 GitHub 資產顯示，無須喺文案重複列出；正式說明以 GitHub Release 為準，唔另建重複文件。
+
+~~~markdown
+## 更新內容
+
+- 實際改動及使用上嘅分別。
+
+## 安裝
+
+v3.0 至 vA.B 可直接覆蓋安裝，保留字庫同設定。低於 v3.0 必須先完整卸載，會清除自訂字典及設定，請先備份。
+
+[使用手冊](https://github.com/JackyLWH/oxide-ime/blob/vX.Y/docs/guide.md) · [實測報告](https://github.com/JackyLWH/oxide-ime/blob/vR.S/docs/benchmark.md)
+~~~
+
+其中 `vA.B` 係上一個正式版本，`vX.Y` 係本次發佈版本，`vR.S` 係最新實測報告對應嘅版本。
 
 ### 重建圖標及操作圖
 
