@@ -187,9 +187,9 @@ impl Session {
                 if let Some(converter) = self.converter() {
                     converter
                         .candidate_forms(source)
-                        .any(|form| preview(&form, self.input_mode) == value.as_ref())
+                        .any(|form| preview(&form) == value.as_ref())
                 } else {
-                    preview(source, self.input_mode) == value.as_ref()
+                    preview(source) == value.as_ref()
                 }
             }
             _ => false,

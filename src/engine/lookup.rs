@@ -15,7 +15,7 @@ impl Session {
             Match::Generated { comment, .. } => comment,
             Match::Local(_) | Match::Jyutping(_) => "",
         };
-        let mut text = preview(&self.match_text(item), self.input_mode);
+        let mut text = preview(&self.match_text(item));
         if !comment.is_empty() {
             text.push(' ');
             text.push_str(comment);

@@ -163,7 +163,7 @@ impl Snapshot {
             if self.dictionary.command(item).is_some() {
                 add_text(body, &text)?;
             } else {
-                add_text(body, &preview(&text, self.mode))?;
+                add_text(body, &preview(&text))?;
             }
         }
         Ok(matches.len())

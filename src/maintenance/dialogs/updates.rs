@@ -84,7 +84,7 @@ fn with_progress<T: Send>(
 
 pub(super) fn dictionaries(root: &Path, setting: &Path, installed: bool) -> Result<(), String> {
     let total = update::settings::GROUPS.len();
-    let result = with_progress("更新詞庫", total, |send| {
+    let result = with_progress("更新字庫", total, |send| {
         update::run(root, |progress| {
             let verb = if progress.enabled {
                 "正在檢查"
@@ -145,9 +145,9 @@ fn show_report(
             let title = if state.scheduled {
                 "Oxide IME 定期更新結果"
             } else if state.report.failed() {
-                "Oxide IME 詞庫更新結果"
+                "Oxide IME 字庫更新結果"
             } else {
-                "Oxide IME 詞庫更新完成"
+                "Oxide IME 字庫更新完成"
             };
             SetWindowTextW(window, wide(title).as_ptr());
             for ((link, overflow), groups) in COLUMNS.into_iter().zip(state.report.0.chunks(3)) {

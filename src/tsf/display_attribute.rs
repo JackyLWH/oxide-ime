@@ -144,7 +144,7 @@ unsafe extern "system" fn info_guid(_this: Raw, out: *mut Guid) -> HResult {
 // SAFETY: 非空 out 可接收 BSTR，成功後由 TSF 呼叫端釋放。
 unsafe extern "system" fn info_description(_this: Raw, out: *mut Raw) -> HResult {
     crate::tsf::panic_boundary::run("display_attribute.info_description", ffi::E_FAIL, || {
-        ffi::write_bstr("倉頡組字", out)
+        ffi::write_bstr("Oxide IME 組字", out)
     })
 }
 // SAFETY: 非空 out 可寫入完整 DisplayAttribute，結構按 TSF ABI 排列。

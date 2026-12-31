@@ -108,7 +108,7 @@ def verify_mode_menu(button):
     checked("TSF mode menu", call(button, 8, [PTR], c.byref(menu)))
     labels = [label for _, _, label in entries]
     expected = [
-        "開啟資料目錄", "開啟程式目錄", "", "更新詞庫", "定期更新設定…", "完整重置字庫…", "",
+        "開啟資料目錄", "開啟程式目錄", "", "更新字庫", "定期更新設定…", "完整重置字庫…", "",
         "重新啟動輸入法", "", "匯出日誌…", "清空 Oxide IME 日誌…", "",
         "使用說明", "檢查更新", "關於 Oxide IME",
     ]

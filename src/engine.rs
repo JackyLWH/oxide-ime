@@ -24,11 +24,7 @@ use unicode_segmentation::UnicodeSegmentation;
 const PREVIEW_LIMIT: usize = 20;
 
 /// 候選框只取得縮略文字；實際提交仍使用未截斷的字串。
-pub(crate) fn preview(text: &str, mode: InputMode) -> String {
-    let suffix = match mode {
-        InputMode::Cangjie | InputMode::Jyutping => "…",
-        InputMode::Quick | InputMode::Stroke => "...",
-    };
+pub(crate) fn preview(text: &str) -> String {
     let mut graphemes = text.graphemes(true);
     let mut result = String::new();
     for grapheme in graphemes.by_ref().take(PREVIEW_LIMIT) {
@@ -38,7 +34,7 @@ pub(crate) fn preview(text: &str, mode: InputMode) -> String {
         });
     }
     if graphemes.next().is_some() {
-        result.push_str(suffix);
+        result.push('…');
     }
     result
 }

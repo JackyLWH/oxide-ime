@@ -6,19 +6,11 @@ use crate::dictionary::{decode_dictionary_text, Ranking, DICTIONARY_FILES};
 
 #[test]
 fn preview_keeps_graphemes_and_counts_crlf_as_one_newline() {
-    for mode in [InputMode::Quick, InputMode::Stroke] {
-        let twenty = "👩‍💻".repeat(20);
-        assert_eq!(preview(&twenty, mode), twenty);
-        assert_eq!(
-            preview(&format!("{twenty}甲"), mode),
-            format!("{twenty}...")
-        );
-    }
-    assert_eq!(
-        preview("甲e\u{301}👩‍💻\r\n乙", InputMode::Stroke),
-        "甲e\u{301}👩‍💻↵乙"
-    );
-    assert_eq!(preview("🧑🏽‍💻\r\n字", InputMode::Cangjie), "🧑🏽‍💻↵字");
+    let twenty = "👩‍💻".repeat(20);
+    assert_eq!(preview(&twenty), twenty);
+    assert_eq!(preview(&format!("{twenty}甲")), format!("{twenty}…"));
+    assert_eq!(preview("甲e\u{301}👩‍💻\r\n乙"), "甲e\u{301}👩‍💻↵乙");
+    assert_eq!(preview("🧑🏽‍💻\r\n字"), "🧑🏽‍💻↵字");
 }
 
 #[test]
@@ -1314,8 +1306,9 @@ fn stroke_wildcard_matches_exactly_one_stroke_and_ranks_exact_then_predictions()
 #[test]
 fn shared_shortcuts_keep_their_full_codes_in_every_scheme() {
     let base = "...\n你\tonf\n書\tmynote\n";
-    let custom = "...\n自訂長文\\n第二行\tmynote\n共用筆劃\tui\n個人通配\tl\n";
-    let cangjie = Arc::new(Dictionary::parse([("base", base), ("custom", custom)]).unwrap());
+    let long = "長".repeat(PREVIEW_LIMIT + 1);
+    let custom = format!("...\n{long}\\n第二行\tmynote\n共用筆劃\tui\n個人通配\tl\n");
+    let cangjie = Arc::new(Dictionary::parse([("base", base), ("custom", &custom)]).unwrap());
     let stroke = Arc::new(Dictionary::parse_stroke("...\n十\ths\n工\thsh\n", &cangjie).unwrap());
     let ranking = Arc::new(Ranking::parse("工\n十\n書\n你\n").unwrap());
     let view = Dictionaries {
@@ -1335,11 +1328,15 @@ fn shared_shortcuts_keep_their_full_codes_in_every_scheme() {
         for key in "mynote".chars() {
             assert!(session.handle(Key::Letter(key)).handled);
         }
+        let index = session.ui_count() - 1;
         assert_eq!(
-            session
-                .handle(Key::SelectCandidate(session.ui_count() - 1))
-                .edit,
-            Edit::CommitCandidate("自訂長文\n第二行".into())
+            session.ui_text(index).unwrap(),
+            format!("{}…", "長".repeat(PREVIEW_LIMIT)),
+            "{mode:?}"
+        );
+        assert_eq!(
+            session.handle(Key::SelectCandidate(index)).edit,
+            Edit::CommitCandidate(format!("{long}\n第二行"))
         );
     }
     let texts = |mode, code| {

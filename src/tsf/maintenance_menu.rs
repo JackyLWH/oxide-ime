@@ -21,7 +21,7 @@ const ITEMS: &[Option<Item>] = &[
     item("開啟資料目錄", "OpenData"),
     item("開啟程式目錄", "OpenProgram"),
     None,
-    item("更新詞庫", "UpdateDictionaries"),
+    item("更新字庫", "UpdateDictionaries"),
     item("定期更新設定…", "UpdateSettings"),
     item("完整重置字庫…", "ResetDictionaries"),
     None,

@@ -282,8 +282,8 @@ impl Session {
         let mut context = self.composition.context();
         context.record(&text);
         // 預編輯只顯示單行縮略，長詞同剪貼簿內容留待正式上屏。
-        let display = (preview_only || batch || text.contains(['\r', '\n']))
-            .then(|| preview(&text, self.input_mode));
+        let display =
+            (preview_only || batch || text.contains(['\r', '\n'])).then(|| preview(&text));
         if self.input_mode == InputMode::Jyutping && readings.is_empty() {
             let visible = display.as_deref().unwrap_or(&text);
             readings.resize(visible.graphemes(true).count(), None);

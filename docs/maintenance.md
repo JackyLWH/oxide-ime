@@ -66,7 +66,7 @@ python -B scripts/generate-help.py --font 'C:\Fonts\NotoSansCJKhk-Bold.otf' --ou
 | `C:\Program Files\OxideIME\licenses` | 專案 MIT 授權及隨附嘅第三方授權。 |
 | `%LOCALAPPDATA%\OxideIME` | 預設用戶資料根目錄，包含 `assets/`、`dictionaries/`、`setting/` 及 `.initialized`。 |
 
-自訂資料路徑記喺 `HKCU\Software\OxideIME\DataDirectory`。一般權限嘅 Maintenance 執行初始化並複製範本。安裝或覆蓋安裝會更新用戶 `assets/` 嘅四張操作圖及圖標。已存在嘅詞庫及設定會保留，唔會補回用戶自行刪除嘅字庫。完整重置字庫會取代 `dictionaries/` 並重建 SHA-256 更新基準。
+自訂資料路徑記喺 `HKCU\Software\OxideIME\DataDirectory`。一般權限嘅 Maintenance 執行初始化並複製範本。安裝或覆蓋安裝會更新用戶 `assets/` 嘅四張操作圖及圖標。已存在嘅字庫及設定會保留，唔會補回用戶自行刪除嘅字庫。完整重置字庫會取代 `dictionaries/` 並重建 SHA-256 更新基準。
 
 安裝時由 Maintenance 執行 x64 同 x86 嘅 `regsvr32.exe` 登錄 DLL，並以 `wevtutil.exe` 管理事件資訊清單。登入維護程序會啟動及監察 Broker。Broker 通訊時會核對對方嘅 Windows 工作階段同執行檔位置。
 
